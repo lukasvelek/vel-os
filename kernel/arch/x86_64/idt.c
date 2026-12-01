@@ -1,0 +1,85 @@
+#include <stdint.h>
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/gdt.h"
+#include "arch/x86_64/cpu.h"
+#include "core/kprintf.h"
+
+struct idt_entry {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t ist;            // which TSS IST stack to use (0 = none)
+    uint8_t type_attr;
+    uint16_t offset_mid;
+    uint32_t offset_high;
+    uint32_t zero;
+} __attribute__((packed));
+
+struct idtr {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct idt_entry) == 16, "IDT entry must be 16 bytes");
+_Static_assert(sizeof(struct interrupt_frame) == 22 * 8, "must match isr.S");
+
+static struct idt_entry idt[256];
+
+extern const uint64_t isr_stub_table[32]; // defined in isr.S
+
+static void idt_set(int vector, uint64_t handler, uint8_t ist)
+{
+    idt[vector] = (struct idt_entry){
+        .offset_low     = handler & 0xFFFF,
+        .selector       = GDT_KERNEL_CODE,
+        .ist            = ist,
+        .type_attr      = 0x8E, // present, ring 0, 64-bit interrupt gate (interrupts off on entry)
+        .offset_mid     = (handler >> 16) & 0xFFFF,
+        .offset_high    = handler >> 32,
+        .zero           = 0,
+    };
+}
+
+void idt_init(void)
+{
+    for (int i = 0; i < 32; i++)
+        idt_set(i, isr_stub_table[i], i == 8 ? 1 : 0); // double fault runs on IST1
+
+    struct idtr idtr = { sizeof(idt) - 1, (uint64_t)idt };
+
+    __asm__ volatile ("lidt %0" : : "m"(idtr));
+}
+
+static const char *const exception_names[32] = {
+    "Divide error", "Debug", "NMI", "Breakpoint",
+    "Overflow", "Bound range exceeded", "Invalid opcode", "Device not available",
+    "Double fault", "Coprocessor segment overrun", "Invalid TSS", "Segment not present",
+    "Stack-segment fault", "General protection fault", "Page fault", "Reserved",
+    "x87 floating-point error", "Alignment check", "Machine check", "SIMD floating-point error",
+    "Virtualization exception", "Control protection exception", "Reserved", "Reserved",
+    "Reserved", "Reserved", "Reserved", "Reserved",
+    "Hypervisor injection exception", "VMM communication exception", "Security exception", "Reserved",
+};
+
+// called from isr.S; for now every exception is fatal
+void isr_handler(struct interrupt_frame *f)
+{
+    kprintf("\n*** EXCEPTION %lu: %s (error code 0x%lx) ***\n",
+        f->vector, exception_names[f->vector], f->error_code);
+
+    if (f->vector == 14)
+    {
+        uint64_t cr2;
+
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+
+        kprintf("faulting address (CR2): %p\n", (void *)cr2);
+    }
+
+    kprintf("RIP=%lx CS=%lx RFLAGS=%lx RSP=%lx SS=%lx\n", f->rip, f->cs, f->rflags, f->rsp, f->ss);
+    kprintf("RAX=%lx RBX=%lx RCX=%lx RDX=%lx\n", f->rax, f->rbx, f->rcx, f->rdx);
+    kprintf("RSI=%lx RDI=%lx RBP=%lx\n", f->rsi, f->rdi, f->rbp);
+    kprintf("R8=%lx R9=%lx R10=%lx R11=%lx\n", f->r8, f->r9, f->r10, f->r11);
+    kprintf("R12=%lx R13=%lx R14=%lx R15=%lx\n", f->r12, f->r13, f->r14, f->r15);
+
+    halt();
+}

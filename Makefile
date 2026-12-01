@@ -8,14 +8,18 @@ CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
           -Ikernel/include -Ikernel
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
 
-SRCS := $(shell find kernel -name "*.c")
-OBJS := $(SRCS:%.c=build/%.o)
+SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
+OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 LIMINE := build/limine-binary
 
 .PHONY: all run run-bios clean
 all: build/vel-os.iso
 
 build/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

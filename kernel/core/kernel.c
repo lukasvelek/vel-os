@@ -2,6 +2,8 @@
 #include <stddef.h>
 #include <limine.h>
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/gdt.h"
+#include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
@@ -86,8 +88,10 @@ void kmain(void)
     kprintf("velOS booting\n");
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
             fb->width, fb->height, (unsigned)fb->bpp, fb->address);
-    kprintf("kprintf test: %d %i %u %x %c %s %%\n",
-            -42, 0, 4000000000u, 0xbeef, 'Z', "ok");
+    
+    gdt_init();
+    idt_init();
+    kprintf("GDT and IDT loaded\n");
 
     panic("End of kmain (this is expected)");
 }
