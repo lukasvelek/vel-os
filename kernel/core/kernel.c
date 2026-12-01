@@ -1,6 +1,6 @@
 #include <stdint.h>
 
-void kernel_main(void)
+void kmain(void)
 {
     volatile uint16_t* vga =
         (volatile uint16_t*)0xB8000;
