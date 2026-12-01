@@ -5,7 +5,7 @@ OVMF ?= /usr/share/ovmf/OVMF.fd
 CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
           -ffreestanding -fno-stack-protector -fno-stack-check -fno-PIC \
           -mno-red-zone -mcmodel=kernel -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
-          -Ikernel/include
+          -Ikernel/include -Ikernel
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
 
 SRCS := $(shell find kernel -name "*.c")

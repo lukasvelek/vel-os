@@ -1,0 +1,123 @@
+#include <stdint.h>
+#include <stdbool.h>
+#include "core/kprintf.h"
+#include "drivers/serial.h"
+#include "drivers/console.h"
+#include "arch/x86_64/cpu.h"
+
+// shortcut: one global buffer, not safe with interrupts or multiple CPUs; add a lock later
+static char buf[256];
+static size_t len;
+
+static void flush(void)
+{
+    serial_write(buf, len);
+    console_write(buf, len);
+    len = 0;
+}
+
+static void put(char c)
+{
+    if (len == sizeof(buf))
+        flush();
+
+    buf[len++] = c;
+}
+
+static void put_str(const char *s)
+{
+    if (s == NULL)
+        s = "(null)";
+    
+    while (*s)
+        put(*s++);
+}
+
+static void put_uint(uint64_t value, unsigned base)
+{
+    char digits[20];
+    int n = 0;
+
+    do
+    {
+        digits[n++] = "0123456789abcdef"[value % base];
+        value /= base;
+    } while (value != 0);
+
+    while (n > 0)
+        put(digits[--n]);
+}
+
+// Supports %s %c %d %i %u %x %p %% and the l modifier (%ld, %lu, %lx).
+void vkprintf(const char *fmt, va_list args)
+{
+    for(; *fmt; fmt++)
+    {
+        if(*fmt != '%')
+        {
+            put(*fmt);
+            continue;
+        }
+
+        fmt++;
+
+        bool is_long = false;
+        if(*fmt == 'l')
+        {
+            is_long = true;
+            fmt++;
+        }
+
+        switch(*fmt)
+        {
+            case 's': put_str(va_arg(args, const char *)); break;
+            case 'c': put((char)va_arg(args, int)); break;
+            case 'd':
+            case 'i': {
+                int64_t v = is_long ? va_arg(args, long) : va_arg(args, int);
+
+                if(v < 0)
+                {
+                    put('-');
+                    put_uint((uint64_t)0 - (uint64_t)v, 10);
+                }
+                else
+                {
+                    put_uint((uint64_t)v, 10);
+                }
+
+                break;
+            }
+            case 'u': put_uint(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned), 10); break;
+            case 'x': put_uint(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned), 16); break;
+            case 'p': put_str("0x"); put_uint((uintptr_t)va_arg(args, void *), 16); break;
+            case '%': put('%'); break;
+            case '\0': put('%'); fmt--; break;
+            default: put('%'); put(*fmt); break;
+        }
+    }
+    
+    flush();
+}
+
+void kprintf(const char *fmt, ...)
+{
+    va_list args;
+
+    va_start(args, fmt);
+    vkprintf(fmt, args);
+    va_end(args);
+}
+
+void panic(const char *fmt, ...)
+{
+    va_list args;
+
+    va_start(args, fmt);
+    kprintf("\n*** KERNEL PANIC: ");
+    vkprintf(fmt, args);
+    kprintf(" ***\n");
+    va_end(args);
+
+    halt();
+}

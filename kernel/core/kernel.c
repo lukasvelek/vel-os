@@ -1,6 +1,10 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limine.h>
+#include "arch/x86_64/cpu.h"
+#include "core/kprintf.h"
+#include "drivers/serial.h"
+#include "drivers/console.h"
 
 __attribute__((used, section(".limine_requests")))
 static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(4);
@@ -65,31 +69,25 @@ int memcmp(const void *a, const void *b, size_t n)
     return 0;
 }
 
-static void halt(void)
-{
-    for (;;) __asm__ volatile ("cli; hlt");
-}
-
 void kmain(void)
 {
+    serial_init(); // first, so we can report problems even without a screen
+
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
-        halt();
+        panic("Limine base revision not supported");
 
     if (framebuffer_request.response == NULL
         || framebuffer_request.response->framebuffer_count < 1)
-        halt();
+        panic("No framebuffer");
 
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
+    console_init(fb);
 
-    for (uint64_t y = 0; y < fb->height; y++)
-    {
-        volatile uint32_t *row = (volatile uint32_t *)((uint8_t *)fb->address + y * fb->pitch);
+    kprintf("velOS booting\n");
+    kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
+            fb->width, fb->height, (unsigned)fb->bpp, fb->address);
+    kprintf("kprintf test: %d %i %u %x %c %s %%\n",
+            -42, 0, 4000000000u, 0xbeef, 'Z', "ok");
 
-        for(uint64_t x = 0; x < fb->width; x++)
-        {
-            row[x] = (x == y) ? 0xFFFFFF : 0x1E3A5F;
-        }
-    }
-
-    halt();
+    panic("End of kmain (this is expected)");
 }
