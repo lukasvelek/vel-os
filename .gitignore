@@ -1,0 +1,9 @@
+/build/
+/out/
+/*.iso
+*.o
+*.a
+*.elf
+*.map
+
+.vscode/
