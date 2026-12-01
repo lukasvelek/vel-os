@@ -14,6 +14,8 @@ Status: draft · Last updated: 2026-12-01
 | Toolchain | `clang --target=x86_64-unknown-none` (or `x86_64-elf-gcc`), `ld.lld`/`ld`, `xorriso`, `make` | clang is a cross compiler out of the box, so no toolchain build |
 | Test platform | QEMU (`qemu-system-x86_64`) + OVMF for UEFI | Fast iteration, gdb support |
 | Language | Freestanding C (C17) + minimal assembly | |
+| Kernel architecture | Monolithic (kept modular internally) | Simplest path to a working system: subsystems call each other directly, no IPC layer to design first; fastest by default; one address space is easy to debug; most reference material (OSDev wiki, xv6) assumes it. Cost: no fault isolation between drivers, so internal interfaces are kept clean by discipline |
+| SMP | Designed in from the start, enabled after user mode (M8) | Enough exists by then to exercise real concurrency; doing it before storage/VFS avoids auditing every subsystem for locking at once. See §6 |
 
 ## 2. Repository layout
 
@@ -65,11 +67,46 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M5 | Interrupts & time | Timer IRQ ticking and PS/2 keyboard input. Start with legacy PIC + PIT; move to LAPIC/IOAPIC (via ACPI MADT) before SMP |
 | M6 | Multitasking | Kernel threads, context switch, preemptive round-robin scheduler |
 | M7 | User mode | Ring 3, `syscall`/`sysret` (STAR/LSTAR/SFMASK MSRs), per-process address space |
-| M8 | Storage | Initrd as a Limine module (USTAR tar), VFS layer |
-| M9 | Userland | ELF loader, `init`, shell, minimal libc |
-| Later | | SMP (Limine MP request), PCI, AHCI/NVMe, USB (xHCI), networking, real filesystem |
+| M8 | SMP | All CPUs started via the Limine MP request, per-CPU scheduling, IPIs, TLB shootdown (see §6) |
+| M9 | Storage | Initrd as a Limine module (USTAR tar), VFS layer |
+| M10 | Userland | ELF loader, `init`, shell, minimal libc |
+| Later | | PCI, AHCI/NVMe, USB (xHCI), networking, real filesystem |
 
-## 6. BIOS vs UEFI notes
+## 6. SMP plan
+
+SMP is enabled at M8, but the kernel is written SMP-ready from M3 on, because
+retrofitting locking into a grown kernel is far harder than writing it in.
+
+### Rules from day one
+
+- **Locks everywhere shared state is touched.** A `spinlock_t` API
+  (`spin_lock`/`spin_unlock`, plus `_irqsave` variants) is used from the start.
+  On one CPU it only disables interrupts; at M8 it becomes a real atomic lock
+  without changing callers.
+- **No bare globals for per-CPU state.** `current` task, run queue, idle task,
+  interrupt nesting depth etc. live in a `struct cpu`, reached through
+  `this_cpu()` (GS base). At first there is exactly one `struct cpu`.
+- **Per-CPU resources from the start:** each CPU gets its own kernel stack,
+  GDT, TSS (and IST stacks) and idle task, even while only the BSP runs.
+- **LAPIC/IOAPIC before M8.** The legacy PIC/PIT from M5 is replaced by the
+  LAPIC timer and IOAPIC (found via the ACPI MADT) before SMP work starts.
+
+### M8 work items
+
+1. Use the Limine MP request to start the application processors (APs);
+   Limine handles the INIT-SIPI-SIPI sequence and the real-mode trampoline.
+2. Per-AP init: load its GDT/TSS/IDT, set GS base to its `struct cpu`,
+   enable and calibrate its LAPIC timer, enter its idle loop.
+3. Per-CPU run queues in the scheduler (simple load balancing can come later).
+4. IPIs: reschedule, TLB shootdown, panic/halt-all.
+5. TLB shootdown on every page-table change that other CPUs may have cached.
+6. Make `kprintf`/`panic` SMP-safe (lock the console; panic stops other CPUs).
+
+**Done when:** all CPUs given to QEMU (`-smp 4`) report in on the console and
+run threads in parallel, and a stress test of thread creation/exit plus
+memory map/unmap runs without crashes or corruption.
+
+## 7. BIOS vs UEFI notes
 
 With Limine, the kernel sees the same environment on both. Differences that still matter:
 
@@ -79,14 +116,13 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 - QEMU needs OVMF firmware to test UEFI; BIOS boot works without it.
 - Kernel code does not call UEFI runtime services (not planned).
 
-## 7. Debugging
+## 8. Debugging
 
 - `qemu ... -serial stdio` for serial log.
 - `-no-reboot -no-shutdown -d int` to see exceptions instead of triple-fault reboots.
 - `-s -S` + `gdb kernel.elf` → `target remote :1234`.
+- `-smp 4` to test SMP; in gdb, `info threads` shows one thread per CPU.
 
-## 8. Open questions
+## 9. Open questions
 
-- Kernel architecture: monolithic or microkernel?
-- When to add SMP?
 - License?
