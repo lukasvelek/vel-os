@@ -132,5 +132,15 @@ void panic(const char *fmt, ...)
     kprintf(" ***\n");
     va_end(args);
 
+    if (panic_exits_qemu)
+        qemu_exit(false);
+
     halt();
+}
+bool panic_exits_qemu;
+
+void qemu_exit(bool pass)
+{
+    outb(0xF4, pass ? 0 : 1); // QEMU exits with (value << 1) | 1
+    halt();                   // not under QEMU's test setup: just stop
 }

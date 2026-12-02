@@ -61,6 +61,12 @@ static volatile struct limine_mp_request mp_request = {
 };
 
 __attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_cmdline_request cmdline_request = {
+    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
 static volatile struct limine_module_request module_request = {
     .id = LIMINE_MODULE_REQUEST_ID,
     .revision = 0
@@ -240,33 +246,61 @@ static void vfs_selftest(void)
     kprintf("vfs self-test passed\n");
 }
 
-// Runs the user test programs twice. If exited processes give back all their memory,
-// the free page count after both rounds is the same.
-static void user_mode_test(void)
+// true if the kernel command line (limine.conf's cmdline) contains the word
+static bool cmdline_has(const char *word)
 {
-    char *hello_argv[] = { "/bin/hello", "a", "b", NULL };
-    char *evil_argv[] = { "/bin/evil", NULL };
-    char *bad_argv[] = { "x", NULL };
-    uint64_t free_after[2];
+    if (cmdline_request.response == NULL || cmdline_request.response->cmdline == NULL)
+        return false;
 
-    for (int round = 0; round < 2; round++)
+    const char *s = cmdline_request.response->cmdline;
+    size_t len = strlen(word);
+
+    while (*s)
     {
-        int64_t hello = process_spawn(hello_argv[0], hello_argv);
-        int64_t evil = process_spawn(evil_argv[0], evil_argv);
-        kassert(hello > 0 && evil > 0);
-        kassert(process_wait(evil) == -1);  // killed by its page fault
-        kassert(process_wait(hello) == 2);  // its argument count: argv arrived
-        kassert(process_wait(hello) == -1); // already waited for
+        while (*s == ' ')
+            s++;
+        size_t n = 0;
+        while (s[n] && s[n] != ' ')
+            n++;
+        if (n == len && memcmp(s, word, len) == 0)
+            return true;
+        s += n;
+    }
 
-        kassert(process_spawn("/nope", bad_argv) == -1);
-        kassert(process_spawn("/etc/motd", bad_argv) == -1); // not an ELF file
-        kassert(process_spawn("/bin", bad_argv) == -1);
+    return false;
+}
+
+// make test: runs the user-space test suite (/bin/test) twice, then exits QEMU with the
+// result through its isa-debug-exit device. If exited processes give back all their memory,
+// the free page count after both runs is the same.
+static void run_tests(void)
+{
+    char *argv[] = { "/bin/test", NULL };
+    uint64_t free_after[2];
+    bool ok = true;
+
+    for (int run = 0; run < 2; run++)
+    {
+        int64_t pid = process_spawn(argv[0], argv);
+        int status = pid > 0 ? process_wait(pid) : (int)pid;
+        if (status != 0)
+        {
+            kprintf("make test: /bin/test failed (wait status %d)\n", status);
+            ok = false;
+        }
 
         timer_sleep_ms(100); // exited threads are freed by the next schedule() on any cpu
-        free_after[round] = pmm_free_pages();
+        free_after[run] = pmm_free_pages();
     }
-    kassert(free_after[0] == free_after[1]);
-    kprintf("user mode test passed\n");
+
+    if (free_after[0] != free_after[1])
+    {
+        kprintf("make test: %ld pages leaked by the second run\n", (int64_t)(free_after[0] - free_after[1]));
+        ok = false;
+    }
+
+    kprintf("make test: %s\n", ok ? "PASS" : "FAIL");
+    qemu_exit(ok);
 }
 
 void kmain(void)
@@ -286,6 +320,8 @@ void kmain(void)
     console_init(fb);
 
     kprintf("velOS booting\n");
+    if (cmdline_has("test"))
+        panic_exits_qemu = true; // make test: a panic fails the run at once instead of hanging
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
             fb->width, fb->height, (unsigned)fb->bpp, fb->address);
     
@@ -336,12 +372,13 @@ void kmain(void)
 
     smp_stress_test(cpu_count);
 
-    user_mode_test();
+    if (cmdline_has("test"))
+        run_tests();
 
     char *init_argv[] = { "/bin/init", NULL };
     int64_t init = process_spawn(init_argv[0], init_argv);
     if (init < 0)
-        panic("cannot start /bin/init");
+        panic("cannot start /bin/init (error %ld)", init);
     process_wait(init);
     panic("/bin/init exited");
 }

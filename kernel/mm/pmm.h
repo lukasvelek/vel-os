@@ -11,6 +11,8 @@ extern uint64_t hhdm_offset;
 #define PHYS_TO_VIRT(phys) ((void *)((uint64_t)(phys) + hhdm_offset))
 
 void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm);
-uint64_t pmm_alloc(void);
-void pmm_free(uint64_t phys);
+uint64_t pmm_alloc(void); // zeroed, with a reference count of 1
+void pmm_free(uint64_t phys); // drops one reference; the page is freed when none are left
+void pmm_ref(uint64_t phys);  // one more reference (a page shared by several address spaces)
+uint32_t pmm_refcount(uint64_t phys);
 uint64_t pmm_free_pages(void);

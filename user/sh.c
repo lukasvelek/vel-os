@@ -1,60 +1,30 @@
-// The shell: reads a line, runs /bin/<command> with its arguments, waits for it.
+// The shell: runs commands and pipelines (a | b | c). Commands without a slash are looked up
+// in /bin. Each pipeline is a process group in the foreground, so Ctrl-C ends it, not the shell.
+//   sh            interactive, reads lines from stdin
+//   sh -c LINE    runs LINE and exits with its status
 #include "libc.h"
 
 #define LINE_MAX 256
+#define CMDS_MAX 8
 #define ARGV_MAX 32 // the kernel's limit (ARGS_MAX)
 
-// Reads one line with echo and backspace; the kernel hands us raw key presses.
-static void read_line(char *line, size_t size)
-{
-    size_t n = 0;
+static int interactive;
 
-    for (;;)
-    {
-        char c;
-        if (read(&c, 1) != 1)
-            continue;
-
-        if (c == '\n')
-        {
-            write("\n", 1);
-            line[n] = '\0';
-            return;
-        }
-        if (c == '\b')
-        {
-            if (n > 0)
-            {
-                n--;
-                write("\b \b", 3);
-            }
-            continue;
-        }
-        if (c == '\t')
-            c = ' ';
-        if (c >= ' ' && c <= '~' && n < size - 1)
-        {
-            line[n++] = c;
-            write(&c, 1);
-        }
-    }
-}
-
-// Splits line in place at spaces. Returns argc, or -1 if there are too many words.
-static int split(char *line, char *argv[])
+// Splits s in place at spaces. Returns argc, or -1 if there are too many words.
+static int split_words(char *s, char *argv[])
 {
     int argc = 0;
 
-    for (char *p = line; *p; )
+    for (char *p = s; *p; )
     {
-        while (*p == ' ')
+        while (*p == ' ' || *p == '\t')
             *p++ = '\0';
         if (*p == '\0')
             break;
         if (argc == ARGV_MAX)
             return -1;
         argv[argc++] = p;
-        while (*p && *p != ' ')
+        while (*p && *p != ' ' && *p != '\t')
             p++;
     }
 
@@ -62,49 +32,182 @@ static int split(char *line, char *argv[])
     return argc;
 }
 
-int main(void)
+// in a child: replaces it with the program, or exits 127
+static void exec_command(char **argv)
 {
-    char line[LINE_MAX];
-    char *argv[ARGV_MAX + 1];
     char path[LINE_MAX + 8];
+    const char *cmd = argv[0];
 
-    printf("VEL OS shell. Programs are in /bin (try ls /bin); exit leaves the shell.\n");
+    if (strchr(cmd, '/') == NULL)
+    {
+        size_t len = strlen(cmd);
+        memcpy(path, "/bin/", 5);
+        memcpy(path + 5, cmd, len + 1);
+        cmd = path;
+    }
+
+    execv(cmd, argv);
+    dprintf(STDERR_FILENO, "sh: %s: not found\n", argv[0]);
+    _exit(127);
+}
+
+// Runs one line. Returns the wait status of the last command, or -1 if nothing ran.
+static int run_line(char *line)
+{
+    char *cmds[CMDS_MAX];
+    char *argvs[CMDS_MAX][ARGV_MAX + 1];
+    int n = 0;
+
+    cmds[n++] = line;
+    for (char *p = line; *p; p++)
+    {
+        if (*p != '|')
+            continue;
+        if (n == CMDS_MAX)
+        {
+            dprintf(STDERR_FILENO, "sh: too many commands in a pipeline\n");
+            return -1;
+        }
+        *p = '\0';
+        cmds[n++] = p + 1;
+    }
+
+    for (int i = 0; i < n; i++)
+    {
+        int argc = split_words(cmds[i], argvs[i]);
+        if (argc == 0 && n == 1)
+            return -1; // empty line
+        if (argc <= 0)
+        {
+            dprintf(STDERR_FILENO, argc < 0 ? "sh: too many arguments\n" : "sh: syntax error near |\n");
+            return -1;
+        }
+    }
+
+    if (n == 1 && strcmp(argvs[0][0], "exit") == 0)
+        exit(0);
+
+    int pids[CMDS_MAX];
+    int pgid = 0;
+    int in = STDIN_FILENO; // where the next command reads from
+
+    for (int i = 0; i < n; i++)
+    {
+        int fds[2] = { -1, -1 };
+        if (i < n - 1 && pipe(fds) < 0)
+        {
+            dprintf(STDERR_FILENO, "sh: cannot create a pipe\n");
+            n = i; // still wait for the ones already started
+            break;
+        }
+
+        int pid = fork();
+        if (pid == 0)
+        {
+            if (interactive)
+            {
+                setpgid(0, pgid); // the first command starts the group
+                signal(SIGINT, SIG_DFL);
+            }
+            if (in != STDIN_FILENO)
+            {
+                dup2(in, STDIN_FILENO);
+                close(in);
+            }
+            if (fds[1] >= 0)
+            {
+                dup2(fds[1], STDOUT_FILENO);
+                close(fds[1]);
+                close(fds[0]);
+            }
+            exec_command(argvs[i]);
+        }
+
+        if (interactive && pid > 0)
+        {
+            if (pgid == 0)
+                pgid = pid;
+            setpgid(pid, pgid); // here too: the child may not have run yet
+        }
+        pids[i] = pid;
+
+        if (in != STDIN_FILENO)
+            close(in);
+        if (fds[1] >= 0)
+        {
+            close(fds[1]);
+            in = fds[0];
+        }
+    }
+
+    if (interactive && pgid != 0)
+        tcsetpgrp(pgid);
+
+    int status = -1;
+    for (int i = 0; i < n; i++)
+    {
+        int st;
+        if (pids[i] > 0 && waitpid(pids[i], &st, 0) == pids[i] && i == n - 1)
+            status = st;
+    }
+
+    if (interactive)
+        tcsetpgrp(getpgid(0));
+    return status;
+}
+
+static void report(int status, const char *cmd)
+{
+    if (status == -1)
+        return;
+    if (WIFSIGNALED(status) && WTERMSIG(status) != SIGINT) // Ctrl-C already showed ^C
+        printf("[%s: killed by signal %d]\n", cmd, WTERMSIG(status));
+    else if (WIFEXITED(status) && WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 127)
+        printf("[%s: exit code %d]\n", cmd, WEXITSTATUS(status));
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 3 && strcmp(argv[1], "-c") == 0)
+    {
+        int status = run_line(argv[2]);
+        if (status == -1)
+            return 0;
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+
+    interactive = 1;
+    signal(SIGINT, SIG_IGN);
+    setpgid(0, 0);
+    tcsetpgrp(getpid());
+
+    printf("VEL OS shell. Programs are in /bin (try ls /bin). Ctrl-C stops a program; exit or Ctrl-D leaves.\n");
 
     for (;;)
     {
+        char line[LINE_MAX];
+        char first[LINE_MAX];
+
         printf("$ ");
-        read_line(line, sizeof(line));
-
-        int argc = split(line, argv);
-        if (argc < 0)
-        {
-            printf("sh: too many arguments\n");
+        long n = read(STDIN_FILENO, line, sizeof(line) - 1);
+        if (n == 0)
+            return 0; // Ctrl-D
+        if (n < 0)
             continue;
-        }
-        if (argc == 0)
-            continue;
-        if (strcmp(argv[0], "exit") == 0)
-            return 0;
+        if (line[n - 1] == '\n')
+            n--;
+        line[n] = '\0';
 
-        // a name without a slash is looked up in /bin
-        const char *cmd = argv[0];
-        if (strchr(cmd, '/') == NULL)
-        {
-            size_t len = strlen(cmd);
-            memcpy(path, "/bin/", 5);
-            memcpy(path + 5, cmd, len + 1);
-            cmd = path;
-        }
+        // the first word, for messages (run_line cuts the line up)
+        size_t start = 0;
+        while (line[start] == ' ')
+            start++;
+        size_t end = start;
+        while (line[end] && line[end] != ' ' && line[end] != '|')
+            end++;
+        memcpy(first, line + start, end - start);
+        first[end - start] = '\0';
 
-        long pid = spawn(cmd, argv);
-        if (pid < 0)
-        {
-            printf("sh: %s: not found\n", argv[0]);
-            continue;
-        }
-
-        long code = wait(pid);
-        if (code != 0)
-            printf("[%s: exit code %ld]\n", argv[0], code);
+        report(run_line(line), first);
     }
 }

@@ -9,6 +9,7 @@ uint64_t hhdm_offset;
 
 static spinlock_t pmm_lock = SPINLOCK_INIT;
 static uint8_t *bitmap;         // 1 bit per page, 1 = used
+static uint16_t *refs;          // references to each used page (fork shares pages copy-on-write)
 static uint64_t total_pages;    // pages covered by the bitmap
 static uint64_t free_pages;
 static uint64_t next_hint;      // where the next search starts
@@ -32,27 +33,30 @@ void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm)
     }
 
     total_pages = top / PAGE_SIZE;
-    uint64_t bitmap_size = (total_pages + 7) / 8;
+    uint64_t bitmap_size = ALIGN_UP((total_pages + 7) / 8, 8);
+    uint64_t meta_size = bitmap_size + total_pages * sizeof(uint16_t); // bitmap, then refs
 
-    // store the bitmap at the start of the first usable region that fits it
+    // store both at the start of the first usable region that fits them
     for (uint64_t i = 0; i < memmap->entry_count; i++)
     {
         struct limine_memmap_entry *e = memmap->entries[i];
 
-        if (e->type == LIMINE_MEMMAP_USABLE && e->length >= bitmap_size)
+        if (e->type == LIMINE_MEMMAP_USABLE && e->length >= meta_size)
         {
             bitmap = PHYS_TO_VIRT(e->base);
+            refs = (uint16_t *)(bitmap + bitmap_size);
             break;
         }
     }
 
     if(bitmap == NULL)
-        panic("pmm: no usable region big enough for the bitmap");
+        panic("pmm: no usable region big enough for the bitmap and reference counts");
 
     // start with everything used, then free the usable regions
     // shortcut: bootloader-reclaimable memory stays used (it holds our stack and limine's responses)
     // reclaim it once we have our own stack and copied what we need
     memset(bitmap, 0xFF, bitmap_size);
+    memset(refs, 0, total_pages * sizeof(uint16_t));
     for (uint64_t i = 0; i < memmap->entry_count; i++)
     {
         struct limine_memmap_entry *e = memmap->entries[i];
@@ -67,9 +71,9 @@ void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm)
         }
     }
 
-    // the bitmap's own pages are in use
+    // the pages holding the bitmap and refs are in use
     uint64_t bitmap_phys = (uint64_t)bitmap - hhdm_offset;
-    for (uint64_t p = bitmap_phys; p < bitmap_phys + bitmap_size; p += PAGE_SIZE)
+    for (uint64_t p = bitmap_phys; p < bitmap_phys + meta_size; p += PAGE_SIZE)
     {
         set_used(p / PAGE_SIZE);
         free_pages--;
@@ -94,6 +98,7 @@ uint64_t pmm_alloc(void)
         if (!is_used(page))
         {
             set_used(page);
+            refs[page] = 1;
             free_pages--;
             next_hint = page + 1;
 
@@ -115,8 +120,14 @@ void pmm_free(uint64_t phys)
     kassert(phys % PAGE_SIZE == 0);
     kassert(page < total_pages);
     uint64_t flags = spin_lock_irqsave(&pmm_lock);
-    kassert(is_used(page)); // catches double frees
-    
+    kassert(is_used(page) && refs[page] > 0); // catches double frees
+
+    if (--refs[page] > 0)
+    {
+        spin_unlock_irqrestore(&pmm_lock, flags);
+        return;
+    }
+
     set_free(page);
     free_pages++;
     spin_unlock_irqrestore(&pmm_lock, flags);
@@ -125,4 +136,22 @@ void pmm_free(uint64_t phys)
 uint64_t pmm_free_pages(void)
 {
     return free_pages;
+}
+void pmm_ref(uint64_t phys)
+{
+    uint64_t page = phys / PAGE_SIZE;
+
+    kassert(page < total_pages);
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    kassert(is_used(page) && refs[page] > 0 && refs[page] < UINT16_MAX);
+    refs[page]++;
+    spin_unlock_irqrestore(&pmm_lock, flags);
+}
+
+uint32_t pmm_refcount(uint64_t phys)
+{
+    uint64_t page = phys / PAGE_SIZE;
+
+    kassert(page < total_pages);
+    return __atomic_load_n(&refs[page], __ATOMIC_RELAXED);
 }

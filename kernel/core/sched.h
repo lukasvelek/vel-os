@@ -1,14 +1,35 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
+#include "core/spinlock.h"
+
+struct thread;
+struct process;
 
 void sched_init(void); // turns the running code (kmain) into the first thread
 void sched_init_ap(void); // on another cpu: turns the running code into its idle thread
 // cr3 = address space to run in (0 = kernel only).
-void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3);
+struct thread *thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3);
+struct thread *thread_current(void);
 const char *thread_current_name(void);
-struct process;
 void thread_set_process(struct process *p); // marks the current thread as running p
 struct process *thread_current_process(void); // NULL in kernel threads
+void thread_set_cr3(uint64_t cr3); // switches the current thread to another address space
 void thread_yield(void);
 __attribute__((noreturn)) void thread_exit(void);
 void schedule(void); // switch to the next thread; call with interrupts disabled
+
+// Wait queues. A thread sleeps in one until it is woken; it then re-checks what it waits for.
+struct waitq {
+    struct thread *head; // guarded by sched_lock
+};
+
+#define WAITQ_INIT { NULL }
+
+// Sleeps on wq. Call with lock held (taken with spin_lock_irqsave) after finding that the
+// condition isn't met yet; lock is released while asleep and held again on return.
+// May return early (thread_wake), so always call it in a loop.
+void wait_on(struct waitq *wq, spinlock_t *lock);
+void wake_all(struct waitq *wq);
+// Wakes t from whatever it sleeps on, or makes its next wait_on return at once (signals).
+void thread_wake(struct thread *t);

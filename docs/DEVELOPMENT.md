@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M10 · Last updated: 2026-12-02
+Status: covers M0–M11 · Last updated: 2026-12-02
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -23,6 +23,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make` | Builds `build/kernel.elf` and the hybrid ISO `build/vel-os.iso` |
 | `make run` | Boots the ISO in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, serial on the terminal |
 | `make run-bios` | Same, legacy BIOS |
+| `make test` | Builds `build/test.iso` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes and the second run leaks no pages |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
@@ -30,11 +31,13 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` in the in
 
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
 `paging: ...`, `mm self-test passed`, `vfs self-test passed`, the 1-second sleep,
-`smp test passed`, `smp stress test passed`, the `hello`/`evil` user programs (evil must be
-killed), `user mode test passed`, the motd, then the shell prompt `$ `. Anything else, or a
-`*** KERNEL PANIC`, is a regression. Until `make test` exists (M11, see DESIGN §7) these
-boot-time self-tests in `kmain` are the test suite, so run `make run` before
-every commit and check both UEFI and, now and then, BIOS.
+`smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
+Anything else, or a `*** KERNEL PANIC`, is a regression.
+
+**Before every commit** run `make test`. It runs the kernel self-tests above plus the
+user-space suite in `user/test.c` (fork, exec, pipes, files, signals, the shell) and
+prints `make test: passed`. A kernel panic in test mode exits QEMU at once with a
+failure. Now and then also try `make run-bios` and `-smp 1` (in the Makefile's QEMU line).
 
 ## 3. Debugging
 
@@ -79,11 +82,13 @@ kernel/
                           SMP (AP start, IPIs, TLB shootdown), user-mode entry/exit,
                           cpu.h (port I/O, MSRs, cli/sti, irq_save/irq_restore)
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
-  drivers/                serial, framebuffer console, PS/2 keyboard, PIT, timer
-  fs/                     VFS and tarfs (the initrd)
+  drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
+                          PIT, timer
+  fs/                     VFS, tarfs (the initrd), open files (file.c), pipes
   lib/                    string functions; flanterm (vendored terminal, don't edit)
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh, ls, cat, echo, test programs); lib/: crt0 + minimal libc
+user/                     user programs (init, sh, ls, cat, echo, wc; hello, evil and test for
+                          make test); lib/: crt0 + minimal libc
 initrd/                   files copied as is into the initrd (user/ programs go to /bin)
 linker.ld                 kernel memory layout
 ```
@@ -114,7 +119,29 @@ Every CPU runs kernel code at once, and interrupts can arrive on any CPU.
 - Use `spin_lock_irqsave` / `spin_unlock_irqrestore` by default. Plain
   `spin_lock` / `spin_unlock` only in code that already runs with interrupts
   off (IRQ handlers, inside `schedule()`).
-- Never sleep, yield or call `schedule()` while holding a lock.
+- Never sleep, yield or call `schedule()` while holding a lock, except through
+  `wait_on`, which releases the lock while asleep.
+- Lock order: subsystem locks (process, pipe, tty) → `vmm_lock` → `sched_lock` →
+  heap / `pmm_lock`. `wake_all` and `thread_wake` take `sched_lock`, so they may be
+  called with a subsystem lock held, never the other way round.
+
+### Sleeping until something happens
+
+Use a wait queue (`sched.h`), never a polling loop:
+
+```c
+spin_lock_irqsave(&obj->lock);
+while (!condition) {
+    if (signal_pending()) { unlock; return -EINTR; } // so Ctrl-C and kill work
+    wait_on(&obj->waitq, &obj->lock);                // may return early: loop
+}
+...
+// whoever makes the condition true, holding obj->lock:
+wake_all(&obj->waitq);
+```
+
+`pipe.c` and `tty.c` are short examples. Signals wake sleepers through
+`thread_wake`, which is why the `signal_pending()` check is needed.
 - Taking a lock you already hold panics (the lock records its owner CPU).
 - Spinning with interrupts off must keep serving TLB shootdowns:
   `spin_lock` does this; any other busy-wait with interrupts off must call
@@ -135,7 +162,7 @@ Every CPU runs kernel code at once, and interrupts can arrive on any CPU.
 
 | API | Gives you | Notes |
 |---|---|---|
-| `pmm_alloc()` / `pmm_free()` | one 4 KiB physical page, **zeroed** | Physical address; use `PHYS_TO_VIRT()` to touch it |
+| `pmm_alloc()` / `pmm_free()` | one 4 KiB physical page, **zeroed** | Physical address; use `PHYS_TO_VIRT()` to touch it. Pages are reference counted: `pmm_ref()` adds a user (fork shares pages copy-on-write), `pmm_free()` drops one |
 | `kmalloc()` / `kfree()` | 16-byte aligned heap memory, **not zeroed** | Any size |
 | `vmm_map()` / `vmm_unmap()` | kernel mappings | TLB shootdown is done for you. `vmm_unmap` returns the physical page; the caller frees it |
 | `vmm_map_in(pml4, ...)` | mapping in a user address space | Set `PTE_USER` |
@@ -149,10 +176,13 @@ mappings: `PHYS_TO_VIRT(phys)` is enough.
 - Kernel bug or broken invariant → `panic(...)` or `kassert(cond)`. Don't try
   to limp on.
 - Anything caused by user space (bad pointer, bad argument, bad syscall
-  number) → return `-1` (later: an errno), never panic.
+  number) → return `-errno` (`EFAULT`, `EINVAL`, ... from `syscall.h`), never panic.
+  The libc turns it into `-1` + `errno`.
 - **Never dereference a user pointer** before checking it with
-  `vmm_user_readable(addr, len)`. (Full validation and safe copy helpers
-  arrive in M12.)
+  `vmm_user_readable(addr, len)`, or `vmm_user_writable(addr, len)` before the
+  kernel writes there. The writable check also copies copy-on-write pages, so
+  never write to user memory without it. Strings and argv: use the copy helpers
+  in `syscall.c`. (Full validation and safe copy helpers arrive in M12.)
 
 ### Known shortcuts
 
@@ -182,10 +212,19 @@ on a subsystem: it says what it doesn't handle yet.
    comment. The header is also included by the user programs, so keep it
    assembly-safe (nothing outside the `#ifndef __ASSEMBLER__` block but `#define`s).
 2. Add a `case` in `syscall_dispatch` (`core/syscall.c`), with the work in a
-   `static sys_name()` function. Validate every user pointer first.
-3. ABI: number in `rax`, arguments in `rdi`, `rsi`, `rdx` (three at most for
-   now), result in `rax`. `rcx` and `r11` are clobbered by `syscall`.
-4. Exercise it from a user program, including a bad-argument case (like `evil`).
+   `static sys_name()` function. Validate every user pointer first; return `-errno`.
+3. ABI: number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, result in `rax`.
+   `rcx` and `r11` are clobbered by `syscall`. The dispatcher gets the caller's
+   saved registers (`struct interrupt_frame`); fork and execve use it.
+4. Add the wrapper to `user/lib/libc.{h,c}` (one line with `SYSCALL(...)`).
+5. Add checks to `user/test.c`, including a bad-argument case, and run `make test`.
+
+### Add a test
+
+`user/test.c` is the regression suite. Add a `check(condition, "what it shows")`
+to the matching `test_*` function, or a new `test_*` called from `main`. Tests
+that need a child use `fork()`; `run_capture()` runs a program and collects its
+stdout. Every milestone adds its tests here.
 
 ### Handle a hardware interrupt
 
@@ -218,12 +257,12 @@ Add a `static volatile struct limine_*_request` with
 
 Write a `static void name_selftest(void)` in `kernel.c` that uses `kassert` and
 ends with `kprintf("... passed\n")`, and call it from `kmain` after the
-subsystem's init. Free everything it allocates. These move into `make test`
-at M11.
+subsystem's init. Free everything it allocates. Use these for kernel internals that
+user space can't reach; everything reachable through syscalls is tested in `user/test.c`.
 
 ## 7. Workflow
 
 - Work milestone by milestone (DESIGN §5); a commit is one working step and
-  must boot with all self-tests passing.
+  must boot and pass `make test`.
 - When a decision changes, update DESIGN.md in the same commit (or the next).
 - When a new rule or "how to" appears, add it here.

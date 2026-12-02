@@ -8,6 +8,8 @@
 #include "arch/x86_64/smp.h"
 #include "core/sched.h"
 #include "core/process.h"
+#include "core/syscall.h"
+#include "mm/vmm.h"
 
 struct idt_entry {
     uint16_t offset_low;
@@ -103,12 +105,21 @@ void isr_handler(struct interrupt_frame *f)
 
         if (irq_handlers[irq] != NULL)
             irq_handlers[irq]();
-        
+
+        if ((f->cs & 3) == 3)
+            signal_deliver(); // e.g. Ctrl-C while the process was computing, not in a syscall
         return;
     }
 
-    // A fault in user mode kills only that process.
+    // A fault in user mode kills only that process, unless it was a write to a copy-on-write page.
     if ((f->cs & 3) == 3) {
+        if (f->vector == 14) {
+            uint64_t cr2;
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+            if ((f->error_code & 3) == 3 && vmm_handle_cow_fault(cr2)) // present + write
+                return;
+        }
+
         kprintf("\n[%s killed: %s at RIP=%lx", thread_current_name(), exception_names[f->vector], f->rip);
         if (f->vector == 14) {
             uint64_t cr2;
@@ -116,7 +127,7 @@ void isr_handler(struct interrupt_frame *f)
             kprintf(", address %p", (void *)cr2);
         }
         kprintf("]\n");
-        process_exit(-1);
+        process_exit(W_SIGNALED(SIGSEGV));
     }
 
     kprintf("\n*** EXCEPTION %lu: %s (error code 0x%lx) ***\n",

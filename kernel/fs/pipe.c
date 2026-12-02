@@ -1,0 +1,141 @@
+#include <stdint.h>
+#include <stdbool.h>
+#include "fs/pipe.h"
+#include "core/process.h"
+#include "core/sched.h"
+#include "core/spinlock.h"
+#include "core/syscall.h"
+#include "mm/heap.h"
+
+#define PIPE_SIZE 4096
+
+struct pipe {
+    spinlock_t lock;        // guards everything below
+    uint64_t head, tail;    // bytes written and read so far; head - tail are buffered
+    uint32_t readers, writers; // open ends
+    struct waitq readable, writable;
+    char buf[PIPE_SIZE];
+};
+
+static int64_t pipe_read(struct file *f, void *buf, uint64_t len)
+{
+    struct pipe *p = f->priv;
+    char *dst = buf;
+
+    if (len == 0)
+        return 0;
+
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+
+    while (p->head == p->tail)
+    {
+        if (p->writers == 0)
+        {
+            spin_unlock_irqrestore(&p->lock, flags);
+            return 0; // end of file: nobody can write any more
+        }
+        if (signal_pending())
+        {
+            spin_unlock_irqrestore(&p->lock, flags);
+            return -EINTR;
+        }
+        wait_on(&p->readable, &p->lock);
+    }
+
+    uint64_t n = 0;
+    while (n < len && p->tail != p->head)
+        dst[n++] = p->buf[p->tail++ % PIPE_SIZE];
+
+    wake_all(&p->writable);
+    spin_unlock_irqrestore(&p->lock, flags);
+    return n;
+}
+
+// Writes everything, waiting for room as needed. Returns early only on a signal or when the
+// last reader is gone (then the writer also gets SIGPIPE).
+static int64_t pipe_write(struct file *f, const void *buf, uint64_t len)
+{
+    struct pipe *p = f->priv;
+    const char *src = buf;
+    uint64_t n = 0;
+    int64_t err = 0;
+
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+
+    while (n < len)
+    {
+        if (p->readers == 0)
+        {
+            err = -EPIPE;
+            break;
+        }
+        if (p->head - p->tail == PIPE_SIZE)
+        {
+            if (signal_pending())
+            {
+                err = -EINTR;
+                break;
+            }
+            wait_on(&p->writable, &p->lock);
+            continue;
+        }
+
+        while (n < len && p->head - p->tail < PIPE_SIZE)
+            p->buf[p->head++ % PIPE_SIZE] = src[n++];
+        wake_all(&p->readable);
+    }
+
+    spin_unlock_irqrestore(&p->lock, flags);
+
+    if (err == -EPIPE)
+        process_kill(thread_current_process()->pid, SIGPIPE);
+    return n > 0 ? (int64_t)n : err;
+}
+
+static void pipe_close(struct file *f)
+{
+    struct pipe *p = f->priv;
+    bool is_reader = f->type == SYS_STAT_PIPE_READ;
+
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+    if (is_reader)
+        p->readers--;
+    else
+        p->writers--;
+    bool last = p->readers == 0 && p->writers == 0;
+
+    // the other side may be waiting for exactly this: end of file, or no readers left
+    wake_all(&p->readable);
+    wake_all(&p->writable);
+    spin_unlock_irqrestore(&p->lock, flags);
+
+    if (last)
+        kfree(p);
+}
+
+static int64_t wrong_end(struct file *f, const void *buf, uint64_t len)
+{
+    (void)f, (void)buf, (void)len;
+    return -EBADF;
+}
+
+static int64_t wrong_end_read(struct file *f, void *buf, uint64_t len)
+{
+    (void)f, (void)buf, (void)len;
+    return -EBADF;
+}
+
+static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close };
+static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close };
+
+void pipe_create(struct file **read_end, struct file **write_end)
+{
+    struct pipe *p = kmalloc(sizeof(*p));
+    *p = (struct pipe){ .lock = SPINLOCK_INIT, .readers = 1, .writers = 1,
+                        .readable = WAITQ_INIT, .writable = WAITQ_INIT };
+
+    *read_end = file_alloc(&read_end_ops, SYS_STAT_PIPE_READ);
+    *write_end = file_alloc(&write_end_ops, SYS_STAT_PIPE_WRITE);
+    (*read_end)->priv = p;
+    (*write_end)->priv = p;
+}

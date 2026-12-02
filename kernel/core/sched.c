@@ -21,13 +21,19 @@ struct thread {
     uint64_t cr3;           // physical address of this thread's PML4
     void *stack;            // NULL for the boot thread, which keeps Limine's stack
     struct process *process; // the user process this thread runs, or NULL for kernel threads
+    bool blocked;           // asleep in a wait queue, not in the run queue
+    bool wake_pending;      // thread_wake came while it wasn't asleep: don't fall asleep next time
+    struct waitq *waitq;    // the queue it sleeps in
+    struct thread *wait_next;
 };
 
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
 void thread_trampoline(void);                             // switch.S
 
 // shortcut: one run queue shared by all CPUs behind one lock; split it per CPU (with work stealing) when lock contention shows up.
-// Lock order: sched_lock before heap_lock/pmm_lock, never the other way round.
+// Lock order: sched_lock before heap_lock/pmm_lock, never the other way round. Every other
+// lock (pipes, tty, processes) comes before sched_lock: wait_on and wake_all take it inside them.
+// sched_lock also guards all wait queues and the blocked/wake_pending fields.
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static struct thread *queue_head, *queue_tail;   // ready to run, first in first out
 static struct thread *zombies;                   // exited, waiting to be freed
@@ -59,11 +65,7 @@ static struct thread *dequeue(void)
 static struct thread *thread_alloc(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
 {
     struct thread *t = kmalloc(sizeof(*t));
-    t->name = name;
-    t->dead = false;
-    t->cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4();
-    t->stack = kmalloc(STACK_SIZE);
-    t->process = NULL;
+    *t = (struct thread){ .name = name, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = kmalloc(STACK_SIZE) };
 
     // Build the stack switch_context expects: 6 saved registers, then the return address.
     uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
@@ -109,16 +111,23 @@ void sched_init_ap(void)
     spin_unlock_irqrestore(&sched_lock, flags);
 }
 
-void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
+// Puts t in the run queue and wakes an idle cpu for it now instead of at its next tick.
+// Called with sched_lock held.
+static void make_runnable(struct thread *t)
+{
+    enqueue(t);
+    uint64_t others = idle_cpus & ~(1ULL << this_cpu()->id);
+    if (others != 0)
+        smp_reschedule(__builtin_ctzll(others));
+}
+
+struct thread *thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
 {
     struct thread *t = thread_alloc(name, entry, arg, cr3);
     uint64_t flags = spin_lock_irqsave(&sched_lock);
-    enqueue(t);
-    uint64_t others = idle_cpus & ~(1ULL << this_cpu()->id);
+    make_runnable(t);
     spin_unlock_irqrestore(&sched_lock, flags);
-
-    if (others != 0)
-        smp_reschedule(__builtin_ctzll(others)); // wake one idle cpu now instead of at its next tick
+    return t;
 }
 
 // Frees exited threads. Their stacks are no longer in use: a thread only joins the zombie
@@ -135,18 +144,18 @@ static void reap_zombies(void)
     }
 }
 
-void schedule(void)
+// The body of schedule(), entered with sched_lock held. Releases it before returning.
+static void schedule_locked(void)
 {
     struct cpu *cpu = this_cpu();
     struct thread *old = cpu->current;
 
-    spin_lock(&sched_lock);
     reap_zombies();
 
     if (old->dead) {
         old->next = zombies;
         zombies = old;
-    } else if (old != cpu->idle) {
+    } else if (old != cpu->idle && !old->blocked) {
         enqueue(old);   // round robin: back of the queue
     }
 
@@ -173,6 +182,12 @@ void schedule(void)
     // We get here when a later schedule() switches back to `old`. That call took
     // sched_lock and left it to us to release.
     spin_unlock(&sched_lock);
+}
+
+void schedule(void)
+{
+    spin_lock(&sched_lock);
+    schedule_locked();
 }
 
 // Called by thread_trampoline: a new thread finishes the schedule() call that started it.
@@ -210,4 +225,80 @@ void thread_exit(void)
     this_cpu()->current->dead = true;
     schedule();
     panic("exited thread %s was scheduled again", thread_current_name());
+}
+struct thread *thread_current(void)
+{
+    return this_cpu()->current;
+}
+
+void thread_set_cr3(uint64_t cr3)
+{
+    uint64_t flags = irq_save(); // stay on this cpu while cr3 and the field disagree
+    this_cpu()->current->cr3 = cr3;
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    irq_restore(flags);
+}
+
+void wait_on(struct waitq *wq, spinlock_t *lock)
+{
+    struct thread *t = this_cpu()->current;
+
+    spin_lock(&sched_lock);
+    if (t->wake_pending)
+    {
+        // woken (by a signal) before it got here: return at once, the caller checks why
+        t->wake_pending = false;
+        spin_unlock(&sched_lock);
+        return;
+    }
+
+    t->blocked = true;
+    t->waitq = wq;
+    t->wait_next = wq->head;
+    wq->head = t;
+
+    // A waker needs sched_lock, which we keep until we're off this cpu, so no wakeup is lost
+    // between releasing the caller's lock and falling asleep.
+    spin_unlock(lock);
+    schedule_locked();
+    spin_lock(lock);
+}
+
+void wake_all(struct waitq *wq)
+{
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+
+    while (wq->head != NULL)
+    {
+        struct thread *t = wq->head;
+        wq->head = t->wait_next;
+        t->blocked = false;
+        t->waitq = NULL;
+        make_runnable(t);
+    }
+
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+void thread_wake(struct thread *t)
+{
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+
+    if (t->blocked)
+    {
+        struct thread **link = &t->waitq->head;
+        while (*link != t)
+            link = &(*link)->wait_next;
+        *link = t->wait_next;
+
+        t->blocked = false;
+        t->waitq = NULL;
+        make_runnable(t);
+    }
+    else
+    {
+        t->wake_pending = true;
+    }
+
+    spin_unlock_irqrestore(&sched_lock, flags);
 }

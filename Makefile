@@ -23,7 +23,7 @@ USER_HDRS := $(wildcard user/lib/*.h) kernel/core/syscall.h
 USER_BINS := $(patsubst user/%.c,build/initrd/bin/%,$(wildcard user/*.c))
 INITRD_FILES := $(shell find initrd -type f)
 
-.PHONY: all run run-bios clean
+.PHONY: all run run-bios test clean
 all: build/vel-os.iso
 
 build/%.o: %.c
@@ -62,25 +62,51 @@ $(LIMINE)/limine:
 	tar -xzf build/limine-binary.tar.gz -C build
 	$(MAKE) -C $(LIMINE)
 
-build/vel-os.iso: build/kernel.elf build/initrd.tar boot/limine.conf $(LIMINE)/limine
-	rm -rf build/iso_root
-	mkdir -p build/iso_root/boot/limine build/iso_root/EFI/BOOT
-	cp build/kernel.elf build/iso_root/boot/kernel
-	cp build/initrd.tar build/iso_root/boot/initrd.tar
-	cp boot/limine.conf $(LIMINE)/limine-bios.sys $(LIMINE)/limine-bios-cd.bin $(LIMINE)/limine-uefi-cd.bin build/iso_root/boot/limine/
-	cp $(LIMINE)/BOOTX64.EFI build/iso_root/EFI/BOOT/
+ISO_DEPS := build/kernel.elf build/initrd.tar $(LIMINE)/limine
+
+# $(1): the limine.conf to boot with. Builds the hybrid BIOS/UEFI ISO $@.
+define build_iso
+	rm -rf $@.root
+	mkdir -p $@.root/boot/limine $@.root/EFI/BOOT
+	cp build/kernel.elf $@.root/boot/kernel
+	cp build/initrd.tar $@.root/boot/initrd.tar
+	cp $(1) $@.root/boot/limine/limine.conf
+	cp $(LIMINE)/limine-bios.sys $(LIMINE)/limine-bios-cd.bin $(LIMINE)/limine-uefi-cd.bin $@.root/boot/limine/
+	cp $(LIMINE)/BOOTX64.EFI $@.root/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J \
 		-b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
 		-hfsplus -apm-block-size 2048 \
 		--efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label \
-		build/iso_root -o $@
+		$@.root -o $@
 	$(LIMINE)/limine bios-install $@
+endef
+
+build/vel-os.iso: boot/limine.conf $(ISO_DEPS)
+	$(call build_iso,boot/limine.conf)
+
+# the same boot entry plus "cmdline: test": the kernel runs /bin/test instead of /bin/init
+# (appended, so it lands in the last entry: keep the VEL OS entry last in limine.conf)
+build/test-limine.conf: boot/limine.conf
+	@mkdir -p build
+	{ cat $<; echo "    cmdline: test"; } > $@
+
+build/test.iso: build/test-limine.conf $(ISO_DEPS)
+	$(call build_iso,build/test-limine.conf)
 
 run: build/vel-os.iso
 	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot -smp 4
 
 run-bios: build/vel-os.iso
 	qemu-system-x86_64 -M q35 -m 2G -cdrom $< -serial stdio -no-reboot -smp 4
+
+# Boots the test ISO headless; /bin/test reports to serial and the kernel exits QEMU
+# with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs.
+test: build/test.iso
+	@timeout 180 qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -display none \
+		-no-reboot -smp 4 -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
+	status=$$?; \
+	if [ $$status -eq 1 ]; then echo "make test: passed"; \
+	else echo "make test: FAILED (qemu exit status $$status)"; exit 1; fi
 
 clean:
 	rm -rf build

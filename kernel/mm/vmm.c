@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "mm/vmm.h"
+#include "lib/string.h"
 #include "mm/pmm.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/smp.h"
@@ -158,8 +159,8 @@ uint64_t vmm_new_address_space(void)
     return pml4_phys;
 }
 
-// level 2 = PDPT, 1 = PD, 0 = PT. Frees the mapped pages too: every user page belongs
-// to exactly one process. shortcut: revisit once pages are shared (fork, shared memory).
+// level 2 = PDPT, 1 = PD, 0 = PT. Drops this address space's reference to each mapped page:
+// pages shared with another process (after fork) stay until the last one lets go.
 static void free_table(uint64_t table_phys, int level)
 {
     uint64_t *table = PHYS_TO_VIRT(table_phys);
@@ -189,7 +190,141 @@ void vmm_free_address_space(uint64_t pml4_phys)
     pmm_free(pml4_phys);
 }
 
-static bool user_range_has(uint64_t addr, uint64_t len, uint64_t need);
+// Copies one level of user page tables. Leaf pages are shared, not copied: writable ones
+// become read-only + PTE_COW in both address spaces, and the first write copies them.
+static uint64_t fork_table(uint64_t *src, int level)
+{
+    uint64_t dst_phys = pmm_alloc();
+    uint64_t *dst = PHYS_TO_VIRT(dst_phys);
+
+    for (int i = 0; i < 512; i++)
+    {
+        uint64_t e = src[i];
+
+        if (!(e & PTE_PRESENT))
+            continue;
+
+        if (level > 0)
+        {
+            dst[i] = fork_table(PHYS_TO_VIRT(e & PTE_ADDR), level - 1) | (e & ~PTE_ADDR);
+            continue;
+        }
+
+        if (e & PTE_WRITE)
+            e = (e & ~PTE_WRITE) | PTE_COW;
+        src[i] = e;
+        dst[i] = e;
+        pmm_ref(e & PTE_ADDR);
+    }
+
+    return dst_phys;
+}
+
+uint64_t vmm_fork_address_space(void)
+{
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    uint64_t *src = PHYS_TO_VIRT(cr3 & PTE_ADDR);
+    uint64_t child = vmm_new_address_space();
+    uint64_t *dst = PHYS_TO_VIRT(child);
+
+    for (int i = 0; i < 256; i++)
+        if (src[i] & PTE_PRESENT)
+            dst[i] = fork_table(PHYS_TO_VIRT(src[i] & PTE_ADDR), 2) | (src[i] & ~PTE_ADDR);
+
+    // Our own pages just lost their write bit. Only this cpu can have them cached: a process
+    // has one thread, and every other cpu flushed them when it switched cr3 away from us.
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return child;
+}
+
+// the leaf entry for va in the current address space, if every level above is present and user
+static uint64_t *user_leaf(uint64_t va)
+{
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+
+    uint64_t *table = PHYS_TO_VIRT(cr3 & PTE_ADDR);
+
+    for (int shift = 39; shift > 12; shift -= 9)
+    {
+        uint64_t entry = table[(va >> shift) & 0x1FF];
+
+        if ((entry & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER))
+            return NULL;
+
+        table = PHYS_TO_VIRT(entry & PTE_ADDR);
+    }
+
+    return &table[(va >> 12) & 0x1FF];
+}
+
+// Gives the copy-on-write page at va (entry pte) its own writable copy. Call with vmm_lock held.
+static void cow_break(uint64_t *pte, uint64_t va)
+{
+    uint64_t old = *pte & PTE_ADDR;
+    uint64_t flags = (*pte & ~PTE_ADDR & ~PTE_COW) | PTE_WRITE;
+
+    if (pmm_refcount(old) == 1)
+    {
+        *pte = old | flags; // everyone else already copied it: the page is ours
+    }
+    else
+    {
+        uint64_t copy = pmm_alloc();
+        memcpy(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(old), PAGE_SIZE);
+        *pte = copy | flags;
+        pmm_free(old);
+    }
+
+    invlpg(va); // only this cpu runs this address space, see vmm_fork_address_space
+}
+
+bool vmm_handle_cow_fault(uint64_t addr)
+{
+    bool handled = false;
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+
+    uint64_t *pte = addr < USER_END ? user_leaf(addr) : NULL;
+    if (pte != NULL && (*pte & PTE_PRESENT) && (*pte & PTE_COW))
+    {
+        cow_break(pte, ALIGN_DOWN(addr, PAGE_SIZE));
+        handled = true;
+    }
+
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return handled;
+}
+
+// True if every page of [addr, addr + len) is mapped user-accessible with all of need.
+// With PTE_WRITE in need, copy-on-write pages are copied first, so the kernel can write.
+static bool user_range_has(uint64_t addr, uint64_t len, uint64_t need)
+{
+    if (len == 0)
+        return true;
+    if (addr + len < addr || addr + len > USER_END) // overflow or reaches into the kernel half
+        return false;
+
+    bool ok = true;
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+
+    for (uint64_t page = ALIGN_DOWN(addr, PAGE_SIZE); page < addr + len && ok; page += PAGE_SIZE)
+    {
+        uint64_t *pte = user_leaf(page);
+
+        if (pte != NULL && (need & PTE_WRITE) && (*pte & PTE_PRESENT) && (*pte & PTE_COW))
+            cow_break(pte, page);
+
+        ok = pte != NULL && (*pte & need) == need;
+    }
+
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return ok;
+}
 
 bool vmm_user_readable(uint64_t addr, uint64_t len)
 {
@@ -199,37 +334,4 @@ bool vmm_user_readable(uint64_t addr, uint64_t len)
 bool vmm_user_writable(uint64_t addr, uint64_t len)
 {
     return user_range_has(addr, len, PTE_PRESENT | PTE_USER | PTE_WRITE);
-}
-
-// true if every page of [addr, addr + len) is mapped with all of need, at every level
-static bool user_range_has(uint64_t addr, uint64_t len, uint64_t need)
-{
-    if (len == 0)
-        return true;
-    if (addr + len < addr || addr + len > USER_END) // overflow or reaches into the kernel half
-        return false;
-
-    uint64_t cr3;
-
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-
-    for (uint64_t page = ALIGN_DOWN(addr, PAGE_SIZE); page < addr + len; page += PAGE_SIZE)
-    {
-        uint64_t *table = PHYS_TO_VIRT(cr3 & PTE_ADDR);
-
-        for (int shift = 39; ; shift -= 9)
-        {
-            uint64_t entry = table[(page >> shift) & 0x1FF];
-
-            if ((entry & need) != need)
-                return false;
-
-            if (shift == 12)
-                break;
-
-            table = PHYS_TO_VIRT(entry & PTE_ADDR);
-        }
-    }
-
-    return true;
 }

@@ -98,6 +98,10 @@ isr_common:
     movq %rsp, %rdi         // argument: pointer to struct interrupt_frame
     call isr_handler        // stack is 16-byte aligned here (22 pushed qwords)
 
+// Restores a struct interrupt_frame at rsp and returns to where it points.
+// Also used by syscall_entry and to enter user mode for the first time.
+.global isr_return
+isr_return:
     popq %r15
     popq %r14
     popq %r13

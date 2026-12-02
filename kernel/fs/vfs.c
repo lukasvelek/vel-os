@@ -9,7 +9,7 @@ void vfs_mount_root(struct vnode *node)
     root = node;
 }
 
-// shortcut: no ".." and no mount points besides "/"; add them with a cwd (M11) and /dev (M13)
+// shortcut: no ".." and no mount points besides "/"; add them with chdir and a cwd (needed by the mlibc port, M12) and /dev (M13)
 struct vnode *vfs_lookup(const char *path)
 {
     if (root == NULL || path[0] != '/')

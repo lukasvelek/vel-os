@@ -1,24 +1,38 @@
-// The first user process. Shows the message of the day, then keeps a shell running.
+// The first user process. Shows the message of the day, keeps a shell running, and collects
+// the exit status of every orphan it adopts.
 #include "libc.h"
 
 int main(void)
 {
-    char motd[256];
-    long n = read_file("/etc/motd", 0, motd, sizeof(motd));
-    if (n > 0)
-        write(motd, n);
+    int fd = open("/etc/motd", O_RDONLY);
+    if (fd >= 0)
+    {
+        char buf[256];
+        long n;
+        while ((n = read(fd, buf, sizeof(buf))) > 0)
+            write(STDOUT_FILENO, buf, n);
+        close(fd);
+    }
 
     for (;;)
     {
-        char *argv[] = { "/bin/sh", NULL };
-        long pid = spawn(argv[0], argv);
-        if (pid < 0)
+        int shell = fork();
+        if (shell == 0)
         {
-            printf("init: cannot start %s\n", argv[0]);
-            return 1;
+            char *argv[] = { "/bin/sh", NULL };
+            execv(argv[0], argv);
+            dprintf(STDERR_FILENO, "init: cannot start /bin/sh\n");
+            _exit(127);
         }
+        if (shell < 0)
+            return 1;
 
-        wait(pid);
+        int status = 0, pid;
+        while ((pid = wait(&status)) != shell && pid > 0)
+            ; // an adopted orphan: nothing to do but collect it
+
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
+            return 1; // the shell can't start; the kernel reports that init exited
         printf("init: shell exited, starting a new one\n");
     }
 }
