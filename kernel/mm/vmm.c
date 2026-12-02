@@ -21,7 +21,12 @@ static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
 
 void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags)
 {
-    uint64_t *pml4 = PHYS_TO_VIRT(kernel_pml4);
+    vmm_map_in(kernel_pml4, virt, phys, flags);
+}
+
+void vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
+{
+    uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);
     uint64_t *pdpt = next_table(pml4, (virt >> 39) & 0x1FF, flags);
     uint64_t *pd   = next_table(pdpt, (virt >> 30) & 0x1FF, flags);
     uint64_t *pt   = next_table(pd,   (virt >> 21) & 0x1FF, flags);
@@ -72,5 +77,92 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
         map_range(base + hhdm_offset, base, top - base, flags);
     }
 
+    // Give every kernel-half PML4 slot a table now. Address spaces copy these slots,
+    // so kernel mappings added later (e.g. heap growth) show up in all of them.
+    uint64_t *pml4 = PHYS_TO_VIRT(kernel_pml4);
+    for (int i = 256; i < 512; i++)
+        if (!(pml4[i] & PTE_PRESENT))
+            pml4[i] = pmm_alloc() | PTE_PRESENT | PTE_WRITE;
+
     __asm__ volatile ("mov %0, %%cr3" : : "r"(kernel_pml4) : "memory");
+}
+
+uint64_t vmm_kernel_pml4(void)
+{
+    return kernel_pml4;
+}
+
+uint64_t vmm_new_address_space(void)
+{
+    uint64_t pml4_phys = pmm_alloc();
+    uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);
+    uint64_t *kernel = PHYS_TO_VIRT(kernel_pml4);
+
+    for (int i = 256; i < 512; i++)
+        pml4[i] = kernel[i];
+
+    return pml4_phys;
+}
+
+// level 2 = PDPT, 1 = PD, 0 = PT. Frees the mapped pages too: every user page belongs
+// to exactly one process. shortcut: revisit once pages are shared (fork, shared memory).
+static void free_table(uint64_t table_phys, int level)
+{
+    uint64_t *table = PHYS_TO_VIRT(table_phys);
+
+    for (int i = 0; i < 512; i++)
+    {
+        if (!(table[i] & PTE_PRESENT))
+            continue;
+
+        if (level > 0)
+            free_table(table[i] & PTE_ADDR, level - 1);
+        else
+            pmm_free(table[i] & PTE_ADDR);
+    }
+
+    pmm_free(table_phys);
+}
+
+void vmm_free_address_space(uint64_t pml4_phys)
+{
+    uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);
+
+    for (int i = 0; i < 256; i++) // user half only; the kernel half is shared
+        if (pml4[i] & PTE_PRESENT)
+            free_table(pml4[i] & PTE_ADDR, 2);
+
+    pmm_free(pml4_phys);
+}
+
+bool vmm_user_readable(uint64_t addr, uint64_t len)
+{
+    if (len == 0)
+        return true;
+    if (addr + len < addr || addr + len > USER_END) // overflow or reaches into the kernel half
+        return false;
+
+    uint64_t cr3;
+
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+
+    for (uint64_t page = ALIGN_DOWN(addr, PAGE_SIZE); page < addr + len; page += PAGE_SIZE)
+    {
+        uint64_t *table = PHYS_TO_VIRT(cr3 & PTE_ADDR);
+
+        for (int shift = 39; ; shift -= 9)
+        {
+            uint64_t entry = table[(page >> shift) & 0x1FF];
+
+            if (!(entry & PTE_PRESENT) || !(entry & PTE_USER))
+                return false;
+
+            if (shift == 12)
+                break;
+
+            table = PHYS_TO_VIRT(entry & PTE_ADDR);
+        }
+    }
+
+    return true;
 }

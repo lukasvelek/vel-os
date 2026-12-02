@@ -7,6 +7,8 @@
 #include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
+#include "core/syscall.h"
+#include "core/process.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
 #include "drivers/pit.h"
@@ -76,31 +78,8 @@ static void mm_selftest(void)
     kprintf("mm self-test passed\n");
 }
 
-// Demo thread: prints a few times, sleeping in between, then exits.
-static void worker(void *arg)
-{
-    const char *name = arg;
-
-    for (int i = 1; i <= 5; i++)
-    {
-        kprintf("[%s %d] ", name, i);
-        timer_sleep_ms(300);
-    }
-
-    kprintf("[%s done] ", name);
-}
-
-// Demo thread: hogs the CPU for 2 seconds. The others keep running only thanks to preemption.
-static void busy(void *arg)
-{
-    (void)arg;
-    uint64_t end = timer_ticks() + 200;
-
-    while (timer_ticks() < end)
-        ;
-
-    kprintf("[busy done] ");
-}
+// built-in user programs from user/programs.S
+extern const char hello_start[], hello_end[], evil_start[], evil_end[];
 
 void kmain(void)
 {
@@ -144,11 +123,19 @@ void kmain(void)
     timer_sleep_ms(1000);
     kprintf("done (%lu ticks)\n", timer_ticks());
 
-    thread_create("A", worker, "A");
-    thread_create("B", worker, "B");
-    thread_create("busy", busy, NULL);
-    timer_sleep_ms(2500); // let the demo threads finish
-    kprintf("\nthreads finished\n");
+    syscall_init();
+
+    // Run the user programs twice. If exited processes give back all their memory,
+    // the free page count after both rounds is the same.
+    uint64_t free_after[2];
+    for (int round = 0; round < 2; round++) {
+        process_spawn("hello", hello_start, hello_end - hello_start);
+        process_spawn("evil", evil_start, evil_end - evil_start);
+        timer_sleep_ms(2000);
+        free_after[round] = pmm_free_pages();
+    }
+    kassert(free_after[0] == free_after[1]);
+    kprintf("user mode test passed\n");
 
     kprintf("type something:\n");
     for (;;)

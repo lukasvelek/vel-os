@@ -55,3 +55,15 @@ static inline void irq_restore(uint64_t flags)
     if (flags & (1 << 9)) // IF bit: interrupts were enabled before irq_save
         __asm__ volatile ("sti" : : : "memory");
 }
+
+static inline uint64_t rdmsr(uint32_t msr)
+{
+    uint32_t lo, hi;
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static inline void wrmsr(uint32_t msr, uint64_t value)
+{
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
+}

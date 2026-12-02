@@ -32,6 +32,14 @@ static uint64_t gdt[7] = {
     0, 0,                   // 0x28 TSS descriptor (16 bytes), filled in gdt_init
 };
 
+uint64_t kernel_stack_top; // read by syscall_entry in usermode.S
+
+void gdt_set_kernel_stack(uint64_t top)
+{
+    tss.rsp[0] = top; // used by the CPU for interrupts from ring 3
+    kernel_stack_top = top; // used by our syscall entry
+}
+
 void gdt_init(void)
 {
     tss.ist[0] = (uint64_t)(double_fault_stack + sizeof(double_fault_stack)); // IST1

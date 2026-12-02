@@ -5,6 +5,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/pic.h"
 #include "core/kprintf.h"
+#include "core/sched.h"
 
 struct idt_entry {
     uint16_t offset_low;
@@ -86,6 +87,18 @@ void isr_handler(struct interrupt_frame *f)
             irq_handlers[irq]();
         
         return;
+    }
+
+    // A fault in user mode kills only that process.
+    if ((f->cs & 3) == 3) {
+        kprintf("\n[%s killed: %s at RIP=%lx", thread_current_name(), exception_names[f->vector], f->rip);
+        if (f->vector == 14) {
+            uint64_t cr2;
+            __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+            kprintf(", address %p", (void *)cr2);
+        }
+        kprintf("]\n");
+        thread_exit();
     }
 
     kprintf("\n*** EXCEPTION %lu: %s (error code 0x%lx) ***\n",
