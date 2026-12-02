@@ -1,6 +1,6 @@
 # VEL OS – Design Document
 
-Status: draft · Last updated: 2026-12-01
+Status: draft · Last updated: 2026-12-02
 
 ## 1. Key decisions
 
@@ -70,7 +70,16 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M8 | SMP | All CPUs started via the Limine MP request, per-CPU scheduling, IPIs, TLB shootdown (see §6) |
 | M9 | Storage | Initrd as a Limine module (USTAR tar), VFS layer |
 | M10 | Userland | ELF loader, `init`, shell, minimal libc |
-| Later | | PCI, AHCI/NVMe, USB (xHCI), networking, real filesystem |
+| M11 | Processes & IPC | `fork` (copy-on-write), `execve`, `waitpid`, `exit`; per-process fd table, `pipe`, `dup2`; basic signals (SIGINT, SIGKILL, SIGCHLD); `make test` (see §7) | Shell runs `ls \| wc` and Ctrl-C kills the foreground job; `make test` passes |
+| M12 | User-space hardening | FPU/SSE state saved per thread (FXSAVE, later XSAVE); every user pointer validated in syscalls; user page faults kill the process instead of the kernel; demand-zero paging; `brk`/`mmap`/`munmap` | A fuzzer that sends garbage pointers and syscall numbers cannot crash the kernel; user programs built with SSE run |
+| M13 | PCI & driver model | PCIe enumeration through ACPI MCFG (ECAM); MSI/MSI-X; driver registry that matches on vendor/device/class; `/dev` in the VFS (`null`, `zero`, `tty`, `fb0`) | Boot log lists every PCI device and the driver bound to it |
+| M14 | Block storage | virtio-blk first, then AHCI and NVMe; block cache; GPT partition parsing | All three drivers read and write sectors of a QEMU disk image |
+| M15 | Filesystem | ext2 (read first, then write) mounted in the VFS; root moves from the initrd to disk; `sync` and unmount at shutdown | Files created in VEL OS survive a reboot, and Linux can mount the image and read them |
+| M16 | ACPI & time | AML interpreter (vendored uACPI, like Flanterm) for shutdown, reboot and the power button; HPET/invariant TSC calibration; RTC wall clock; `clock_gettime`, `nanosleep` | `shutdown` powers QEMU off cleanly; `date` prints the correct time |
+| M17 | USB | xHCI, device enumeration, HID boot-protocol keyboard and mouse, mass storage as a block device | Keyboard works with PS/2 removed (`-device qemu-xhci -device usb-kbd`) |
+| M18 | Networking | virtio-net, then e1000; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP; BSD sockets syscalls | Gets an address over DHCP, answers ping, and a user program fetches a page over HTTP |
+| M19 | Real hardware & ports | Boot from a USB stick on a real UEFI PC; port existing software (e.g. Lua, DOOM) | Boots on at least one physical machine and runs a ported program |
+| Later | | Window system on `/dev/fb0`, audio (HDA), FAT32 (for the ESP), users and permissions, ASLR, power management, IOMMU | |
 
 ## 6. SMP plan
 
@@ -106,7 +115,42 @@ retrofitting locking into a grown kernel is far harder than writing it in.
 run threads in parallel, and a stress test of thread creation/exit plus
 memory map/unmap runs without crashes or corruption.
 
-## 7. BIOS vs UEFI notes
+## 7. Post-M10 plan
+
+### Why this order
+
+- **Process model first (M11).** From here on almost everything is tested from
+  user space, so the shell needs pipes, jobs and a regression suite.
+- **Hardening before drivers (M12).** Each new driver and syscall adds attack
+  surface. The kernel should survive bad user input before that happens.
+  (If M10 builds user programs with SSE, FPU state saving moves into M10.)
+- **PCI before storage, USB and network.** All three find their controllers
+  over PCI and use MSI interrupts.
+- **ACPI (M16) before USB and real hardware.** Real machines need AML for
+  power-off and some device setup. QEMU mostly doesn't.
+
+### Rules
+
+- **virtio first.** Each device class gets a virtio driver before the
+  real-hardware driver. virtio is small and well specified, and it separates
+  bugs in the subsystem from bugs in the driver.
+- **Narrow driver interfaces.** A block device exposes only
+  `read/write(lba, count, buf)` and a NIC only `send/recv(frame)`. Drivers get
+  IRQs through one `irq_register()` API (IOAPIC or MSI) and DMA memory through
+  `dma_alloc()`, which returns physical and HHDM addresses from the PMM.
+- **SMP rules from §6 still apply.** Every driver locks its state. Interrupts
+  can arrive on any CPU.
+- **Vendor libraries for hard specs.** Vendor where writing it yourself teaches
+  little: uACPI for AML. Keep the decision open for TCP/IP and libc (see §10).
+
+### Automated testing (from M11)
+
+`make test` boots the ISO headless in QEMU with a test `init`. The test init
+runs a suite of user programs and prints `PASS`/`FAIL` to serial, then exits
+QEMU through `isa-debug-exit`. Every milestone after M11 adds its tests there,
+so earlier milestones don't break silently.
+
+## 8. BIOS vs UEFI notes
 
 With Limine, the kernel sees the same environment on both. Differences that still matter:
 
@@ -116,13 +160,16 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 - QEMU needs OVMF firmware to test UEFI; BIOS boot works without it.
 - Kernel code does not call UEFI runtime services (not planned).
 
-## 8. Debugging
+## 9. Debugging
 
 - `qemu ... -serial stdio` for serial log.
 - `-no-reboot -no-shutdown -d int` to see exceptions instead of triple-fault reboots.
 - `-s -S` + `gdb kernel.elf` → `target remote :1234`.
 - `-smp 4` to test SMP; in gdb, `info threads` shows one thread per CPU.
 
-## 9. Open questions
+## 10. Open questions
 
 - License?
+- libc: keep the M10 libc, or port mlibc once ports start (M19)?
+- TCP/IP: own stack (more learning) or vendored lwIP (faster to M18)?
+- First disk filesystem: ext2 (Unix semantics, matches the VFS) or FAT32 (needed for the ESP anyway)?
