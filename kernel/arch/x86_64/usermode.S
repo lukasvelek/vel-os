@@ -53,7 +53,8 @@ syscall_entry:
     sti                     // safe now that we're on this thread's kernel stack
 
     movq %rax, %rcx         // 4th argument: syscall number
-    call syscall_dispatch   // syscall_dispatch(arg1, arg2, arg3, number), result in rax
+    movq %r10, %r8          // 5th argument: the syscall's 4th argument (r10, as rcx is taken by syscall)
+    call syscall_dispatch   // syscall_dispatch(arg1, arg2, arg3, number, arg4), result in rax
 
     cli
     addq $8, %rsp

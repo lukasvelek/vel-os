@@ -12,8 +12,15 @@ SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
 OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 LIMINE := build/limine-binary
 
-# user programs: flat binaries linked at 0x400000, installed as /bin/<name> in the initrd
-USER_BINS := $(patsubst user/%.S,build/initrd/bin/%,$(wildcard user/*.S))
+# user programs: each user/<name>.c is a static ELF linked with user/lib, installed as /bin/<name>
+# no SSE/FPU: the kernel doesn't save that state per thread until M12
+USER_CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
+               -ffreestanding -fno-stack-protector -fno-PIC \
+               -mno-80387 -mno-mmx -mno-sse -mno-sse2 -Iuser/lib -Ikernel
+USER_LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -e _start
+USER_LIB := build/user/lib/crt0.o build/user/lib/libc.o
+USER_HDRS := $(wildcard user/lib/*.h) kernel/core/syscall.h
+USER_BINS := $(patsubst user/%.c,build/initrd/bin/%,$(wildcard user/*.c))
 INITRD_FILES := $(shell find initrd -type f)
 
 .PHONY: all run run-bios clean
@@ -30,13 +37,19 @@ build/%.o: %.S
 build/kernel.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-build/user/%.o: user/%.S kernel/core/syscall.h
+build/user/%.o: user/%.c $(USER_HDRS)
 	@mkdir -p $(dir $@)
-	$(CC) --target=x86_64-unknown-none -Ikernel -c $< -o $@
+	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-build/initrd/bin/%: build/user/%.o
+build/user/%.o: user/%.S
 	@mkdir -p $(dir $@)
-	$(LD) -m elf_x86_64 -nostdlib -static -Ttext=0x400000 -e _start --oformat binary $< -o $@
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+build/initrd/bin/%: build/user/%.o $(USER_LIB)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_LIB) $< -o $@
+
+.SECONDARY: # keep the user .o files make sees as intermediate
 
 # initrd/ is copied as is; files are sorted so the archive is the same on every build
 build/initrd.tar: $(USER_BINS) $(INITRD_FILES)

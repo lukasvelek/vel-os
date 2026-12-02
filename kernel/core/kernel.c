@@ -240,17 +240,33 @@ static void vfs_selftest(void)
     kprintf("vfs self-test passed\n");
 }
 
-// loads a flat binary from the vfs and starts it as a user process
-static void spawn_file(const char *path)
+// Runs the user test programs twice. If exited processes give back all their memory,
+// the free page count after both rounds is the same.
+static void user_mode_test(void)
 {
-    struct vnode *f = vfs_lookup(path);
-    if (f == NULL || f->type != VFS_FILE)
-        panic("%s: not found", path);
+    char *hello_argv[] = { "/bin/hello", "a", "b", NULL };
+    char *evil_argv[] = { "/bin/evil", NULL };
+    char *bad_argv[] = { "x", NULL };
+    uint64_t free_after[2];
 
-    void *code = kmalloc(f->size);
-    kassert(code != NULL && vfs_read(f, 0, code, f->size) == (int64_t)f->size);
-    process_spawn(path, code, f->size);
-    kfree(code);
+    for (int round = 0; round < 2; round++)
+    {
+        int64_t hello = process_spawn(hello_argv[0], hello_argv);
+        int64_t evil = process_spawn(evil_argv[0], evil_argv);
+        kassert(hello > 0 && evil > 0);
+        kassert(process_wait(evil) == -1);  // killed by its page fault
+        kassert(process_wait(hello) == 2);  // its argument count: argv arrived
+        kassert(process_wait(hello) == -1); // already waited for
+
+        kassert(process_spawn("/nope", bad_argv) == -1);
+        kassert(process_spawn("/etc/motd", bad_argv) == -1); // not an ELF file
+        kassert(process_spawn("/bin", bad_argv) == -1);
+
+        timer_sleep_ms(100); // exited threads are freed by the next schedule() on any cpu
+        free_after[round] = pmm_free_pages();
+    }
+    kassert(free_after[0] == free_after[1]);
+    kprintf("user mode test passed\n");
 }
 
 void kmain(void)
@@ -320,30 +336,12 @@ void kmain(void)
 
     smp_stress_test(cpu_count);
 
-    // Run the user programs twice. If exited processes give back all their memory,
-    // the free page count after both rounds is the same.
-    uint64_t free_after[2];
-    for (int round = 0; round < 2; round++) {
-        spawn_file("/bin/hello");
-        spawn_file("/bin/evil");
-        timer_sleep_ms(2000);
-        free_after[round] = pmm_free_pages();
-    }
-    kassert(free_after[0] == free_after[1]);
-    kprintf("user mode test passed\n");
+    user_mode_test();
 
-    kprintf("type something:\n");
-    for (;;)
-    {
-        int c;
-        while ((c = keyboard_getchar()) >= 0)
-        {
-            if (c == '\b')
-                kprintf("\b \b");
-            else
-                kprintf("%c", c);
-        }
-
-        wait_for_interrupt(); // the next keyboard or timer IRQ wakes us
-    }
+    char *init_argv[] = { "/bin/init", NULL };
+    int64_t init = process_spawn(init_argv[0], init_argv);
+    if (init < 0)
+        panic("cannot start /bin/init");
+    process_wait(init);
+    panic("/bin/init exited");
 }

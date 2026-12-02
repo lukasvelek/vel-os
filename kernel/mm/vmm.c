@@ -189,7 +189,20 @@ void vmm_free_address_space(uint64_t pml4_phys)
     pmm_free(pml4_phys);
 }
 
+static bool user_range_has(uint64_t addr, uint64_t len, uint64_t need);
+
 bool vmm_user_readable(uint64_t addr, uint64_t len)
+{
+    return user_range_has(addr, len, PTE_PRESENT | PTE_USER);
+}
+
+bool vmm_user_writable(uint64_t addr, uint64_t len)
+{
+    return user_range_has(addr, len, PTE_PRESENT | PTE_USER | PTE_WRITE);
+}
+
+// true if every page of [addr, addr + len) is mapped with all of need, at every level
+static bool user_range_has(uint64_t addr, uint64_t len, uint64_t need)
 {
     if (len == 0)
         return true;
@@ -208,7 +221,7 @@ bool vmm_user_readable(uint64_t addr, uint64_t len)
         {
             uint64_t entry = table[(page >> shift) & 0x1FF];
 
-            if (!(entry & PTE_PRESENT) || !(entry & PTE_USER))
+            if ((entry & need) != need)
                 return false;
 
             if (shift == 12)

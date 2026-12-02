@@ -20,6 +20,7 @@ struct thread {
     bool dead;
     uint64_t cr3;           // physical address of this thread's PML4
     void *stack;            // NULL for the boot thread, which keeps Limine's stack
+    struct process *process; // the user process this thread runs, or NULL for kernel threads
 };
 
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
@@ -62,6 +63,7 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
     t->dead = false;
     t->cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4();
     t->stack = kmalloc(STACK_SIZE);
+    t->process = NULL;
 
     // Build the stack switch_context expects: 6 saved registers, then the return address.
     uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
@@ -189,6 +191,16 @@ void thread_yield(void)
 const char *thread_current_name(void)
 {
     return this_cpu()->current->name;
+}
+
+void thread_set_process(struct process *p)
+{
+    this_cpu()->current->process = p;
+}
+
+struct process *thread_current_process(void)
+{
+    return this_cpu()->current->process;
 }
 
 void thread_exit(void)

@@ -31,7 +31,7 @@ kernel/
   mm/                     physical + virtual memory, heap
   drivers/                serial, framebuffer console, keyboard, timer
   fs/                     VFS layer, tarfs (the initrd)
-user/                     user programs, built as flat binaries into the initrd's /bin
+user/                     user programs (static ELF, one per .c file) and lib/ (crt0 + minimal libc), installed in the initrd's /bin
 initrd/                   files copied as is into the initrd (packed as USTAR tar)
 linker.ld                 kernel memory layout
 Makefile                  build kernel ELF, build ISO, run QEMU
@@ -75,7 +75,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M7 | User mode | Ring 3, `syscall`/`sysret` (STAR/LSTAR/SFMASK MSRs), per-process address space |
 | M8 | SMP | All CPUs started via the Limine MP request, per-CPU scheduling, IPIs, TLB shootdown (see §6) |
 | M9 | Storage | Initrd as a Limine module (USTAR tar), VFS layer (vnodes with read/lookup/readdir ops; read-only, absolute paths, one root mount) | Kernel lists the initrd, reads `/etc/motd`, and starts the user programs from `/bin` instead of embedding them |
-| M10 | Userland | ELF loader, `init`, shell, minimal libc |
+| M10 | Userland | ELF loader, `init`, shell, minimal libc; stopgap syscalls (`spawn`/`wait`, path-based `readdir`/`read_file`, keyboard `read`) until M11 brings fds, `fork` and `execve`; user code built without SSE | `init` starts the shell from the initrd; the shell runs `ls`, `cat`, `echo` with arguments, reports exit codes, survives a killed program, and `init` restarts it after `exit` |
 | M11 | Processes & IPC | `fork` (copy-on-write), `execve`, `waitpid`, `exit`; per-process fd table, `pipe`, `dup2`; basic signals (SIGINT, SIGKILL, SIGCHLD); `make test` (see §7) | Shell runs `ls \| wc` and Ctrl-C kills the foreground job; `make test` passes |
 | M12 | User-space hardening | FPU/SSE state saved per thread (FXSAVE, later XSAVE); every user pointer validated in syscalls; user page faults kill the process instead of the kernel; demand-zero paging; `brk`/`mmap`/`munmap`; per-thread TLS (FS base); port mlibc with VEL OS sysdeps, replacing the M10 libc | A fuzzer that sends garbage pointers and syscall numbers cannot crash the kernel; `init`, the shell and the test suite are rebuilt against mlibc and `make test` passes |
 | M13 | PCI & driver model | PCIe enumeration through ACPI MCFG (ECAM); MSI/MSI-X; driver registry that matches on vendor/device/class; `/dev` in the VFS (`null`, `zero`, `tty`, `fb0`) | Boot log lists every PCI device and the driver bound to it |

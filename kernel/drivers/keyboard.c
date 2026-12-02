@@ -3,6 +3,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
 #include "drivers/keyboard.h"
+#include "core/spinlock.h"
 
 #define KBD_DATA   0x60
 #define KBD_STATUS 0x64
@@ -82,13 +83,20 @@ void keyboard_init(void)
     irq_register(1, keyboard_irq);
 }
 
+// Only the IRQ handler writes head, so readers only need to agree among themselves on tail.
+static spinlock_t reader_lock = SPINLOCK_INIT;
+
 int keyboard_getchar(void)
 {
-    if (tail == head)
-        return -1;
+    uint64_t flags = spin_lock_irqsave(&reader_lock);
+    int c = -1;
 
-    char c = buffer[tail];
-    tail = tail + 1;
+    if (tail != head)
+    {
+        c = (unsigned char)buffer[tail];
+        tail = tail + 1;
+    }
 
-    return (unsigned char)c;
+    spin_unlock_irqrestore(&reader_lock, flags);
+    return c;
 }

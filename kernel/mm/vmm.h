@@ -24,3 +24,4 @@ void *vmm_map_phys(uint64_t phys, uint64_t len, uint64_t flags); // maps it at i
 uint64_t vmm_new_address_space(void); // empty user half, shared kernel half
 void vmm_free_address_space(uint64_t pml4_phys); // frees the user half and the PML4
 bool vmm_user_readable(uint64_t addr, uint64_t len); // checks the current address space
+bool vmm_user_writable(uint64_t addr, uint64_t len); // same, and writable

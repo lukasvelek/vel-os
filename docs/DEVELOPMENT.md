@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M8 (M9 in progress) · Last updated: 2026-12-02
+Status: covers M0–M10 · Last updated: 2026-12-02
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -26,12 +26,12 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
-no list of sources to edit.
+no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` in the initrd.
 
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
-`paging: ...`, `mm self-test passed`, the 1-second sleep, `smp test passed`,
-`smp stress test passed`, the `hello`/`evil` user programs (evil must be
-killed), `user mode test passed`, then `type something:`. Anything else, or a
+`paging: ...`, `mm self-test passed`, `vfs self-test passed`, the 1-second sleep,
+`smp test passed`, `smp stress test passed`, the `hello`/`evil` user programs (evil must be
+killed), `user mode test passed`, the motd, then the shell prompt `$ `. Anything else, or a
 `*** KERNEL PANIC`, is a regression. Until `make test` exists (M11, see DESIGN §7) these
 boot-time self-tests in `kmain` are the test suite, so run `make run` before
 every commit and check both UEFI and, now and then, BIOS.
@@ -80,11 +80,11 @@ kernel/
                           cpu.h (port I/O, MSRs, cli/sti, irq_save/irq_restore)
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
   drivers/                serial, framebuffer console, PS/2 keyboard, PIT, timer
-  fs/                     VFS and tarfs (initrd) – M9, in progress
+  fs/                     VFS and tarfs (the initrd)
   lib/                    string functions; flanterm (vendored terminal, don't edit)
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (flat binaries in assembly for now)
-initrd/                   contents of the initrd – M9, in progress
+user/                     user programs (init, sh, ls, cat, echo, test programs); lib/: crt0 + minimal libc
+initrd/                   files copied as is into the initrd (user/ programs go to /bin)
 linker.ld                 kernel memory layout
 ```
 

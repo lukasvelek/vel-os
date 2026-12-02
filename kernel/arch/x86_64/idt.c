@@ -7,6 +7,7 @@
 #include "core/kprintf.h"
 #include "arch/x86_64/smp.h"
 #include "core/sched.h"
+#include "core/process.h"
 
 struct idt_entry {
     uint16_t offset_low;
@@ -115,7 +116,7 @@ void isr_handler(struct interrupt_frame *f)
             kprintf(", address %p", (void *)cr2);
         }
         kprintf("]\n");
-        thread_exit();
+        process_exit(-1);
     }
 
     kprintf("\n*** EXCEPTION %lu: %s (error code 0x%lx) ***\n",
