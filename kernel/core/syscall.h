@@ -1,26 +1,52 @@
 #pragma once
-// The system call ABI, shared with user space (user/lib). Number in rax, arguments in
-// rdi, rsi, rdx, r10; result in rax. Errors come back as -errno (Linux numbers).
+// The system call ABI, shared with user space (the mlibc sysdeps in user/mlibc). Number in rax,
+// arguments in rdi, rsi, rdx, r10, r8, r9; result in rax. Errors come back as -errno
+// (Linux numbers). Every pointer argument is checked; a bad one gives -EFAULT.
 
-#define SYS_EXIT       0  // exit(status)
-#define SYS_WRITE      1  // write(fd, buf, len) -> bytes written
-#define SYS_SLEEP_MS   2  // sleep_ms(ms) -> 0, -EINTR if a signal came first
-#define SYS_READ       3  // read(fd, buf, len) -> bytes read, 0 at end of file
-#define SYS_FORK       4  // fork() -> child pid in the parent, 0 in the child
-#define SYS_EXECVE     5  // execve(path, argv, envp); envp is ignored for now
-#define SYS_WAITPID    6  // waitpid(pid, int *status, options) -> pid, 0 with WNOHANG
-#define SYS_OPEN       7  // open(path, flags) -> fd; read-only for now
-#define SYS_CLOSE      8  // close(fd)
-#define SYS_PIPE       9  // pipe(int fds[2]): fds[0] reads, fds[1] writes
-#define SYS_DUP2       10 // dup2(old, new) -> new
-#define SYS_FSTAT      11 // fstat(fd, struct sys_stat *)
-#define SYS_READDIR    12 // readdir(fd, struct sys_dirent *) -> 1, 0 after the last entry
-#define SYS_KILL       13 // kill(pid, sig); pid < 0 means process group -pid, 0 our own group
-#define SYS_SIGNAL     14 // signal(sig, SIG_DFL or SIG_IGN) -> old setting
-#define SYS_GETPID     15 // getpid()
-#define SYS_SETPGID    16 // setpgid(pid, pgid); 0 for either means the process's own pid
-#define SYS_GETPGID    17 // getpgid(pid); 0 means the caller
-#define SYS_TCSETPGRP  18 // tcsetpgrp(pgid): the console's foreground process group (gets Ctrl-C)
+#define SYS_EXIT        0  // exit(status)
+#define SYS_WRITE       1  // write(fd, buf, len) -> bytes written
+#define SYS_SLEEP_MS    2  // sleep_ms(ms) -> 0, -EINTR if a signal came first
+#define SYS_READ        3  // read(fd, buf, len) -> bytes read, 0 at end of file
+#define SYS_FORK        4  // fork() -> child pid in the parent, 0 in the child
+#define SYS_EXECVE      5  // execve(path, argv, envp)
+#define SYS_WAITPID     6  // waitpid(pid, int *status, options) -> pid, 0 with WNOHANG
+#define SYS_OPEN        7  // open(path, flags) -> fd; read-only for now
+#define SYS_CLOSE       8  // close(fd)
+#define SYS_PIPE        9  // pipe(int fds[2]): fds[0] reads, fds[1] writes
+#define SYS_DUP2        10 // dup2(old, new) -> new
+#define SYS_FSTAT       11 // fstat(fd, struct sys_stat *)
+#define SYS_READDIR     12 // readdir(fd, struct sys_dirent *) -> 1, 0 after the last entry
+#define SYS_KILL        13 // kill(pid, sig); pid < 0 means process group -pid, 0 our own group
+#define SYS_SIGACTION   14 // sigaction(sig, const struct sys_sigaction *new or NULL, struct sys_sigaction *old or NULL)
+#define SYS_GETPID      15 // getpid()
+#define SYS_SETPGID     16 // setpgid(pid, pgid); 0 for either means the process's own pid
+#define SYS_GETPGID     17 // getpgid(pid); 0 means the caller
+#define SYS_TCSETPGRP   18 // tcsetpgrp(pgid): the console's foreground process group (gets Ctrl-C)
+#define SYS_SIGPROCMASK 19 // sigprocmask(how, const uint64_t *set or NULL, uint64_t *old or NULL)
+#define SYS_SIGRETURN   20 // sigreturn(): only from the restorer a handler returns to
+#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous private only
+#define SYS_MUNMAP      22 // munmap(addr, len)
+#define SYS_BRK         23 // brk(addr) -> the new break; brk(0) reports it
+#define SYS_SET_FS_BASE 24 // set_fs_base(addr): the thread pointer (TLS)
+#define SYS_SEEK        25 // seek(fd, offset, whence) -> new offset; directories count entries
+#define SYS_STAT        26 // stat(path, struct sys_stat *)
+#define SYS_CLOCK_GET   27 // clock_get(clock) -> nanoseconds
+#define SYS_GETPPID     28 // getppid() -> parent pid, 0 if none
+#define SYS_DUP         29 // dup(fd) -> lowest free fd
+#define SYS_TCGETPGRP   30 // tcgetpgrp() -> the console's foreground process group
+
+#define SYS_STAT_FILE       1
+#define SYS_STAT_DIR        2
+#define SYS_STAT_TTY        3
+#define SYS_STAT_PIPE_READ  4
+#define SYS_STAT_PIPE_WRITE 5
+
+// The constants below have the Linux values, so a libc for Linux (mlibc's abi-bits) agrees
+// with them; it defines them itself (define VELOS_LIBC before including this).
+#ifndef VELOS_LIBC
+// wait status, as on Linux: exit code << 8, or the number of the signal that killed it
+#define W_EXITCODE(code) (((code) & 0xFF) << 8)
+#define W_SIGNALED(sig)  ((sig) & 0x7F)
 
 #define EPERM   1
 #define ENOENT  2
@@ -31,40 +57,55 @@
 #define ENOEXEC 8
 #define EBADF   9
 #define ECHILD  10
+#define EAGAIN  11
+#define ENOMEM  12
 #define EFAULT  14
 #define ENOTDIR 20
 #define EISDIR  21
 #define EINVAL  22
 #define EMFILE  24
+#define ENOTTY  25
 #define EROFS   30
+#define ESPIPE  29
 #define EPIPE   32
 #define ENOSYS  38
 
+#define SIGILL  4
+#define SIGFPE  8
 #define SIGINT  2
 #define SIGKILL 9
 #define SIGSEGV 11
 #define SIGPIPE 13
 #define SIGCHLD 17
-#define NSIG    32
+#define SIGSTOP 19
+#define NSIG    64 // signals 1-63 (bit n of a 64-bit mask is signal n); 32 and up are the real-time ones
 
-// signal() settings. shortcut: no handler functions yet; they need signal frames, which need
-// the FPU state saving of M12
 #define SIG_DFL 0
 #define SIG_IGN 1
+#define SA_SIGINFO   0x4
+#define SA_RESTORER  0x04000000
+#define SA_NODEFER   0x40000000
+#define SA_RESETHAND 0x80000000
+#define SIG_BLOCK   0
+#define SIG_UNBLOCK 1
+#define SIG_SETMASK 2
 
 #define WNOHANG 1
-
-// wait status, as on Linux: exit code << 8, or the number of the signal that killed it
-#define W_EXITCODE(code) (((code) & 0xFF) << 8)
-#define W_SIGNALED(sig)  ((sig) & 0x7F)
-
 #define O_RDONLY 0
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
 
-#define SYS_STAT_FILE       1
-#define SYS_STAT_DIR        2
-#define SYS_STAT_TTY        3
-#define SYS_STAT_PIPE_READ  4
-#define SYS_STAT_PIPE_WRITE 5
+#define PROT_READ  1
+#define PROT_WRITE 2
+#define PROT_EXEC  4
+#define MAP_PRIVATE   0x02
+#define MAP_FIXED     0x10
+#define MAP_ANONYMOUS 0x20
+
+#define CLOCK_REALTIME  0
+#define CLOCK_MONOTONIC 1
+#endif
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
@@ -79,5 +120,21 @@ struct sys_dirent {
     uint32_t type;  // SYS_STAT_FILE or SYS_STAT_DIR
 };
 
+// bit n of a mask is signal n
+struct sys_sigaction {
+    uint64_t handler;  // SIG_DFL, SIG_IGN or a function: void (int sig, siginfo *, void *)
+    uint64_t mask;     // also blocked while the handler runs
+    uint64_t flags;    // SA_*; a handler needs SA_RESTORER
+    uint64_t restorer; // the handler returns here; it must make the SYS_SIGRETURN call
+};
+
+// what the second handler argument points at (the start of Linux's siginfo_t)
+struct sys_siginfo {
+    int32_t signo, err, code;
+    int32_t pad[29];
+};
+
+#ifndef VELOS_LIBC
 void syscall_init(void); // kernel only
+#endif
 #endif

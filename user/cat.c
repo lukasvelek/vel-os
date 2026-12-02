@@ -1,5 +1,7 @@
 // cat [file...]: prints files, or stdin without arguments
-#include "libc.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
 
 static int copy(int fd, const char *name)
 {

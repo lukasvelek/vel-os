@@ -1,0 +1,42 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+// A process's user memory: the areas it may use (ELF segments, heap, stack, mmap) with
+// their permissions. Pages inside an area are allocated on first touch (demand-zero);
+// touching anything outside one is a segfault. Only the process's own thread uses this.
+struct vm_area {
+    uint64_t start, end;   // page aligned, [start, end)
+    uint32_t prot;         // PROT_* (syscall.h)
+    struct vm_area *next;  // sorted by address, never overlapping
+};
+
+struct uspace {
+    struct vm_area *areas;
+    uint32_t count;
+    uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
+};
+
+// Nothing is mapped at or above this: the top user page stays unmapped, so a user rip or
+// rsp is never close to the non-canonical hole.
+#define USER_LIMIT 0x7fffffff0000ULL
+#define USER_PROGRAM_LIMIT (1ULL << 32) // programs load below 4 GiB; brk grows up to here, mmap above
+
+enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM };
+
+int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot); // 0 or -ENOMEM
+void uspace_free(struct uspace *us); // the area list; the pages go with the address space
+void uspace_copy(struct uspace *dst, const struct uspace *src); // for fork
+
+// A user-mode access to addr in the current address space failed: maps a zero page or
+// copies a copy-on-write page if the area allows the access.
+enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, bool exec);
+
+// For system calls: true if the current process may read (write) [addr, addr + len).
+// Faults the pages in first, so the kernel can then access them directly.
+bool user_readable(uint64_t addr, uint64_t len);
+bool user_writable(uint64_t addr, uint64_t len);
+
+int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags);
+int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
+uint64_t uspace_brk(struct uspace *us, uint64_t addr); // returns the (new) break

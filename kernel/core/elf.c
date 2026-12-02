@@ -4,6 +4,8 @@
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "mm/uspace.h"
+#include "core/syscall.h"
 
 struct elf64_ehdr {
     uint8_t  ident[16];
@@ -24,9 +26,11 @@ struct elf64_phdr {
 #define PT_LOAD    1
 #define PF_X       1
 #define PF_W       2
+#define PF_R       4
 
 // The file comes from disk, so every field is checked before it is used.
-int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t limit, uint64_t *entry)
+int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t limit, struct uspace *us,
+             uint64_t *entry, uint64_t *end)
 {
     const uint8_t *file = image;
     const struct elf64_ehdr *eh = image;
@@ -37,7 +41,7 @@ int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t limit, uint
         || eh->phentsize != sizeof(struct elf64_phdr)
         || eh->phoff > size || (uint64_t)eh->phnum * sizeof(struct elf64_phdr) > size - eh->phoff
         || eh->entry >= limit)
-        return -1;
+        return -ENOEXEC;
 
     uint64_t prev_end = PAGE_SIZE; // never map page 0, so null pointers keep faulting
 
@@ -50,15 +54,20 @@ int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t limit, uint
 
         if (ph->filesz > ph->memsz || ph->offset > size || ph->filesz > size - ph->offset
             || ph->vaddr > limit || ph->memsz > limit - ph->vaddr)
-            return -1;
+            return -ENOEXEC;
 
         uint64_t start = ALIGN_DOWN(ph->vaddr, PAGE_SIZE);
         uint64_t end = ALIGN_UP(ph->vaddr + ph->memsz, PAGE_SIZE);
 
         // segments are sorted and must not share a page, or one would replace the other's page
         if (start < prev_end)
-            return -1;
+            return -ENOEXEC;
         prev_end = end;
+
+        uint32_t prot = (ph->flags & PF_R ? PROT_READ : 0) | (ph->flags & PF_W ? PROT_WRITE : 0)
+                        | (ph->flags & PF_X ? PROT_EXEC : 0);
+        if (uspace_add(us, start, end, prot) < 0)
+            return -ENOMEM;
 
         uint64_t flags = PTE_USER;
         if (ph->flags & PF_W)
@@ -70,7 +79,9 @@ int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t limit, uint
 
         for (uint64_t page = start; page < end; page += PAGE_SIZE)
         {
-            uint64_t phys = pmm_alloc(); // zeroed, which also gives us .bss
+            uint64_t phys = pmm_alloc_user(); // zeroed, which also gives us .bss
+            if (phys == 0)
+                return -ENOMEM;
 
             // copy the part of [vaddr, vaddr + filesz) that falls in this page
             uint64_t lo = page > ph->vaddr ? page : ph->vaddr;
@@ -84,5 +95,6 @@ int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t limit, uint
     }
 
     *entry = eh->entry;
+    *end = prev_end;
     return 0;
 }

@@ -12,14 +12,20 @@ SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
 OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 LIMINE := build/limine-binary
 
-# user programs: each user/<name>.c is a static ELF linked with user/lib, installed as /bin/<name>
-# no SSE/FPU: the kernel doesn't save that state per thread until M12
+# The C library: mlibc, pinned, with our sysdeps (user/mlibc), built with meson into a sysroot.
+MLIBC_VERSION := 7.0.0
+MLIBC_SRC := build/mlibc-src
+MLIBC_BUILD := build/mlibc-build
+SYSROOT := build/sysroot
+MLIBC := $(SYSROOT)/lib/libc.a
+MLIBC_SYSDEPS := $(shell find user/mlibc -type f) kernel/core/syscall.h
+# compiler-rt's builtins (128-bit division and the like), which clang-compiled code may call
+BUILTINS := $(shell $(CC) --target=x86_64-linux-gnu -rtlib=compiler-rt -print-libgcc-file-name)
+
+# user programs: each user/<name>.c is a static ELF linked with mlibc, installed as /bin/<name>
 USER_CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
-               -ffreestanding -fno-stack-protector -fno-PIC \
-               -mno-80387 -mno-mmx -mno-sse -mno-sse2 -Iuser/lib -Ikernel
-USER_LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -e _start
-USER_LIB := build/user/lib/crt0.o build/user/lib/libc.o
-USER_HDRS := $(wildcard user/lib/*.h) kernel/core/syscall.h
+               -fno-stack-protector -fno-PIC -isystem $(SYSROOT)/include
+USER_LDFLAGS := -m elf_x86_64 -static -z max-page-size=0x1000
 USER_BINS := $(patsubst user/%.c,build/initrd/bin/%,$(wildcard user/*.c))
 INITRD_FILES := $(shell find initrd -type f)
 
@@ -37,17 +43,32 @@ build/%.o: %.S
 build/kernel.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-build/user/%.o: user/%.c $(USER_HDRS)
+$(MLIBC_SRC)/meson.build:
+	git clone -c advice.detachedHead=false --depth 1 --branch v$(MLIBC_VERSION) https://github.com/managarm/mlibc.git $(MLIBC_SRC)
+	# teach mlibc's build about our OS: a branch before the demo one picks sysdeps/velos
+	sed -i "s|^elif host_machine.system() == 'demo'|elif host_machine.system() == 'velos'\n\tsubdir('sysdeps/velos')\n&|" $@
+
+# Needs meson and ninja. The first run also fetches mlibc's subprojects (frigg, headers) with git.
+$(MLIBC): $(MLIBC_SRC)/meson.build $(MLIBC_SYSDEPS)
+	rm -rf $(MLIBC_SRC)/sysdeps/velos
+	cp -r user/mlibc $(MLIBC_SRC)/sysdeps/velos
+	mkdir -p $(MLIBC_SRC)/sysdeps/velos/include/velos
+	cp kernel/core/syscall.h $(MLIBC_SRC)/sysdeps/velos/include/velos/
+	ln -s ../../../abis/linux $(MLIBC_SRC)/sysdeps/velos/include/abi-bits
+	[ -f $(MLIBC_BUILD)/build.ninja ] || meson setup $(MLIBC_BUILD) $(MLIBC_SRC) \
+		--cross-file user/mlibc/velos.cross-file --prefix=/ --buildtype=release \
+		-Ddefault_library=static -Dlibgcc_dependency=false -Duse_freestnd_hdrs=enabled
+	meson compile -C $(MLIBC_BUILD)
+	DESTDIR=$(abspath $(SYSROOT)) meson install -C $(MLIBC_BUILD) --no-rebuild --quiet
+	touch $@
+
+build/user/%.o: user/%.c $(wildcard user/*.h) $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-build/user/%.o: user/%.S
+build/initrd/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-build/initrd/bin/%: build/user/%.o $(USER_LIB)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) $(USER_LIB) $< -o $@
+	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 

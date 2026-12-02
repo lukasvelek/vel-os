@@ -120,3 +120,8 @@ void kfree(void *ptr)
     merge_free();
     spin_unlock_irqrestore(&heap_lock, flags);
 }
+
+uint64_t heap_pages(void)
+{
+    return (heap_end - HEAP_START) / PAGE_SIZE;
+}

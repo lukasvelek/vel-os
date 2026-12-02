@@ -1,28 +1,32 @@
 // ls [path...]: lists directories (subdirectories get a trailing /); a file lists as its name
-#include "libc.h"
+#include <dirent.h>
+#include <stdio.h>
+#include <sys/stat.h>
 
 static int list(const char *path)
 {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
+    struct stat st;
+    if (stat(path, &st) < 0)
     {
-        dprintf(STDERR_FILENO, "ls: %s: no such file or directory\n", path);
+        fprintf(stderr, "ls: %s: no such file or directory\n", path);
         return 1;
     }
-
-    struct sys_stat st;
-    if (fstat(fd, &st) == 0 && st.type == SYS_STAT_DIR)
-    {
-        struct sys_dirent d;
-        while (readdir(fd, &d) == 1)
-            printf("%s%s\n", d.name, d.type == SYS_STAT_DIR ? "/" : "");
-    }
-    else
+    if (!S_ISDIR(st.st_mode))
     {
         printf("%s\n", path);
+        return 0;
     }
 
-    close(fd);
+    DIR *dir = opendir(path);
+    if (dir == NULL)
+    {
+        fprintf(stderr, "ls: %s: cannot open\n", path);
+        return 1;
+    }
+    struct dirent *d;
+    while ((d = readdir(dir)) != NULL)
+        printf("%s%s\n", d->d_name, d->d_type == DT_DIR ? "/" : "");
+    closedir(dir);
     return 0;
 }
 

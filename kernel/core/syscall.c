@@ -13,6 +13,7 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
+#include "mm/uspace.h"
 #include "mm/vmm.h"
 
 #define PATH_MAX 256
@@ -37,6 +38,7 @@ void syscall_init(void)
     wrmsr(MSR_SFMASK, 0x700); // clear tf, if and df on entry
 }
 
+
 // ---- user memory ----
 
 // Copies a NUL-terminated user string into dst (size bytes): 0, or -EFAULT / -E2BIG.
@@ -44,7 +46,7 @@ static int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
 {
     for (size_t i = 0; i < size; i++)
     {
-        if ((i == 0 || (src + i) % PAGE_SIZE == 0) && !vmm_user_readable(src + i, 1))
+        if ((i == 0 || (src + i) % PAGE_SIZE == 0) && !user_readable(src + i, 1))
             return -EFAULT;
 
         dst[i] = ((const char *)src)[i];
@@ -55,33 +57,49 @@ static int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
     return -E2BIG;
 }
 
-// Copies a user argv array (NULL-terminated pointers to strings) into argv, with the
-// strings in strings (ARGS_MAX_BYTES).
-static int64_t copy_argv_from_user(char *argv[ARGS_MAX + 1], char *strings, uint64_t user_argv)
+// Copies a user string array (NULL-terminated pointers; a NULL array means empty) into
+// strs, with the strings in buf (*used of ARGS_MAX_BYTES taken so far).
+static int64_t copy_strings_from_user(char *strs[ARGS_MAX + 1], char *buf, size_t *used, uint64_t user_array)
 {
-    size_t used = 0, argc = 0;
+    size_t n = 0;
 
-    for (;; argc++)
+    for (; user_array != 0; n++)
     {
-        uint64_t slot = user_argv + argc * sizeof(uint64_t);
-        if (slot < user_argv || !vmm_user_readable(slot, sizeof(uint64_t)))
+        uint64_t slot = user_array + n * sizeof(uint64_t);
+        if (slot < user_array || !user_readable(slot, sizeof(uint64_t)))
             return -EFAULT;
 
-        uint64_t arg = *(const uint64_t *)slot;
-        if (arg == 0)
+        uint64_t str = *(const uint64_t *)slot;
+        if (str == 0)
             break;
-        if (argc == ARGS_MAX)
+        if (n == ARGS_MAX)
             return -E2BIG;
 
-        int64_t err = copy_string_from_user(strings + used, arg, ARGS_MAX_BYTES - used);
+        int64_t err = copy_string_from_user(buf + *used, str, ARGS_MAX_BYTES - *used);
         if (err < 0)
             return err;
 
-        argv[argc] = strings + used;
-        used += strlen(argv[argc]) + 1;
+        strs[n] = buf + *used;
+        *used += strlen(strs[n]) + 1;
     }
 
-    argv[argc] = NULL;
+    strs[n] = NULL;
+    return 0;
+}
+
+static int64_t copy_from_user(void *dst, uint64_t src, size_t len)
+{
+    if (!user_readable(src, len))
+        return -EFAULT;
+    memcpy(dst, (const void *)src, len);
+    return 0;
+}
+
+static int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
+{
+    if (!user_writable(dst, len))
+        return -EFAULT;
+    memcpy((void *)dst, src, len);
     return 0;
 }
 
@@ -117,7 +135,7 @@ static int64_t sys_read(int64_t fd, uint64_t buf, uint64_t len)
     struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
-    if (!vmm_user_writable(buf, len))
+    if (!user_writable(buf, len))
         return -EFAULT;
     return f->ops->read(f, (void *)buf, len);
 }
@@ -127,7 +145,7 @@ static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len)
     struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
-    if (!vmm_user_readable(buf, len))
+    if (!user_readable(buf, len))
         return -EFAULT;
     return f->ops->write(f, (const void *)buf, len);
 }
@@ -138,8 +156,8 @@ static int64_t sys_open(uint64_t user_path, uint64_t flags)
     int64_t err = copy_string_from_user(path, user_path, sizeof(path));
     if (err < 0)
         return err;
-    if (flags != O_RDONLY)
-        return -EROFS; // the vfs is read-only for now
+    if ((flags & 3) != O_RDONLY)
+        return -EROFS; // the vfs is read-only for now; other flags (O_CLOEXEC...) are ignored
 
     struct file *f = file_open(path, &err);
     return f != NULL ? fd_install(f) : err;
@@ -158,7 +176,7 @@ static int64_t sys_close(int64_t fd)
 
 static int64_t sys_pipe(uint64_t user_fds)
 {
-    if (!vmm_user_writable(user_fds, 2 * sizeof(int)))
+    if (!user_writable(user_fds, 2 * sizeof(int)))
         return -EFAULT;
 
     struct file *r, *w;
@@ -182,6 +200,15 @@ static int64_t sys_pipe(uint64_t user_fds)
     return 0;
 }
 
+static int64_t sys_dup(int64_t fd)
+{
+    struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+    file_ref(f);
+    return fd_install(f);
+}
+
 static int64_t sys_dup2(int64_t old, int64_t new)
 {
     struct file *f = fd_get(old);
@@ -203,13 +230,48 @@ static int64_t sys_fstat(int64_t fd, uint64_t out)
     struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
-    if (!vmm_user_writable(out, sizeof(struct sys_stat)))
-        return -EFAULT;
 
-    struct sys_stat *st = (struct sys_stat *)out;
-    st->type = f->type;
-    st->size = f->vnode != NULL ? f->vnode->size : 0;
-    return 0;
+    struct sys_stat st = { .type = f->type, .size = f->vnode != NULL ? f->vnode->size : 0 };
+    return copy_to_user(out, &st, sizeof(st));
+}
+
+static int64_t sys_stat(uint64_t user_path, uint64_t out)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    if (err < 0)
+        return err;
+
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+    struct sys_stat st = { .type = v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE, .size = v->size };
+    return copy_to_user(out, &st, sizeof(st));
+}
+
+static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
+{
+    struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != SYS_STAT_FILE && f->type != SYS_STAT_DIR)
+        return -ESPIPE;
+
+    int64_t base;
+    if (whence == SEEK_SET)
+        base = 0;
+    else if (whence == SEEK_CUR)
+        base = (int64_t)f->offset;
+    else if (whence == SEEK_END && f->type == SYS_STAT_FILE)
+        base = (int64_t)f->vnode->size;
+    else
+        return -EINVAL;
+
+    if ((offset > 0 && base > INT64_MAX - offset) || base + offset < 0)
+        return -EINVAL;
+
+    f->offset = base + offset; // shortcut: no lock; two processes sharing an open file race here
+    return (int64_t)f->offset;
 }
 
 static int64_t sys_readdir(int64_t fd, uint64_t out)
@@ -221,7 +283,7 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
         return -EBADF;
     if (f->type != SYS_STAT_DIR)
         return -ENOTDIR;
-    if (!vmm_user_writable(out, sizeof(struct sys_dirent)))
+    if (!user_writable(out, sizeof(struct sys_dirent)))
         return -EFAULT;
 
     if (vfs_readdir(f->vnode, f->offset, &d) < 0)
@@ -236,32 +298,35 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
 
 // ---- processes ----
 
-static int64_t sys_execve(struct interrupt_frame *f, uint64_t user_path, uint64_t user_argv)
+static int64_t sys_execve(struct interrupt_frame *f, uint64_t user_path, uint64_t user_argv, uint64_t user_envp)
 {
     char path[PATH_MAX];
     char strings[ARGS_MAX_BYTES];
-    char *argv[ARGS_MAX + 1];
+    char *argv[ARGS_MAX + 1], *envp[ARGS_MAX + 1];
+    size_t used = 0;
 
     int64_t err = copy_string_from_user(path, user_path, sizeof(path));
     if (err == 0)
-        err = copy_argv_from_user(argv, strings, user_argv);
+        err = copy_strings_from_user(argv, strings, &used, user_argv);
+    if (err == 0)
+        err = copy_strings_from_user(envp, strings, &used, user_envp);
     if (err < 0)
         return err;
 
-    return process_execve(f, path, argv);
+    return process_execve(f, path, argv, envp);
 }
 
 static int64_t sys_waitpid(int64_t pid, uint64_t user_status, uint64_t options)
 {
     // checked first, so a bad pointer doesn't lose a child's status
-    if (user_status != 0 && !vmm_user_writable(user_status, sizeof(int)))
+    if (user_status != 0 && !user_writable(user_status, sizeof(int)))
         return -EFAULT;
 
     int status;
     int64_t result = process_waitpid(pid, &status, (int)options);
 
     // writable again: waiting may have taken a while, but nothing else runs in this address space
-    if (result > 0 && user_status != 0 && vmm_user_writable(user_status, sizeof(int)))
+    if (result > 0 && user_status != 0 && user_writable(user_status, sizeof(int)))
         *(int *)user_status = status;
     return result;
 }
@@ -281,36 +346,92 @@ static int64_t sys_sleep_ms(uint64_t ms)
     return 0;
 }
 
+static int64_t sys_sigaction(int64_t sig, uint64_t user_act, uint64_t user_old)
+{
+    struct sys_sigaction act, old;
+    if (user_act != 0 && copy_from_user(&act, user_act, sizeof(act)) < 0)
+        return -EFAULT;
+    if (user_old != 0 && !user_writable(user_old, sizeof(old)))
+        return -EFAULT;
+
+    int64_t err = process_sigaction((int)sig, user_act != 0 ? &act : NULL, user_old != 0 ? &old : NULL);
+    if (err == 0 && user_old != 0)
+        err = copy_to_user(user_old, &old, sizeof(old));
+    return err;
+}
+
+static int64_t sys_sigprocmask(int64_t how, uint64_t user_set, uint64_t user_old)
+{
+    uint64_t set, old;
+    if (user_set != 0 && copy_from_user(&set, user_set, sizeof(set)) < 0)
+        return -EFAULT;
+    if (user_old != 0 && !user_writable(user_old, sizeof(old)))
+        return -EFAULT;
+
+    int64_t err = process_sigprocmask((int)how, user_set != 0 ? &set : NULL, user_old != 0 ? &old : NULL);
+    if (err == 0 && user_old != 0)
+        err = copy_to_user(user_old, &old, sizeof(old));
+    return err;
+}
+
+static int64_t sys_set_fs_base(uint64_t base)
+{
+    if (base >= USER_LIMIT) // a kernel or non-canonical address would fault in the kernel's wrmsr
+        return -EINVAL;
+    thread_set_fs_base(base);
+    return 0;
+}
+
+static int64_t sys_clock_get(uint64_t clock)
+{
+    if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)
+        return -EINVAL;
+    return (int64_t)timer_ns(); // shortcut: no RTC yet, so "real" time starts at 1970 on every boot
+}
+
 // called from syscall_entry with interrupts enabled; the result goes into f->rax
 void syscall_dispatch(struct interrupt_frame *f)
 {
-    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx;
+    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10; // r8 and r9 (5th, 6th) are mmap's fd and offset: unused
+    struct uspace *mem = &thread_current_process()->mem;
     int64_t result;
 
     switch (f->rax)
     {
-        case SYS_EXIT:      process_exit(W_EXITCODE(a1));
-        case SYS_WRITE:     result = sys_write(a1, a2, a3); break;
-        case SYS_SLEEP_MS:  result = sys_sleep_ms(a1); break;
-        case SYS_READ:      result = sys_read(a1, a2, a3); break;
-        case SYS_FORK:      result = process_fork(f); break;
-        case SYS_EXECVE:    result = sys_execve(f, a1, a2); break;
-        case SYS_WAITPID:   result = sys_waitpid(a1, a2, a3); break;
-        case SYS_OPEN:      result = sys_open(a1, a2); break;
-        case SYS_CLOSE:     result = sys_close(a1); break;
-        case SYS_PIPE:      result = sys_pipe(a1); break;
-        case SYS_DUP2:      result = sys_dup2(a1, a2); break;
-        case SYS_FSTAT:     result = sys_fstat(a1, a2); break;
-        case SYS_READDIR:   result = sys_readdir(a1, a2); break;
-        case SYS_KILL:      result = process_kill(a1, (int)a2); break;
-        case SYS_SIGNAL:    result = process_signal((int)a1, a2); break;
-        case SYS_GETPID:    result = thread_current_process()->pid; break;
-        case SYS_SETPGID:   result = process_setpgid(a1, a2); break;
-        case SYS_GETPGID:   result = process_getpgid(a1); break;
-        case SYS_TCSETPGRP: tty_set_foreground(a1); result = 0; break;
-        default:            result = -ENOSYS; break;
+        case SYS_EXIT:        process_exit(W_EXITCODE(a1));
+        case SYS_WRITE:       result = sys_write(a1, a2, a3); break;
+        case SYS_SLEEP_MS:    result = sys_sleep_ms(a1); break;
+        case SYS_READ:        result = sys_read(a1, a2, a3); break;
+        case SYS_FORK:        result = process_fork(f); break;
+        case SYS_EXECVE:      result = sys_execve(f, a1, a2, a3); break;
+        case SYS_WAITPID:     result = sys_waitpid(a1, a2, a3); break;
+        case SYS_OPEN:        result = sys_open(a1, a2); break;
+        case SYS_CLOSE:       result = sys_close(a1); break;
+        case SYS_PIPE:        result = sys_pipe(a1); break;
+        case SYS_DUP:         result = sys_dup(a1); break;
+        case SYS_DUP2:        result = sys_dup2(a1, a2); break;
+        case SYS_FSTAT:       result = sys_fstat(a1, a2); break;
+        case SYS_STAT:        result = sys_stat(a1, a2); break;
+        case SYS_SEEK:        result = sys_seek(a1, (int64_t)a2, a3); break;
+        case SYS_READDIR:     result = sys_readdir(a1, a2); break;
+        case SYS_KILL:        result = process_kill(a1, (int)a2); break;
+        case SYS_SIGACTION:   result = sys_sigaction(a1, a2, a3); break;
+        case SYS_SIGPROCMASK: result = sys_sigprocmask(a1, a2, a3); break;
+        case SYS_SIGRETURN:   process_sigreturn(f); result = f->rax; break; // keeps the restored rax
+        case SYS_GETPID:      result = thread_current_process()->pid; break;
+        case SYS_GETPPID:     result = process_getppid(); break;
+        case SYS_SETPGID:     result = process_setpgid(a1, a2); break;
+        case SYS_GETPGID:     result = process_getpgid(a1); break;
+        case SYS_TCSETPGRP:   tty_set_foreground(a1); result = 0; break;
+        case SYS_TCGETPGRP:   result = tty_foreground(); break;
+        case SYS_MMAP:        result = uspace_mmap(mem, a1, a2, a3, a4); break;
+        case SYS_MUNMAP:      result = uspace_munmap(mem, a1, a2); break;
+        case SYS_BRK:         result = (int64_t)uspace_brk(mem, a1); break;
+        case SYS_SET_FS_BASE: result = sys_set_fs_base(a1); break;
+        case SYS_CLOCK_GET:   result = sys_clock_get(a1); break;
+        default:              result = -ENOSYS; break;
     }
 
     f->rax = result;
-    signal_deliver(); // a signal that arrived during the call ends the process here
+    signal_deliver(f); // a signal that arrived during the call: its handler runs (or the process ends) now
 }

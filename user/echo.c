@@ -1,5 +1,5 @@
 // echo args...: prints its arguments
-#include "libc.h"
+#include <stdio.h>
 
 int main(int argc, char **argv)
 {

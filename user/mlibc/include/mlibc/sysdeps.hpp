@@ -1,0 +1,54 @@
+#pragma once
+
+#include <mlibc/sysdep-signatures.hpp>
+
+namespace mlibc {
+
+// The system calls VEL OS implements (sysdeps.cpp). mlibc reports ENOSYS for the others.
+struct VelosSysdepTags :
+	LibcLog,
+	LibcPanic,
+	Exit,
+	TcbSet,
+	FutexWait,
+	FutexWake,
+	AnonAllocate,
+	AnonFree,
+	VmMap,
+	VmUnmap,
+	Open,
+	OpenDir,
+	ReadEntries,
+	Read,
+	Write,
+	Seek,
+	Close,
+	Stat,
+	Isatty,
+	Ioctl,
+	Pipe,
+	Dup,
+	Dup2,
+	ClockGet,
+	Sleep,
+	GetCwd,
+	Fork,
+	Execve,
+	Waitpid,
+	Kill,
+	Sigaction,
+	Sigprocmask,
+	GetPid,
+	GetPpid,
+	GetPgid,
+	SetPgid
+{};
+
+template<typename Tag>
+using Sysdeps = SysdepOf<VelosSysdepTags, Tag>;
+
+struct SysdepTraits {
+	static constexpr bool usesRtNetlink = false;
+};
+
+} // namespace mlibc

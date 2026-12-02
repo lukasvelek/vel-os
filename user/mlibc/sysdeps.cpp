@@ -1,0 +1,366 @@
+// mlibc's system layer for VEL OS: each sysdep turns a libc request into our system calls
+// (kernel/core/syscall.h, installed as <velos/syscall.h>). mlibc's own headers use the Linux
+// ABI (abis/linux), so errno, signal and flag numbers match the kernel's; only structures
+// (stat, dirent, sigaction, signal masks) are translated here. Sysdeps return 0 or an errno.
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <bits/ensure.h>
+#include <mlibc/all-sysdeps.hpp>
+
+#define VELOS_LIBC
+#include <velos/syscall.h>
+
+#ifndef TIOCGPGRP // termios.h defines these only for some option sets; Linux values
+#define TIOCGPGRP 0x540F
+#define TIOCSPGRP 0x5410
+#endif
+
+namespace {
+
+long syscall6(long n, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0, long f = 0) {
+	long ret;
+	register long r10 asm("r10") = d;
+	register long r8 asm("r8") = e;
+	register long r9 asm("r9") = f;
+	asm volatile("syscall"
+		: "=a"(ret)
+		: "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
+		: "rcx", "r11", "memory");
+	return ret;
+}
+
+template<typename... Args>
+long sc(long n, Args... args) {
+	return syscall6(n, (long)args...);
+}
+
+// a kernel result as a sysdep result: 0 or the positive errno
+int err(long result) {
+	return result < 0 ? (int)-result : 0;
+}
+
+// The kernel numbers signal masks by signal (bit n = signal n); Linux's sigset_t, which
+// mlibc uses, has signal n at bit n - 1.
+uint64_t to_kernel_mask(const sigset_t *set) {
+	return (uint64_t)set->__sig[0] << 1;
+}
+
+void from_kernel_mask(uint64_t mask, sigset_t *set) {
+	memset(set, 0, sizeof(*set));
+	set->__sig[0] = mask >> 1;
+}
+
+void fill_stat(const struct sys_stat &st, struct stat *out) {
+	memset(out, 0, sizeof(*out));
+	switch (st.type) {
+		case SYS_STAT_DIR:  out->st_mode = S_IFDIR | 0555; break;
+		case SYS_STAT_TTY:  out->st_mode = S_IFCHR | 0666; break;
+		case SYS_STAT_FILE: out->st_mode = S_IFREG | 0555; break;
+		default:            out->st_mode = S_IFIFO | 0600; break;
+	}
+	out->st_nlink = 1;
+	out->st_size = (off_t)st.size;
+	out->st_blksize = 4096;
+	out->st_blocks = (blkcnt_t)((st.size + 511) / 512);
+}
+
+} // namespace
+
+extern "C" void __mlibc_signal_restore(void); // signal.S
+
+namespace mlibc {
+
+void Sysdeps<LibcLog>::operator()(const char *message) {
+	sc(SYS_WRITE, 2, message, strlen(message));
+	sc(SYS_WRITE, 2, "\n", 1);
+}
+
+void Sysdeps<LibcPanic>::operator()() {
+	sysdep<LibcLog>("mlibc: panic");
+	sc(SYS_EXIT, 127);
+	__builtin_trap();
+}
+
+void Sysdeps<Exit>::operator()(int status) {
+	sc(SYS_EXIT, status);
+	__builtin_unreachable();
+}
+
+int Sysdeps<TcbSet>::operator()(void *pointer) {
+	return err(sc(SYS_SET_FS_BASE, pointer));
+}
+
+// shortcut: processes have one thread, so nobody else can change *pointer or wake us; wait
+// briefly and report a spurious wakeup. Add a real futex call with threads.
+int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *) {
+	if (__atomic_load_n(pointer, __ATOMIC_ACQUIRE) != expected)
+		return EAGAIN;
+	sc(SYS_SLEEP_MS, 1);
+	return 0;
+}
+
+int Sysdeps<FutexWake>::operator()(int *, bool) {
+	return 0;
+}
+
+int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
+	return sysdep<VmMap>(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, pointer);
+}
+
+int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
+	return sysdep<VmUnmap>(pointer, size);
+}
+
+int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
+	if (!(flags & MAP_ANONYMOUS))
+		return ENODEV; // shortcut: no file mappings until there is a page cache
+	(void)fd;
+	(void)offset;
+	long r = sc(SYS_MMAP, hint, size, prot, flags, -1, 0);
+	if (r < 0)
+		return (int)-r;
+	*window = (void *)r;
+	return 0;
+}
+
+int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
+	return err(sc(SYS_MUNMAP, pointer, size));
+}
+
+int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
+	long r = sc(SYS_OPEN, path, flags & ~(O_CLOEXEC | O_NOCTTY | O_DIRECTORY));
+	if (r < 0)
+		return (int)-r;
+	*fd = (int)r;
+	return 0;
+}
+
+int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
+	int fd;
+	if (int e = sysdep<Open>(path, O_RDONLY, 0, &fd))
+		return e;
+	struct sys_stat st;
+	if (sc(SYS_FSTAT, fd, &st) < 0 || st.type != SYS_STAT_DIR) {
+		sc(SYS_CLOSE, fd);
+		return ENOTDIR;
+	}
+	*handle = fd;
+	return 0;
+}
+
+// Fills buffer with struct dirent records, one kernel readdir call each.
+int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, size_t *bytes_read) {
+	size_t used = 0;
+	while (max_size - used >= sizeof(struct dirent)) {
+		struct sys_dirent d;
+		long r = sc(SYS_READDIR, handle, &d);
+		if (r < 0)
+			return (int)-r;
+		if (r == 0)
+			break;
+
+		auto ent = reinterpret_cast<struct dirent *>((char *)buffer + used);
+		long index = sc(SYS_SEEK, handle, 0, SEEK_CUR); // the next entry's index
+		ent->d_ino = (ino_t)index;
+		ent->d_off = index;
+		ent->d_reclen = sizeof(struct dirent);
+		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : DT_REG;
+		memcpy(ent->d_name, d.name, sizeof(d.name));
+		used += sizeof(struct dirent);
+	}
+	*bytes_read = used;
+	return 0;
+}
+
+int Sysdeps<Read>::operator()(int fd, void *buf, size_t count, ssize_t *bytes_read) {
+	long r = sc(SYS_READ, fd, buf, count);
+	if (r < 0)
+		return (int)-r;
+	*bytes_read = r;
+	return 0;
+}
+
+int Sysdeps<Write>::operator()(int fd, const void *buf, size_t count, ssize_t *bytes_written) {
+	long r = sc(SYS_WRITE, fd, buf, count);
+	if (r < 0)
+		return (int)-r;
+	*bytes_written = r;
+	return 0;
+}
+
+int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *new_offset) {
+	long r = sc(SYS_SEEK, fd, offset, whence);
+	if (r < 0)
+		return (int)-r;
+	*new_offset = r;
+	return 0;
+}
+
+int Sysdeps<Close>::operator()(int fd) {
+	return err(sc(SYS_CLOSE, fd));
+}
+
+int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int, struct stat *out) {
+	struct sys_stat st;
+	long r;
+	if (target == fsfd_target::fd || (target == fsfd_target::fd_path && path[0] == '\0'))
+		r = sc(SYS_FSTAT, fd, &st);
+	else if (path[0] == '/' || target == fsfd_target::path || fd == AT_FDCWD)
+		r = sc(SYS_STAT, path, &st); // shortcut: no working directory, every path is absolute
+	else
+		return ENOSYS; // relative to a directory fd
+	if (r < 0)
+		return (int)-r;
+	fill_stat(st, out);
+	return 0;
+}
+
+int Sysdeps<Isatty>::operator()(int fd) {
+	struct sys_stat st;
+	long r = sc(SYS_FSTAT, fd, &st);
+	if (r < 0)
+		return (int)-r;
+	return st.type == SYS_STAT_TTY ? 0 : ENOTTY;
+}
+
+// shortcut: only the console's foreground process group, which job control needs; no termios
+int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *result) {
+	if (int e = sysdep<Isatty>(fd))
+		return e;
+	switch (request) {
+		case TIOCGPGRP:
+			*(pid_t *)arg = (pid_t)sc(SYS_TCGETPGRP);
+			break;
+		case TIOCSPGRP:
+			sc(SYS_TCSETPGRP, *(const pid_t *)arg);
+			break;
+		default:
+			return EINVAL;
+	}
+	*result = 0;
+	return 0;
+}
+
+int Sysdeps<Pipe>::operator()(int *fds, int) {
+	return err(sc(SYS_PIPE, fds)); // shortcut: flags (O_CLOEXEC) ignored, there is no close-on-exec yet
+}
+
+int Sysdeps<Dup>::operator()(int fd, int, int *newfd) {
+	long r = sc(SYS_DUP, fd);
+	if (r < 0)
+		return (int)-r;
+	*newfd = (int)r;
+	return 0;
+}
+
+int Sysdeps<Dup2>::operator()(int fd, int, int newfd) {
+	return err(sc(SYS_DUP2, fd, newfd));
+}
+
+int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
+	long ns = sc(SYS_CLOCK_GET, clock == CLOCK_REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC);
+	if (ns < 0)
+		return (int)-ns;
+	*secs = ns / 1000000000;
+	*nanos = ns % 1000000000;
+	return 0;
+}
+
+int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
+	long ms = *secs * 1000 + (*nanos + 999999) / 1000000;
+	long r = sc(SYS_SLEEP_MS, ms);
+	*secs = 0; // shortcut: an interrupted sleep reports no time left
+	*nanos = 0;
+	return err(r);
+}
+
+int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
+	if (size < 2)
+		return ERANGE;
+	strcpy(buffer, "/"); // shortcut: no chdir yet, so we are always at the root
+	return 0;
+}
+
+int Sysdeps<Fork>::operator()(pid_t *child) {
+	long r = sc(SYS_FORK);
+	if (r < 0)
+		return (int)-r;
+	*child = (pid_t)r;
+	return 0;
+}
+
+int Sysdeps<Execve>::operator()(const char *path, char *const argv[], char *const envp[]) {
+	return err(sc(SYS_EXECVE, path, argv, envp));
+}
+
+int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusage *ru, pid_t *ret_pid) {
+	(void)ru; // shortcut: no resource accounting; wait4 callers get the struct unchanged
+	long r = sc(SYS_WAITPID, pid, status, flags);
+	if (r < 0)
+		return (int)-r;
+	*ret_pid = (pid_t)r;
+	return 0;
+}
+
+int Sysdeps<Kill>::operator()(pid_t pid, int sig) {
+	return err(sc(SYS_KILL, pid, sig));
+}
+
+int Sysdeps<Sigaction>::operator()(int sig, const struct sigaction *__restrict act,
+		struct sigaction *__restrict old) {
+	struct sys_sigaction k, k_old;
+	if (act != nullptr) {
+		k.handler = (uint64_t)act->sa_handler;
+		k.mask = to_kernel_mask(&act->sa_mask);
+		k.flags = (uint32_t)act->sa_flags | SA_RESTORER;
+		k.restorer = (uint64_t)__mlibc_signal_restore;
+	}
+	long r = sc(SYS_SIGACTION, sig, act != nullptr ? &k : nullptr, old != nullptr ? &k_old : nullptr);
+	if (r < 0)
+		return (int)-r;
+	if (old != nullptr) {
+		memset(old, 0, sizeof(*old));
+		old->sa_handler = (void (*)(int))k_old.handler;
+		old->sa_flags = (int)(k_old.flags & ~(uint64_t)SA_RESTORER);
+		from_kernel_mask(k_old.mask, &old->sa_mask);
+	}
+	return 0;
+}
+
+int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, sigset_t *__restrict retrieve) {
+	uint64_t k_set = set != nullptr ? to_kernel_mask(set) : 0, k_old;
+	long r = sc(SYS_SIGPROCMASK, how, set != nullptr ? &k_set : nullptr, retrieve != nullptr ? &k_old : nullptr);
+	if (r < 0)
+		return (int)-r;
+	if (retrieve != nullptr)
+		from_kernel_mask(k_old, retrieve);
+	return 0;
+}
+
+pid_t Sysdeps<GetPid>::operator()() {
+	return (pid_t)sc(SYS_GETPID);
+}
+
+pid_t Sysdeps<GetPpid>::operator()() {
+	return (pid_t)sc(SYS_GETPPID);
+}
+
+int Sysdeps<GetPgid>::operator()(pid_t pid, pid_t *pgid) {
+	long r = sc(SYS_GETPGID, pid);
+	if (r < 0)
+		return (int)-r;
+	*pgid = (pid_t)r;
+	return 0;
+}
+
+int Sysdeps<SetPgid>::operator()(pid_t pid, pid_t pgid) {
+	return err(sc(SYS_SETPGID, pid, pgid));
+}
+
+} // namespace mlibc

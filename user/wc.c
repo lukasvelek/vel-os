@@ -1,5 +1,7 @@
 // wc [file...]: counts lines, words and bytes of files, or of stdin without arguments
-#include "libc.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
 
 static int count(int fd, const char *name)
 {

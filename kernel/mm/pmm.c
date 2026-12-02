@@ -155,3 +155,12 @@ uint32_t pmm_refcount(uint64_t phys)
     kassert(page < total_pages);
     return __atomic_load_n(&refs[page], __ATOMIC_RELAXED);
 }
+
+#define USER_RESERVE_PAGES 2048 // 8 MiB
+
+uint64_t pmm_alloc_user(void)
+{
+    if (__atomic_load_n(&free_pages, __ATOMIC_RELAXED) <= USER_RESERVE_PAGES)
+        return 0;
+    return pmm_alloc(); // shortcut: two cpus can both pass the check; the reserve absorbs that
+}

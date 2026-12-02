@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M11 · Last updated: 2026-12-02
+Status: covers M0–M12 · Last updated: 2026-12-02
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -8,11 +8,14 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb
+sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
-`limine-binary` release into `build/` and builds its host tool.
+`limine-binary` release into `build/` and builds its host tool. The same goes
+for mlibc: the first `make` clones the pinned release into `build/mlibc-src`,
+builds it with meson and installs headers, `libc.a` and `crt1.o` into
+`build/sysroot` (a minute or two; later builds only rebuild what changed).
 
 If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path/to/OVMF.fd`.
 
@@ -87,8 +90,9 @@ kernel/
   fs/                     VFS, tarfs (the initrd), open files (file.c), pipes
   lib/                    string functions; flanterm (vendored terminal, don't edit)
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh, ls, cat, echo, wc; hello, evil and test for
-                          make test); lib/: crt0 + minimal libc
+user/                     user programs (init, sh, ls, cat, echo, wc; hello, evil, fuzz and test
+                          for make test), linked statically against mlibc
+user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
 initrd/                   files copied as is into the initrd (user/ programs go to /bin)
 linker.ld                 kernel memory layout
 ```
@@ -163,6 +167,8 @@ wake_all(&obj->waitq);
 | API | Gives you | Notes |
 |---|---|---|
 | `pmm_alloc()` / `pmm_free()` | one 4 KiB physical page, **zeroed** | Physical address; use `PHYS_TO_VIRT()` to touch it. Pages are reference counted: `pmm_ref()` adds a user (fork shares pages copy-on-write), `pmm_free()` drops one |
+| `pmm_alloc_user()` | same, or 0 | For anything user space can make the kernel allocate. Returns 0 when only the 8 MiB kernel reserve is left, so a greedy process gets `-ENOMEM` or SIGKILL instead of starving the kernel |
+| `uspace_mmap()` / `uspace_munmap()` / `uspace_brk()` | user memory areas (`mm/uspace.c`) | A process's memory is a sorted list of areas; pages are filled in (zeroed) on first touch by `uspace_fault()` |
 | `kmalloc()` / `kfree()` | 16-byte aligned heap memory, **not zeroed** | Any size |
 | `vmm_map()` / `vmm_unmap()` | kernel mappings | TLB shootdown is done for you. `vmm_unmap` returns the physical page; the caller frees it |
 | `vmm_map_in(pml4, ...)` | mapping in a user address space | Set `PTE_USER` |
@@ -178,11 +184,13 @@ mappings: `PHYS_TO_VIRT(phys)` is enough.
 - Anything caused by user space (bad pointer, bad argument, bad syscall
   number) → return `-errno` (`EFAULT`, `EINVAL`, ... from `syscall.h`), never panic.
   The libc turns it into `-1` + `errno`.
-- **Never dereference a user pointer** before checking it with
-  `vmm_user_readable(addr, len)`, or `vmm_user_writable(addr, len)` before the
-  kernel writes there. The writable check also copies copy-on-write pages, so
-  never write to user memory without it. Strings and argv: use the copy helpers
-  in `syscall.c`. (Full validation and safe copy helpers arrive in M12.)
+- **Never touch user memory directly.** Use `copy_from_user`, `copy_to_user`,
+  `copy_string_from_user` and `copy_strings_from_user` in `syscall.c`. They
+  call `user_readable`/`user_writable` (`mm/uspace.h`), which check the range
+  is below `USER_LIMIT`, fault in demand-zero pages and copy copy-on-write
+  pages, so the kernel itself never takes a page fault on user memory.
+- A fault in user mode never panics: `isr_handler` tries `uspace_fault()` and
+  otherwise kills the process (SIGSEGV, SIGILL or SIGFPE; SIGKILL when out of memory).
 
 ### Known shortcuts
 
@@ -200,7 +208,8 @@ on a subsystem: it says what it doesn't handle yet.
 - C17 (GNU extensions allowed), 4 spaces, `#pragma once` in headers.
 - Comments say *why*, or state a contract (units, who frees, what must hold
   before calling); one line where possible. Put the contract in the header.
-- No SSE/FPU in kernel code (`-mno-sse`): no `float`/`double`.
+- No SSE/FPU in kernel code (`-mno-sse`): no `float`/`double`. User FPU state
+  is only saved and restored at thread switches, so the kernel must not touch it.
 - Vendored code (`lib/flanterm`, `include/limine.h`, later uACPI/lwIP/mlibc)
   is not edited; VEL OS code talks to it only through its port layer.
 
@@ -209,15 +218,30 @@ on a subsystem: it says what it doesn't handle yet.
 ### Add a syscall
 
 1. Add `#define SYS_NAME n` to `core/syscall.h` with a one-line signature
-   comment. The header is also included by the user programs, so keep it
-   assembly-safe (nothing outside the `#ifndef __ASSEMBLER__` block but `#define`s).
+   comment. The header is installed for mlibc as `<velos/syscall.h>` with
+   `VELOS_LIBC` defined, so constants that mlibc's Linux ABI headers already
+   define (errno, signals, flags) stay inside `#ifndef VELOS_LIBC`, with the
+   same Linux values.
 2. Add a `case` in `syscall_dispatch` (`core/syscall.c`), with the work in a
    `static sys_name()` function. Validate every user pointer first; return `-errno`.
-3. ABI: number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, result in `rax`.
-   `rcx` and `r11` are clobbered by `syscall`. The dispatcher gets the caller's
-   saved registers (`struct interrupt_frame`); fork and execve use it.
-4. Add the wrapper to `user/lib/libc.{h,c}` (one line with `SYSCALL(...)`).
+3. ABI: number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`,
+   result in `rax` (`-errno` on failure). `rcx` and `r11` are clobbered by
+   `syscall`. The dispatcher gets the caller's saved registers
+   (`struct interrupt_frame`); fork, execve and sigreturn use it.
+4. Implement the matching sysdep in `user/mlibc/sysdeps.cpp` (return the
+   positive errno, mlibc sets `errno`) and add its tag to `VelosSysdepTags` in
+   `user/mlibc/include/mlibc/sysdeps.hpp`. Translate where the kernel differs
+   from Linux, e.g. signal masks: Linux's `sigset_t` uses bit n−1 for signal n,
+   the kernel bit n. The next `make` rebuilds mlibc.
 5. Add checks to `user/test.c`, including a bad-argument case, and run `make test`.
+
+### Add a user program
+
+Create `user/<name>.c` with an ordinary `int main(int argc, char **argv)` using
+the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...).
+`make` builds it against mlibc and puts it in the initrd as `/bin/<name>`. Not
+there yet: threads, sockets, files outside the read-only initrd, `mmap` of files.
+Raw syscalls for tests go through `user/raw_syscall.h`.
 
 ### Add a test
 

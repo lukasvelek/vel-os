@@ -1,0 +1,48 @@
+# mlibc sysdeps for VEL OS. The Makefile copies this directory to sysdeps/velos in the mlibc
+# source tree, links include/abi-bits to mlibc's Linux ABI headers and copies the kernel's
+# syscall.h to include/velos/.
+sysdep_supported_options = {
+	'posix': true,
+	'glibc': true, # mlibc's posix code uses a few glibc and bsd extensions (Dl_info, getgrouplist)
+	'bsd': true,
+}
+
+rtld_include_dirs += include_directories('include')
+libc_include_dirs += include_directories('include')
+
+rtld_sources += files('sysdeps.cpp')
+libc_sources += files(
+	'entry.cpp',
+	'sysdeps.cpp',
+	'signal.S',
+)
+
+if not no_headers
+	abi_headers = [
+		'auxv.h', 'blkcnt_t.h', 'blksize_t.h', 'clockid_t.h', 'dev_t.h', 'errno.h', 'fcntl.h',
+		'gid_t.h', 'ino_t.h', 'limits.h', 'mode_t.h', 'nlink_t.h', 'pid_t.h', 'seek-whence.h',
+		'signal.h', 'stat.h', 'uid_t.h', 'vm-flags.h', 'wait.h', 'riscv-hwprobe.h', 'sigevent.h',
+		'sigval.h', 'sa_family_t.h', 'sockaddr_storage.h', 'sig-limits.h', 'suseconds_t.h',
+		'access.h', 'socklen_t.h', 'socket.h', 'poll.h', 'resource.h', 'in.h', 'rlim_t.h',
+		'utsname.h', 'fd_set.h', 'sem.h', 'time.h', 'ipc.h', 'statvfs.h', 'fsblkcnt_t.h',
+		'fsfilcnt_t.h', 'shm.h', 'termios.h', 'msg.h', 'mqueue.h', 'utmp-defines.h', 'utmpx.h',
+		'sigset_t.h', 'aio.h', 'sched_param.h',
+	]
+	abi_files = []
+	foreach h : abi_headers
+		abi_files += 'include/abi-bits/' + h
+	endforeach
+	install_headers(abi_files, subdir: 'abi-bits', follow_symlinks: true)
+	install_headers('include/velos/syscall.h', subdir: 'velos')
+endif
+
+if not headers_only
+	crt = custom_target('crt1',
+		build_by_default: true,
+		command: c_compiler.cmd_array() + ['-c', '-o', '@OUTPUT@', '@INPUT@'],
+		input: 'crt1.S',
+		output: 'crt1.o',
+		install: true,
+		install_dir: get_option('libdir')
+	)
+endif

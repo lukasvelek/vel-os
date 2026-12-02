@@ -121,3 +121,8 @@ void tty_set_foreground(int64_t pgid)
     foreground = pgid;
     spin_unlock_irqrestore(&tty_lock, flags);
 }
+
+int64_t tty_foreground(void)
+{
+    return __atomic_load_n(&foreground, __ATOMIC_RELAXED);
+}

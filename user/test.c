@@ -1,6 +1,17 @@
 // The regression suite that make test runs (as init, see kernel.c). Prints PASS/FAIL per
 // check and exits with the number of failures. Add tests for each new milestone here.
-#include "libc.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include "raw_syscall.h"
 
 static int failures;
 
@@ -51,6 +62,17 @@ static int killed_by(int status, int sig)
     return WIFSIGNALED(status) && WTERMSIG(status) == sig;
 }
 
+// runs fn in a child and returns its wait status
+static int in_child(int (*fn)(void))
+{
+    int pid = fork();
+    if (pid == 0)
+        _exit(fn());
+    int status = -1;
+    waitpid(pid, &status, 0);
+    return status;
+}
+
 static void test_exec(void)
 {
     char out[512];
@@ -69,6 +91,27 @@ static void test_exec(void)
     check(execv("/nope", none) == -1 && errno == ENOENT, "execve of a missing file: ENOENT");
     check(execv("/etc/motd", none) == -1 && errno == ENOEXEC, "execve of a text file: ENOEXEC");
     check(execv("/bin", none) == -1 && errno == ENOEXEC, "execve of a directory: ENOEXEC");
+
+    // the environment reaches the new program (this program, in its --getenv mode)
+    char *env[] = { "GREETING=hi", NULL };
+    char *printenv[] = { "/bin/test", "--getenv", "GREETING", NULL };
+    int fds[2];
+    pipe(fds);
+    int pid = fork();
+    if (pid == 0)
+    {
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[0]);
+        close(fds[1]);
+        execve(printenv[0], printenv, env);
+        _exit(127);
+    }
+    close(fds[1]);
+    long n = read(fds[0], out, sizeof(out) - 1);
+    out[n > 0 ? n : 0] = '\0';
+    close(fds[0]);
+    waitpid(pid, &status, 0);
+    check(strcmp(out, "hi\n") == 0, "execve passes the environment");
 }
 
 static int shared_global = 1;
@@ -83,12 +126,12 @@ static void test_fork(void)
     {
         shared_global = 2; // copy-on-write: the parent must not see these
         local = 2;
-        _exit(shared_global == 2 && local == 2 && getpid() != parent_pid ? 0 : 1);
+        _exit(shared_global == 2 && local == 2 && getpid() != parent_pid && getppid() == parent_pid ? 0 : 1);
     }
 
     int status = -1;
     check(pid > 0 && waitpid(pid, &status, 0) == pid, "fork + waitpid");
-    check(exited_with(status, 0), "child sees its own writes and its own pid");
+    check(exited_with(status, 0), "child sees its own writes, its own pid and its parent");
     check(shared_global == 1 && local == 1, "parent's memory unchanged by child's writes");
     shared_global = 3; // now the only user of the page: written in place
     check(shared_global == 3, "parent writes after the child is gone");
@@ -125,7 +168,7 @@ static void test_pipes(void)
     {
         close(fds[0]);
         write(fds[1], "ping", 4);
-        sleep_ms(100); // keep pipe_buf's page shared while the parent's read() writes it
+        usleep(100000); // keep pipe_buf's page shared while the parent's read() writes it
         _exit(strcmp(pipe_buf, "orig") == 0 ? 0 : 1);
     }
     close(fds[1]);
@@ -158,14 +201,16 @@ static void test_pipes(void)
 static void test_files(void)
 {
     char buf[128];
-    struct sys_stat st;
+    struct stat st;
 
     int fd = open("/etc/motd", O_RDONLY);
     check(fd >= 0, "open a file");
     long n = read(fd, buf, sizeof(buf));
     check(n > 7 && strncmp(buf, "Welcome", 7) == 0, "read it");
     check(read(fd, buf, sizeof(buf)) == 0, "read at the end returns 0");
-    check(fstat(fd, &st) == 0 && st.type == SYS_STAT_FILE && (long)st.size == n, "fstat a file");
+    check(fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == n, "fstat a file");
+    check(lseek(fd, 1, SEEK_SET) == 1 && read(fd, buf, 6) == 6 && strncmp(buf, "elcome", 6) == 0, "lseek");
+    check(lseek(fd, -1, SEEK_SET) == -1 && errno == EINVAL, "lseek before the start: EINVAL");
     check(write(fd, "x", 1) == -1 && errno == EBADF, "write to a read-only file: EBADF");
 
     check(dup2(fd, 10) == 10 && close(fd) == 0 && fstat(10, &st) == 0, "dup2 keeps the file open");
@@ -173,19 +218,31 @@ static void test_files(void)
     check(dup2(99, 3) == -1 && errno == EBADF, "dup2 of a bad fd: EBADF");
 
     check(open("/nope", O_RDONLY) == -1 && errno == ENOENT, "open a missing file: ENOENT");
-    check(open("/etc/motd", 1) == -1 && errno == EROFS, "open for writing: EROFS");
+    check(open("/etc/motd", O_WRONLY) == -1 && errno == EROFS, "open for writing: EROFS");
+    check(stat("/bin", &st) == 0 && S_ISDIR(st.st_mode), "stat a directory");
+    check(isatty(STDOUT_FILENO) && !isatty(fd), "isatty");
+
+    // stdio on top of it all
+    FILE *f = fopen("/etc/motd", "r");
+    check(f != NULL && fgets(buf, sizeof(buf), f) != NULL && strncmp(buf, "Welcome", 7) == 0, "fopen + fgets");
+    if (f != NULL)
+        fclose(f);
+
+    DIR *dir = opendir("/bin");
+    int found = 0;
+    struct dirent *d;
+    while (dir != NULL && (d = readdir(dir)) != NULL)
+        found |= strcmp(d->d_name, "sh") == 0 && d->d_type == DT_REG;
+    check(found, "readdir lists /bin/sh");
+    if (dir != NULL)
+        closedir(dir);
 
     fd = open("/bin", O_RDONLY);
-    struct sys_dirent d;
-    int found = 0;
-    while (readdir(fd, &d) == 1)
-        found |= strcmp(d.name, "sh") == 0 && d.type == SYS_STAT_FILE;
-    check(found, "readdir lists /bin/sh");
     check(read(fd, buf, 1) == -1 && errno == EISDIR, "read a directory: EISDIR");
     close(fd);
 }
 
-// a child that blocks reading a pipe nobody writes to; *ready tells when it's set up
+// a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go
 static int start_blocked_child(int ignore_sigint, int new_group, int *unblock_fd)
 {
     int ready[2], block[2];
@@ -231,7 +288,7 @@ static void test_signals(void)
 
     pid = start_blocked_child(1, 0, &unblock);
     kill(pid, SIGINT);
-    sleep_ms(50); // give an ignored signal the chance to do something wrong
+    usleep(50000); // give an ignored signal the chance to do something wrong
     check(waitpid(pid, &status, WNOHANG) == 0, "an ignored SIGINT doesn't end it (WNOHANG: still running)");
     write(unblock, "g", 1);
     waitpid(pid, &status, 0);
@@ -245,17 +302,198 @@ static void test_signals(void)
     close(unblock);
 
     check(kill(99999, SIGINT) == -1 && errno == ESRCH, "kill of a missing process: ESRCH");
-    check(signal(SIGKILL, SIG_IGN) == -1 && errno == EINVAL, "SIGKILL can't be ignored");
+    check(signal(SIGKILL, SIG_IGN) == SIG_ERR && errno == EINVAL, "SIGKILL can't be ignored");
 
     pid = fork();
     if (pid == 0)
     {
-        sleep_ms(60000);
+        sleep(60);
         _exit(0);
     }
     kill(pid, SIGKILL);
     waitpid(pid, &status, 0);
     check(killed_by(status, SIGKILL), "a signal cuts a sleep short");
+}
+
+static volatile sig_atomic_t got_signal;
+static volatile double handler_result;
+
+static void handler(int sig)
+{
+    double x = 1.5;
+    for (int i = 0; i < 10; i++)
+        x = x * 1.25 + 0.5; // uses the SSE registers the interrupted code may be using
+    handler_result = x;
+    got_signal = sig;
+}
+
+static int handler_interrupts_read(void)
+{
+    int fds[2];
+    pipe(fds);
+    char c;
+    long n = read(fds[0], &c, 1); // the parent's SIGINT runs the handler, then read fails
+    return n == -1 && errno == EINTR && got_signal == SIGINT ? 0 : 1;
+}
+
+static void test_signal_handlers(void)
+{
+    struct sigaction sa = { .sa_handler = handler };
+    check(sigaction(SIGINT, &sa, NULL) == 0, "sigaction installs a handler");
+
+    volatile double before = 2.0 / 3.0;
+    raise(SIGINT);
+    volatile double after = 2.0 / 3.0;
+    check(got_signal == SIGINT && handler_result > 1.0, "the handler runs and returns");
+    check(before == after, "the interrupted code's FPU state is back afterwards");
+
+    // blocked: waits until unblocked
+    got_signal = 0;
+    sigset_t set, old;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    raise(SIGINT);
+    int while_blocked = got_signal;
+    sigprocmask(SIG_UNBLOCK, &set, &old);
+    check(while_blocked == 0 && got_signal == SIGINT && sigismember(&old, SIGINT), "a blocked signal arrives when unblocked");
+
+    // a handled signal interrupts a blocking call
+    got_signal = 0;
+    int pid = fork();
+    if (pid == 0)
+        _exit(handler_interrupts_read());
+    usleep(50000);
+    kill(pid, SIGINT);
+    int status;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "a handled signal interrupts read with EINTR");
+
+    struct sigaction now;
+    sigaction(SIGINT, NULL, &now);
+    check(now.sa_handler == handler, "sigaction reports the old handler");
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGINT, &sa, NULL);
+
+    // a handler survives fork, not exec (sh -c ... gets SIGINT's default action)
+    sa.sa_handler = handler;
+    sigaction(SIGINT, &sa, NULL);
+    char *sleeper[] = { "/bin/hello", NULL };
+    pid = fork();
+    if (pid == 0)
+    {
+        execv(sleeper[0], sleeper);
+        _exit(127);
+    }
+    usleep(100000);
+    kill(pid, SIGINT);
+    waitpid(pid, &status, 0);
+    check(killed_by(status, SIGINT), "exec resets handlers to the default");
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGINT, &sa, NULL);
+}
+
+// ---- memory ----
+
+static double spin_math(int seed)
+{
+    double x = seed;
+    for (int i = 0; i < 3000000; i++)
+        x = x * 0.999999 + 1.0;
+    return x;
+}
+
+static int fpu_child(void)
+{
+    return spin_math(7) == spin_math(7) ? 0 : 1;
+}
+
+static int stack_child(void)
+{
+    // 2 MiB of stack in one go: only the top page exists when the program starts
+    volatile char big[2 << 20];
+    big[0] = 1;
+    big[sizeof(big) - 1] = 2;
+    return big[0] + big[sizeof(big) - 1] == 3 ? 0 : 1;
+}
+
+static char *unmapped;
+
+static int touch_unmapped(void)
+{
+    return unmapped[100];
+}
+
+static int greedy_child(void)
+{
+    size_t len = 64ULL << 30; // far more than the machine has; pages come only when touched
+    char *big = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (big == MAP_FAILED)
+        return 2;
+    for (size_t off = 0; off < len; off += 4096)
+        big[off] = 1;
+    return 0;
+}
+
+static __thread int tls_counter = 5;
+
+static int tls_child(void)
+{
+    tls_counter += 10; // the child's copy
+    return tls_counter == 17 ? 0 : 1; // the parent set 7 before forking
+}
+
+static void test_memory(void)
+{
+    // SSE registers are per process: two computing at once both get exact results
+    double expect = spin_math(3);
+    int pid = fork();
+    if (pid == 0)
+        _exit(fpu_child());
+    double mine = spin_math(3);
+    int status;
+    waitpid(pid, &status, 0);
+    check(mine == expect && exited_with(status, 0), "FPU/SSE state survives task switches");
+
+    check(exited_with(in_child(stack_child), 0), "the stack grows on demand");
+
+    char *m = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(m != MAP_FAILED && m[0] == 0 && m[(1 << 20) - 1] == 0, "mmap gives zeroed memory");
+    m[12345] = 'z';
+    int fds[2];
+    pipe(fds);
+    check(write(fds[1], m + 12345, 1) == 1, "the kernel reads from mmap'd memory");
+    check(munmap(m, 1 << 20) == 0, "munmap");
+    unmapped = m;
+    check(killed_by(in_child(touch_unmapped), SIGSEGV), "touching unmapped memory: SIGSEGV");
+    check(read(fds[0], m, 1) == -1 && errno == EFAULT, "read into unmapped memory: EFAULT");
+    close(fds[0]);
+    close(fds[1]);
+
+    char *fixed = mmap((void *)0x500000000, 8192, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    check(fixed == (char *)0x500000000 && fixed[4096] == 0, "mmap MAP_FIXED, read-only");
+    check(read(STDIN_FILENO, fixed, 1) == -1 && errno == EFAULT, "the kernel won't write to read-only memory");
+    munmap(fixed, 8192);
+
+    uint64_t b0 = RAW1(SYS_BRK, 0);
+    uint64_t b1 = RAW1(SYS_BRK, b0 + 100000);
+    ((char *)b0)[99999] = 1;
+    uint64_t b2 = RAW1(SYS_BRK, b0);
+    check(b0 != 0 && b1 == b0 + 100000 && b2 == b0, "brk grows and shrinks the heap");
+
+    char *big = malloc(10 << 20);
+    check(big != NULL, "malloc 10 MiB");
+    if (big != NULL)
+    {
+        memset(big, 'x', 10 << 20);
+        check(big[(10 << 20) - 1] == 'x', "and use it");
+        free(big);
+    }
+
+    check(killed_by(in_child(greedy_child), SIGKILL), "out of memory kills the greedy process, not the kernel");
+
+    tls_counter = 7;
+    check(exited_with(in_child(tls_child), 0) && tls_counter == 7, "thread-local variables (FS base), per process");
 }
 
 static void test_shell(void)
@@ -275,14 +513,34 @@ static void test_shell(void)
     check(exited_with(status, 127), "sh: unknown command exits 127");
 }
 
-int main(void)
+static void test_fuzz(void)
 {
+    char out[256];
+    char *fuzz[] = { "/bin/fuzz", "64", "500", NULL };
+    int status = run_capture(fuzz, out, sizeof(out));
+    check(exited_with(status, 0) && strncmp(out, "fuzz: 64 children", 17) == 0,
+          "the kernel survives 32000 garbage system calls");
+    printf("%s", out);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 3 && strcmp(argv[1], "--getenv") == 0)
+    {
+        const char *value = getenv(argv[2]);
+        printf("%s\n", value != NULL ? value : "(unset)");
+        return 0;
+    }
+
     test_exec();
     test_fork();
     test_pipes();
     test_files();
     test_signals();
+    test_signal_handlers();
+    test_memory();
     test_shell();
+    test_fuzz();
 
     printf("test: %d failure(s)\n", failures);
     return failures;

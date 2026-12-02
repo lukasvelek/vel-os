@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/fpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/percpu.h"
 #include "arch/x86_64/smp.h"
@@ -12,6 +13,7 @@
 #include "mm/vmm.h"
 
 #define STACK_SIZE 16384 // shortcut: no guard page, an overflow silently corrupts the heap; add one with per-thread mappings
+#define MSR_FS_BASE 0xC0000100
 
 struct thread {
     uint64_t rsp;           // saved stack pointer while the thread is not running
@@ -25,6 +27,8 @@ struct thread {
     bool wake_pending;      // thread_wake came while it wasn't asleep: don't fall asleep next time
     struct waitq *waitq;    // the queue it sleeps in
     struct thread *wait_next;
+    uint64_t fs_base;       // user TLS pointer (FS base msr), switched with the thread
+    struct fpu_state fpu;   // user x87/SSE registers while the thread is switched out
 };
 
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
@@ -66,6 +70,7 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
 {
     struct thread *t = kmalloc(sizeof(*t));
     *t = (struct thread){ .name = name, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = kmalloc(STACK_SIZE) };
+    t->fpu = fpu_default;
 
     // Build the stack switch_context expects: 6 saved registers, then the return address.
     uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
@@ -92,6 +97,7 @@ void sched_init(void)
     struct cpu *cpu = this_cpu();
     boot_thread.name = "kmain";
     boot_thread.cr3 = vmm_kernel_pml4();
+    boot_thread.fpu = fpu_default;
     cpu->current = &boot_thread;
     cpu->idle = thread_alloc("idle", idle_loop, NULL, 0);   // never in the queue
 }
@@ -101,6 +107,7 @@ void sched_init_ap(void)
 {
     struct thread *t = kmalloc(sizeof(*t));
     *t = (struct thread){ .name = "idle", .cr3 = vmm_kernel_pml4() }; // stack NULL: never freed, never enters user mode
+    t->fpu = fpu_default;
 
     struct cpu *cpu = this_cpu();
     cpu->current = t;
@@ -171,6 +178,10 @@ static void schedule_locked(void)
         return;
     }
 
+    fpu_save(&old->fpu);
+    fpu_restore(&next->fpu);
+    if (next->fs_base != old->fs_base)
+        wrmsr(MSR_FS_BASE, next->fs_base);
     cpu->current = next;
     if (next->stack != NULL)
         gdt_set_kernel_stack((uint64_t)next->stack + STACK_SIZE);
@@ -301,4 +312,17 @@ void thread_wake(struct thread *t)
     }
 
     spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+void thread_set_fs_base(uint64_t base)
+{
+    uint64_t flags = irq_save(); // the field and the msr must agree when we're switched out
+    this_cpu()->current->fs_base = base;
+    wrmsr(MSR_FS_BASE, base);
+    irq_restore(flags);
+}
+
+uint64_t thread_fs_base(void)
+{
+    return this_cpu()->current->fs_base;
 }

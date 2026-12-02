@@ -12,6 +12,9 @@ extern uint64_t hhdm_offset;
 
 void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm);
 uint64_t pmm_alloc(void); // zeroed, with a reference count of 1
+// For memory user programs ask for: 0 once free memory is down to a reserve kept for the
+// kernel (page tables, heap), so a greedy program fails instead of panicking the kernel.
+uint64_t pmm_alloc_user(void);
 void pmm_free(uint64_t phys); // drops one reference; the page is freed when none are left
 void pmm_ref(uint64_t phys);  // one more reference (a page shared by several address spaces)
 uint32_t pmm_refcount(uint64_t phys);

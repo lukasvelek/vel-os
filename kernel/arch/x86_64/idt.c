@@ -10,6 +10,7 @@
 #include "core/process.h"
 #include "core/syscall.h"
 #include "mm/vmm.h"
+#include "mm/uspace.h"
 
 struct idt_entry {
     uint16_t offset_low;
@@ -107,27 +108,33 @@ void isr_handler(struct interrupt_frame *f)
             irq_handlers[irq]();
 
         if ((f->cs & 3) == 3)
-            signal_deliver(); // e.g. Ctrl-C while the process was computing, not in a syscall
+            signal_deliver(f); // e.g. Ctrl-C while the process was computing, not in a syscall
         return;
     }
 
-    // A fault in user mode kills only that process, unless it was a write to a copy-on-write page.
+    // A fault in user mode kills only that process, unless it was a page to fill in
+    // (demand-zero or copy-on-write). shortcut: the signal always kills, even if the process
+    // has a handler for it; deliver it as a signal when a program needs to catch SIGSEGV.
     if ((f->cs & 3) == 3) {
+        uint64_t cr2 = 0;
+        int sig = f->vector == 0 || f->vector == 16 || f->vector == 19 ? SIGFPE
+                : f->vector == 6 ? SIGILL : SIGSEGV;
         if (f->vector == 14) {
-            uint64_t cr2;
             __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-            if ((f->error_code & 3) == 3 && vmm_handle_cow_fault(cr2)) // present + write
+            enum fault_result r = uspace_fault(&thread_current_process()->mem, cr2,
+                                               f->error_code & 2, f->error_code & 16);
+            if (r == FAULT_OK)
                 return;
+            if (r == FAULT_OOM)
+                sig = SIGKILL;
         }
 
-        kprintf("\n[%s killed: %s at RIP=%lx", thread_current_name(), exception_names[f->vector], f->rip);
-        if (f->vector == 14) {
-            uint64_t cr2;
-            __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-            kprintf(", address %p", (void *)cr2);
-        }
+        kprintf("\n[%s killed: %s at RIP=%lx", thread_current_name(),
+                sig == SIGKILL ? "out of memory" : exception_names[f->vector], f->rip);
+        if (f->vector == 14)
+            kprintf(", address %p, error %lx", (void *)cr2, f->error_code);
         kprintf("]\n");
-        process_exit(W_SIGNALED(SIGSEGV));
+        process_exit(W_SIGNALED(sig));
     }
 
     kprintf("\n*** EXCEPTION %lu: %s (error code 0x%lx) ***\n",

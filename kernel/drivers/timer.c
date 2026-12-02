@@ -40,3 +40,7 @@ void timer_sleep_ms(uint64_t ms)
     while (ticks < end)
         wait_for_interrupt();
 }
+uint64_t timer_ns(void)
+{
+    return ticks * (1000000000ULL / tick_hz);
+}

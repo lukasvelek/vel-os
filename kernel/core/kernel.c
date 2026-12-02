@@ -290,7 +290,9 @@ static void run_tests(void)
         }
 
         timer_sleep_ms(100); // exited threads are freed by the next schedule() on any cpu
-        free_after[run] = pmm_free_pages();
+        // pages the kernel heap took count as free: it keeps them, and how far it grows
+        // depends on how many threads happened to overlap
+        free_after[run] = pmm_free_pages() + heap_pages();
     }
 
     if (free_after[0] != free_after[1])

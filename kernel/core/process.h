@@ -3,12 +3,15 @@
 #include <stdbool.h>
 #include "arch/x86_64/idt.h"
 #include "core/sched.h"
+#include "core/syscall.h"
+#include "mm/uspace.h"
 
-#define ARGS_MAX       32   // most arguments a program can be started with
-#define ARGS_MAX_BYTES 2048 // their total size, NULs included (they must fit in one stack page)
+#define ARGS_MAX       32   // most arguments (and, separately, environment strings) a program can start with
+#define ARGS_MAX_BYTES 3072 // their total size, NULs included (they share one stack page with the pointers)
 #define FD_MAX         32
 
 struct file;
+struct fpu_state;
 
 struct process {
     int64_t pid;
@@ -26,9 +29,13 @@ struct process {
     // written by any cpu with __atomic:
     uint64_t pending;           // bit n: signal n was sent and not dealt with yet
     // only touched by the process's own thread:
-    uint64_t ignored;           // bit n: signal n is set to SIG_IGN
+    struct sys_sigaction actions[NSIG];
+    uint64_t blocked;           // bit n: signal n waits in pending until unblocked
+    struct uspace mem;
     struct file *fds[FD_MAX];
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
+    struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
+    uint64_t start_fs_base;
 };
 
 // Starts the ELF executable at path as a process with no parent, reading and writing the
@@ -39,16 +46,21 @@ int process_wait(int64_t pid);
 
 // The system calls. f is the caller's saved user registers.
 int64_t process_fork(struct interrupt_frame *f);
-int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[]);
+int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[], char *const envp[]);
 int64_t process_waitpid(int64_t pid, int *status, int options);
 __attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE or W_SIGNALED
 int64_t process_kill(int64_t pid, int sig);
 int64_t process_kill_group(int64_t pgid, int sig);
-int64_t process_signal(int sig, uint64_t setting);
+int64_t process_sigaction(int sig, const struct sys_sigaction *act, struct sys_sigaction *old);
+int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old);
+void process_sigreturn(struct interrupt_frame *f);
+int64_t process_getppid(void);
 int64_t process_setpgid(int64_t pid, int64_t pgid);
 int64_t process_getpgid(int64_t pid);
 
-// True if the current process has a signal that will end it: blocking calls return -EINTR.
+// True if the current process has a signal to act on (end it or run a handler):
+// blocking calls then return -EINTR.
 bool signal_pending(void);
-// Acts on pending signals before returning to user mode: exits if one is fatal.
-void signal_deliver(void);
+// Acts on pending signals before returning to user mode (f): exits if one is fatal, or
+// changes f to run its handler.
+void signal_deliver(struct interrupt_frame *f);

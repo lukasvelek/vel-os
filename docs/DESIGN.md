@@ -31,7 +31,8 @@ kernel/
   mm/                     physical + virtual memory, heap
   drivers/                serial, framebuffer console, keyboard, timer
   fs/                     VFS layer, tarfs (the initrd)
-user/                     user programs (static ELF, one per .c file) and lib/ (crt0 + minimal libc), installed in the initrd's /bin
+user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the initrd's /bin;
+                          mlibc/ holds the VEL OS sysdeps
 initrd/                   files copied as is into the initrd (packed as USTAR tar)
 linker.ld                 kernel memory layout
 Makefile                  build kernel ELF, build ISO, run QEMU
@@ -164,9 +165,31 @@ memory map/unmap runs without crashes or corruption.
   (user-space libc) are vendored rather than written. Each one talks to the
   kernel through one port layer (uACPI kernel API, lwIP `sys_arch`, mlibc
   sysdeps), and that layer is the only VEL OS code it touches.
-- **mlibc prerequisites.** Before the port in M12, the kernel needs anonymous
-  `mmap`, FS-base TLS and saved FPU/SSE state. Threads in user space also need
-  `futex`. Build statically at first; a dynamic linker can come later.
+- **mlibc (done in M12).** mlibc v7.0.0 is cloned at build time (pinned tag),
+  built statically with the Linux ABI headers, so errno, signal and flag
+  values are Linux's and the kernel uses the same numbers. Threads in user
+  space still need `futex` and a `clone`-style syscall; the futex sysdeps are
+  stubs (sleep 1 ms) until then.
+
+### How M12 works
+
+- **User memory.** Each process has a sorted list of areas (`mm/uspace.c`):
+  ELF segments, the brk heap (from the end of the program up to 4 GiB), mmap
+  areas (top-down below the stack) and an 8 MiB stack. Pages appear on first
+  touch (demand-zero); a fault outside an area, or one that breaks its
+  protection, kills the process with SIGSEGV. User allocations stop at an
+  8 MiB reserve, so user space can't starve the kernel; a process is freed at
+  exit, before its parent wakes.
+- **FPU and TLS.** Every thread has a 512-byte FXSAVE area and an FS base, both
+  switched in `schedule`. Kernel code stays SSE-free, so nothing else needs to save them.
+- **Signals.** Handlers run on the user stack with a frame that holds the
+  saved registers, the blocked mask and the FPU state; `sigreturn` checks
+  everything it restores (user selectors, safe flags, addresses below
+  `USER_LIMIT`). Handlers need `SA_RESTORER` (mlibc always sets it). Faults
+  (SIGSEGV etc.) still kill without calling a handler.
+- **Validation.** All user pointers go through the copy helpers, which check
+  the range and fault pages in first. `user/fuzz.c` calls every syscall with
+  random arguments in many children; it is part of `make test`.
 
 ### Automated testing (from M11)
 

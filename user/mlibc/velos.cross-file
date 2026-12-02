@@ -1,0 +1,20 @@
+# meson cross file for building mlibc for VEL OS with clang and lld (see the Makefile).
+[binaries]
+c = ['clang', '--target=x86_64-unknown-none']
+cpp = ['clang++', '--target=x86_64-unknown-none']
+c_ld = 'lld'
+cpp_ld = 'lld'
+ar = 'ar'
+strip = 'strip'
+
+[built-in options]
+c_args = ['-fno-PIC', '-fno-stack-protector']
+# clang++ predefines _GNU_SOURCE for Linux targets but not for this one; mlibc's sources expect it.
+# clang ignores ifunc here with only a warning: as an error, mlibc's configure check sees there are none.
+cpp_args = ['-fno-PIC', '-fno-stack-protector', '-D_GNU_SOURCE', '-Werror=unknown-attributes']
+
+[host_machine]
+system = 'velos'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'

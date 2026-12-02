@@ -22,6 +22,8 @@ struct vnode_ops {
     struct vnode *(*lookup)(struct vnode *dir, const char *name, size_t len);
     // fills out with the index-th entry of dir; 0 on success, -1 past the last entry
     int (*readdir)(struct vnode *dir, uint64_t index, struct vfs_dirent *out);
+    // the whole file, already in memory (the initrd); NULL when it has to be read
+    const void *(*data)(struct vnode *node);
 };
 
 // shortcut: vnodes are never freed (fine for the in-memory initrd); add refcounts with ext2 (M15)

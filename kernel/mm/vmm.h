@@ -24,7 +24,10 @@ uint64_t vmm_kernel_pml4(void);
 void *vmm_map_phys(uint64_t phys, uint64_t len, uint64_t flags); // maps it at its HHDM address
 uint64_t vmm_new_address_space(void); // empty user half, shared kernel half
 void vmm_free_address_space(uint64_t pml4_phys); // frees the user half and the PML4
-bool vmm_user_readable(uint64_t addr, uint64_t len); // checks the current address space
-bool vmm_user_writable(uint64_t addr, uint64_t len); // same, and writable; copies copy-on-write pages first
-uint64_t vmm_fork_address_space(void); // copy-on-write clone of the current user half
-bool vmm_handle_cow_fault(uint64_t addr); // write fault at addr: true if it was a copy-on-write page, now copied
+// The current address space's user half. Only its own (single) thread changes it, so only
+// this cpu caches its entries.
+uint64_t vmm_fork_address_space(void); // copy-on-write clone; 0 if out of memory
+uint64_t vmm_user_entry(uint64_t va);   // the page table entry for va, 0 if none
+int vmm_user_cow(uint64_t va);          // copies the copy-on-write page at va: 1 done, 0 not one, -1 out of memory
+bool vmm_user_map_zero(uint64_t va, uint64_t flags); // maps a new zeroed page; false if out of memory
+void vmm_user_unmap(uint64_t start, uint64_t end);   // unmaps and frees the pages in [start, end)

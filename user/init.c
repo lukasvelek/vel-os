@@ -1,6 +1,9 @@
 // The first user process. Shows the message of the day, keeps a shell running, and collects
 // the exit status of every orphan it adopts.
-#include "libc.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
 
 int main(void)
 {

@@ -2,13 +2,25 @@
 // in /bin. Each pipeline is a process group in the foreground, so Ctrl-C ends it, not the shell.
 //   sh            interactive, reads lines from stdin
 //   sh -c LINE    runs LINE and exits with its status
-#include "libc.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/wait.h>
 
 #define LINE_MAX 256
 #define CMDS_MAX 8
 #define ARGV_MAX 32 // the kernel's limit (ARGS_MAX)
 
 static int interactive;
+
+// Ctrl-C at the prompt: the handler does nothing, but read() returns with EINTR, so the
+// shell drops the line and prints a fresh prompt.
+static void on_sigint(int sig)
+{
+    (void)sig;
+}
 
 // Splits s in place at spaces. Returns argc, or -1 if there are too many words.
 static int split_words(char *s, char *argv[])
@@ -47,7 +59,7 @@ static void exec_command(char **argv)
     }
 
     execv(cmd, argv);
-    dprintf(STDERR_FILENO, "sh: %s: not found\n", argv[0]);
+    fprintf(stderr, "sh: %s: not found\n", argv[0]);
     _exit(127);
 }
 
@@ -65,7 +77,7 @@ static int run_line(char *line)
             continue;
         if (n == CMDS_MAX)
         {
-            dprintf(STDERR_FILENO, "sh: too many commands in a pipeline\n");
+            fprintf(stderr, "sh: too many commands in a pipeline\n");
             return -1;
         }
         *p = '\0';
@@ -79,7 +91,7 @@ static int run_line(char *line)
             return -1; // empty line
         if (argc <= 0)
         {
-            dprintf(STDERR_FILENO, argc < 0 ? "sh: too many arguments\n" : "sh: syntax error near |\n");
+            fprintf(stderr, argc < 0 ? "sh: too many arguments\n" : "sh: syntax error near |\n");
             return -1;
         }
     }
@@ -96,7 +108,7 @@ static int run_line(char *line)
         int fds[2] = { -1, -1 };
         if (i < n - 1 && pipe(fds) < 0)
         {
-            dprintf(STDERR_FILENO, "sh: cannot create a pipe\n");
+            fprintf(stderr, "sh: cannot create a pipe\n");
             n = i; // still wait for the ones already started
             break;
         }
@@ -141,7 +153,7 @@ static int run_line(char *line)
     }
 
     if (interactive && pgid != 0)
-        tcsetpgrp(pgid);
+        tcsetpgrp(STDIN_FILENO, pgid);
 
     int status = -1;
     for (int i = 0; i < n; i++)
@@ -152,7 +164,7 @@ static int run_line(char *line)
     }
 
     if (interactive)
-        tcsetpgrp(getpgid(0));
+        tcsetpgrp(STDIN_FILENO, getpgid(0));
     return status;
 }
 
@@ -177,9 +189,10 @@ int main(int argc, char **argv)
     }
 
     interactive = 1;
-    signal(SIGINT, SIG_IGN);
+    struct sigaction sa = { .sa_handler = on_sigint };
+    sigaction(SIGINT, &sa, NULL);
     setpgid(0, 0);
-    tcsetpgrp(getpid());
+    tcsetpgrp(STDIN_FILENO, getpid());
 
     printf("VEL OS shell. Programs are in /bin (try ls /bin). Ctrl-C stops a program; exit or Ctrl-D leaves.\n");
 
@@ -189,11 +202,12 @@ int main(int argc, char **argv)
         char first[LINE_MAX];
 
         printf("$ ");
+        fflush(stdout); // no newline, so line buffering wouldn't send it
         long n = read(STDIN_FILENO, line, sizeof(line) - 1);
         if (n == 0)
             return 0; // Ctrl-D
         if (n < 0)
-            continue;
+            continue; // Ctrl-C (EINTR): the tty already echoed ^C and a newline
         if (line[n - 1] == '\n')
             n--;
         line[n] = '\0';

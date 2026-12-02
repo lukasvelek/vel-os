@@ -69,10 +69,16 @@ static int tarfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *o
     return 0;
 }
 
+static const void *tarfs_data(struct vnode *node)
+{
+    return ((struct tarfs_node *)node)->data;
+}
+
 static const struct vnode_ops tarfs_ops = {
     .read = tarfs_read,
     .lookup = tarfs_lookup,
     .readdir = tarfs_readdir,
+    .data = tarfs_data,
 };
 
 static struct tarfs_node *new_node(uint32_t type, const char *name, size_t len)

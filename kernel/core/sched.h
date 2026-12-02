@@ -15,6 +15,8 @@ const char *thread_current_name(void);
 void thread_set_process(struct process *p); // marks the current thread as running p
 struct process *thread_current_process(void); // NULL in kernel threads
 void thread_set_cr3(uint64_t cr3); // switches the current thread to another address space
+void thread_set_fs_base(uint64_t base); // the current thread's user TLS pointer
+uint64_t thread_fs_base(void);
 void thread_yield(void);
 __attribute__((noreturn)) void thread_exit(void);
 void schedule(void); // switch to the next thread; call with interrupts disabled
