@@ -3,7 +3,7 @@
 #include <limine.h>
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/pic.h"
-#include "arch/x86_64/gdt.h"
+#include "arch/x86_64/percpu.h"
 #include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
@@ -83,6 +83,8 @@ extern const char hello_start[], hello_end[], evil_start[], evil_end[];
 
 void kmain(void)
 {
+    cpu_init_bsp(); // before anything else: locks (and so kprintf/panic) need this_cpu()
+
     serial_init(); // first, so we can report problems even without a screen
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
@@ -99,7 +101,6 @@ void kmain(void)
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
             fb->width, fb->height, (unsigned)fb->bpp, fb->address);
     
-    gdt_init();
     idt_init();
     kprintf("GDT and IDT loaded\n");
 

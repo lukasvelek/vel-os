@@ -1,11 +1,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "core/kprintf.h"
+#include "core/spinlock.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
 #include "arch/x86_64/cpu.h"
 
-// shortcut: irq_save only works as a lock on one CPU; use a spinlock with SMP.
+static spinlock_t print_lock = SPINLOCK_INIT; // also protects buf and len
 static char buf[256];
 static size_t len;
 
@@ -51,7 +52,7 @@ static void put_uint(uint64_t value, unsigned base)
 // Supports %s %c %d %i %u %x %p %% and the l modifier (%ld, %lu, %lx).
 void vkprintf(const char *fmt, va_list args)
 {
-    uint64_t flags = irq_save(); // one thread at a time in the shared buffer
+    uint64_t flags = spin_lock_irqsave(&print_lock);
 
     for(; *fmt; fmt++)
     {
@@ -100,7 +101,7 @@ void vkprintf(const char *fmt, va_list args)
     }
     
     flush();
-    irq_restore(flags);
+    spin_unlock_irqrestore(&print_lock, flags);
 }
 
 void kprintf(const char *fmt, ...)

@@ -1,60 +1,46 @@
 #include <stdint.h>
 #include "arch/x86_64/gdt.h"
-
-struct tss {
-    uint32_t reserved0;
-    uint64_t rsp[3]; // stack used when an interrupt arrives from ring 0-2 (rsp[0] needed later)
-    uint64_t reserved1;
-    uint64_t ist[7]; // extra known-good stacks for selected interrupts
-    uint64_t reserved2;
-    uint16_t reserved3;
-    uint16_t iopb_offset;
-} __attribute__((packed));
+#include "arch/x86_64/percpu.h"
 
 struct gdtr {
     uint16_t limit;
     uint64_t base;
 } __attribute__((packed));
 
-_Static_assert(sizeof(struct tss) == 104, "TSS must be 104 bytes");
-
-static struct tss tss;
-
-// separate stack for double faults, so a kernel stack overflow still gets reported
-static uint8_t double_fault_stack[16384] __attribute__((aligned(16)));
-
-static uint64_t gdt[7] = {
+// Same on every CPU; each CPU gets its own copy because the TSS descriptor differs.
+static const uint64_t gdt_template[5] = {
     0,                      // 0x00 null
     0x00AF9A000000FFFF,     // 0x08 kernel code: present, ring 0, executable, long mode
     0x00CF92000000FFFF,     // 0x10 kernel data: present, ring 0, writable
     0x00CFF2000000FFFF,     // 0x18 user data:   present, ring 3, writable
     0x00AFFA000000FFFF,     // 0x20 user code:   present, ring 3, executable, long mode
-    0, 0,                   // 0x28 TSS descriptor (16 bytes), filled in gdt_init
 };
-
-uint64_t kernel_stack_top; // read by syscall_entry in usermode.S
 
 void gdt_set_kernel_stack(uint64_t top)
 {
-    tss.rsp[0] = top; // used by the CPU for interrupts from ring 3
-    kernel_stack_top = top; // used by our syscall entry
+    struct cpu *cpu = this_cpu();
+    cpu->tss.rsp[0] = top;          // used by the CPU for interrupts from ring 3
+    cpu->kernel_stack_top = top;    // used by our syscall entry
 }
 
-void gdt_init(void)
+void gdt_init(struct cpu *cpu)
 {
-    tss.ist[0] = (uint64_t)(double_fault_stack + sizeof(double_fault_stack)); // IST1
-    tss.iopb_offset = sizeof(tss);
+    for (int i = 0; i < 5; i++)
+        cpu->gdt[i] = gdt_template[i];
 
-    uint64_t base = (uint64_t)&tss;
-    uint64_t limit = sizeof(tss) - 1;
-    gdt[5] = (limit & 0xFFFF)
+    cpu->tss.ist[0] = (uint64_t)(cpu->double_fault_stack + sizeof(cpu->double_fault_stack)); // IST1
+    cpu->tss.iopb_offset = sizeof(struct tss);
+
+    uint64_t base = (uint64_t)&cpu->tss;
+    uint64_t limit = sizeof(struct tss) - 1;
+    cpu->gdt[5] = (limit & 0xFFFF)
             | ((base & 0xFFFFFF) << 16)
             | (0x89ULL << 40)
             | (((limit >> 16) & 0xF) << 48)
             | (((base >> 24) & 0xFF) << 56);
-    gdt[6] = base >> 32;
+    cpu->gdt[6] = base >> 32;
 
-    struct gdtr gdtr = { sizeof(gdt) - 1, (uint64_t)gdt };
+    struct gdtr gdtr = { sizeof(cpu->gdt) - 1, (uint64_t)cpu->gdt };
 
     __asm__ volatile (
         "lgdt %0\n"

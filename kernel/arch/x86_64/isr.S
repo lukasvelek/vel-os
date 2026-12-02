@@ -67,6 +67,12 @@ ISR_NOERR 46
 ISR_NOERR 47
 
 isr_common:
+    // Coming from user mode? Then GS base is the user's: switch to our struct cpu.
+    // (Stack here: vector, error code, then the CPU's frame: RIP, CS, ...)
+    testb $3, 24(%rsp)
+    jz 1f
+    swapgs
+1:
     pushq %rax
     pushq %rbx
     pushq %rcx
@@ -103,6 +109,10 @@ isr_common:
     popq %rbx
     popq %rax
     addq $16, %rsp          // drop vector and error code
+    testb $3, 8(%rsp)       // returning to user mode? (stack: RIP, CS, ...)
+    jz 2f
+    swapgs
+2:
     iretq
 
 .section .rodata

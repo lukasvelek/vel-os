@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
+#include "arch/x86_64/percpu.h"
 #include "core/sched.h"
+#include "core/spinlock.h"
 #include "core/kprintf.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
@@ -12,28 +14,46 @@
 
 struct thread {
     uint64_t rsp;           // saved stack pointer while the thread is not running
-    struct thread *next;    // circular list of all threads
+    struct thread *next;    // next thread in the run queue or the zombie list
     const char *name;
     bool dead;
-    uint64_t cr3; // physical address of this thread's PML4
+    uint64_t cr3;           // physical address of this thread's PML4
     void *stack;            // NULL for the boot thread, which keeps Limine's stack
 };
 
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
 void thread_trampoline(void);                             // switch.S
 
-static struct thread boot_thread;
-static struct thread *current;
+// shortcut: one run queue shared by all CPUs; per-CPU queues come with the other CPUs (M8c).
+// Lock order: sched_lock before heap_lock/pmm_lock, never the other way round.
+static spinlock_t sched_lock = SPINLOCK_INIT;
+static struct thread *queue_head, *queue_tail;   // ready to run, first in first out
+static struct thread *zombies;                   // exited, waiting to be freed
 
-void sched_init(void)
+static struct thread boot_thread;   // kmain
+
+static void enqueue(struct thread *t)
 {
-    boot_thread.name = "kmain";
-    boot_thread.cr3 = vmm_kernel_pml4();
-    boot_thread.next = &boot_thread;
-    current = &boot_thread;
+    t->next = NULL;
+    if (queue_tail != NULL)
+        queue_tail->next = t;
+    else
+        queue_head = t;
+    queue_tail = t;
 }
 
-void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
+static struct thread *dequeue(void)
+{
+    struct thread *t = queue_head;
+    if (t != NULL) {
+        queue_head = t->next;
+        if (queue_head == NULL)
+            queue_tail = NULL;
+    }
+    return t;
+}
+
+static struct thread *thread_alloc(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
 {
     struct thread *t = kmalloc(sizeof(*t));
     t->name = name;
@@ -41,7 +61,7 @@ void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t 
     t->cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4();
     t->stack = kmalloc(STACK_SIZE);
 
-    // build the stack siwtch_context expects: 6 saved registers, then the return address
+    // Build the stack switch_context expects: 6 saved registers, then the return address.
     uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
     *--sp = (uint64_t)thread_trampoline; // switch_context "returns" here
     *--sp = 0;                           // rbp
@@ -51,70 +71,106 @@ void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t 
     *--sp = 0;                           // r14
     *--sp = 0;                           // r15
     t->rsp = (uint64_t)sp;
+    return t;
+}
 
-    uint64_t flags = irq_save();
-    t->next = current->next;
-    current->next = t;
-    irq_restore(flags);
+static void idle_loop(void *arg)
+{
+    (void)arg;
+    for (;;)
+        wait_for_interrupt();
+}
+
+void sched_init(void)
+{
+    struct cpu *cpu = this_cpu();
+    boot_thread.name = "kmain";
+    boot_thread.cr3 = vmm_kernel_pml4();
+    cpu->current = &boot_thread;
+    cpu->idle = thread_alloc("idle", idle_loop, NULL, 0);   // never in the queue
+}
+
+void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
+{
+    struct thread *t = thread_alloc(name, entry, arg, cr3);
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    enqueue(t);
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+// Frees exited threads. Their stacks are no longer in use: a thread only joins the zombie
+// list inside schedule(), and leaves its stack before sched_lock is released again.
+static void reap_zombies(void)
+{
+    while (zombies != NULL) {
+        struct thread *t = zombies;
+        zombies = t->next;
+        if (t->cr3 != vmm_kernel_pml4())
+            vmm_free_address_space(t->cr3);
+        kfree(t->stack);
+        kfree(t);
+    }
 }
 
 void schedule(void)
 {
-    // free threads that have exited. never the current one we may still be on its stack.
-    struct thread *prev = current;
+    struct cpu *cpu = this_cpu();
+    struct thread *old = cpu->current;
 
-    while (prev->next != current)
-    {
-        struct thread *t = prev->next;
+    spin_lock(&sched_lock);
+    reap_zombies();
 
-        if (t->dead)
-        {
-            prev->next = t->next;
-
-            if (t->cr3 != vmm_kernel_pml4())
-                vmm_free_address_space(t->cr3); // safe: t is not running, so its CR3 isn't loaded
-
-            kfree(t->stack);
-            kfree(t);
-        }
-        else
-        {
-            prev = t;
-        }
+    if (old->dead) {
+        old->next = zombies;
+        zombies = old;
+    } else if (old != cpu->idle) {
+        enqueue(old);   // round robin: back of the queue
     }
 
-    struct thread *next = current->next; // round robin
-    if (next == current)
+    struct thread *next = dequeue();
+    if (next == NULL)
+        next = cpu->idle;
+    if (next == old) {
+        spin_unlock(&sched_lock);
         return;
+    }
 
-    struct thread *old = current;
-    current = next;
-
+    cpu->current = next;
     if (next->stack != NULL)
         gdt_set_kernel_stack((uint64_t)next->stack + STACK_SIZE);
     if (next->cr3 != old->cr3)
         __asm__ volatile ("mov %0, %%cr3" : : "r"(next->cr3) : "memory");
 
     switch_context(&old->rsp, next->rsp);
+
+    // We get here when a later schedule() switches back to `old`. That call took
+    // sched_lock and left it to us to release.
+    spin_unlock(&sched_lock);
+}
+
+// Called by thread_trampoline: a new thread finishes the schedule() call that started it.
+void sched_thread_start(void)
+{
+    spin_unlock(&sched_lock);
 }
 
 void thread_yield(void)
 {
     uint64_t flags = irq_save();
-
     schedule();
     irq_restore(flags);
 }
 
 const char *thread_current_name(void)
 {
-    return current->name;
+    return this_cpu()->current->name;
 }
 
 void thread_exit(void)
 {
+    kassert(this_cpu()->current != &boot_thread);   // kmain's thread is static and can't be freed
     cli();
-    current->dead = true;
+    this_cpu()->current->dead = true;
     schedule();
-    panic("exited thread %s was scheduled again", current->name);
+    panic("exited thread %s was scheduled again", thread_current_name());
 }

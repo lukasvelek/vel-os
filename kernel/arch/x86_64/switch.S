@@ -24,6 +24,7 @@ switch_context:
 // and its argument in r13.
 .global thread_trampoline
 thread_trampoline:
+    call sched_thread_start // finish the schedule() call that switched to us (releases its lock)
     sti                     // we arrive here from the scheduler with interrupts off
     movq %r13, %rdi
     call *%r12

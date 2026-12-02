@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/cpu.h"
+#include "core/spinlock.h"
 #include "core/kprintf.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -16,6 +16,7 @@ struct block {
     bool free;
 } __attribute__((aligned(16))); // keeps every payload 16-byte aligned
 
+static spinlock_t heap_lock = SPINLOCK_INIT;
 static struct block *head;
 static uint64_t heap_end = HEAP_START;
 
@@ -75,7 +76,7 @@ void *kmalloc(size_t size)
 
     size = ALIGN_UP(size, 16);
 
-    uint64_t flags = irq_save(); // shortcut: single-cpu lock; use a spinlock with smp
+    uint64_t flags = spin_lock_irqsave(&heap_lock);
 
     for (;;)
     {
@@ -96,7 +97,7 @@ void *kmalloc(size_t size)
             }
 
             b->free = false;
-            irq_restore(flags);
+            spin_unlock_irqrestore(&heap_lock, flags);
 
             return b + 1;
         }
@@ -110,12 +111,12 @@ void kfree(void *ptr)
     if (ptr == NULL)
         return;
 
-    uint64_t flags = irq_save();
+    uint64_t flags = spin_lock_irqsave(&heap_lock);
     struct block *b = (struct block *)ptr - 1;
     kassert(!b->free); // catches double frees
 
     b->free = true;
     
     merge_free();
-    irq_restore(flags);
+    spin_unlock_irqrestore(&heap_lock, flags);
 }
