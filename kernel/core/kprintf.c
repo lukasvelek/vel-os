@@ -5,7 +5,7 @@
 #include "drivers/console.h"
 #include "arch/x86_64/cpu.h"
 
-// shortcut: one global buffer, not safe with interrupts or multiple CPUs; add a lock later
+// shortcut: irq_save only works as a lock on one CPU; use a spinlock with SMP.
 static char buf[256];
 static size_t len;
 
@@ -51,6 +51,8 @@ static void put_uint(uint64_t value, unsigned base)
 // Supports %s %c %d %i %u %x %p %% and the l modifier (%ld, %lu, %lx).
 void vkprintf(const char *fmt, va_list args)
 {
+    uint64_t flags = irq_save(); // one thread at a time in the shared buffer
+
     for(; *fmt; fmt++)
     {
         if(*fmt != '%')
@@ -98,6 +100,7 @@ void vkprintf(const char *fmt, va_list args)
     }
     
     flush();
+    irq_restore(flags);
 }
 
 void kprintf(const char *fmt, ...)

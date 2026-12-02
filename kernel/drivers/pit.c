@@ -2,6 +2,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
+#include "core/sched.h"
 #include "drivers/pit.h"
 
 #define PIT_BASE_HZ 1193182
@@ -12,6 +13,7 @@ static uint32_t tick_hz;
 static void pit_irq(void)
 {
     ticks++;
+    schedule(); // every tick (10 ms at 100 hz) the next thread gets the cpu
 }
 
 void pit_init(uint32_t hz)

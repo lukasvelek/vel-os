@@ -79,10 +79,12 @@ void isr_handler(struct interrupt_frame *f)
         if (pic_is_spurious(irq))
             return;
 
+        // EOI first: the timer handler may switch to another thread and not come back here for a while.
+        pic_eoi(irq);
+
         if (irq_handlers[irq] != NULL)
             irq_handlers[irq]();
         
-        pic_eoi(irq);
         return;
     }
 

@@ -1,9 +1,10 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include "arch/x86_64/cpu.h"
+#include "core/kprintf.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
-#include "core/kprintf.h"
 
 // unused part of the address space, between the hhdm and the kernel image
 #define HEAP_START 0xffffc00000000000ULL
@@ -74,6 +75,8 @@ void *kmalloc(size_t size)
 
     size = ALIGN_UP(size, 16);
 
+    uint64_t flags = irq_save(); // shortcut: single-cpu lock; use a spinlock with smp
+
     for (;;)
     {
         for (struct block *b = head; b != NULL; b = b->next)
@@ -93,6 +96,8 @@ void *kmalloc(size_t size)
             }
 
             b->free = false;
+            irq_restore(flags);
+
             return b + 1;
         }
 
@@ -105,9 +110,12 @@ void kfree(void *ptr)
     if (ptr == NULL)
         return;
 
+    uint64_t flags = irq_save();
     struct block *b = (struct block *)ptr - 1;
-    kassert(!b->free);
+    kassert(!b->free); // catches double frees
+
     b->free = true;
     
     merge_free();
+    irq_restore(flags);
 }

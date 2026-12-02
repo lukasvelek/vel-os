@@ -6,6 +6,7 @@
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
+#include "core/sched.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
 #include "drivers/pit.h"
@@ -75,6 +76,32 @@ static void mm_selftest(void)
     kprintf("mm self-test passed\n");
 }
 
+// Demo thread: prints a few times, sleeping in between, then exits.
+static void worker(void *arg)
+{
+    const char *name = arg;
+
+    for (int i = 1; i <= 5; i++)
+    {
+        kprintf("[%s %d] ", name, i);
+        timer_sleep_ms(300);
+    }
+
+    kprintf("[%s done] ", name);
+}
+
+// Demo thread: hogs the CPU for 2 seconds. The others keep running only thanks to preemption.
+static void busy(void *arg)
+{
+    (void)arg;
+    uint64_t end = timer_ticks() + 200;
+
+    while (timer_ticks() < end)
+        ;
+
+    kprintf("[busy done] ");
+}
+
 void kmain(void)
 {
     serial_init(); // first, so we can report problems even without a screen
@@ -106,14 +133,22 @@ void kmain(void)
 
     mm_selftest();
 
+    sched_init();
     pic_init();
     pit_init(100); // 100 ticks per second
+
     keyboard_init();
     sti();
 
     kprintf("interrupts on, sleeping 1 second...");
     timer_sleep_ms(1000);
     kprintf("done (%lu ticks)\n", timer_ticks());
+
+    thread_create("A", worker, "A");
+    thread_create("B", worker, "B");
+    thread_create("busy", busy, NULL);
+    timer_sleep_ms(2500); // let the demo threads finish
+    kprintf("\nthreads finished\n");
 
     kprintf("type something:\n");
     for (;;)

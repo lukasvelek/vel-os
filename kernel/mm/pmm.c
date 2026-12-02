@@ -1,8 +1,9 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include "mm/pmm.h"
-#include "lib/string.h"
+#include "arch/x86_64/cpu.h"
 #include "core/kprintf.h"
+#include "lib/string.h"
+#include "mm/pmm.h"
 
 uint64_t hhdm_offset;
 
@@ -83,6 +84,8 @@ void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm)
 
 uint64_t pmm_alloc(void)
 {
+    uint64_t flags = irq_save(); // shortcut: single-cpu lock; use a spinlock with smp
+
     for (uint64_t i = 0; i < total_pages; i++)
     {
         uint64_t page = (next_hint + i) % total_pages;
@@ -94,7 +97,8 @@ uint64_t pmm_alloc(void)
             next_hint = page + 1;
 
             uint64_t phys = page * PAGE_SIZE;
-            memset(PHYS_TO_VIRT(phys), 0, PAGE_SIZE);
+            irq_restore(flags);
+            memset(PHYS_TO_VIRT(phys), 0, PAGE_SIZE); // page is ours now, no lock needed
             
             return phys;
         }
@@ -109,10 +113,12 @@ void pmm_free(uint64_t phys)
 
     kassert(phys % PAGE_SIZE == 0);
     kassert(page < total_pages);
+    uint64_t flags = irq_save();
     kassert(is_used(page)); // catches double frees
     
     set_free(page);
     free_pages++;
+    irq_restore(flags);
 }
 
 uint64_t pmm_free_pages(void)
