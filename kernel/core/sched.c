@@ -24,7 +24,7 @@ struct thread {
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
 void thread_trampoline(void);                             // switch.S
 
-// shortcut: one run queue shared by all CPUs; per-CPU queues come with the other CPUs (M8c).
+// shortcut: one run queue shared by all CPUs behind one lock; split it per CPU (with work stealing) when lock contention shows up.
 // Lock order: sched_lock before heap_lock/pmm_lock, never the other way round.
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static struct thread *queue_head, *queue_tail;   // ready to run, first in first out
@@ -88,6 +88,17 @@ void sched_init(void)
     boot_thread.cr3 = vmm_kernel_pml4();
     cpu->current = &boot_thread;
     cpu->idle = thread_alloc("idle", idle_loop, NULL, 0);   // never in the queue
+}
+
+// On an AP: the code running now, on the stack Limine gave this CPU, becomes its idle thread.
+void sched_init_ap(void)
+{
+    struct thread *t = kmalloc(sizeof(*t));
+    *t = (struct thread){ .name = "idle", .cr3 = vmm_kernel_pml4() }; // stack NULL: never freed, never enters user mode
+
+    struct cpu *cpu = this_cpu();
+    cpu->current = t;
+    cpu->idle = t;
 }
 
 void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)

@@ -5,6 +5,7 @@
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/percpu.h"
 #include "arch/x86_64/idt.h"
+#include "arch/x86_64/smp.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
@@ -45,9 +46,15 @@ static volatile struct limine_executable_address_request executable_address_requ
     .revision = 0
 };
 
-__attribute((used, section(".limine_requests")))
+__attribute__((used, section(".limine_requests")))
 static volatile struct limine_rsdp_request rsdp_request = {
     .id = LIMINE_RSDP_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_mp_request mp_request = {
+    .id = LIMINE_MP_REQUEST_ID,
     .revision = 0
 };
 
@@ -82,6 +89,17 @@ static void mm_selftest(void)
     kfree(z);
 
     kprintf("mm self-test passed\n");
+}
+
+static volatile uint64_t cpus_seen; // bit n set: cpu n ran a busy_thread
+
+static void busy_thread(void *arg)
+{
+    (void)arg;
+    uint64_t end = timer_ticks() + 20; // 200ms of work, so every cpu gets to pick some up
+
+    while (timer_ticks() < end)
+        __atomic_fetch_or(&cpus_seen, 1ULL << this_cpu()->id, __ATOMIC_RELAXED);
 }
 
 // built-in user programs from user/programs.S
@@ -140,6 +158,14 @@ void kmain(void)
     kprintf("done (%lu ticks)\n", timer_ticks());
 
     syscall_init();
+
+    uint32_t cpu_count = smp_init(mp_request.response);
+    for (uint32_t i = 0; i < 2 * cpu_count; i++)
+        thread_create("busy", busy_thread, NULL, 0);
+
+    timer_sleep_ms(1000);
+    kassert(__builtin_popcountll(cpus_seen) == (int)cpu_count);
+    kprintf("smp test passed: threads ran on all %u cpus\n", cpu_count);
 
     // Run the user programs twice. If exited processes give back all their memory,
     // the free page count after both rounds is the same.

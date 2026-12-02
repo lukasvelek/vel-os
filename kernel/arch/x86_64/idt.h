@@ -9,7 +9,8 @@ struct interrupt_frame {
     uint64_t rip, cs, rflags, rsp, ss; // pushed by the CPU
 };
 
-void idt_init(void);
+void idt_init(void); // fills the IDT (shared by all CPUs) and loads it
+void idt_load(void); // loads it on another CPU
 
 #define IRQ_BASE        32   // irq n arrives as vector irq_base + n
 #define IRQ_LAPIC_TIMER 16   // irqs 0-15 are the isa irqs (through the ioapic), 16 is the local apic timer

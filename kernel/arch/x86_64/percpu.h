@@ -35,5 +35,6 @@ static inline struct cpu *this_cpu(void)
     return cpu;
 }
 
+void cpu_init(struct cpu *cpu, uint32_t id); // loads this cpu's gdt/tss and points gs base at cpu
 void cpu_init_bsp(void);   // must be the first thing kmain does: locks and kprintf need this_cpu()
 #endif

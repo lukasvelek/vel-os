@@ -4,9 +4,9 @@
 #define MSR_GS_BASE        0xC0000101
 #define MSR_KERNEL_GS_BASE 0xC0000102
 
-static struct cpu bsp;   // the CPU we booted on; the others get theirs in M8c
+static struct cpu bsp;   // the CPU we booted on; smp_init allocates the others
 
-static void cpu_init(struct cpu *cpu, uint32_t id)
+void cpu_init(struct cpu *cpu, uint32_t id)
 {
     cpu->self = cpu;
     cpu->id = id;

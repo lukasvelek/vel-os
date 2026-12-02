@@ -50,6 +50,11 @@ void idt_init(void)
 
     idt_set(SPURIOUS_VECTOR, (uint64_t)isr255, 0);
 
+    idt_load();
+}
+
+void idt_load(void)
+{
     struct idtr idtr = { sizeof(idt) - 1, (uint64_t)idt };
 
     __asm__ volatile ("lidt %0" : : "m"(idtr));

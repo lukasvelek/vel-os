@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 void sched_init(void); // turns the running code (kmain) into the first thread
+void sched_init_ap(void); // on another cpu: turns the running code into its idle thread
 // cr3 = address space to run in (0 = kernel only).
 void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3);
 const char *thread_current_name(void);

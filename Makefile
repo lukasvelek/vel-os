@@ -46,10 +46,10 @@ build/vel-os.iso: build/kernel.elf boot/limine.conf $(LIMINE)/limine
 	$(LIMINE)/limine bios-install $@
 
 run: build/vel-os.iso
-	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot
+	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot -smp 4
 
 run-bios: build/vel-os.iso
-	qemu-system-x86_64 -M q35 -m 2G -cdrom $< -serial stdio -no-reboot
+	qemu-system-x86_64 -M q35 -m 2G -cdrom $< -serial stdio -no-reboot -smp 4
 
 clean:
 	rm -rf build
