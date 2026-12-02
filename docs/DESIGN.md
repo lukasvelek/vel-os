@@ -33,7 +33,7 @@ kernel/
 linker.ld                 kernel memory layout
 Makefile                  build kernel ELF, build ISO, run QEMU
 tools/                    helper scripts (e.g. fetching Limine, OVMF)
-docs/                     this file
+docs/                     this file, DEVELOPMENT.md (build, debug, coding rules)
 ```
 
 ## 3. Boot flow
@@ -82,7 +82,13 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M17 | USB | xHCI, device enumeration, HID boot-protocol keyboard and mouse, mass storage as a block device | Keyboard works with PS/2 removed (`-device qemu-xhci -device usb-kbd`) |
 | M18 | Networking | Vendored lwIP: `sys_arch` port (threads, semaphores, mailboxes, timers on kernel primitives); virtio-net, then e1000, as lwIP netifs; DHCP; BSD sockets syscalls mapped onto lwIP inside the kernel | Gets an address over DHCP, answers ping, and a user program fetches a page over HTTP |
 | M19 | Real hardware & ports | Boot from a USB stick on a real UEFI PC; port existing software (e.g. Lua, DOOM) | Boots on at least one physical machine and runs a ported program |
-| Later | | Window system on `/dev/fb0`, audio (HDA), users and permissions, ASLR, power management, IOMMU | |
+| M20 | Security | Users and groups, ext2 permissions, `setuid`, `login`; NX, SMEP/SMAP, user-space ASLR; W^X in the kernel | An unprivileged user cannot read another user's files or crash the system |
+| M21 | Dynamic linking & ports | mlibc's dynamic linker (`ld.so`), shared libraries; a ports tree of build recipes (or a simple package format) | Ported programs link against a shared `libc.so`; a port builds from one recipe |
+| M22 | Self-hosting | Port binutils, GCC or clang, make, git | VEL OS rebuilds its own kernel and boots the result |
+| M23 | Graphics | Input events (`/dev/input`); user-space window server/compositor on `/dev/fb0`, then virtio-gpu; SDL2 port | Several windowed apps run side by side; an SDL game runs |
+| M24 | Audio | Intel HDA and virtio-sound; simple PCM device; SDL audio backend | A ported game plays sound |
+| M25 | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling | Installs to and boots from a real laptop's disk and survives suspend/resume |
+| Later | | IPv6 (lwIP has it), TLS (mbedTLS), SSH port, page cache and SMP scalability (lock contention, load balancing), tickless timer | |
 
 ## 6. SMP plan
 
@@ -131,6 +137,14 @@ memory map/unmap runs without crashes or corruption.
   over PCI and use MSI interrupts.
 - **ACPI (M16) before USB and real hardware.** Real machines need AML for
   power-off and some device setup. QEMU mostly doesn't.
+
+- **After M19: security before big software (M20).** Networking is in and
+  self-hosting runs large untrusted programs, so permissions and memory
+  protections come first.
+- **Dynamic linking (M21) before self-hosting and graphics.** Compilers and
+  GUI software expect shared libraries; static ports of them are painful.
+- **Self-hosting (M22) before graphics (M23).** Once VEL OS builds itself, most
+  later work can happen inside it. The two can swap without breaking anything.
 
 ### Rules
 
