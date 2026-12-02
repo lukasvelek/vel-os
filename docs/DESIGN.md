@@ -15,6 +15,9 @@ Status: draft · Last updated: 2026-12-02
 | Test platform | QEMU (`qemu-system-x86_64`) + OVMF for UEFI | Fast iteration, gdb support |
 | Language | Freestanding C (C17) + minimal assembly | |
 | Kernel architecture | Monolithic (kept modular internally) | Simplest path to a working system: subsystems call each other directly, no IPC layer to design first; fastest by default; one address space is easy to debug; most reference material (OSDev wiki, xv6) assumes it. Cost: no fault isolation between drivers, so internal interfaces are kept clean by discipline |
+| User-space libc | Own minimal libc for M10–M11, then port mlibc (static) in M12 | mlibc is built for hobby kernels: one small "sysdeps" layer per OS, near-full POSIX, so software ports (M19) mostly just compile. The own libc stays small while the syscall ABI is still changing |
+| TCP/IP | Vendored lwIP | Mature, small, designed to be embedded; gets M18 working without writing TCP. The kernel provides the `sys_arch` port and the NIC drivers |
+| Filesystems | ext2 first (M15), then FAT32 | ext2 has Unix semantics (inodes, permissions, symlinks) that match the VFS. FAT32 follows for the ESP and USB sticks |
 | SMP | Designed in from the start, enabled after user mode (M8) | Enough exists by then to exercise real concurrency; doing it before storage/VFS avoids auditing every subsystem for locking at once. See §6 |
 
 ## 2. Repository layout
@@ -71,15 +74,15 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M9 | Storage | Initrd as a Limine module (USTAR tar), VFS layer |
 | M10 | Userland | ELF loader, `init`, shell, minimal libc |
 | M11 | Processes & IPC | `fork` (copy-on-write), `execve`, `waitpid`, `exit`; per-process fd table, `pipe`, `dup2`; basic signals (SIGINT, SIGKILL, SIGCHLD); `make test` (see §7) | Shell runs `ls \| wc` and Ctrl-C kills the foreground job; `make test` passes |
-| M12 | User-space hardening | FPU/SSE state saved per thread (FXSAVE, later XSAVE); every user pointer validated in syscalls; user page faults kill the process instead of the kernel; demand-zero paging; `brk`/`mmap`/`munmap` | A fuzzer that sends garbage pointers and syscall numbers cannot crash the kernel; user programs built with SSE run |
+| M12 | User-space hardening | FPU/SSE state saved per thread (FXSAVE, later XSAVE); every user pointer validated in syscalls; user page faults kill the process instead of the kernel; demand-zero paging; `brk`/`mmap`/`munmap`; per-thread TLS (FS base); port mlibc with VEL OS sysdeps, replacing the M10 libc | A fuzzer that sends garbage pointers and syscall numbers cannot crash the kernel; `init`, the shell and the test suite are rebuilt against mlibc and `make test` passes |
 | M13 | PCI & driver model | PCIe enumeration through ACPI MCFG (ECAM); MSI/MSI-X; driver registry that matches on vendor/device/class; `/dev` in the VFS (`null`, `zero`, `tty`, `fb0`) | Boot log lists every PCI device and the driver bound to it |
 | M14 | Block storage | virtio-blk first, then AHCI and NVMe; block cache; GPT partition parsing | All three drivers read and write sectors of a QEMU disk image |
-| M15 | Filesystem | ext2 (read first, then write) mounted in the VFS; root moves from the initrd to disk; `sync` and unmount at shutdown | Files created in VEL OS survive a reboot, and Linux can mount the image and read them |
+| M15 | Filesystem | ext2 (read first, then write) mounted in the VFS; root moves from the initrd to disk; `sync` and unmount at shutdown; then FAT32 (read/write, long file names) | Files created in VEL OS survive a reboot, and Linux can mount the image and read them; the boot disk's ESP mounts as FAT32 |
 | M16 | ACPI & time | AML interpreter (vendored uACPI, like Flanterm) for shutdown, reboot and the power button; HPET/invariant TSC calibration; RTC wall clock; `clock_gettime`, `nanosleep` | `shutdown` powers QEMU off cleanly; `date` prints the correct time |
 | M17 | USB | xHCI, device enumeration, HID boot-protocol keyboard and mouse, mass storage as a block device | Keyboard works with PS/2 removed (`-device qemu-xhci -device usb-kbd`) |
-| M18 | Networking | virtio-net, then e1000; Ethernet, ARP, IPv4, ICMP, UDP, DHCP, TCP; BSD sockets syscalls | Gets an address over DHCP, answers ping, and a user program fetches a page over HTTP |
+| M18 | Networking | Vendored lwIP: `sys_arch` port (threads, semaphores, mailboxes, timers on kernel primitives); virtio-net, then e1000, as lwIP netifs; DHCP; BSD sockets syscalls mapped onto lwIP inside the kernel | Gets an address over DHCP, answers ping, and a user program fetches a page over HTTP |
 | M19 | Real hardware & ports | Boot from a USB stick on a real UEFI PC; port existing software (e.g. Lua, DOOM) | Boots on at least one physical machine and runs a ported program |
-| Later | | Window system on `/dev/fb0`, audio (HDA), FAT32 (for the ESP), users and permissions, ASLR, power management, IOMMU | |
+| Later | | Window system on `/dev/fb0`, audio (HDA), users and permissions, ASLR, power management, IOMMU | |
 
 ## 6. SMP plan
 
@@ -140,8 +143,13 @@ memory map/unmap runs without crashes or corruption.
   `dma_alloc()`, which returns physical and HHDM addresses from the PMM.
 - **SMP rules from §6 still apply.** Every driver locks its state. Interrupts
   can arrive on any CPU.
-- **Vendor libraries for hard specs.** Vendor where writing it yourself teaches
-  little: uACPI for AML. Keep the decision open for TCP/IP and libc (see §10).
+- **Vendor libraries for hard specs.** uACPI (AML), lwIP (TCP/IP) and mlibc
+  (user-space libc) are vendored rather than written. Each one talks to the
+  kernel through one port layer (uACPI kernel API, lwIP `sys_arch`, mlibc
+  sysdeps), and that layer is the only VEL OS code it touches.
+- **mlibc prerequisites.** Before the port in M12, the kernel needs anonymous
+  `mmap`, FS-base TLS and saved FPU/SSE state. Threads in user space also need
+  `futex`. Build statically at first; a dynamic linker can come later.
 
 ### Automated testing (from M11)
 
@@ -170,6 +178,3 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 ## 10. Open questions
 
 - License?
-- libc: keep the M10 libc, or port mlibc once ports start (M19)?
-- TCP/IP: own stack (more learning) or vendored lwIP (faster to M18)?
-- First disk filesystem: ext2 (Unix semantics, matches the VFS) or FAT32 (needed for the ESP anyway)?
