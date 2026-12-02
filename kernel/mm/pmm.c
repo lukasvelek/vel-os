@@ -1,0 +1,121 @@
+#include <stdint.h>
+#include <stdbool.h>
+#include "mm/pmm.h"
+#include "lib/string.h"
+#include "core/kprintf.h"
+
+uint64_t hhdm_offset;
+
+static uint8_t *bitmap;         // 1 bit per page, 1 = used
+static uint64_t total_pages;    // pages covered by the bitmap
+static uint64_t free_pages;
+static uint64_t next_hint;      // where the next search starts
+
+static void set_used(uint64_t page) { bitmap[page / 8] |= (uint8_t)(1 << (page % 8)); }
+static void set_free(uint64_t page) { bitmap[page / 8] &= (uint8_t)~(1 << (page % 8)); }
+static bool is_used(uint64_t page) { return bitmap[page / 8] & (1 << (page % 8)); }
+
+void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm)
+{
+    hhdm_offset = hhdm;
+
+    // the bitmap only needs to reach the end of the highest usable region
+    uint64_t top = 0;
+    for (uint64_t i = 0; i < memmap->entry_count; i++)
+    {
+        struct limine_memmap_entry *e = memmap->entries[i];
+
+        if (e->type == LIMINE_MEMMAP_USABLE && e->base + e->length > top)
+            top = e->base + e->length;
+    }
+
+    total_pages = top / PAGE_SIZE;
+    uint64_t bitmap_size = (total_pages + 7) / 8;
+
+    // store the bitmap at the start of the first usable region that fits it
+    for (uint64_t i = 0; i < memmap->entry_count; i++)
+    {
+        struct limine_memmap_entry *e = memmap->entries[i];
+
+        if (e->type == LIMINE_MEMMAP_USABLE && e->length >= bitmap_size)
+        {
+            bitmap = PHYS_TO_VIRT(e->base);
+            break;
+        }
+    }
+
+    if(bitmap == NULL)
+        panic("pmm: no usable region big enough for the bitmap");
+
+    // start with everything used, then free the usable regions
+    // shortcut: bootloader-reclaimable memory stays used (it holds our stack and limine's responses)
+    // reclaim it once we have our own stack and copied what we need
+    memset(bitmap, 0xFF, bitmap_size);
+    for (uint64_t i = 0; i < memmap->entry_count; i++)
+    {
+        struct limine_memmap_entry *e = memmap->entries[i];
+
+        if (e->type != LIMINE_MEMMAP_USABLE)
+            continue;
+        
+        for (uint64_t p = e->base; p < e->base + e->length; p += PAGE_SIZE)
+        {
+            set_free(p / PAGE_SIZE);
+            free_pages++;
+        }
+    }
+
+    // the bitmap's own pages are in use
+    uint64_t bitmap_phys = (uint64_t)bitmap - hhdm_offset;
+    for (uint64_t p = bitmap_phys; p < bitmap_phys + bitmap_size; p += PAGE_SIZE)
+    {
+        set_used(p / PAGE_SIZE);
+        free_pages--;
+    }
+
+    // never hand out physical page 0, so 0 can't be confused with "no page"
+    if (total_pages > 0 && !is_used(0))
+    {
+        set_used(0);
+        free_pages--;
+    }
+}
+
+uint64_t pmm_alloc(void)
+{
+    for (uint64_t i = 0; i < total_pages; i++)
+    {
+        uint64_t page = (next_hint + i) % total_pages;
+
+        if (!is_used(page))
+        {
+            set_used(page);
+            free_pages--;
+            next_hint = page + 1;
+
+            uint64_t phys = page * PAGE_SIZE;
+            memset(PHYS_TO_VIRT(phys), 0, PAGE_SIZE);
+            
+            return phys;
+        }
+    }
+
+    panic("pmm: out of physical memory");
+}
+
+void pmm_free(uint64_t phys)
+{
+    uint64_t page = phys / PAGE_SIZE;
+
+    kassert(phys % PAGE_SIZE == 0);
+    kassert(page < total_pages);
+    kassert(is_used(page)); // catches double frees
+    
+    set_free(page);
+    free_pages++;
+}
+
+uint64_t pmm_free_pages(void)
+{
+    return free_pages;
+}

@@ -7,6 +7,10 @@
 #include "core/kprintf.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
+#include "lib/string.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
+#include "mm/heap.h"
 
 __attribute__((used, section(".limine_requests")))
 static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(4);
@@ -17,58 +21,55 @@ static volatile struct limine_framebuffer_request framebuffer_request = {
     .revision = 0
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_memmap_request memmap_request = {
+    .id = LIMINE_MEMMAP_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_hhdm_request hhdm_request = {
+    .id = LIMINE_HHDM_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_address_request executable_address_request = {
+    .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+    .revision = 0
+};
+
 __attribute__((used, section(".limine_requests_start")))
 static volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
-void *memcpy(void *restrict dest, const void *restrict src, size_t n)
+// quick checks that the allocators behave; panics with the failing line if not
+static void mm_selftest(void)
 {
-    uint8_t *d = dest;
-    const uint8_t *s = src;
+    uint64_t a = pmm_alloc();
+    uint64_t b = pmm_alloc();
+    kassert(a != b);
+    kassert(a % PAGE_SIZE == 0 && b % PAGE_SIZE == 0);
+    pmm_free(a);
+    pmm_free(b);
 
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    char *x = kmalloc(100);
+    char *y = kmalloc(5000); // bigger than one page
+    kassert(x != NULL && y != NULL && x != y);
+    kassert((uint64_t)x % 16 == 0 && (uint64_t)y % 16 == 0);
+    memset(x, 'x', 100);
+    memset(y, 'y', 5000);
+    kassert(x[99] == 'x' && y[0] == 'y' && y[4999] == 'y');
 
-    return dest;
-}
+    kfree(x);
+    char *z = kmalloc(50);
+    kassert(z == x); // freed block gets reused
+    kfree(y);
+    kfree(z);
 
-void *memset(void *s, int c, size_t n)
-{
-    uint8_t *p = s;
-
-    for(size_t i = 0; i < n; i++) p[i] = (uint8_t)c;
-
-    return s;
-}
-
-void *memmove(void *dest, const void *src, size_t n)
-{
-    uint8_t *d = dest;
-    const uint8_t *s = src;
-
-    if (s > d)
-    {
-        for (size_t i = 0; i < n; i++) d[i] = s[i];
-    }
-    else if (s < d)
-    {
-        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
-    }
-
-    return dest;
-}
-
-int memcmp(const void *a, const void *b, size_t n)
-{
-    const uint8_t *p = a, *q = b;
-
-    for (size_t i = 0; i < n; i++)
-    {
-        if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
-    }
-
-    return 0;
+    kprintf("mm self-test passed\n");
 }
 
 void kmain(void)
@@ -92,6 +93,15 @@ void kmain(void)
     gdt_init();
     idt_init();
     kprintf("GDT and IDT loaded\n");
+
+    if (memmap_request.response == NULL || hhdm_request.response == NULL || executable_address_request.response == NULL)
+        panic("Limine did not provide memory map / HHDM / kernel address");
+
+    pmm_init(memmap_request.response, hhdm_request.response->offset);
+    vmm_init(memmap_request.response, executable_address_request.response);
+    kprintf("paging: own page tables loaded, %lu MiB free\n", pmm_free_pages() * PAGE_SIZE / (1024 * 1024));
+
+    mm_selftest();
 
     panic("End of kmain (this is expected)");
 }
