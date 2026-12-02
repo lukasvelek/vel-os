@@ -14,6 +14,8 @@
 #include "drivers/console.h"
 #include "drivers/timer.h"
 #include "drivers/keyboard.h"
+#include "fs/vfs.h"
+#include "fs/tarfs.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -55,6 +57,12 @@ static volatile struct limine_rsdp_request rsdp_request = {
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_mp_request mp_request = {
     .id = LIMINE_MP_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
     .revision = 0
 };
 
@@ -175,8 +183,75 @@ static void smp_stress_test(uint32_t cpu_count)
             STRESS_THREADS + 2 * cpu_count, STRESS_REMAPS);
 }
 
-// built-in user programs from user/programs.S
-extern const char hello_start[], hello_end[], evil_start[], evil_end[];
+static void initrd_mount(void)
+{
+    if (module_request.response == NULL || module_request.response->module_count < 1)
+        panic("Limine did not load the initrd module");
+
+    struct limine_file *f = module_request.response->modules[0];
+    vfs_mount_root(tarfs_mount(f->address, f->size));
+    kprintf("initrd: %lu KiB at %p, mounted as /\n", f->size / 1024, f->address);
+}
+
+static void vfs_list(struct vnode *dir, const char *path, int depth)
+{
+    struct vfs_dirent d;
+
+    for (uint64_t i = 0; vfs_readdir(dir, i, &d) == 0; i++)
+    {
+        char child[512];
+        size_t plen = strlen(path), nlen = strlen(d.name);
+        kassert(plen + 1 + nlen < sizeof(child));
+        memcpy(child, path, plen);
+        child[plen] = '/';
+        memcpy(child + plen + 1, d.name, nlen + 1);
+
+        struct vnode *n = vfs_lookup(child);
+        kassert(n != NULL && n->type == d.type);
+        kprintf("  %s%s (%lu bytes)\n", child, d.type == VFS_DIR ? "/" : "", n->size);
+
+        if (d.type == VFS_DIR && depth < 8)
+            vfs_list(n, child, depth + 1);
+    }
+}
+
+static void vfs_selftest(void)
+{
+    vfs_list(vfs_lookup("/"), "", 0);
+
+    struct vnode *motd = vfs_lookup("/etc/motd");
+    kassert(motd != NULL && motd->type == VFS_FILE && motd->size > 4);
+    kassert(vfs_lookup("//etc/./motd") == motd);
+    kassert(vfs_lookup("/etc/motd/x") == NULL);
+    kassert(vfs_lookup("/nope") == NULL);
+    kassert(vfs_lookup("etc/motd") == NULL); // only absolute paths
+    kassert(vfs_read(vfs_lookup("/etc"), 0, NULL, 0) == -1);
+
+    char buf[256];
+    uint64_t len = motd->size < sizeof(buf) - 1 ? motd->size : sizeof(buf) - 1;
+    kassert(vfs_read(motd, 0, buf, len) == (int64_t)len);
+    char tail[4];
+    kassert(vfs_read(motd, motd->size - 2, tail, sizeof(tail)) == 2); // clamped at the end
+    kassert(tail[0] == buf[motd->size - 2]);
+    kassert(vfs_read(motd, motd->size, tail, sizeof(tail)) == 0);
+    buf[len] = '\0';
+    kprintf("/etc/motd: %s", buf);
+
+    kprintf("vfs self-test passed\n");
+}
+
+// loads a flat binary from the vfs and starts it as a user process
+static void spawn_file(const char *path)
+{
+    struct vnode *f = vfs_lookup(path);
+    if (f == NULL || f->type != VFS_FILE)
+        panic("%s: not found", path);
+
+    void *code = kmalloc(f->size);
+    kassert(code != NULL && vfs_read(f, 0, code, f->size) == (int64_t)f->size);
+    process_spawn(path, code, f->size);
+    kfree(code);
+}
 
 void kmain(void)
 {
@@ -209,6 +284,9 @@ void kmain(void)
     kprintf("paging: own page tables loaded, %lu MiB free\n", pmm_free_pages() * PAGE_SIZE / (1024 * 1024));
 
     mm_selftest();
+
+    initrd_mount();
+    vfs_selftest();
 
     sched_init();
     
@@ -246,8 +324,8 @@ void kmain(void)
     // the free page count after both rounds is the same.
     uint64_t free_after[2];
     for (int round = 0; round < 2; round++) {
-        process_spawn("hello", hello_start, hello_end - hello_start);
-        process_spawn("evil", evil_start, evil_end - evil_start);
+        spawn_file("/bin/hello");
+        spawn_file("/bin/evil");
         timer_sleep_ms(2000);
         free_after[round] = pmm_free_pages();
     }

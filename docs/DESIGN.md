@@ -30,6 +30,9 @@ kernel/
   arch/x86_64/            GDT, IDT, interrupt stubs, port I/O, CPU helpers
   mm/                     physical + virtual memory, heap
   drivers/                serial, framebuffer console, keyboard, timer
+  fs/                     VFS layer, tarfs (the initrd)
+user/                     user programs, built as flat binaries into the initrd's /bin
+initrd/                   files copied as is into the initrd (packed as USTAR tar)
 linker.ld                 kernel memory layout
 Makefile                  build kernel ELF, build ISO, run QEMU
 tools/                    helper scripts (e.g. fetching Limine, OVMF)
@@ -71,7 +74,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M6 | Multitasking | Kernel threads, context switch, preemptive round-robin scheduler |
 | M7 | User mode | Ring 3, `syscall`/`sysret` (STAR/LSTAR/SFMASK MSRs), per-process address space |
 | M8 | SMP | All CPUs started via the Limine MP request, per-CPU scheduling, IPIs, TLB shootdown (see §6) |
-| M9 | Storage | Initrd as a Limine module (USTAR tar), VFS layer |
+| M9 | Storage | Initrd as a Limine module (USTAR tar), VFS layer (vnodes with read/lookup/readdir ops; read-only, absolute paths, one root mount) | Kernel lists the initrd, reads `/etc/motd`, and starts the user programs from `/bin` instead of embedding them |
 | M10 | Userland | ELF loader, `init`, shell, minimal libc |
 | M11 | Processes & IPC | `fork` (copy-on-write), `execve`, `waitpid`, `exit`; per-process fd table, `pipe`, `dup2`; basic signals (SIGINT, SIGKILL, SIGCHLD); `make test` (see §7) | Shell runs `ls \| wc` and Ctrl-C kills the foreground job; `make test` passes |
 | M12 | User-space hardening | FPU/SSE state saved per thread (FXSAVE, later XSAVE); every user pointer validated in syscalls; user page faults kill the process instead of the kernel; demand-zero paging; `brk`/`mmap`/`munmap`; per-thread TLS (FS base); port mlibc with VEL OS sysdeps, replacing the M10 libc | A fuzzer that sends garbage pointers and syscall numbers cannot crash the kernel; `init`, the shell and the test suite are rebuilt against mlibc and `make test` passes |
