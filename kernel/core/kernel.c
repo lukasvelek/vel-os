@@ -2,11 +2,14 @@
 #include <stddef.h>
 #include <limine.h>
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/pic.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
+#include "drivers/pit.h"
+#include "drivers/keyboard.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -103,5 +106,27 @@ void kmain(void)
 
     mm_selftest();
 
-    panic("End of kmain (this is expected)");
+    pic_init();
+    pit_init(100); // 100 ticks per second
+    keyboard_init();
+    sti();
+
+    kprintf("interrupts on, sleeping 1 second...");
+    timer_sleep_ms(1000);
+    kprintf("done (%lu ticks)\n", timer_ticks());
+
+    kprintf("type something:\n");
+    for (;;)
+    {
+        int c;
+        while ((c = keyboard_getchar()) >= 0)
+        {
+            if (c == '\b')
+                kprintf("\b \b");
+            else
+                kprintf("%c", c);
+        }
+
+        wait_for_interrupt(); // the next keyboard or timer IRQ wakes us
+    }
 }

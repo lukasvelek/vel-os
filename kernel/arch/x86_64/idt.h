@@ -10,3 +10,6 @@ struct interrupt_frame {
 };
 
 void idt_init(void);
+
+typedef void (*irq_handler_t)(void);
+void irq_register(int irq, irq_handler_t handler); // also unmasks the IRQ
