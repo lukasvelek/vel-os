@@ -4,7 +4,7 @@
 #include "core/sched.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
-#include "drivers/pit.h"
+#include "drivers/timer.h"
 #include "lib/string.h"
 #include "mm/vmm.h"
 

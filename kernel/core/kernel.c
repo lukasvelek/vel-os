@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <limine.h>
 #include "arch/x86_64/cpu.h"
-#include "arch/x86_64/pic.h"
+#include "arch/x86_64/apic.h"
 #include "arch/x86_64/percpu.h"
 #include "arch/x86_64/idt.h"
 #include "core/kprintf.h"
@@ -11,7 +11,7 @@
 #include "core/process.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
-#include "drivers/pit.h"
+#include "drivers/timer.h"
 #include "drivers/keyboard.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
@@ -42,6 +42,12 @@ static volatile struct limine_hhdm_request hhdm_request = {
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_address_request executable_address_request = {
     .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute((used, section(".limine_requests")))
+static volatile struct limine_rsdp_request rsdp_request = {
+    .id = LIMINE_RSDP_REQUEST_ID,
     .revision = 0
 };
 
@@ -114,8 +120,17 @@ void kmain(void)
     mm_selftest();
 
     sched_init();
-    pic_init();
-    pit_init(100); // 100 ticks per second
+    
+    if (rsdp_request.response == NULL)
+        panic("Limine did not provide the ACPI RSDP");
+
+    uint64_t rsdp = (uint64_t)rsdp_request.response->address;
+
+    if (rsdp >= hhdm_offset)
+        rsdp -= hhdm_offset; // limine versions differ on whether this is physical or in the hhdm
+
+    apic_init(rsdp);
+    timer_init(100); // 100 ticks per second
 
     keyboard_init();
     sti();

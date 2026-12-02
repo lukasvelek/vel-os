@@ -11,5 +11,9 @@ struct interrupt_frame {
 
 void idt_init(void);
 
+#define IRQ_BASE        32   // irq n arrives as vector irq_base + n
+#define IRQ_LAPIC_TIMER 16   // irqs 0-15 are the isa irqs (through the ioapic), 16 is the local apic timer
+#define SPURIOUS_VECTOR 0xFF // the local apic's; needs no eoi
+
 typedef void (*irq_handler_t)(void);
-void irq_register(int irq, irq_handler_t handler); // also unmasks the IRQ
+void irq_register(int irq, irq_handler_t handler); // also routes isa irqs through the ioapic

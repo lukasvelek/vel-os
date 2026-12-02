@@ -87,6 +87,16 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
     __asm__ volatile ("mov %0, %%cr3" : : "r"(kernel_pml4) : "memory");
 }
 
+// for physical memory the hhdm skipped (mmio, firmware tables); never executable
+void *vmm_map_phys(uint64_t phys, uint64_t len, uint64_t flags)
+{
+    uint64_t base = ALIGN_DOWN(phys, PAGE_SIZE);
+    
+    map_range(base + hhdm_offset, base, ALIGN_UP(phys + len, PAGE_SIZE) - base, flags | PTE_NX);
+
+    return PHYS_TO_VIRT(phys);
+}
+
 uint64_t vmm_kernel_pml4(void)
 {
     return kernel_pml4;

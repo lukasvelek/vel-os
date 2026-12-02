@@ -3,7 +3,7 @@
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/cpu.h"
-#include "arch/x86_64/pic.h"
+#include "arch/x86_64/apic.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 
@@ -27,7 +27,8 @@ _Static_assert(sizeof(struct interrupt_frame) == 22 * 8, "must match isr.S");
 
 static struct idt_entry idt[256];
 
-extern const uint64_t isr_stub_table[48]; // defined in isr.S
+extern const uint64_t isr_stub_table[49]; // defined in isr.S
+extern const char isr255[];
 
 static void idt_set(int vector, uint64_t handler, uint8_t ist)
 {
@@ -44,8 +45,10 @@ static void idt_set(int vector, uint64_t handler, uint8_t ist)
 
 void idt_init(void)
 {
-    for (int i = 0; i < 48; i++)
+    for (int i = 0; i < 49; i++)
         idt_set(i, isr_stub_table[i], i == 8 ? 1 : 0); // double fault runs on IST1
+
+    idt_set(SPURIOUS_VECTOR, (uint64_t)isr255, 0);
 
     struct idtr idtr = { sizeof(idt) - 1, (uint64_t)idt };
 
@@ -63,25 +66,27 @@ static const char *const exception_names[32] = {
     "Hypervisor injection exception", "VMM communication exception", "Security exception", "Reserved",
 };
 
-static irq_handler_t irq_handlers[16];
+static irq_handler_t irq_handlers[IRQ_LAPIC_TIMER + 1];
 
 void irq_register(int irq, irq_handler_t handler)
 {
     irq_handlers[irq] = handler;
-    pic_unmask(irq);
+    if (irq < 16)
+        ioapic_route(irq);
 }
 
 // called from isr.S for every vector. IRQs return; exceptions are still fatal
 void isr_handler(struct interrupt_frame *f)
 {
-    if(f->vector >= IRQ_BASE)
+    if (f->vector == SPURIOUS_VECTOR)
+        return;
+
+    if (f->vector >= IRQ_BASE)
     {
         int irq = (int)(f->vector - IRQ_BASE);
-        if (pic_is_spurious(irq))
-            return;
 
         // EOI first: the timer handler may switch to another thread and not come back here for a while.
-        pic_eoi(irq);
+        lapic_eoi();
 
         if (irq_handlers[irq] != NULL)
             irq_handlers[irq]();
