@@ -14,6 +14,9 @@ void idt_load(void); // loads it on another CPU
 
 #define IRQ_BASE        32   // irq n arrives as vector irq_base + n
 #define IRQ_LAPIC_TIMER 16   // irqs 0-15 are the isa irqs (through the ioapic), 16 is the local apic timer
+#define IRQ_RESCHEDULE  17   // IPIs from other cpus
+#define IRQ_TLB_FLUSH   18
+#define IRQ_COUNT       19
 #define SPURIOUS_VECTOR 0xFF // the local apic's; needs no eoi
 
 typedef void (*irq_handler_t)(void);

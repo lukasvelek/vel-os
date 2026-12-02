@@ -5,6 +5,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/apic.h"
 #include "core/kprintf.h"
+#include "arch/x86_64/smp.h"
 #include "core/sched.h"
 
 struct idt_entry {
@@ -27,7 +28,8 @@ _Static_assert(sizeof(struct interrupt_frame) == 22 * 8, "must match isr.S");
 
 static struct idt_entry idt[256];
 
-extern const uint64_t isr_stub_table[49]; // defined in isr.S
+#define STUB_COUNT (IRQ_BASE + IRQ_COUNT)
+extern const uint64_t isr_stub_table[STUB_COUNT]; // defined in isr.S
 extern const char isr255[];
 
 static void idt_set(int vector, uint64_t handler, uint8_t ist)
@@ -45,8 +47,10 @@ static void idt_set(int vector, uint64_t handler, uint8_t ist)
 
 void idt_init(void)
 {
-    for (int i = 0; i < 49; i++)
-        idt_set(i, isr_stub_table[i], i == 8 ? 1 : 0); // double fault runs on IST1
+    // double fault and NMI run on IST1: an NMI can arrive in syscall_entry before it has switched
+    // off the user stack. They can share it because both end in halt().
+    for (int i = 0; i < STUB_COUNT; i++)
+        idt_set(i, isr_stub_table[i], i == 8 || i == 2 ? 1 : 0);
 
     idt_set(SPURIOUS_VECTOR, (uint64_t)isr255, 0);
 
@@ -71,7 +75,7 @@ static const char *const exception_names[32] = {
     "Hypervisor injection exception", "VMM communication exception", "Security exception", "Reserved",
 };
 
-static irq_handler_t irq_handlers[IRQ_LAPIC_TIMER + 1];
+static irq_handler_t irq_handlers[IRQ_COUNT];
 
 void irq_register(int irq, irq_handler_t handler)
 {
@@ -85,6 +89,9 @@ void isr_handler(struct interrupt_frame *f)
 {
     if (f->vector == SPURIOUS_VECTOR)
         return;
+
+    if (f->vector == 2)
+        smp_nmi(); // halts here if another cpu panicked
 
     if (f->vector >= IRQ_BASE)
     {
@@ -129,5 +136,5 @@ void isr_handler(struct interrupt_frame *f)
     kprintf("R8=%lx R9=%lx R10=%lx R11=%lx\n", f->r8, f->r9, f->r10, f->r11);
     kprintf("R12=%lx R13=%lx R14=%lx R15=%lx\n", f->r12, f->r13, f->r14, f->r15);
 
-    halt();
+    panic("exception in kernel mode"); // stops the other cpus too
 }

@@ -2,11 +2,18 @@
 #include <stddef.h>
 #include "mm/vmm.h"
 #include "mm/pmm.h"
+#include "arch/x86_64/cpu.h"
+#include "arch/x86_64/smp.h"
+#include "core/spinlock.h"
 
 // defined in linker.ld
 extern char __text_start[], __rodata_start[], __data_start[], __kernel_end[];
 
 static uint64_t kernel_pml4;    // physical address
+
+// Guards all page tables (the kernel half is shared by every address space).
+// Lock order: heap_lock before vmm_lock before pmm_lock.
+static spinlock_t vmm_lock = SPINLOCK_INIT;
 
 // return the next-level table, creating it if needed
 static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
@@ -26,14 +33,51 @@ void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags)
 
 void vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
 {
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+
     uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);
     uint64_t *pdpt = next_table(pml4, (virt >> 39) & 0x1FF, flags);
     uint64_t *pd   = next_table(pdpt, (virt >> 30) & 0x1FF, flags);
     uint64_t *pt   = next_table(pd,   (virt >> 21) & 0x1FF, flags);
 
-    pt[(virt >> 12) & 0x1FF] = (phys & PTE_ADDR) | flags | PTE_PRESENT;
+    uint64_t *pte = &pt[(virt >> 12) & 0x1FF];
+    uint64_t old = *pte;
+    *pte = (phys & PTE_ADDR) | flags | PTE_PRESENT;
 
-    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+    if ((old & PTE_PRESENT) && old != *pte)
+        smp_tlb_shootdown(virt);   // a remap: other cpus may still use the old entry
+    else
+        invlpg(virt);
+
+    spin_unlock_irqrestore(&vmm_lock, irq);
+}
+
+uint64_t vmm_unmap(uint64_t virt)
+{
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    uint64_t *table = PHYS_TO_VIRT(kernel_pml4);
+    uint64_t phys = 0;
+
+    for (int shift = 39; ; shift -= 9)
+    {
+        uint64_t *entry = &table[(virt >> shift) & 0x1FF];
+
+        if (!(*entry & PTE_PRESENT))
+            break;
+
+        if (shift == 12)
+        {
+            phys = *entry & PTE_ADDR;
+            *entry = 0;
+            smp_tlb_shootdown(virt);
+            break;
+        }
+
+        table = PHYS_TO_VIRT(*entry & PTE_ADDR);
+    }
+
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return phys;
 }
 
 static void map_range(uint64_t virt, uint64_t phys, uint64_t size, uint64_t flags)

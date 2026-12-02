@@ -102,6 +102,79 @@ static void busy_thread(void *arg)
         __atomic_fetch_or(&cpus_seen, 1ULL << this_cpu()->id, __ATOMIC_RELAXED);
 }
 
+// ---- SMP stress test: thread churn, plus page remaps that every cpu must see ----
+
+#define STRESS_THREADS 1000
+#define STRESS_REMAPS  300
+#define STRESS_VA      0xffffd00000000000ULL // unused kernel address
+
+static volatile uint64_t churn_done, checkers_left, remap_round, stress_stop;
+static volatile uint64_t remap_seen[STRESS_REMAPS + 1]; // bit n: cpu n checked the page in that round
+
+static void churn_thread(void *arg)
+{
+    kfree(kmalloc((uint64_t)arg % 5000 + 1)); // some heap traffic, sometimes growing the heap
+    __atomic_fetch_add(&churn_done, 1, __ATOMIC_RELAXED);
+}
+
+// The page at STRESS_VA holds the round it was mapped in. A cpu that missed a shootdown
+// still reads the page of an older round.
+static void checker_thread(void *arg)
+{
+    (void)arg;
+    while (!stress_stop)
+    {
+        uint64_t flags = irq_save(); // stay on one cpu between reading and recording
+        uint64_t round = __atomic_load_n(&remap_round, __ATOMIC_ACQUIRE);
+        uint64_t value = *(volatile uint64_t *)STRESS_VA;
+        uint32_t cpu = this_cpu()->id;
+
+        if (value != round && value != round + 1) // the next remap may already be done, an older one never
+            panic("cpu %u reads round %lu's page in round %lu: stale TLB entry", cpu, value, round);
+        __atomic_fetch_or(&remap_seen[round], 1ULL << cpu, __ATOMIC_RELAXED);
+        irq_restore(flags);
+        thread_yield(); // move on, so every cpu gets a checker soon
+    }
+    __atomic_fetch_sub(&checkers_left, 1, __ATOMIC_RELAXED);
+}
+
+static void smp_stress_test(uint32_t cpu_count)
+{
+    uint64_t all = cpu_count == 64 ? ~0ULL : (1ULL << cpu_count) - 1;
+    uint64_t pages[2] = { pmm_alloc(), pmm_alloc() }; // zeroed: round 0's value
+    vmm_map(STRESS_VA, pages[0], PTE_WRITE | PTE_NX);
+
+    checkers_left = 2 * cpu_count;
+    for (uint32_t i = 0; i < 2 * cpu_count; i++)
+        thread_create("checker", checker_thread, NULL, 0);
+    for (uint64_t i = 0; i < STRESS_THREADS; i++)
+        thread_create("churn", churn_thread, (void *)(i * 37), 0);
+
+    for (uint64_t round = 1; round <= STRESS_REMAPS; round++)
+    {
+        while (remap_seen[round - 1] != all)
+            thread_yield();
+
+        uint64_t page = pages[round % 2];
+        *(volatile uint64_t *)PHYS_TO_VIRT(page) = round;
+        vmm_map(STRESS_VA, page, PTE_WRITE | PTE_NX); // a remap: needs a TLB shootdown
+        __atomic_store_n(&remap_round, round, __ATOMIC_RELEASE);
+    }
+
+    while (remap_seen[STRESS_REMAPS] != all || churn_done != STRESS_THREADS)
+        thread_yield();
+    stress_stop = 1;
+    while (checkers_left != 0)
+        thread_yield();
+
+    kassert(vmm_unmap(STRESS_VA) == pages[STRESS_REMAPS % 2]);
+    kassert(vmm_unmap(STRESS_VA) == 0);
+    pmm_free(pages[0]);
+    pmm_free(pages[1]);
+    kprintf("smp stress test passed: %u threads, %u remaps checked by all cpus\n",
+            STRESS_THREADS + 2 * cpu_count, STRESS_REMAPS);
+}
+
 // built-in user programs from user/programs.S
 extern const char hello_start[], hello_end[], evil_start[], evil_end[];
 
@@ -166,6 +239,8 @@ void kmain(void)
     timer_sleep_ms(1000);
     kassert(__builtin_popcountll(cpus_seen) == (int)cpu_count);
     kprintf("smp test passed: threads ran on all %u cpus\n", cpu_count);
+
+    smp_stress_test(cpu_count);
 
     // Run the user programs twice. If exited processes give back all their memory,
     // the free page count after both rounds is the same.

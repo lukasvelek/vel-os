@@ -36,6 +36,12 @@ static inline void io_wait(void)
     outb(0x80, 0);
 }
 
+// drops this cpu's TLB entry for one page; other cpus need smp_tlb_shootdown
+static inline void invlpg(uint64_t virt)
+{
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+}
+
 static inline void cli(void)
 {
     __asm__ volatile ("cli" : : : "memory");

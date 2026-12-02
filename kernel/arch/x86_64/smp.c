@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdbool.h>
 #include <limine.h>
 #include "arch/x86_64/smp.h"
 #include "arch/x86_64/apic.h"
@@ -7,13 +8,21 @@
 #include "arch/x86_64/percpu.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
+#include "core/spinlock.h"
 #include "core/syscall.h"
 #include "drivers/timer.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
 
-static uint32_t cpus_online = 1; // the bsp
+static uint32_t lapic_ids[MAX_CPUS];       // by cpu id
+static volatile uint64_t online;           // cpus that are up and take IPIs
+
+static void set_online(uint32_t id)
+{
+    lapic_ids[id] = lapic_id();
+    __atomic_fetch_or(&online, 1ULL << id, __ATOMIC_SEQ_CST);
+}
 
 // limine start here each ap here: 64-bit mode, interrupts off, on a limine stack (in the hhdm)
 static void ap_main(struct limine_mp_info *info)
@@ -31,7 +40,7 @@ static void ap_main(struct limine_mp_info *info)
     timer_init_ap();
 
     kprintf("cpu %u online (LAPIC id %u)\n", cpu->id, info->lapic_id);
-    __atomic_fetch_add(&cpus_online, 1, __ATOMIC_RELEASE);
+    set_online(cpu->id);
 
     sti();
     for (;;)
@@ -40,6 +49,10 @@ static void ap_main(struct limine_mp_info *info)
 
 uint32_t smp_init(struct limine_mp_response *mp)
 {
+    irq_register(IRQ_RESCHEDULE, schedule);
+    irq_register(IRQ_TLB_FLUSH, smp_tlb_flush_pending);
+    set_online(0);
+
     if (mp == NULL)
     {
         kprintf("SMP: limine gave no mp response, running on 1 cpu\n");
@@ -47,7 +60,7 @@ uint32_t smp_init(struct limine_mp_response *mp)
     }
 
     uint32_t next_id = 1;
-    for (uint64_t i = 0; i < mp->cpu_count; i++)
+    for (uint64_t i = 0; i < mp->cpu_count && next_id < MAX_CPUS; i++)
     {
         struct limine_mp_info *info = mp->cpus[i];
         if (info->lapic_id == mp->bsp_lapic_id)
@@ -63,9 +76,88 @@ uint32_t smp_init(struct limine_mp_response *mp)
         __atomic_store_n(&info->goto_address, ap_main, __ATOMIC_SEQ_CST); // the ap starts now
     }
 
-    while (__atomic_load_n(&cpus_online, __ATOMIC_ACQUIRE) < mp->cpu_count)
+    while ((uint32_t)__builtin_popcountll(__atomic_load_n(&online, __ATOMIC_ACQUIRE)) < next_id)
         __builtin_ia32_pause();
-    
-    kprintf("smp: %lu cpus online\n", mp->cpu_count);
-    return (uint32_t)mp->cpu_count;
+
+    kprintf("smp: %u cpus online\n", next_id);
+    return next_id;
+}
+
+void smp_reschedule(uint32_t cpu_id)
+{
+    if (online & (1ULL << cpu_id)) // not yet if it's still starting up
+        lapic_send_ipi(lapic_ids[cpu_id], IRQ_BASE + IRQ_RESCHEDULE);
+}
+
+// ---- TLB shootdown ----
+
+static spinlock_t tlb_lock = SPINLOCK_INIT;  // one shootdown at a time
+static volatile uint64_t tlb_addr;
+static volatile uint64_t tlb_waiting;        // cpus that still have to flush tlb_addr
+
+void smp_tlb_flush_pending(void)
+{
+    uint64_t me = 1ULL << this_cpu()->id;
+
+    if (__atomic_load_n(&tlb_waiting, __ATOMIC_ACQUIRE) & me)
+    {
+        invlpg(tlb_addr);
+        __atomic_fetch_and(&tlb_waiting, ~me, __ATOMIC_RELEASE);
+    }
+}
+
+void smp_tlb_shootdown(uint64_t virt)
+{
+    invlpg(virt);
+
+    uint64_t flags = spin_lock_irqsave(&tlb_lock);
+    uint64_t others = online & ~(1ULL << this_cpu()->id);
+
+    if (others != 0)
+    {
+        tlb_addr = virt;
+        __atomic_store_n(&tlb_waiting, others, __ATOMIC_RELEASE);
+
+        for (uint32_t id = 0; id < MAX_CPUS; id++)
+            if (others & (1ULL << id))
+                lapic_send_ipi(lapic_ids[id], IRQ_BASE + IRQ_TLB_FLUSH);
+
+        while (__atomic_load_n(&tlb_waiting, __ATOMIC_ACQUIRE) != 0)
+            __builtin_ia32_pause();
+    }
+
+    spin_unlock_irqrestore(&tlb_lock, flags);
+}
+
+// ---- panic: stop everyone ----
+
+static volatile bool panicking;
+static volatile uint32_t stopped;           // cpus halted by the panic NMI
+
+bool smp_stop_others(void)
+{
+    if (__atomic_exchange_n(&panicking, true, __ATOMIC_SEQ_CST))
+        return false;
+
+    uint64_t others = online & ~(1ULL << this_cpu()->id);
+
+    for (uint32_t id = 0; id < MAX_CPUS; id++)
+        if (others & (1ULL << id))
+            lapic_send_nmi(lapic_ids[id]);
+
+    // bounded: a wedged cpu must not keep the panic message from printing
+    for (uint32_t i = 0; i < (1u << 26) && stopped < (uint32_t)__builtin_popcountll(others); i++)
+        __builtin_ia32_pause();
+
+    return true;
+}
+
+// Doesn't use this_cpu(): the NMI may arrive where GS base is still the user's.
+void smp_nmi(void)
+{
+    if (!panicking)
+        return;
+
+    __atomic_fetch_add(&stopped, 1, __ATOMIC_SEQ_CST);
+    halt();
 }

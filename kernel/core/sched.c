@@ -4,6 +4,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/percpu.h"
+#include "arch/x86_64/smp.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
@@ -29,6 +30,7 @@ void thread_trampoline(void);                             // switch.S
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static struct thread *queue_head, *queue_tail;   // ready to run, first in first out
 static struct thread *zombies;                   // exited, waiting to be freed
+static uint64_t idle_cpus;                       // bit n: cpu n runs its idle thread
 
 static struct thread boot_thread;   // kmain
 
@@ -99,6 +101,10 @@ void sched_init_ap(void)
     struct cpu *cpu = this_cpu();
     cpu->current = t;
     cpu->idle = t;
+
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    idle_cpus |= 1ULL << cpu->id;
+    spin_unlock_irqrestore(&sched_lock, flags);
 }
 
 void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
@@ -106,7 +112,11 @@ void thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t 
     struct thread *t = thread_alloc(name, entry, arg, cr3);
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     enqueue(t);
+    uint64_t others = idle_cpus & ~(1ULL << this_cpu()->id);
     spin_unlock_irqrestore(&sched_lock, flags);
+
+    if (others != 0)
+        smp_reschedule(__builtin_ctzll(others)); // wake one idle cpu now instead of at its next tick
 }
 
 // Frees exited threads. Their stacks are no longer in use: a thread only joins the zombie
@@ -141,6 +151,10 @@ void schedule(void)
     struct thread *next = dequeue();
     if (next == NULL)
         next = cpu->idle;
+    if (next == cpu->idle)
+        idle_cpus |= 1ULL << cpu->id;
+    else
+        idle_cpus &= ~(1ULL << cpu->id);
     if (next == old) {
         spin_unlock(&sched_lock);
         return;

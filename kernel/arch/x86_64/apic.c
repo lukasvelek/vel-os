@@ -49,6 +49,8 @@ struct madt {
 #define LAPIC_ID             0x020
 #define LAPIC_TPR            0x080
 #define LAPIC_EOI            0x0B0
+#define LAPIC_ICR_LOW        0x300
+#define LAPIC_ICR_HIGH       0x310
 #define LAPIC_SVR            0x0F0
 #define LAPIC_LVT_TIMER      0x320
 #define LAPIC_LVT_LINT0      0x350
@@ -60,6 +62,8 @@ struct madt {
 #define LVT_TIMER_PERIODIC   (1 << 17)
 #define SVR_ENABLE           (1 << 8)
 #define TIMER_DIVIDE_16      0x3
+#define ICR_NMI              (4 << 8)
+#define ICR_PENDING          (1 << 12)
 
 #define IOAPIC_VERSION       0x01
 #define IOAPIC_REDIRECT(n)   (0x10 + 2 * (n))
@@ -228,6 +232,26 @@ uint32_t lapic_id(void)
 void lapic_eoi(void)
 {
     lapic_write(LAPIC_EOI, 0);
+}
+
+static void send_icr(uint32_t dest_lapic_id, uint32_t low)
+{
+    uint64_t flags = irq_save();               // an interrupt on this cpu must not send between the two writes
+    while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING)
+        __builtin_ia32_pause();
+    lapic_write(LAPIC_ICR_HIGH, dest_lapic_id << 24);
+    lapic_write(LAPIC_ICR_LOW, low);           // writing the low half sends it
+    irq_restore(flags);
+}
+
+void lapic_send_ipi(uint32_t dest_lapic_id, uint8_t vector)
+{
+    send_icr(dest_lapic_id, vector);           // fixed delivery, physical destination
+}
+
+void lapic_send_nmi(uint32_t dest_lapic_id)
+{
+    send_icr(dest_lapic_id, ICR_NMI);
 }
 
 // Counts LAPIC timer ticks during 10 ms measured by PIT channel 2, which needs no interrupt

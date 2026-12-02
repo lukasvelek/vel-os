@@ -18,6 +18,7 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
 
 void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags);     // maps one 4 KiB page in the kernel's page tables
 void vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
+uint64_t vmm_unmap(uint64_t virt); // kernel tables, all cpus; returns the physical page it mapped (0 if none) for the caller to free
 uint64_t vmm_kernel_pml4(void);
 void *vmm_map_phys(uint64_t phys, uint64_t len, uint64_t flags); // maps it at its HHDM address
 uint64_t vmm_new_address_space(void); // empty user half, shared kernel half

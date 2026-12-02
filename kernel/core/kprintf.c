@@ -5,6 +5,7 @@
 #include "drivers/serial.h"
 #include "drivers/console.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/smp.h"
 
 static spinlock_t print_lock = SPINLOCK_INIT; // also protects buf and len
 static char buf[256];
@@ -116,6 +117,14 @@ void kprintf(const char *fmt, ...)
 void panic(const char *fmt, ...)
 {
     va_list args;
+
+    cli();
+    if (!smp_stop_others())
+        halt();                                 // another cpu got here first and stops us
+
+    // a stopped cpu may have been in the middle of printing; we're the only one left
+    print_lock = (spinlock_t)SPINLOCK_INIT;
+    len = 0;
 
     va_start(args, fmt);
     kprintf("\n*** KERNEL PANIC: ");
