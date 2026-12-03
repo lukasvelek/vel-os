@@ -1,0 +1,7 @@
+# DOOM through doomgeneric, plus doomgeneric_velos.c: draws on /dev/fb0, reads keys from /dev/kbd.
+# Skips the other platforms' files (doomgeneric_<os>.c, SDL, Allegro).
+url=https://github.com/ozkl/doomgeneric.git
+commit=e257a09527062bfb986b6e5e0780839b6cbd5b71 # master, 2026-12-03
+src=doomgeneric
+skip='doomgeneric_*.c i_sdl*.c i_allegro*.c'
+cflags='-DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE'

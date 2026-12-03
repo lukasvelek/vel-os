@@ -42,4 +42,8 @@ bool user_writable(uint64_t addr, uint64_t len);
 
 int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
+// changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped
+int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot);
+// the highest free range of len bytes (page aligned) in the mmap area, or 0
+uint64_t uspace_find_gap(struct uspace *us, uint64_t len);
 uint64_t uspace_brk(struct uspace *us, uint64_t addr); // returns the (new) break

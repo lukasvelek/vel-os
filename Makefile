@@ -13,7 +13,8 @@ SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
 OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 LIMINE := build/limine-binary
 
-# The C library: mlibc, pinned, with our sysdeps (user/mlibc), built with meson into a sysroot.
+# The C library: mlibc, pinned, with our sysdeps (user/mlibc), built with meson into a sysroot:
+# libc.a for the user programs, and ld.so + libc.so (installed in /lib) for the ports.
 MLIBC_VERSION := 7.0.0
 MLIBC_SRC := build/mlibc-src
 MLIBC_BUILD := build/mlibc-build
@@ -22,6 +23,10 @@ MLIBC := $(SYSROOT)/lib/libc.a
 MLIBC_SYSDEPS := $(shell find user/mlibc -type f) kernel/core/syscall.h
 # compiler-rt's builtins (128-bit division and the like), which clang-compiled code may call
 BUILTINS := $(shell $(CC) --target=x86_64-linux-gnu -rtlib=compiler-rt -print-libgcc-file-name)
+# libc.so links the builtins in itself; libc.a leaves them to each program
+MLIBC_SETUP := --cross-file user/mlibc/velos.cross-file --prefix=/ --buildtype=release \
+	-Ddefault_library=both -Db_staticpic=false -Dlibgcc_dependency=false -Duse_freestnd_hdrs=enabled \
+	-Dc_link_args=$(BUILTINS) -Dcpp_link_args=$(BUILTINS)
 
 # user programs: each user/<name>.c is a static ELF linked with mlibc, installed as /bin/<name>
 # in the root filesystem
@@ -59,9 +64,10 @@ $(MLIBC): $(MLIBC_SRC)/meson.build $(MLIBC_SYSDEPS)
 	mkdir -p $(MLIBC_SRC)/sysdeps/velos/include/velos
 	cp kernel/core/syscall.h $(MLIBC_SRC)/sysdeps/velos/include/velos/
 	ln -s ../../../abis/linux $(MLIBC_SRC)/sysdeps/velos/include/abi-bits
-	[ -f $(MLIBC_BUILD)/build.ninja ] || meson setup $(MLIBC_BUILD) $(MLIBC_SRC) \
-		--cross-file user/mlibc/velos.cross-file --prefix=/ --buildtype=release \
-		-Ddefault_library=static -Dlibgcc_dependency=false -Duse_freestnd_hdrs=enabled
+	# set up from scratch the first time and whenever the options or the cross file change
+	stamp="$(MLIBC_SETUP) $$(cksum < user/mlibc/velos.cross-file)"; \
+	[ "$$(cat $(MLIBC_BUILD)/velos-setup 2>/dev/null)" = "$$stamp" ] || { rm -rf $(MLIBC_BUILD) \
+		&& meson setup $(MLIBC_BUILD) $(MLIBC_SRC) $(MLIBC_SETUP) && echo "$$stamp" > $(MLIBC_BUILD)/velos-setup; }
 	meson compile -C $(MLIBC_BUILD)
 	DESTDIR=$(abspath $(SYSROOT)) meson install -C $(MLIBC_BUILD) --no-rebuild --quiet
 	touch $@
@@ -74,44 +80,25 @@ build/root/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
 
-# Ports: existing programs, fetched pinned like Limine and mlibc, built against mlibc like user/
-# programs and installed in /bin. Their sources are never edited; VEL OS glue lives in ports/<name>/
-PORT_CFLAGS := $(USER_CFLAGS) -w # their warnings are not ours to fix
-PORT_LINK = $(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $(1) $(MLIBC) $(BUILTINS) -o $@
+# The shared C library and the dynamic linker every port starts with (its PT_INTERP)
+SHARED_LIBS := build/root/lib/ld.so build/root/lib/libc.so
 
-LUA_VERSION := 5.4.7
-LUA_SRC := build/ports/lua-$(LUA_VERSION)/src
+$(SHARED_LIBS): build/root/lib/%: $(MLIBC)
+	@mkdir -p $(dir $@)
+	cp $(SYSROOT)/lib/$* $@
 
-$(LUA_SRC)/lua.c:
-	@mkdir -p build/ports
-	curl -fL -o build/ports/lua.tar.gz https://www.lua.org/ftp/lua-$(LUA_VERSION).tar.gz
-	tar -xzf build/ports/lua.tar.gz -C build/ports
-	touch $@
+# Ports: existing programs, one recipe each (ports/<name>/recipe, built by tools/port.sh into
+# /bin/<name>; DEVELOPMENT.md, "Add a port"). Sources are fetched pinned into build/ports and never
+# edited; VEL OS glue sits next to the recipe. Ports are PIE programs linked against libc.so.
+PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
+PORT_LDFLAGS := -m elf_x86_64 -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
+PORT_BINS := $(patsubst ports/%/recipe,build/root/bin/%,$(wildcard ports/*/recipe))
 
-# C89 mode: no isatty, popen or dlopen. Shell glob, not $(wildcard): make caches directories
-build/root/bin/lua: $(LUA_SRC)/lua.c $(MLIBC)
-	@mkdir -p build/ports/lua-obj $(dir $@)
-	for f in $(LUA_SRC)/*.c; do [ $$f = $(LUA_SRC)/luac.c ] && continue; \
-		$(CC) $(PORT_CFLAGS) -DLUA_USE_C89 -c $$f -o build/ports/lua-obj/$$(basename $$f .c).o || exit 1; done
-	$(call PORT_LINK,build/ports/lua-obj/*.o)
-
-DOOMGENERIC_COMMIT := e257a09527062bfb986b6e5e0780839b6cbd5b71 # github.com/ozkl/doomgeneric master, 2026-12-03
-DOOM_SRC := build/ports/doomgeneric/doomgeneric
-
-$(DOOM_SRC)/doomgeneric.c:
-	git clone -q https://github.com/ozkl/doomgeneric.git build/ports/doomgeneric
-	git -C build/ports/doomgeneric -c advice.detachedHead=false checkout -q $(DOOMGENERIC_COMMIT)
-
-# every source but the other platforms' (doomgeneric_<os>.c, SDL, Allegro), plus ours
-build/root/bin/doom: $(DOOM_SRC)/doomgeneric.c ports/doom/doomgeneric_velos.c $(MLIBC)
-	@mkdir -p build/ports/doom-obj $(dir $@)
-	for f in $(DOOM_SRC)/*.c ports/doom/doomgeneric_velos.c; do \
-		case $$f in ports/*) ;; */doomgeneric_*|*/i_sdl*|*/i_allegro*) continue;; esac; \
-		$(CC) $(PORT_CFLAGS) -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -I$(DOOM_SRC) \
-			-c $$f -o build/ports/doom-obj/$$(basename $$f .c).o || exit 1; done
-	$(call PORT_LINK,build/ports/doom-obj/*.o)
-
-PORT_BINS := build/root/bin/lua build/root/bin/doom
+.SECONDEXPANSION: # $$* below: a port is rebuilt when anything in its directory changes
+$(PORT_BINS): build/root/bin/%: $$(wildcard ports/$$*/*) tools/port.sh $(MLIBC)
+	@mkdir -p $(dir $@)
+	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
+		PORT_LIBS='-lc $(BUILTINS)' sh tools/port.sh $* $@
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -128,18 +115,18 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 ROOT_MB := 128
-IMG_DEPS := build/kernel.elf $(USER_BINS) $(PORT_BINS) $(ROOT_FILES) $(LIMINE)/limine
+IMG_DEPS := build/kernel.elf $(USER_BINS) $(PORT_BINS) $(SHARED_LIBS) $(ROOT_FILES) $(LIMINE)/limine
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
-# directories 0755, programs 0755, other files 0644, then these exceptions.
+# directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
 PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms
 	cd build/root && { find . -type d -printf 'sif /%P mode 040755\n'; \
 		find . -type f -printf 'sif /%P mode 0100644\n'; \
-		find bin -type f -printf 'sif /%p mode 0100755\n'; \
+		find bin lib -type f -printf 'sif /%p mode 0100755\n'; \
 		find . -printf 'sif /%P uid 0\nsif /%P gid 0\n'; \
 		printf '%s\n' $(PERMS); } > $(abspath $(1)).perms
 	debugfs -w -f $(1).perms $(1) > /dev/null

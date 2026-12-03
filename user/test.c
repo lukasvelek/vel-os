@@ -749,6 +749,63 @@ static int mmap_code(void)
     return 0;
 }
 
+// mprotect: what ld.so does to each library segment after loading it
+static char *prot_page;
+
+static int write_prot_page(void)
+{
+    prot_page[0] = 1;
+    return 0;
+}
+
+static int read_prot_page(void)
+{
+    return prot_page[0];
+}
+
+static int cow_prot_page(void)
+{
+    // shared read-only with the parent since the fork: writable again must still mean a private copy
+    if (mprotect(prot_page, 4096, PROT_READ | PROT_WRITE) != 0)
+        return 1;
+    prot_page[0] = 'c';
+    return prot_page[0] == 'c' ? 0 : 1;
+}
+
+static int mprotect_code(void)
+{
+    unsigned char *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    code[0] = 0xC3; // ret
+    if (mprotect(code, 4096, PROT_READ | PROT_EXEC) != 0)
+        return 1;
+    ((void (*)(void))code)();
+    return 0;
+}
+
+static void test_mprotect(void)
+{
+    char *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int null = open("/dev/null", O_WRONLY);
+    prot_page = p;
+    p[0] = 'a';
+    check(mprotect(p, 8192, PROT_READ) == 0 && p[0] == 'a' && killed_by(in_child(write_prot_page), SIGSEGV)
+          && read(STDIN_FILENO, p, 1) == -1 && errno == EFAULT,
+          "mprotect read-only: writes fault, the kernel's too");
+    check(exited_with(in_child(cow_prot_page), 0) && p[0] == 'a',
+          "mprotect writable after fork: the child writes its own copy");
+    check(mprotect(p, 4096, PROT_NONE) == 0 && killed_by(in_child(read_prot_page), SIGSEGV)
+          && write(null, p, 1) == -1 && errno == EFAULT, "mprotect PROT_NONE: no reads either");
+    check(mprotect(p, 8192, PROT_READ | PROT_WRITE) == 0 && p[0] == 'a' && (p[1] = 'b') == 'b',
+          "mprotect back to read-write keeps the data");
+    check(exited_with(in_child(mprotect_code), 0), "mprotect to executable: the code runs");
+    check(mprotect(p + 1, 4096, PROT_READ) == -1 && errno == EINVAL
+          && mprotect(p, 4096, 0x80) == -1 && errno == EINVAL
+          && mprotect((void *)0x7000000000, 4096, PROT_READ) == -1 && errno == ENOMEM,
+          "mprotect: bad arguments and unmapped pages");
+    munmap(p, 8192);
+    close(null);
+}
+
 static int fpu_child(void)
 {
     return spin_math(7) == spin_math(7) ? 0 : 1;
@@ -1040,6 +1097,16 @@ static void test_ports(void)
 
     check(exited_with(status, 0) && strcmp(out, "42 0.25 xxx\nfalse\tboom\n1,2,3\nfile\ttrue\n") == 0,
         "lua: floats, error (longjmp), tables, file I/O");
+
+    // ports are PIE programs linked against /lib/libc.so: print lives in lua itself, io.stdout's
+    // FILE in libc.so, and both move between runs (16+ random bits each)
+    char *addrs[] = { "/bin/lua", "-e", "print(print) print(io.stdout)", NULL };
+    char a[128], b[128];
+    int sa = run_capture(addrs, a, sizeof(a)), sb = run_capture(addrs, b, sizeof(b));
+    char *a2 = strchr(a, '\n'), *b2 = strchr(b, '\n');
+    check(exited_with(sa, 0) && exited_with(sb, 0) && a2 != NULL && b2 != NULL
+          && (a2 - a != b2 - b || strncmp(a, b, a2 - a) != 0) && strcmp(a2, b2) != 0,
+          "dynamic linking: lua and libc.so load somewhere else each run");
 }
 
 static void test_fuzz(void)
@@ -1080,6 +1147,7 @@ int main(int argc, char **argv)
     test_signals();
     test_signal_handlers();
     test_memory();
+    test_mprotect();
     test_time();
     test_net();
     test_shell();

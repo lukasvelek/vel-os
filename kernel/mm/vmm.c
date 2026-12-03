@@ -347,8 +347,10 @@ bool vmm_user_map_zero(uint64_t va, uint64_t flags)
     return true;
 }
 
-// clears the leaf entries in [start, end) under table (level 3 = PML4), skipping empty tables
-static void unmap_level(uint64_t *table, int level, uint64_t base, uint64_t start, uint64_t end)
+// calls leaf(pte, va, arg) for each present leaf entry in [start, end) under table (level 3 =
+// PML4), skipping empty tables
+static void walk_level(uint64_t *table, int level, uint64_t base, uint64_t start, uint64_t end,
+                       void (*leaf)(uint64_t *, uint64_t, uint64_t), uint64_t arg)
 {
     uint64_t span = 1ULL << (12 + 9 * level);
 
@@ -359,18 +361,14 @@ static void unmap_level(uint64_t *table, int level, uint64_t base, uint64_t star
             continue;
 
         if (level > 0)
-        {
-            unmap_level(PHYS_TO_VIRT(table[i] & PTE_ADDR), level - 1, lo, start, end);
-            continue;
-        }
-
-        pmm_free(table[i] & PTE_ADDR);
-        table[i] = 0;
-        invlpg(lo); // only this cpu runs this address space
+            walk_level(PHYS_TO_VIRT(table[i] & PTE_ADDR), level - 1, lo, start, end, leaf, arg);
+        else
+            leaf(&table[i], lo, arg);
     }
 }
 
-void vmm_user_unmap(uint64_t start, uint64_t end)
+// the current address space's user half; only this cpu runs it, so invlpg is enough
+static void walk_user(uint64_t start, uint64_t end, void (*leaf)(uint64_t *, uint64_t, uint64_t), uint64_t arg)
 {
     if (end > USER_END)
         end = USER_END;
@@ -380,7 +378,36 @@ void vmm_user_unmap(uint64_t start, uint64_t end)
     {
         uint64_t lo = (uint64_t)i << 39, hi = lo + (1ULL << 39);
         if (hi > start && lo < end && (pml4[i] & PTE_PRESENT))
-            unmap_level(PHYS_TO_VIRT(pml4[i] & PTE_ADDR), 2, lo, start, end);
+            walk_level(PHYS_TO_VIRT(pml4[i] & PTE_ADDR), 2, lo, start, end, leaf, arg);
     }
     spin_unlock_irqrestore(&vmm_lock, irq);
+}
+
+static void unmap_leaf(uint64_t *pte, uint64_t va, uint64_t arg)
+{
+    (void)arg;
+    pmm_free(*pte & PTE_ADDR);
+    *pte = 0;
+    invlpg(va);
+}
+
+void vmm_user_unmap(uint64_t start, uint64_t end)
+{
+    walk_user(start, end, unmap_leaf, 0);
+}
+
+static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)
+{
+    uint64_t keep = *pte & (PTE_WRITE | PTE_COW);
+    uint64_t e = *pte & ~(PTE_USER | PTE_WRITE | PTE_COW | PTE_NX);
+    // writable again: the page may be shared since a fork, so the first write goes through vmm_user_cow
+    if (flags & PTE_WRITE)
+        e |= keep != 0 ? keep : PTE_COW;
+    *pte = e | (flags & (PTE_USER | PTE_NX));
+    invlpg(va);
+}
+
+void vmm_user_protect(uint64_t start, uint64_t end, uint64_t flags)
+{
+    walk_user(start, end, protect_leaf, flags);
 }

@@ -696,6 +696,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_POLL:        result = sys_poll(a1, a2, (int32_t)a3); break;
         case SYS_MMAP:        result = uspace_mmap(mem, a1, a2, a3, a4); break; // a5, a6: fd and offset, unused
         case SYS_MUNMAP:      result = uspace_munmap(mem, a1, a2); break;
+        case SYS_MPROTECT:    result = uspace_mprotect(mem, a1, a2, a3); break;
         case SYS_BRK:         result = (int64_t)uspace_brk(mem, a1); break;
         case SYS_SET_FS_BASE: result = sys_set_fs_base(a1); break;
         case SYS_CLOCK_GET:   result = sys_clock_get(a1); break;

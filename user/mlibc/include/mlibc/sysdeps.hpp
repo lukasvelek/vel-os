@@ -16,6 +16,7 @@ struct VelosSysdepTags :
 	AnonFree,
 	VmMap,
 	VmUnmap,
+	VmProtect,
 	Open,
 	Mkdir,
 	Rmdir,

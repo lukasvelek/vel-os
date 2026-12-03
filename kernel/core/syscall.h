@@ -63,6 +63,7 @@
 #define SYS_CHOWN       53 // chown(path, uid, gid): root only; -1 keeps that id
 #define SYS_UMASK       54 // umask(mask) -> the old mask
 #define SYS_TTY_ECHO    55 // tty_echo(1 on, 0 off, -1 just ask) -> 1 if the console echoed typed keys before
+#define SYS_MPROTECT    56 // mprotect(addr, len, prot): every page in the range must be mapped
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2

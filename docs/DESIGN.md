@@ -15,7 +15,7 @@ Status: draft · Last updated: 2026-12-03
 | Test platform | QEMU (`qemu-system-x86_64`) + OVMF for UEFI | Fast iteration, gdb support |
 | Language | Freestanding C (C17) + minimal assembly | |
 | Kernel architecture | Monolithic (kept modular internally) | Simplest path to a working system: subsystems call each other directly, no IPC layer to design first; fastest by default; one address space is easy to debug; most reference material (OSDev wiki, xv6) assumes it. Cost: no fault isolation between drivers, so internal interfaces are kept clean by discipline |
-| User-space libc | Own minimal libc for M10–M11, then port mlibc (static) in M12 | mlibc is built for hobby kernels: one small "sysdeps" layer per OS, near-full POSIX, so software ports (M19) mostly just compile. The own libc stays small while the syscall ABI is still changing |
+| User-space libc | Own minimal libc for M10–M11, then port mlibc (static) in M12; from M21 also shared (`ld.so`, `libc.so`) for the ports | mlibc is built for hobby kernels: one small "sysdeps" layer per OS, near-full POSIX, so software ports (M19) mostly just compile. The own libc stays small while the syscall ABI is still changing |
 | TCP/IP | Vendored lwIP | Mature, small, designed to be embedded; gets M18 working without writing TCP. The kernel provides the `sys_arch` port and the NIC drivers |
 | Filesystems | ext2 first (M15), then FAT32 | ext2 has Unix semantics (inodes, permissions, symlinks) that match the VFS. FAT32 follows for the ESP and USB sticks |
 | SMP | Designed in from the start, enabled after user mode (M8) | Enough exists by then to exercise real concurrency; doing it before storage/VFS avoids auditing every subsystem for locking at once. See §6 |
@@ -32,13 +32,13 @@ kernel/
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
   fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
   net/                    lwIP's port, the network cards as netifs, sockets
-ports/                    VEL OS glue for ported programs (sources are fetched into build/ports)
+ports/<name>/             one build recipe per ported program plus its VEL OS glue (sources are fetched into build/ports)
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
                           mlibc/ holds the VEL OS sysdeps
 root/                     files copied as is into the ext2 root filesystem
 linker.ld                 kernel memory layout
 Makefile                  build kernel ELF, build the boot disk image, run QEMU
-tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test)
+tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test; port.sh builds a port from its recipe)
 docs/                     this file, DEVELOPMENT.md (build, debug, coding rules)
 ```
 
@@ -372,7 +372,7 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
 - **Ports** (`Makefile`, "Ports"). Each port is fetched pinned into `build/ports` (a release
   tarball or a git commit, like Limine and mlibc), built with `PORT_CFLAGS` (the user-program flags,
   warnings off: the sources are never edited) and linked with `PORT_LINK` like a user program, into
-  `/bin`. VEL OS glue lives in `ports/<name>/`. No ports tree or shared libraries until M21.
+  `/bin`. VEL OS glue lives in `ports/<name>/`. M21 turned the Makefile rules into recipes.
 - **Lua** 5.4.7, every source but `luac.c`, built with `LUA_USE_C89` (no `isatty`, `popen` or
   `dlopen`). `os.rename` fails (no rename syscall).
 - **DOOM**: doomgeneric (pinned commit `e257a09`) plus `ports/doom/doomgeneric_velos.c`. It draws its
@@ -419,13 +419,40 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   and `syscall` masks it. W^X in the kernel: each kernel section is mapped with only the rights
   it needs (since M4), and `vmm_map_in` refuses a writable, executable kernel page.
 - **ASLR.** Per `execve`: the stack top moves down by up to 256 MiB, the brk heap starts up to
-  256 MiB past the program, and mmap's top moves down by up to 1 TiB. Programs are static `ET_EXEC`
-  files, so the program itself stays where it was linked until PIE comes with M21. Randomness is
+  256 MiB past the program, and mmap's top moves down by up to 1 TiB. User programs are static `ET_EXEC`
+  files and stay where they were linked; ports are PIE and move too (M21). Randomness is
   RDRAND, or the TSC through splitmix64 without it; AT_RANDOM uses it too.
 - **Testing.** `make test` checks the protections from a root process and from a child that dropped
   to uid 1000 (files, `/etc/shadow`, `/tmp`, kill, reboot, raw sockets), a setuid copy of `/bin/id`,
   NX on the stack and in mmap memory, and that two runs of a program get different addresses. The
   fuzzer runs as uid 1000.
+
+### How M21 works
+
+- **Loading.** `execve` takes `ET_EXEC` and `ET_DYN` files (`core/elf.c`). A PIE program loads at a
+  random page up to 256 MiB above 4 MiB. A program with `PT_INTERP` also gets its interpreter (it must
+  be `ET_DYN` with no interpreter of its own, and executable by the caller) in the mmap area, and
+  starts there. The auxv adds `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_BASE`, `AT_ENTRY` and
+  `AT_SECURE` (set for setuid and setgid programs, so `ld.so` ignores `LD_LIBRARY_PATH` and `LD_PRELOAD`).
+- **mlibc** is built both ways (`-Ddefault_library=both`): `libc.a` for the user programs, which
+  stay static so `init`, `login` and the shell don't depend on the dynamic linker, and `ld.so` +
+  `libc.so` in `/lib` for the ports. `ld.so` reserves each library's range with `mmap(PROT_NONE)`
+  (`MLIBC_MMAP_ALLOCATE_DSO`, so libraries move with the mmap area), maps its segments read-write
+  over it, `read`s them in (no file mappings yet) and `mprotect`s them.
+- **mprotect** (`SYS_MPROTECT`, `uspace_mprotect`): every page in the range must be mapped (`ENOMEM`).
+  Present pages get the new rights at once; one made writable is marked copy-on-write, since it may
+  be shared since a fork, and `PROT_NONE` clears the PTE's user bit.
+- **Ports tree.** One recipe per port, `ports/<name>/recipe`: shell variables for the pinned source
+  (a git commit, or a tarball with its sha256), the source directory, files to skip and extra
+  flags. `tools/port.sh` fetches once per version, builds every `.c` file plus the glue next to
+  the recipe as PIE, and links against `libc.so` into `/bin/<name>`. The Makefile finds the recipes.
+- **Not done:** `dlopen` from ports (`ld.so` supports it, nothing uses it yet), file mappings (the
+  libraries are read, not shared, so each process has its own copy), symbol versioning, a package
+  format (the recipes build from source at image build time).
+- **Testing.** `make test` checks `mprotect` (read-only and `PROT_NONE` faults from user space and
+  the kernel, copy-on-write after a fork, making code executable, bad arguments) and that two runs
+  of `lua` put both lua's own code and `libc.so`'s data at different addresses, besides the
+  existing Lua checks. DOOM was checked by hand.
 
 ### Automated testing (from M11)
 

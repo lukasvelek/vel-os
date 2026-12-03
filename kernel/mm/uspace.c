@@ -159,7 +159,7 @@ static bool user_access(uint64_t addr, uint64_t len, bool write)
     for (uint64_t page = ALIGN_DOWN(addr, PAGE_SIZE); page < addr + len; page += PAGE_SIZE)
     {
         uint64_t e = vmm_user_entry(page);
-        if ((e & PTE_PRESENT) && (!write || (e & PTE_WRITE)))
+        if ((e & PTE_PRESENT) && (e & PTE_USER) && (!write || (e & PTE_WRITE)))
             continue;
         if (uspace_fault(us, page, write, false) != FAULT_OK)
             return false;
@@ -177,8 +177,8 @@ bool user_writable(uint64_t addr, uint64_t len)
     return user_access(addr, len, true);
 }
 
-// the highest free gap of len bytes in [MMAP_BOTTOM, mmap_top), or 0
-static uint64_t find_gap(struct uspace *us, uint64_t len)
+// the highest free gap of len bytes in [MMAP_BOTTOM, mmap_top), or 0 (see uspace.h)
+uint64_t uspace_find_gap(struct uspace *us, uint64_t len)
 {
     uint64_t best = 0, prev_end = MMAP_BOTTOM, top = us->mmap_top;
     for (struct vm_area *a = us->areas; ; a = a->next)
@@ -219,7 +219,7 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
     }
     else
     {
-        addr = find_gap(us, len); // shortcut: ignores the address hint
+        addr = uspace_find_gap(us, len); // shortcut: ignores the address hint
         if (addr == 0)
             return -ENOMEM;
     }
@@ -233,6 +233,33 @@ int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len)
     if (addr % PAGE_SIZE != 0 || len == 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr)
         return -EINVAL;
     return unmap(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
+}
+
+int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot)
+{
+    if (addr % PAGE_SIZE != 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr
+        || (prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)))
+        return -EINVAL;
+    uint64_t end = addr + ALIGN_UP(len, PAGE_SIZE);
+    if (end == addr)
+        return 0;
+
+    // like Linux: every page must be mapped (ENOMEM otherwise)
+    uint64_t covered = addr;
+    for (struct vm_area *a = us->areas; a != NULL && a->start <= covered && covered < end; a = a->next)
+        if (a->end > covered)
+            covered = a->end;
+    if (covered < end)
+        return -ENOMEM;
+    // a split and a new area at most: check first, so the range is never left out of the list
+    if (us->count + 2 > AREAS_MAX)
+        return -ENOMEM;
+
+    remove_range(us, addr, end);
+    uspace_add(us, addr, end, prot);
+    uint64_t flags = pte_flags(prot);
+    vmm_user_protect(addr, end, prot & (PROT_READ | PROT_WRITE | PROT_EXEC) ? flags : flags & ~PTE_USER);
+    return 0;
 }
 
 uint64_t uspace_brk(struct uspace *us, uint64_t addr)

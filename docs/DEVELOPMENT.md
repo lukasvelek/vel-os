@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M18 and the ports of M19 · Last updated: 2026-12-03
+Status: covers M0–M21 (of M19, the ports) · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -14,7 +14,7 @@ sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson 
 Limine is not installed by hand: the first `make` downloads the latest
 `limine-binary` release into `build/` and builds its host tool. The same goes
 for mlibc: the first `make` clones the pinned release into `build/mlibc-src`,
-builds it with meson and installs headers, `libc.a` and `crt1.o` into
+builds it with meson and installs headers, `libc.a`, `libc.so`, `ld.so` and `crt1.o` into
 `build/sysroot` (a minute or two; later builds only rebuild what changed).
 
 If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path/to/OVMF.fd`.
@@ -116,8 +116,9 @@ user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos 
 root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/resolv.conf, etc/services
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
 tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80)
+tools/port.sh             builds a port from its recipe (see "Add a port")
 linker.ld                 kernel memory layout
-ports/                    VEL OS glue for ported programs (the sources are fetched into build/ports)
+ports/<name>/             a recipe per ported program plus its glue (sources are fetched into build/ports)
 ```
 
 Includes are relative to `kernel/`: `#include "core/kprintf.h"`, and
@@ -195,7 +196,7 @@ For a timeout, `wait_on_until(wq, lock, deadline)` also returns at the first tim
 |---|---|---|
 | `pmm_alloc()` / `pmm_free()` | one 4 KiB physical page, **zeroed** | Physical address; use `PHYS_TO_VIRT()` to touch it. Pages are reference counted: `pmm_ref()` adds a user (fork shares pages copy-on-write), `pmm_free()` drops one |
 | `pmm_alloc_user()` | same, or 0 | For anything user space can make the kernel allocate. Returns 0 when only the 8 MiB kernel reserve is left, so a greedy process gets `-ENOMEM` or SIGKILL instead of starving the kernel |
-| `uspace_mmap()` / `uspace_munmap()` / `uspace_brk()` | user memory areas (`mm/uspace.c`) | A process's memory is a sorted list of areas; pages are filled in (zeroed) on first touch by `uspace_fault()` |
+| `uspace_mmap()` / `uspace_munmap()` / `uspace_mprotect()` / `uspace_brk()` | user memory areas (`mm/uspace.c`) | A process's memory is a sorted list of areas; pages are filled in (zeroed) on first touch by `uspace_fault()` |
 | `kmalloc()` / `kfree()` | 16-byte aligned heap memory, **not zeroed** | Any size |
 | `vmm_map()` / `vmm_unmap()` | kernel mappings | TLB shootdown is done for you. `vmm_unmap` returns the physical page; the caller frees it |
 | `vmm_map_in(pml4, ...)` | mapping in a user address space | Set `PTE_USER` |
@@ -361,14 +362,26 @@ user space can't reach; everything reachable through syscalls is tested in `user
 
 ### Add a port
 
-1. Pin a version in the Makefile's "Ports" section and fetch it with `curl` or `git`, like the
-   Lua and DOOM rules. Never edit the fetched sources; VEL OS glue goes in `ports/<name>/`.
-2. Build every `.c` file it needs with `PORT_CFLAGS` (use a shell glob, not `$(wildcard)`: the
-   sources don't exist when make reads the Makefile).
-3. Link with `$(call PORT_LINK,<objects>)` and add the binary to `PORT_BINS`.
-4. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
-5. Not there yet for ports: `rename`, symlinks, threads, `mmap` of files, `ioctl`, termios and
-   relative paths (there is no working directory).
+A port is one recipe, `ports/<name>/recipe`, which `tools/port.sh` builds into `/bin/<name>`; the
+Makefile picks up every recipe. `ports/lua/recipe` is the simplest:
+
+```sh
+url=https://www.lua.org/ftp/lua-5.4.7.tar.gz   # a tarball, or a git repository ending in .git
+sha256=9fbf5e28...                              # required for a tarball
+#commit=e257a095...                            # required for git instead
+src=src                                         # the directory with the .c files, in the source tree
+skip='luac.c'                                   # files there not to build (shell patterns)
+cflags='-DLUA_USE_C89'                          # extra compiler flags
+```
+
+1. Write the recipe. Never edit the fetched sources (`build/ports/<name>/tree`); `.c` glue next to
+   the recipe is built and linked in too (DOOM's `doomgeneric_velos.c`).
+2. Ports are PIE, linked against `/lib/libc.so` and started by `/lib/ld.so` (DESIGN.md, How M21 works).
+   Changing the recipe's version fetches again; changing anything in `ports/<name>/` rebuilds it.
+3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
+4. Not there yet for ports: `rename`, symlinks, threads, `mmap` of files, `ioctl`, termios and
+   relative paths (there is no working directory). A port made of several programs or libraries
+   needs the recipe format to grow.
 
 ## 7. Workflow
 

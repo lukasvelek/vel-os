@@ -136,6 +136,10 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 	return 0;
 }
 
+int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
+	return err(sc(SYS_MPROTECT, pointer, size, prot));
+}
+
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 	return err(sc(SYS_MUNMAP, pointer, size));
 }
@@ -354,7 +358,7 @@ int Sysdeps<Reboot>::operator()(int cmd) {
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
 	if (size < 2)
 		return ERANGE;
-	strcpy(buffer, "/"); // shortcut: no chdir yet, so we are always at the root
+	memcpy(buffer, "/", 2); // shortcut: no chdir yet, so we are always at the root
 	return 0;
 }
 

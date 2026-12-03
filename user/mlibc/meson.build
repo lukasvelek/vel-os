@@ -8,10 +8,14 @@ sysdep_supported_options = {
 	'linux-reboot': true, # reboot(RB_POWER_OFF) for /bin/shutdown
 }
 
+# ld.so reserves each library's address range with mmap, so libraries land at random places (ASLR)
+internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', true)
+
 rtld_include_dirs += include_directories('include')
 libc_include_dirs += include_directories('include')
 
-rtld_sources += files('sysdeps.cpp')
+# signal.S too, so ld.so's copy of the sysdeps (also in libc.a) defines the same symbols as libc's
+rtld_sources += files('sysdeps.cpp', 'signal.S')
 libc_sources += files(
 	'entry.cpp',
 	'sysdeps.cpp',

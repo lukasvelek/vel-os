@@ -20,9 +20,16 @@
 #define USER_STACK_SIZE (8ULL << 20) // demand-zero: only the pages it touches use memory
 #define PROCESS_MAX     256          // fork fails with EAGAIN beyond this
 
+#define PIE_BASE        0x400000ULL  // a PIE program loads up to 256 MiB above this (ASLR)
+
 #define AT_NULL   0
+#define AT_PHDR   3
+#define AT_PHENT  4
+#define AT_PHNUM  5
 #define AT_PAGESZ 6
+#define AT_BASE   7
 #define AT_ENTRY  9
+#define AT_SECURE 23
 #define AT_RANDOM 25
 #define AT_EXECFN 31
 
@@ -70,10 +77,10 @@ static void push_strings(uint8_t *page, uint64_t base, uint64_t *sp, char *const
 }
 
 // Puts the System V start-up block on the stack page that ends at top:
-// argc, argv pointers, NULL, envp pointers, NULL, auxv, then the strings above.
-// Returns the user rsp, 16-byte aligned and pointing at argc, as _start expects.
+// argc, argv pointers, NULL, envp pointers, NULL, auxv (aux_words of aux, then our own), then the
+// strings above. Returns the user rsp, 16-byte aligned and pointing at argc, as _start expects.
 static uint64_t push_args(uint64_t top_page, uint64_t top, char *const argv[], uint64_t argc,
-                          char *const envp[], uint64_t envc, uint64_t entry)
+                          char *const envp[], uint64_t envc, const uint64_t *aux, uint64_t aux_words)
 {
     uint8_t *page = PHYS_TO_VIRT(top_page); // user address top - PAGE_SIZE
     uint64_t base = top - PAGE_SIZE;
@@ -92,9 +99,9 @@ static uint64_t push_args(uint64_t top_page, uint64_t top, char *const argv[], u
     push_strings(page, base, &sp, argv, argc, argp);
     push_strings(page, base, &sp, envp, envc, envpp);
 
-    uint64_t auxv[] = { AT_PAGESZ, PAGE_SIZE, AT_ENTRY, entry, AT_RANDOM, random,
+    uint64_t auxv[] = { AT_PAGESZ, PAGE_SIZE, AT_RANDOM, random,
                         AT_EXECFN, argc > 0 ? argp[0] : 0, AT_NULL, 0 };
-    uint64_t words = 1 + argc + 1 + envc + 1 + sizeof(auxv) / 8;
+    uint64_t words = 1 + argc + 1 + envc + 1 + aux_words + sizeof(auxv) / 8;
     sp = ALIGN_DOWN(sp - words * 8, 16);
 
     uint64_t *w = (uint64_t *)(page + (sp - base));
@@ -105,7 +112,8 @@ static uint64_t push_args(uint64_t top_page, uint64_t top, char *const argv[], u
     for (uint64_t i = 0; i < envc; i++)
         *w++ = envpp[i];
     *w++ = 0;
-    memcpy(w, auxv, sizeof(auxv));
+    memcpy(w, aux, aux_words * 8);
+    memcpy(w + aux_words, auxv, sizeof(auxv));
     return sp;
 }
 
@@ -122,9 +130,39 @@ static int64_t count_strings(char *const strs[], uint64_t *bytes)
     return (int64_t)n;
 }
 
+// Reads the program file at path (x permission needed) whole into the heap: 0 with *image (the
+// caller frees it), *size and the file's mode and owner, or -errno.
+static int64_t read_program(const char *path, void **image, uint64_t *size, uint32_t *mode,
+                            uint32_t *owner, uint32_t *group)
+{
+    struct vnode *f = vfs_lookup(path);
+    if (f == NULL)
+        return -ENOENT;
+    if (!vfs_permitted(f, VFS_X))
+    {
+        vfs_put(f);
+        return -EACCES;
+    }
+    *mode = f->mode, *owner = f->uid, *group = f->gid;
+    // shortcut: the whole file is read into the heap (so at most 64 MiB); map pages from a
+    // page cache once there is one
+    *size = f->size;
+    *image = NULL;
+    bool ok = f->type == VFS_FILE && *size > 0 && *size <= 64 * 1024 * 1024
+        && (*image = kmalloc(*size)) != NULL && vfs_read(f, 0, *image, *size) == (int64_t)*size;
+    vfs_put(f);
+    if (!ok)
+    {
+        kfree(*image);
+        return -ENOEXEC;
+    }
+    return 0;
+}
+
 // Builds a new address space and memory map running the ELF at path with argv and envp
 // (kernel memory). 0 and the address space + start registers, or -errno. cred (NULL for the
 // kernel's processes) is the caller's: a setuid or setgid program changes it.
+// A dynamically linked program starts in its PT_INTERP (ld.so), loaded in the mmap area.
 static int64_t load_program(const char *path, char *const argv[], char *const envp[],
                             uint64_t *pml4_out, struct interrupt_frame *frame, struct uspace *mem,
                             struct cred *cred)
@@ -135,37 +173,45 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     if (argc < 0 || envc < 0 || bytes > ARGS_MAX_BYTES)
         return -E2BIG;
 
-    struct vnode *f = vfs_lookup(path);
-    if (f == NULL)
-        return -ENOENT;
-    if (!vfs_permitted(f, VFS_X))
-    {
-        vfs_put(f);
-        return -EACCES;
-    }
-    uint32_t mode = f->mode, owner = f->uid, group = f->gid;
-    // shortcut: the whole file is read into the heap (so at most 64 MiB); map pages from a
-    // page cache once there is one
-    uint64_t size = f->size;
-    void *image = NULL;
-    bool ok = f->type == VFS_FILE && size > 0 && size <= 64 * 1024 * 1024
-        && (image = kmalloc(size)) != NULL && vfs_read(f, 0, image, size) == (int64_t)size;
-    vfs_put(f);
-    if (!ok)
+    void *image, *ld_image = NULL;
+    uint64_t size, ld_size = 0, span, ld_span = 0;
+    uint32_t mode, owner, group, ld_ids[3];
+    const char *interp, *ld_interp;
+    int64_t err = read_program(path, &image, &size, &mode, &owner, &group);
+    if (err < 0)
+        return err;
+    err = elf_check(image, size, &span, &interp);
+    if (err == 0 && interp != NULL)
+        err = read_program(interp, &ld_image, &ld_size, &ld_ids[0], &ld_ids[1], &ld_ids[2]);
+    // the interpreter is position independent and has none of its own
+    if (err == 0 && ld_image != NULL
+        && (elf_check(ld_image, ld_size, &ld_span, &ld_interp) < 0 || ld_span == 0 || ld_interp != NULL))
+        err = -ENOEXEC;
+    if (err < 0)
     {
         kfree(image);
-        return -ENOEXEC;
+        kfree(ld_image);
+        return err;
     }
 
     *mem = (struct uspace){ 0 };
     uint64_t pml4 = vmm_new_address_space();
-    uint64_t entry, end;
-    int64_t err = elf_load(pml4, image, size, USER_PROGRAM_LIMIT, mem, &entry, &end);
+    struct elf_info prog, ld = { 0 };
+    uint64_t ld_base = 0;
+    err = elf_load(pml4, image, size, PIE_BASE + (random_u64() % 65536) * PAGE_SIZE, USER_PROGRAM_LIMIT,
+                   mem, &prog);
+    if (err == 0)
+        uspace_layout(mem, prog.end);
+    if (err == 0 && ld_image != NULL)
+    {
+        ld_base = uspace_find_gap(mem, ld_span);
+        err = ld_base == 0 ? -ENOMEM : elf_load(pml4, ld_image, ld_size, ld_base, USER_LIMIT, mem, &ld);
+    }
     kfree(image);
+    kfree(ld_image);
 
     // the stack: an area that fills in as it's used, with the top page there from the start.
-    // ASLR: its top moves down by up to 256 MiB (16 bits). shortcut: the program itself loads
-    // where its ELF says; PIE programs can move with the dynamic linker (M21)
+    // ASLR: its top moves down by up to 256 MiB (16 bits)
     uint64_t stack_top = USER_LIMIT - (random_u64() % 65536) * PAGE_SIZE;
     uint64_t top_page = 0;
     if (err == 0)
@@ -180,9 +226,13 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     }
     vmm_map_in(pml4, stack_top - PAGE_SIZE, top_page, PTE_USER | PTE_WRITE | PTE_NX);
 
-    uspace_layout(mem, end);
+    // AT_SECURE: ld.so then ignores LD_LIBRARY_PATH and LD_PRELOAD
+    uint64_t secure = cred != NULL && (mode & (VFS_SETUID | VFS_SETGID));
+    uint64_t aux[] = { AT_PHDR, prog.phdr, AT_PHENT, 56, AT_PHNUM, prog.phnum, AT_BASE, ld_base,
+                       AT_ENTRY, prog.entry, AT_SECURE, secure };
     *pml4_out = pml4;
-    *frame = user_frame(entry, push_args(top_page, stack_top, argv, argc, envp, envc, entry));
+    *frame = user_frame(ld_base != 0 ? ld.entry : prog.entry,
+                        push_args(top_page, stack_top, argv, argc, envp, envc, aux, sizeof(aux) / 8));
 
     // a setuid (setgid) program runs as its file's owner (group); the saved ids follow, as POSIX says
     if (cred != NULL)
