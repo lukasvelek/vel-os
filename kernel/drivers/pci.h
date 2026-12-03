@@ -42,6 +42,9 @@ uint32_t pci_read32(struct pci_device *d, uint16_t off);
 void pci_write16(struct pci_device *d, uint16_t off, uint16_t v);
 void pci_write32(struct pci_device *d, uint16_t off, uint32_t v);
 
+// offset in config space of the first capability id after offset after (0: from the start), or 0
+uint8_t pci_find_cap(struct pci_device *d, uint8_t id, uint8_t after);
+
 // maps memory BAR n uncached and turns on memory decoding and bus mastering;
 // NULL for an I/O or missing BAR. *size may be NULL.
 volatile void *pci_map_bar(struct pci_device *d, int n, uint64_t *size);

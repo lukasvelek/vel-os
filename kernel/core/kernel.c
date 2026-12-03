@@ -16,6 +16,7 @@
 #include "drivers/timer.h"
 #include "drivers/keyboard.h"
 #include "drivers/pci.h"
+#include "drivers/block.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
 #include "fs/tarfs.h"
@@ -275,6 +276,46 @@ static bool cmdline_has(const char *word)
     return false;
 }
 
+// make test: the test machine has one disk per driver, each with a GPT partition (Makefile).
+// Writes a pattern to each partition's first sector and reads it back with the driver's own
+// read, past the cache, so it really went to the disk; then puts the old sector back.
+static bool block_selftest(void)
+{
+    static const char *const names[] = { "vda1", "sda1", "nvme0n1p1" };
+    uint64_t pages[3] = { pmm_alloc(), pmm_alloc(), pmm_alloc() };
+    uint8_t *saved = PHYS_TO_VIRT(pages[0]), *pattern = PHYS_TO_VIRT(pages[1]), *back = PHYS_TO_VIRT(pages[2]);
+    bool ok = true;
+
+    for (int i = 0; i < 3; i++)
+    {
+        struct block_dev *p = block_find(names[i]);
+        if (p == NULL)
+        {
+            kprintf("make test: no block device %s\n", names[i]);
+            ok = false;
+            continue;
+        }
+        struct block_dev *disk = p->parent;
+        uint32_t ss = p->sector_size;
+        for (uint32_t k = 0; k < ss; k++)
+            pattern[k] = (uint8_t)(k * 7 + i + 1);
+
+        bool good = block_read(p, 0, 1, saved) == 0
+            && block_write(p, 0, 1, pattern) == 0
+            && disk->read(disk, p->start, 1, back) == 0 && memcmp(back, pattern, ss) == 0
+            && block_read(p, 0, 1, back) == 0 && memcmp(back, pattern, ss) == 0
+            && block_write(p, 0, 1, saved) == 0
+            && disk->read(disk, p->start, 1, back) == 0 && memcmp(back, saved, ss) == 0
+            && block_read(p, p->sectors, 1, back) == -EINVAL; // one past the end
+        kprintf("make test: %s (%s) %s\n", names[i], disk->name, good ? "writes and reads back" : "FAILED");
+        ok = ok && good;
+    }
+
+    for (int i = 0; i < 3; i++)
+        pmm_free(pages[i]);
+    return ok;
+}
+
 // make test: runs the user-space test suite (/bin/test) twice, then exits QEMU with the
 // result through its isa-debug-exit device. If exited processes give back all their memory,
 // the free page count after both runs is the same.
@@ -284,15 +325,17 @@ static void run_tests(void)
     uint64_t free_after[2];
     bool ok = true;
 
-    // the test machine has an edu and an e1000e; their drivers bind only if MSI and MSI-X work
+    // the test machine has an edu, an e1000e, a virtio-blk, the q35 AHCI controller and an NVMe;
+    // edu and e1000e bind only if MSI and MSI-X work
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 2)
+    if (bound != 5)
     {
-        kprintf("make test: %d PCI drivers bound, expected 2\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 5\n", bound);
         ok = false;
     }
+    ok = block_selftest() && ok;
 
     for (int run = 0; run < 2; run++)
     {

@@ -1,6 +1,6 @@
 # VEL OS – Design Document
 
-Status: draft · Last updated: 2026-12-02
+Status: draft · Last updated: 2026-12-03
 
 ## 1. Key decisions
 
@@ -157,8 +157,10 @@ memory map/unmap runs without crashes or corruption.
   bugs in the subsystem from bugs in the driver.
 - **Narrow driver interfaces.** A block device exposes only
   `read/write(lba, count, buf)` and a NIC only `send/recv(frame)`. Drivers get
-  IRQs through one `irq_register()` API (IOAPIC or MSI) and DMA memory through
-  `dma_alloc()`, which returns physical and HHDM addresses from the PMM.
+  IRQs through one `irq_register()` API (IOAPIC or MSI). DMA memory is
+  `pmm_alloc()` pages (physical address for the device, `PHYS_TO_VIRT` for
+  the CPU): every ring, queue and buffer so far fits in one page. A
+  contiguous `dma_alloc()` comes when a driver needs more.
 - **SMP rules from §6 still apply.** Every driver locks its state. Interrupts
   can arrive on any CPU.
 - **Vendor libraries for hard specs.** uACPI (AML), lwIP (TCP/IP) and mlibc
@@ -208,6 +210,31 @@ memory map/unmap runs without crashes or corruption.
   mount point so far): `null`, `zero`, `tty` and `fb0` (the boot framebuffer's
   raw bytes, readable, writable and seekable). Devices ignore the open mode;
   regular files are still read-only (`EROFS`).
+
+### How M14 works
+
+- **Block layer.** `drivers/block.c` keeps the list of block devices: disks
+  (`vda`, `sda`, `nvme0n1`) and their GPT partitions (`vda1`, `nvme0n1p1`). A
+  partition is a `block_dev` with no driver ops, only a parent and a start
+  sector. `block_read`/`block_write` check the range, map a partition onto its
+  disk and go through the cache.
+- **Cache.** 64 sector-sized entries keyed by (disk, LBA), least recently used
+  replaced first, each with a busy flag so disk I/O never happens under a
+  spinlock. Writes go through to the disk at once, so nothing needs `sync` yet
+  (write-back comes with ext2, M15).
+- **GPT.** `block_register` reads the primary header at LBA 1 and checks its
+  signature and both CRC32s (header and entry table) before registering
+  partitions. The backup header is not read. UEFI firmware repairs a broken
+  primary GPT from the backup before we boot; BIOS does not.
+- **Drivers.** virtio-blk (modern virtio-pci only), AHCI (ATA disks; ATAPI
+  ports such as the QEMU CD are skipped) and NVMe (namespace 1, one I/O queue
+  pair). Each one runs one command at a time per disk (`block_begin` /
+  `block_wait` / `block_end`), copies data through one bounce page, and is
+  woken by its MSI/MSI-X handler.
+- **Testing.** Every QEMU run gets three 64 MiB scratch disks
+  (`build/{vblk,ahci,nvme}.img`, GPT with one partition, made by `sgdisk`). In
+  test mode the kernel writes a pattern to each partition's first sector,
+  reads it back past the cache, and restores it.
 
 ### Automated testing (from M11)
 

@@ -115,18 +115,30 @@ build/test-limine.conf: boot/limine.conf
 build/test.iso: build/test-limine.conf $(ISO_DEPS)
 	$(call build_iso,build/test-limine.conf)
 
-# the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot
-QEMU_DEVICES := -device edu
+# One scratch disk per block driver: 64 MiB with a GPT and one 32 MiB partition. Kept between
+# builds (make test writes a sector and restores it); delete them for fresh ones.
+DISKS := build/vblk.img build/ahci.img build/nvme.img
+build/%.img:
+	@mkdir -p build
+	truncate -s 64M $@
+	sgdisk -n 1:2048:+32M -c 1:velos-test $@ > /dev/null
 
-run: build/vel-os.iso
+# the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot.
+# The AHCI disk goes on port 1 of the q35 controller (-cdrom takes port 2).
+QEMU_DEVICES := -device edu \
+	-drive file=build/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
+	-drive file=build/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
+	-drive file=build/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0
+
+run: build/vel-os.iso $(DISKS)
 	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
-run-bios: build/vel-os.iso
-	qemu-system-x86_64 -M q35 -m 2G -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+run-bios: build/vel-os.iso $(DISKS)
+	qemu-system-x86_64 -M q35 -m 2G -boot d -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
 # Boots the test ISO headless; /bin/test reports to serial and the kernel exits QEMU
 # with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs.
-test: build/test.iso
+test: build/test.iso $(DISKS)
 	@timeout 180 qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -display none \
 		-no-reboot -smp 4 $(QEMU_DEVICES) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
 	status=$$?; \

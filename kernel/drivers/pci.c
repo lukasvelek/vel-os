@@ -23,8 +23,10 @@
 #define CAP_MSIX          0x11
 
 // every driver; pci_init offers each device to them in this order
-extern const struct pci_driver edu_driver, e1000e_driver;
-static const struct pci_driver *const drivers[] = { &edu_driver, &e1000e_driver };
+extern const struct pci_driver edu_driver, e1000e_driver, virtio_blk_driver, ahci_driver, nvme_driver;
+static const struct pci_driver *const drivers[] = {
+    &edu_driver, &e1000e_driver, &virtio_blk_driver, &ahci_driver, &nvme_driver
+};
 
 struct mcfg_entry {
     uint64_t base;          // config space of bus 0 in this segment
@@ -191,12 +193,11 @@ volatile void *pci_map_bar(struct pci_device *d, int n, uint64_t *size)
     return vmm_map_phys(phys, ~mask + 1, PTE_WRITE | PTE_PCD | PTE_PWT);
 }
 
-// offset of capability id in config space, or 0
-static uint8_t find_cap(struct pci_device *d, uint8_t id)
+uint8_t pci_find_cap(struct pci_device *d, uint8_t id, uint8_t after)
 {
     if (!(pci_read16(d, PCI_STATUS) & STATUS_CAPS))
         return 0;
-    uint8_t off = pci_read8(d, PCI_CAPS) & ~3;
+    uint8_t off = (after == 0 ? pci_read8(d, PCI_CAPS) : pci_read8(d, after + 1)) & ~3;
     for (int i = 0; off != 0 && i < 48; i++) // bounded: a broken list must not hang the boot
     {
         if (pci_read8(d, off) == id)
@@ -251,7 +252,7 @@ static void enable_msi(struct pci_device *d, uint8_t cap, int irq)
 
 int pci_enable_irq(struct pci_device *d, irq_handler_t handler)
 {
-    uint8_t msix = find_cap(d, CAP_MSIX), msi = find_cap(d, CAP_MSI);
+    uint8_t msix = pci_find_cap(d, CAP_MSIX, 0), msi = pci_find_cap(d, CAP_MSI, 0);
     if (msix == 0 && msi == 0)
         return -1; // shortcut: no legacy INTx (it needs the ACPI _PRT, M16); every PCIe device has MSI
 

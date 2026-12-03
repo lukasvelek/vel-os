@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M13 · Last updated: 2026-12-02
+Status: covers M0–M14 · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build
+sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build gdisk
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -35,12 +35,15 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` in the in
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
 `paging: ...`, `mm self-test passed`, `vfs self-test passed`, the 1-second sleep,
 one `pci ...` line per device (with `e1000e` and `edu` bound after their test
-interrupts arrived), `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
+interrupts arrived; before the line of each disk controller, its disks and partitions:
+`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`), `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 
 **Before every commit** run `make test`. It runs the kernel self-tests above plus the
 user-space suite in `user/test.c` (fork, exec, pipes, files, signals, the shell) and
-prints `make test: passed`. A kernel panic in test mode exits QEMU at once with a
+prints `make test: passed`. In test mode the kernel also writes and reads back a sector on
+each of the three scratch disks (`build/*.img`, made on first use; delete them to get fresh
+ones). A kernel panic in test mode exits QEMU at once with a
 failure. Now and then also try `make run-bios` and `-smp 1` (in the Makefile's QEMU line).
 
 ## 3. Debugging
@@ -87,7 +90,8 @@ kernel/
                           cpu.h (port I/O, MSRs, cli/sti, irq_save/irq_restore)
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
   drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
-                          PIT, timer, PCI (pci.c) and PCI drivers
+                          PIT, timer, PCI (pci.c) and PCI drivers, block layer + cache + GPT
+                          (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c)
   fs/                     VFS, tarfs (the initrd), devfs (/dev), open files (file.c), pipes
   lib/                    string functions; flanterm (vendored terminal, don't edit)
   include/limine.h        vendored Limine protocol header (don't edit)
@@ -281,6 +285,18 @@ Add `&mydev_driver` to `drivers[]` in `drivers/pci.c`. Probes run on the BSP
 with interrupts on, before the other CPUs start, so a probe may sleep and wait
 for its device. `edu.c` is the smallest complete example. To test with a
 QEMU device, add it to `QEMU_DEVICES` in the Makefile.
+
+### Write a block driver
+
+A disk driver is a PCI driver whose probe fills in a `struct block_dev` (`drivers/block.h`)
+and calls `block_register`, which prints the disk and registers its GPT partitions. Embed the
+`block_dev` first in the driver's own struct so the ops can cast back. The `read`/`write` ops
+move at most one page per call, and follow the pattern in `block.h`: `block_begin`, issue the
+command holding `d->lock` with `d->done = false`, `block_wait`, copy the data, `block_end`.
+The IRQ handler, holding `d->lock`, sets `d->done` and calls `wake_all(&d->wq)` when the
+command has really finished (check the device, not just that an interrupt came).
+`virtio_blk.c` is the smallest example. Name the disk the Linux way (`vda`, `sda`,
+`nvme0n1`) and add a scratch disk for it to the Makefile and `block_selftest` in `kernel.c`.
 
 ### Add a device to /dev
 
