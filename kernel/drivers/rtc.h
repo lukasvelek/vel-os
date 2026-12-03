@@ -1,0 +1,7 @@
+#pragma once
+#include <stdint.h>
+
+// The CMOS real-time clock, read once at boot; after that the wall clock runs on timer_ns().
+
+void rtc_init(void);            // after timer_init and acpi_init (the FADT names the century register)
+uint64_t rtc_realtime_ns(void); // nanoseconds since 1970-01-01 UTC (the RTC is assumed to hold UTC)

@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M14 · Last updated: 2026-12-03
+Status: covers M0–M14 and M16 · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -33,10 +33,12 @@ Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
 no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` in the initrd.
 
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
-`paging: ...`, `mm self-test passed`, `vfs self-test passed`, the 1-second sleep,
+`paging: ...`, `mm self-test passed`, `vfs self-test passed`, `timer: TSC at ... MHz`,
+`rtc: <date> UTC`, the 1-second sleep,
 one `pci ...` line per device (with `e1000e` and `edu` bound after their test
 interrupts arrived; before the line of each disk controller, its disks and partitions:
-`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`), `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
+`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`), uACPI's `acpi info:` lines ending in
+`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look), `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 
 **Before every commit** run `make test`. It runs the kernel self-tests above plus the
@@ -87,15 +89,18 @@ kernel/
                           scheduler (threads), processes, syscalls
   arch/x86_64/            GDT/TSS, IDT + ISR stubs, per-CPU data, PIC, LAPIC/IOAPIC,
                           SMP (AP start, IPIs, TLB shootdown), user-mode entry/exit,
-                          cpu.h (port I/O, MSRs, cli/sti, irq_save/irq_restore)
+                          cpu.h (port I/O, MSRs, rdtsc, cli/sti, irq_save/irq_restore),
+                          acpi.c (static tables), uacpi_port.c (uACPI's kernel API; power off/reboot)
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
   drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
-                          PIT, timer, PCI (pci.c) and PCI drivers, block layer + cache + GPT
+                          PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
+                          PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c)
   fs/                     VFS, tarfs (the initrd), devfs (/dev), open files (file.c), pipes
-  lib/                    string functions; flanterm (vendored terminal, don't edit)
+  lib/                    string functions; flanterm (vendored terminal) and uacpi (vendored
+                          AML interpreter, uACPI 7.0.0): don't edit either
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh, ls, cat, echo, wc; hello, evil, fuzz and test
+user/                     user programs (init, sh, ls, cat, echo, wc, date, shutdown, reboot; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
 initrd/                   files copied as is into the initrd (user/ programs go to /bin)
@@ -114,8 +119,10 @@ Includes are relative to `kernel/`: `#include "core/kprintf.h"`, and
 1. `cpu_init_bsp()` first – spinlocks, `kprintf` and `panic` call `this_cpu()`.
 2. `serial_init()` next, so later failures can be reported.
 3. `idt_init()` → `pmm_init()` → `vmm_init()` → heap usable → `sched_init()`.
-4. `apic_init()` → `timer_init()` → `sti()`; `timer_sleep_ms` needs interrupts on.
-5. `syscall_init()`, then `smp_init()` last (it needs the scheduler, timer and syscalls).
+4. `acpi_init()` → `apic_init()` → `timer_init()` (calibrates the TSC on the HPET) → `rtc_init()` → `sti()`;
+   `timer_sleep_ms` needs interrupts on.
+5. `syscall_init()` → `pci_init()` → `acpi_aml_init()` (AML may use PCI config space, and
+   uACPI sleeps and starts its worker thread), then `smp_init()` last (it needs the scheduler, timer and syscalls).
 
 Header comments say what each `*_init` depends on; keep them accurate when adding one.
 
@@ -215,7 +222,7 @@ on a subsystem: it says what it doesn't handle yet.
   before calling); one line where possible. Put the contract in the header.
 - No SSE/FPU in kernel code (`-mno-sse`): no `float`/`double`. User FPU state
   is only saved and restored at thread switches, so the kernel must not touch it.
-- Vendored code (`lib/flanterm`, `include/limine.h`, later uACPI/lwIP/mlibc)
+- Vendored code (`lib/flanterm`, `lib/uacpi`, `include/limine.h`, mlibc, later lwIP)
   is not edited; VEL OS code talks to it only through its port layer.
 
 ## 6. How to …

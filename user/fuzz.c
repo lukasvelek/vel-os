@@ -44,7 +44,7 @@ static uint64_t garbage(void)
 // calls that would stop the run instead of testing the kernel
 static int skipped(uint64_t n)
 {
-    return n == SYS_EXIT || n == SYS_FORK || n == SYS_KILL || n == SYS_TCSETPGRP || n == SYS_EXECVE
+    return n == SYS_EXIT || n == SYS_REBOOT || n == SYS_FORK || n == SYS_KILL || n == SYS_TCSETPGRP || n == SYS_EXECVE
         || n == SYS_SIGRETURN; // garbage registers: the child crashes at once, so test it rarely (below)
 }
 
@@ -55,9 +55,9 @@ static void child(int calls)
         uint64_t n = next() % 4 == 0 ? next() : next() % 40;
         if (skipped(n))
             continue;
-        if (n == SYS_SLEEP_MS)
+        if (n == SYS_NANOSLEEP)
         {
-            raw_syscall(n, next() % 5, 0, 0, 0, 0, 0);
+            raw_syscall(n, next() % 5000000, 0, 0, 0, 0, 0);
             continue;
         }
         for (int j = 0; j < 16; j++) // scribble into the buffer, so it also holds garbage pointers

@@ -236,6 +236,37 @@ memory map/unmap runs without crashes or corruption.
   test mode the kernel writes a pattern to each partition's first sector,
   reads it back past the cache, and restores it.
 
+### How M16 works
+
+M16 was done before M15: nothing in it needs a filesystem, and the block cache is still
+write-through, so there is nothing to `sync` at shutdown yet. M15 adds that to the power-off path.
+
+- **uACPI** 7.0.0 is vendored in `lib/uacpi` (unmodified; `VERSION` says where from) and built
+  with the kernel. `arch/x86_64/uacpi_port.c` is its kernel API and the only file that includes
+  it. Tables map at their HHDM address and are never unmapped; PCI config space goes through
+  `pci_config()` (ECAM, present devices or not); semaphores are wait queues (timed waits yield
+  in a loop); deferred work (GPE methods, Notify) runs in order on one `acpi-work` thread.
+  The static tables the kernel needs before AML (MADT, MCFG, HPET, FADT) are still read by `acpi.c`.
+- **Power.** `acpi_aml_init()` (after `pci_init`) loads and initialises the namespace, enables
+  GPEs and installs the power-button fixed event; the button starts a thread that powers off.
+  `acpi_poweroff()` is S5 (`_PTS`, then SLP_TYP/SLP_EN). `acpi_reboot()` writes the FADT reset
+  register, then falls back to the keyboard controller and a triple fault. User space gets
+  them through `reboot(RB_POWER_OFF / RB_AUTOBOOT)` (`/bin/shutdown`, `/bin/reboot`); anyone may
+  call it until there are users (M20).
+- **Time.** `timer_ns()` reads the TSC, calibrated against the HPET for 20 ms in `timer_init`
+  (tick resolution if there is no HPET). The TSC is assumed constant-rate and in sync across
+  CPUs; the boot log says whether CPUID reports it invariant (QEMU TCG does not, but its TSC is
+  steady). The SCI and the scheduler still run on the 100 Hz LAPIC tick.
+- **Wall clock.** `rtc_init()` reads the CMOS RTC once (BCD or binary, 12/24 h, the FADT's
+  century register if any), assumes it holds UTC, and `CLOCK_REALTIME` is that plus `timer_ns()`.
+  No `clock_settime`, no time zones (`date` prints UTC).
+- **Sleeping.** `SYS_NANOSLEEP(ns, *left)` replaces the old millisecond sleep and reports the
+  time left when a signal interrupts it. Sleeps still end on a tick, so they round up to 10 ms.
+- **Testing.** `make test` fails if uACPI cannot load the namespace; `user/test.c` checks the
+  clocks, nanosleep (timing, EINTR with time left, bad arguments) and `date`. Powering off can't
+  be checked from inside `make test` (it ends through isa-debug-exit); `shutdown`, `reboot`
+  and QEMU's `system_powerdown` were checked by hand.
+
 ### Automated testing (from M11)
 
 `make test` boots the ISO headless in QEMU with a test `init`. The test init

@@ -14,6 +14,7 @@
 #include "drivers/serial.h"
 #include "drivers/console.h"
 #include "drivers/timer.h"
+#include "drivers/rtc.h"
 #include "drivers/keyboard.h"
 #include "drivers/pci.h"
 #include "drivers/block.h"
@@ -319,7 +320,7 @@ static bool block_selftest(void)
 // make test: runs the user-space test suite (/bin/test) twice, then exits QEMU with the
 // result through its isa-debug-exit device. If exited processes give back all their memory,
 // the free page count after both runs is the same.
-static void run_tests(void)
+static void run_tests(bool aml)
 {
     char *argv[] = { "/bin/test", NULL };
     uint64_t free_after[2];
@@ -336,6 +337,11 @@ static void run_tests(void)
         ok = false;
     }
     ok = block_selftest() && ok;
+    if (!aml)
+    {
+        kprintf("make test: uACPI could not load the AML namespace\n");
+        ok = false;
+    }
 
     for (int run = 0; run < 2; run++)
     {
@@ -414,6 +420,7 @@ void kmain(void)
     acpi_init(rsdp);
     apic_init();
     timer_init(100); // 100 ticks per second
+    rtc_init();
 
     keyboard_init();
     sti();
@@ -424,6 +431,7 @@ void kmain(void)
 
     syscall_init();
     pci_init(); // before smp_init: device interrupts go to the BSP, and drivers may wait for them
+    bool aml = acpi_aml_init(); // after pci_init: AML may touch PCI config space
 
     uint32_t cpu_count = smp_init(mp_request.response);
     for (uint32_t i = 0; i < 2 * cpu_count; i++)
@@ -436,7 +444,7 @@ void kmain(void)
     smp_stress_test(cpu_count);
 
     if (cmdline_has("test"))
-        run_tests();
+        run_tests(aml);
 
     char *init_argv[] = { "/bin/init", NULL };
     int64_t init = process_spawn(init_argv[0], init_argv);

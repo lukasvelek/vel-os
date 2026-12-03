@@ -56,6 +56,24 @@ struct pci_device *pci_devices(void)
     return devices;
 }
 
+static struct mcfg *mcfg;
+
+volatile uint8_t *pci_config(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    if (mcfg == NULL || dev >= 32 || fn >= 8)
+        return NULL;
+
+    uint32_t count = (mcfg->header.length - sizeof(*mcfg)) / sizeof(struct mcfg_entry);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        struct mcfg_entry *e = &mcfg->entries[i];
+        if (e->segment == segment && bus >= e->start_bus && bus <= e->end_bus)
+            return vmm_map_phys(e->base + ((uint64_t)bus << 20 | (uint64_t)dev << 15 | (uint64_t)fn << 12),
+                                PAGE_SIZE, PTE_WRITE | PTE_PCD | PTE_PWT);
+    }
+    return NULL;
+}
+
 static void scan_bus(const struct mcfg_entry *e, uint8_t bus, int depth);
 
 // adds the function if it exists; NULL if it doesn't
@@ -132,7 +150,7 @@ static const char *class_name(uint8_t class)
 
 void pci_init(void)
 {
-    struct mcfg *mcfg = (struct mcfg *)acpi_find("MCFG");
+    mcfg = (struct mcfg *)acpi_find("MCFG");
     if (mcfg == NULL)
     {
         // shortcut: no legacy port 0xCF8 access; every PCIe machine (and QEMU q35) has an MCFG

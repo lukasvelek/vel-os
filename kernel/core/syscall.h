@@ -5,7 +5,7 @@
 
 #define SYS_EXIT        0  // exit(status)
 #define SYS_WRITE       1  // write(fd, buf, len) -> bytes written
-#define SYS_SLEEP_MS    2  // sleep_ms(ms) -> 0, -EINTR if a signal came first
+#define SYS_NANOSLEEP   2  // nanosleep(ns, uint64_t *left or NULL) -> 0; -EINTR if a signal came first, *left = ns not slept
 #define SYS_READ        3  // read(fd, buf, len) -> bytes read, 0 at end of file
 #define SYS_FORK        4  // fork() -> child pid in the parent, 0 in the child
 #define SYS_EXECVE      5  // execve(path, argv, envp)
@@ -34,6 +34,7 @@
 #define SYS_GETPPID     28 // getppid() -> parent pid, 0 if none
 #define SYS_DUP         29 // dup(fd) -> lowest free fd
 #define SYS_TCGETPGRP   30 // tcgetpgrp() -> the console's foreground process group
+#define SYS_REBOOT      31 // reboot(RB_POWER_OFF or RB_AUTOBOOT); returns only on failure
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -107,6 +108,9 @@
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
+
+#define RB_AUTOBOOT  0x01234567
+#define RB_POWER_OFF 0x4321fedc
 #endif
 
 #ifndef __ASSEMBLER__

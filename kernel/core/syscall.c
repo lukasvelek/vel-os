@@ -6,6 +6,8 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
+#include "arch/x86_64/acpi.h"
+#include "drivers/rtc.h"
 #include "drivers/timer.h"
 #include "drivers/tty.h"
 #include "fs/devfs.h"
@@ -331,19 +333,37 @@ static int64_t sys_waitpid(int64_t pid, uint64_t user_status, uint64_t options)
     return result;
 }
 
-static int64_t sys_sleep_ms(uint64_t ms)
+// shortcut: sleeps end on a timer tick, so they last at least ns rounded up to 10 ms; a timer queue would wake on time
+static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
 {
-    while (ms > 0)
+    if (user_left != 0 && !user_writable(user_left, sizeof(uint64_t)))
+        return -EFAULT;
+    uint64_t now = timer_ns();
+    uint64_t end = ns > UINT64_MAX - now ? UINT64_MAX : now + ns;
+
+    while ((now = timer_ns()) < end)
     {
         if (signal_pending())
+        {
+            uint64_t left = end - now;
+            if (user_left != 0 && copy_to_user(user_left, &left, sizeof(left)) < 0)
+                return -EFAULT;
             return -EINTR;
-
-        uint64_t step = ms < 10 ? ms : 10; // one tick, so a signal ends the sleep quickly
-        timer_sleep_ms(step);
-        ms -= step;
+        }
+        timer_sleep_ms(1); // until the next tick, so a signal ends the sleep quickly
     }
 
     return 0;
+}
+
+// shortcut: anyone may power off; only root once there are users (M20)
+static int64_t sys_reboot(uint64_t cmd)
+{
+    if (cmd == RB_POWER_OFF)
+        acpi_poweroff();
+    if (cmd == RB_AUTOBOOT)
+        acpi_reboot();
+    return -EINVAL;
 }
 
 static int64_t sys_sigaction(int64_t sig, uint64_t user_act, uint64_t user_old)
@@ -386,7 +406,7 @@ static int64_t sys_clock_get(uint64_t clock)
 {
     if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)
         return -EINVAL;
-    return (int64_t)timer_ns(); // shortcut: no RTC yet, so "real" time starts at 1970 on every boot
+    return (int64_t)(clock == CLOCK_REALTIME ? rtc_realtime_ns() : timer_ns());
 }
 
 // called from syscall_entry with interrupts enabled; the result goes into f->rax
@@ -400,7 +420,8 @@ void syscall_dispatch(struct interrupt_frame *f)
     {
         case SYS_EXIT:        process_exit(W_EXITCODE(a1));
         case SYS_WRITE:       result = sys_write(a1, a2, a3); break;
-        case SYS_SLEEP_MS:    result = sys_sleep_ms(a1); break;
+        case SYS_NANOSLEEP:   result = sys_nanosleep(a1, a2); break;
+        case SYS_REBOOT:      result = sys_reboot(a1); break;
         case SYS_READ:        result = sys_read(a1, a2, a3); break;
         case SYS_FORK:        result = process_fork(f); break;
         case SYS_EXECVE:      result = sys_execve(f, a1, a2, a3); break;

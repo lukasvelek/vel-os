@@ -35,6 +35,8 @@ struct pci_driver {
 
 void pci_init(void); // BSP, with interrupts on: finds every device, then binds drivers (list in pci.c)
 struct pci_device *pci_devices(void); // the first device; follow ->next
+// 4 KiB of config space for any address ECAM covers, present or not (absent: reads all ones); NULL if none
+volatile uint8_t *pci_config(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn);
 
 uint8_t  pci_read8(struct pci_device *d, uint16_t off);
 uint16_t pci_read16(struct pci_device *d, uint16_t off);

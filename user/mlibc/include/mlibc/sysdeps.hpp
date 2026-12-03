@@ -41,7 +41,8 @@ struct VelosSysdepTags :
 	GetPid,
 	GetPpid,
 	GetPgid,
-	SetPgid
+	SetPgid,
+	Reboot
 {};
 
 template<typename Tag>

@@ -17,6 +17,12 @@ struct rsdp {
 
 static struct sdt_header *root; // the XSDT, or the RSDT on ACPI 1.0
 static uint32_t entry_size;     // 8 in the XSDT, 4 in the RSDT
+static uint64_t rsdp_phys_addr;
+
+uint64_t acpi_rsdp_phys(void)
+{
+    return rsdp_phys_addr;
+}
 
 // ACPI tables can sit in memory the HHDM skips (e.g. reserved BIOS areas), so map them first.
 // Same flags as the HHDM, so pages it already maps stay as they were.
@@ -31,6 +37,7 @@ void acpi_init(uint64_t rsdp_phys)
     struct rsdp *rsdp = vmm_map_phys(rsdp_phys, sizeof(struct rsdp), PTE_WRITE);
     if (memcmp(rsdp->signature, "RSD PTR ", 8) != 0)
         panic("ACPI: bad RSDP signature");
+    rsdp_phys_addr = rsdp_phys;
 
     bool xsdt = rsdp->revision >= 2 && rsdp->xsdt_address != 0;
     root = map_table(xsdt ? rsdp->xsdt_address : rsdp->rsdt_address);

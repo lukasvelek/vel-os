@@ -11,6 +11,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/reboot.h>
+#include <time.h>
 #include "raw_syscall.h"
 
 static int failures;
@@ -536,6 +538,62 @@ static void test_memory(void)
     check(exited_with(in_child(tls_child), 0) && tls_counter == 7, "thread-local variables (FS base), per process");
 }
 
+static long elapsed_ns(const struct timespec *a, const struct timespec *b)
+{
+    return (b->tv_sec - a->tv_sec) * 1000000000L + (b->tv_nsec - a->tv_nsec);
+}
+
+static int handler_interrupts_nanosleep(void)
+{
+    struct timespec req = { 2, 0 }, left = { 0, 0 };
+    int r = nanosleep(&req, &left); // the parent's SIGINT comes after ~50 ms
+    return r == -1 && errno == EINTR && got_signal == SIGINT && left.tv_sec == 1 ? 0 : 1;
+}
+
+static void test_time(void)
+{
+    struct timespec real, a, b;
+    check(clock_gettime(CLOCK_REALTIME, &real) == 0 && real.tv_sec > 1735689600, // 2025-01-01
+          "CLOCK_REALTIME comes from the RTC");
+
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    do
+        clock_gettime(CLOCK_MONOTONIC, &b);
+    while (elapsed_ns(&a, &b) == 0);
+    check(elapsed_ns(&a, &b) > 0 && elapsed_ns(&a, &b) < 1000000, "CLOCK_MONOTONIC is finer than a timer tick");
+
+    struct timespec req = { 0, 30000000 };
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    int r = nanosleep(&req, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    check(r == 0 && elapsed_ns(&a, &b) >= 30000000 && elapsed_ns(&a, &b) < 500000000, "nanosleep sleeps 30 ms");
+
+    struct timespec bad = { 0, 1000000000 };
+    check(nanosleep(&bad, NULL) == -1 && errno == EINVAL, "nanosleep rejects tv_nsec >= 1e9");
+    check(RAW2(SYS_NANOSLEEP, 1000, 0xffff800000000000ULL) == -EFAULT, "nanosleep checks the time-left pointer");
+    check(reboot(0) == -1 && errno == EINVAL, "reboot rejects an unknown command");
+
+    struct sigaction sa = { .sa_handler = handler };
+    sigaction(SIGINT, &sa, NULL);
+    got_signal = 0;
+    int pid = fork();
+    if (pid == 0)
+        _exit(handler_interrupts_nanosleep());
+    usleep(50000);
+    kill(pid, SIGINT);
+    int status;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "an interrupted nanosleep reports the time left");
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGINT, &sa, NULL);
+
+    char out[128];
+    char *date[] = { "/bin/date", NULL };
+    status = run_capture(date, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, " UTC 20") != NULL, "date prints the time");
+    printf("%s", out);
+}
+
 static void test_shell(void)
 {
     char out[256];
@@ -580,6 +638,7 @@ int main(int argc, char **argv)
     test_signals();
     test_signal_handlers();
     test_memory();
+    test_time();
     test_shell();
     test_fuzz();
 

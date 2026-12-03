@@ -102,7 +102,7 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *) {
 	if (__atomic_load_n(pointer, __ATOMIC_ACQUIRE) != expected)
 		return EAGAIN;
-	sc(SYS_SLEEP_MS, 1);
+	sc(SYS_NANOSLEEP, 1000000, 0);
 	return 0;
 }
 
@@ -274,11 +274,18 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 }
 
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
-	long ms = *secs * 1000 + (*nanos + 999999) / 1000000;
-	long r = sc(SYS_SLEEP_MS, ms);
-	*secs = 0; // shortcut: an interrupted sleep reports no time left
-	*nanos = 0;
+	if (*secs < 0 || *nanos < 0 || *nanos >= 1000000000)
+		return EINVAL;
+	unsigned long ns = *secs >= 18000000000L ? ~0UL : (unsigned long)*secs * 1000000000 + *nanos; // ~570 years at most
+	unsigned long left = 0;
+	long r = sc(SYS_NANOSLEEP, ns, &left);
+	*secs = left / 1000000000;
+	*nanos = left % 1000000000;
 	return err(r);
+}
+
+int Sysdeps<Reboot>::operator()(int cmd) {
+	return err(sc(SYS_REBOOT, cmd));
 }
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
