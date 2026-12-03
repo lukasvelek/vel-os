@@ -3,7 +3,7 @@
 #include "fs/vfs.h"
 #include "fs/file.h"
 
-// /dev: null, zero, tty (the console) and fb0 (the boot framebuffer's bytes).
+// /dev: null, zero, tty (the console), fb0 (the boot framebuffer's bytes) and mouse (USB mice).
 
 struct vnode *devfs_init(void *fb, uint64_t fb_size); // the /dev directory, to mount
 struct file *devfs_open(struct vnode *dev);           // dev: a VFS_DEV node from devfs

@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "fs/devfs.h"
+#include "drivers/usb.h"
 #include "core/syscall.h"
 #include "lib/string.h"
 
@@ -62,11 +63,20 @@ static const struct file_ops null_ops = { .read = null_read, .write = sink_write
 static const struct file_ops zero_ops = { .read = zero_read, .write = sink_write };
 static const struct file_ops fb_ops = { .read = fb_read, .write = fb_write };
 
+static int64_t mouse_read(struct file *f, void *buf, uint64_t len)
+{
+    (void)f;
+    return usb_mouse_read(buf, len);
+}
+
+static const struct file_ops mouse_ops = { .read = mouse_read, .write = sink_write };
+
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops },
     { .name = "zero", .ops = &zero_ops },
     { .name = "tty",  .ops = NULL },
     { .name = "fb0",  .ops = &fb_ops },
+    { .name = "mouse", .ops = &mouse_ops },
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 

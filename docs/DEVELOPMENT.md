@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M14 and M16 · Last updated: 2026-12-03
+Status: covers M0–M17 · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -38,7 +38,7 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the ro
 `rtc: <date> UTC`, the 1-second sleep,
 one `pci ...` line per device (with `e1000e` and `edu` bound after their test
 interrupts arrived; before the line of each disk controller, its disks and partitions:
-`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`), uACPI's `acpi info:` lines ending in
+`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device: storage and two `hid`), uACPI's `acpi info:` lines ending in
 `acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look), `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`, `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 

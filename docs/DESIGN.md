@@ -298,6 +298,33 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   `fsck.fat -n` on the image and reads those files back with `debugfs` and `mtype`.
   Booting a used disk a second time and BIOS boot were checked by hand.
 
+### How M17 works
+
+- **xHCI** (`drivers/xhci.c`): takes the controller from the firmware (USB legacy support
+  capability), resets it, and sets up the device context array (plus the scratchpad pages it
+  asks for), a command ring and one event ring segment, each a page. MSI-X/MSI on interrupter 0.
+  Every ring is a page of 256 TRBs closed by a link TRB. Each root port with a device is reset
+  once at boot and the device enumerated: Enable Slot, Address Device, endpoint 0's packet
+  size fixed from the first 8 bytes of the device descriptor (Evaluate Context), the first
+  configuration read and set. The first interface a class driver claims gets the device.
+- **Transfers** (`drivers/usb.h`): `usb_control`, `usb_bulk` (one TD at a time per endpoint;
+  the caller sleeps until its transfer event) and `usb_poll` (an interrupt IN endpoint queued
+  again after every report, whose callback runs in the IRQ). One controller spinlock guards
+  the rings and the event ring.
+- **HID** (`drivers/usb_hid.c`): boot protocol, idle 0. Keyboard reports turn new key presses
+  into characters for the tty (US layout, Shift, Ctrl), like PS/2. Mouse reports (3 bytes:
+  buttons, dx, dy) queue for `/dev/mouse`, which returns whole reports and never blocks.
+- **Mass storage** (`drivers/usb_storage.c`): bulk-only transport, SCSI READ/WRITE(10) on
+  LUN 0 through a bounce page; the disk is `usb0` (partitions `usb0p1`, ...).
+- **Not done:** hubs, hot plug, stall recovery (a halted endpoint stays halted), key repeat,
+  32-bit-only controllers. PS/2 still works; with no i8042 (`-M q35,i8042=off`) its init no
+  longer spins.
+- **Testing.** Every QEMU run gets `qemu-xhci` with `usb-kbd`, `usb-mouse` and `usb-storage`
+  on `build/usb.img`. `make test` checks the xHCI binds, one keyboard and one mouse are found,
+  and writes and reads back a sector on `usb0p1`; `/bin/test` reads the empty `/dev/mouse`.
+  Typing with PS/2 removed (QEMU monitor `sendkey`) and mouse reports (`mouse_move`) were
+  checked by hand.
+
 ### Automated testing (from M11)
 
 `make test` boots the test disk image headless in QEMU with a test `init`. The test init
@@ -310,8 +337,8 @@ so earlier milestones don't break silently.
 With Limine, the kernel sees the same environment on both. Differences that still matter:
 
 - No VGA text mode under UEFI → always use the framebuffer.
-- UEFI-only machines may lack PS/2 and legacy devices (keyboard is USB → needs an xHCI
-  driver eventually). QEMU emulates PS/2, so this only matters on real hardware.
+- UEFI-only machines may lack PS/2 and legacy devices; their keyboard is USB, which the
+  xHCI driver (M17) handles. QEMU emulates PS/2 as well.
 - QEMU needs OVMF firmware to test UEFI; BIOS boot works without it.
 - Kernel code does not call UEFI runtime services (not planned).
 

@@ -456,9 +456,14 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 4, "readdir /dev lists 4 devices");
+    check(count == 5, "readdir /dev lists 5 devices");
     if (dir != NULL)
         closedir(dir);
+
+    // nobody moves the test machine's USB mouse, so nothing is queued; reads are whole reports
+    fd = open("/dev/mouse", O_RDONLY);
+    check(fd >= 0 && read(fd, buf, sizeof(buf)) == 0 && read(fd, buf, 2) == 0, "/dev/mouse is empty and doesn't block");
+    close(fd);
 }
 
 // a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go

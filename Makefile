@@ -127,7 +127,7 @@ build/test.img: build/test-limine.conf $(IMG_DEPS)
 
 # One scratch disk per block driver: 64 MiB with a GPT and one 32 MiB partition. Kept between
 # builds (make test writes a sector and restores it); delete them for fresh ones.
-DISKS := build/vblk.img build/ahci.img build/nvme.img
+DISKS := build/vblk.img build/ahci.img build/nvme.img build/usb.img
 build/%.img:
 	@mkdir -p build
 	truncate -s 64M $@
@@ -140,6 +140,8 @@ QEMU_DEVICES = -device edu \
 	-drive file=build/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
 	-drive file=build/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
 	-drive file=build/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0 \
+	-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
+	-drive file=build/usb.img,if=none,id=usb,format=raw -device usb-storage,bus=xhci.0,drive=usb \
 	-drive file=$<,if=none,id=boot,format=raw -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0
 
 run: build/vel-os.img $(DISKS)

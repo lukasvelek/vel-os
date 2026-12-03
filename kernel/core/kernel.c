@@ -18,6 +18,7 @@
 #include "drivers/keyboard.h"
 #include "drivers/pci.h"
 #include "drivers/block.h"
+#include "drivers/usb.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
 #include "fs/ext2.h"
@@ -316,12 +317,12 @@ static bool cmdline_has(const char *word)
 // read, past the cache, so it really went to the disk; then puts the old sector back.
 static bool block_selftest(void)
 {
-    static const char *const names[] = { "vda1", "sda1", "nvme0n1p1" };
+    static const char *const names[] = { "vda1", "sda1", "nvme0n1p1", "usb0p1" };
     uint64_t pages[3] = { pmm_alloc(), pmm_alloc(), pmm_alloc() };
     uint8_t *saved = PHYS_TO_VIRT(pages[0]), *pattern = PHYS_TO_VIRT(pages[1]), *back = PHYS_TO_VIRT(pages[2]);
     bool ok = true;
 
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
     {
         struct block_dev *p = block_find(names[i]);
         if (p == NULL)
@@ -361,14 +362,19 @@ static void run_tests(bool aml)
     bool ok = true;
 
     // the test machine has an edu, an e1000e, two virtio-blks (scratch and boot disk), the q35
-    // AHCI controller and an NVMe;
+    // AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a stick (usb0);
     // edu and e1000e bind only if MSI and MSI-X work
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 6)
+    if (bound != 7)
     {
-        kprintf("make test: %d PCI drivers bound, expected 6\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 7\n", bound);
+        ok = false;
+    }
+    if (usb_keyboards != 1 || usb_mice != 1)
+    {
+        kprintf("make test: %d USB keyboards and %d mice, expected one each\n", usb_keyboards, usb_mice);
         ok = false;
     }
     ok = block_selftest() && ok;

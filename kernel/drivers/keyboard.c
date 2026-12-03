@@ -77,7 +77,9 @@ static void keyboard_irq(void)
 
 void keyboard_init(void)
 {
-    while (inb(KBD_STATUS) & 1) // throw away bytes left over from the firmware
+    // throw away bytes left over from the firmware; bounded, since with no controller
+    // (i8042=off, many UEFI PCs) the status port reads 0xFF forever
+    for (int i = 0; i < 64 && (inb(KBD_STATUS) & 1); i++)
         inb(KBD_DATA);
 
     irq_register(1, keyboard_irq);
