@@ -8,6 +8,7 @@
 #include "arch/x86_64/idt.h"
 #include "drivers/timer.h"
 #include "drivers/tty.h"
+#include "fs/devfs.h"
 #include "fs/file.h"
 #include "fs/pipe.h"
 #include "fs/vfs.h"
@@ -156,10 +157,8 @@ static int64_t sys_open(uint64_t user_path, uint64_t flags)
     int64_t err = copy_string_from_user(path, user_path, sizeof(path));
     if (err < 0)
         return err;
-    if ((flags & 3) != O_RDONLY)
-        return -EROFS; // the vfs is read-only for now; other flags (O_CLOEXEC...) are ignored
 
-    struct file *f = file_open(path, &err);
+    struct file *f = file_open(path, flags, &err);
     return f != NULL ? fd_install(f) : err;
 }
 
@@ -245,7 +244,8 @@ static int64_t sys_stat(uint64_t user_path, uint64_t out)
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
-    struct sys_stat st = { .type = v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE, .size = v->size };
+    uint32_t type = v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v) : SYS_STAT_FILE;
+    struct sys_stat st = { .type = type, .size = v->size };
     return copy_to_user(out, &st, sizeof(st));
 }
 
@@ -254,7 +254,7 @@ static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
     struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
-    if (f->type != SYS_STAT_FILE && f->type != SYS_STAT_DIR)
+    if (f->vnode == NULL) // pipes and the console
         return -ESPIPE;
 
     int64_t base;
@@ -262,7 +262,7 @@ static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
         base = 0;
     else if (whence == SEEK_CUR)
         base = (int64_t)f->offset;
-    else if (whence == SEEK_END && f->type == SYS_STAT_FILE)
+    else if (whence == SEEK_END && f->type != SYS_STAT_DIR)
         base = (int64_t)f->vnode->size;
     else
         return -EINVAL;
@@ -292,7 +292,7 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
 
     struct sys_dirent *u = (struct sys_dirent *)out;
     memcpy(u->name, d.name, sizeof(u->name));
-    u->type = d.type;
+    u->type = d.type == VFS_DIR ? SYS_STAT_DIR : d.type == VFS_DEV ? SYS_STAT_CHR : SYS_STAT_FILE;
     return 1;
 }
 

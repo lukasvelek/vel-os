@@ -40,6 +40,7 @@
 #define SYS_STAT_TTY        3
 #define SYS_STAT_PIPE_READ  4
 #define SYS_STAT_PIPE_WRITE 5
+#define SYS_STAT_CHR        6 // a device in /dev other than the tty
 
 // The constants below have the Linux values, so a libc for Linux (mlibc's abi-bits) agrees
 // with them; it defines them itself (define VELOS_LIBC before including this).
@@ -65,6 +66,7 @@
 #define EINVAL  22
 #define EMFILE  24
 #define ENOTTY  25
+#define ENOSPC  28
 #define EROFS   30
 #define ESPIPE  29
 #define EPIPE   32
@@ -117,7 +119,7 @@ struct sys_stat {
 
 struct sys_dirent {
     char name[256];
-    uint32_t type;  // SYS_STAT_FILE or SYS_STAT_DIR
+    uint32_t type;  // SYS_STAT_FILE, SYS_STAT_DIR or SYS_STAT_CHR
 };
 
 // bit n of a mask is signal n

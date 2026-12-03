@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "fs/file.h"
+#include "fs/devfs.h"
 #include "core/kprintf.h"
 #include "core/syscall.h"
 #include "drivers/tty.h"
@@ -49,12 +50,20 @@ static int64_t vnode_write(struct file *f, const void *buf, uint64_t len)
 
 static const struct file_ops vnode_ops = { .read = vnode_read, .write = vnode_write };
 
-struct file *file_open(const char *path, int64_t *err)
+struct file *file_open(const char *path, uint64_t flags, int64_t *err)
 {
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
     {
         *err = -ENOENT;
+        return NULL;
+    }
+    // shortcut: devices ignore the access mode (a read-only /dev/null can be written)
+    if (v->type == VFS_DEV)
+        return devfs_open(v);
+    if ((flags & 3) != O_RDONLY)
+    {
+        *err = -EROFS; // the initrd is read-only; other flags (O_CLOEXEC...) are ignored
         return NULL;
     }
 

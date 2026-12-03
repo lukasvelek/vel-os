@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <limine.h>
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/acpi.h"
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/percpu.h"
 #include "arch/x86_64/idt.h"
@@ -14,7 +15,9 @@
 #include "drivers/console.h"
 #include "drivers/timer.h"
 #include "drivers/keyboard.h"
+#include "drivers/pci.h"
 #include "fs/vfs.h"
+#include "fs/devfs.h"
 #include "fs/tarfs.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
@@ -232,6 +235,8 @@ static void vfs_selftest(void)
     kassert(vfs_lookup("/nope") == NULL);
     kassert(vfs_lookup("etc/motd") == NULL); // only absolute paths
     kassert(vfs_read(vfs_lookup("/etc"), 0, NULL, 0) == -1);
+    kassert(vfs_lookup("/dev")->type == VFS_DIR && vfs_lookup("/dev/null")->type == VFS_DEV);
+    kassert(vfs_lookup("/dev/nope") == NULL);
 
     char buf[256];
     uint64_t len = motd->size < sizeof(buf) - 1 ? motd->size : sizeof(buf) - 1;
@@ -278,6 +283,16 @@ static void run_tests(void)
     char *argv[] = { "/bin/test", NULL };
     uint64_t free_after[2];
     bool ok = true;
+
+    // the test machine has an edu and an e1000e; their drivers bind only if MSI and MSI-X work
+    int bound = 0;
+    for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
+        bound += d->driver != NULL;
+    if (bound != 2)
+    {
+        kprintf("make test: %d PCI drivers bound, expected 2\n", bound);
+        ok = false;
+    }
 
     for (int run = 0; run < 2; run++)
     {
@@ -340,6 +355,7 @@ void kmain(void)
     mm_selftest();
 
     initrd_mount();
+    vfs_mount("/dev", devfs_init(fb->address, fb->pitch * fb->height));
     vfs_selftest();
 
     sched_init();
@@ -352,7 +368,8 @@ void kmain(void)
     if (rsdp >= hhdm_offset)
         rsdp -= hhdm_offset; // limine versions differ on whether this is physical or in the hhdm
 
-    apic_init(rsdp);
+    acpi_init(rsdp);
+    apic_init();
     timer_init(100); // 100 ticks per second
 
     keyboard_init();
@@ -363,6 +380,7 @@ void kmain(void)
     kprintf("done (%lu ticks)\n", timer_ticks());
 
     syscall_init();
+    pci_init(); // before smp_init: device interrupts go to the BSP, and drivers may wait for them
 
     uint32_t cpu_count = smp_init(mp_request.response);
     for (uint32_t i = 0; i < 2 * cpu_count; i++)

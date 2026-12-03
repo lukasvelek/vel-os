@@ -74,6 +74,7 @@ build/initrd/bin/%: build/user/%.o $(MLIBC)
 
 # initrd/ is copied as is; files are sorted so the archive is the same on every build
 build/initrd.tar: $(USER_BINS) $(INITRD_FILES)
+	mkdir -p build/initrd/dev
 	cp -r initrd/. build/initrd/
 	tar --format=ustar --owner=0 --group=0 --sort=name -cf $@ -C build/initrd .
 
@@ -114,17 +115,20 @@ build/test-limine.conf: boot/limine.conf
 build/test.iso: build/test-limine.conf $(ISO_DEPS)
 	$(call build_iso,build/test-limine.conf)
 
+# the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot
+QEMU_DEVICES := -device edu
+
 run: build/vel-os.iso
-	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot -smp 4
+	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
 run-bios: build/vel-os.iso
-	qemu-system-x86_64 -M q35 -m 2G -cdrom $< -serial stdio -no-reboot -smp 4
+	qemu-system-x86_64 -M q35 -m 2G -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
 # Boots the test ISO headless; /bin/test reports to serial and the kernel exits QEMU
 # with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs.
 test: build/test.iso
 	@timeout 180 qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -display none \
-		-no-reboot -smp 4 -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
+		-no-reboot -smp 4 $(QEMU_DEVICES) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
 	status=$$?; \
 	if [ $$status -eq 1 ]; then echo "make test: passed"; \
 	else echo "make test: FAILED (qemu exit status $$status)"; exit 1; fi

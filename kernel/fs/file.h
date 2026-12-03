@@ -27,5 +27,5 @@ struct file *file_alloc(const struct file_ops *ops, uint32_t type);
 void file_ref(struct file *f);
 void file_unref(struct file *f); // closes it when the last reference goes
 
-struct file *file_open(const char *path, int64_t *err); // read-only; NULL and -errno in *err on failure
+struct file *file_open(const char *path, uint64_t flags, int64_t *err); // NULL and -errno in *err on failure
 struct file *console_open(void);  // the keyboard (through the tty) and the screen

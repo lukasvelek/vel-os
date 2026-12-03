@@ -1,0 +1,51 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "arch/x86_64/idt.h"
+
+// PCI Express through ECAM (the ACPI MCFG table), and the driver registry.
+
+struct pci_driver;
+
+struct pci_device {
+    uint16_t segment;
+    uint8_t bus, dev, fn;
+    uint16_t vendor, device;
+    uint8_t class, subclass, prog_if;
+    volatile uint8_t *cfg;              // this function's 4 KiB of config space
+    const struct pci_driver *driver;    // NULL if none bound
+    void *priv;                         // the driver's
+    struct pci_device *next;
+};
+
+#define PCI_ANY 0xFFFF
+
+// A driver binds to a device whose vendor/device match, or whose class/subclass match
+// (PCI_ANY matches anything). The id list ends with an all-zero entry.
+struct pci_id {
+    uint16_t vendor, device;
+    uint16_t class, subclass;
+};
+
+struct pci_driver {
+    const char *name;
+    const struct pci_id *ids;
+    int (*probe)(struct pci_device *dev); // 0 = bound; anything else and the next driver may try
+};
+
+void pci_init(void); // BSP, with interrupts on: finds every device, then binds drivers (list in pci.c)
+struct pci_device *pci_devices(void); // the first device; follow ->next
+
+uint8_t  pci_read8(struct pci_device *d, uint16_t off);
+uint16_t pci_read16(struct pci_device *d, uint16_t off);
+uint32_t pci_read32(struct pci_device *d, uint16_t off);
+void pci_write16(struct pci_device *d, uint16_t off, uint16_t v);
+void pci_write32(struct pci_device *d, uint16_t off, uint32_t v);
+
+// maps memory BAR n uncached and turns on memory decoding and bus mastering;
+// NULL for an I/O or missing BAR. *size may be NULL.
+volatile void *pci_map_bar(struct pci_device *d, int n, uint64_t *size);
+
+// gives the device an interrupt: MSI-X entry 0 if it has MSI-X, else MSI. Returns the irq
+// (handler already registered) or -1. Legacy INTx is turned off.
+int pci_enable_irq(struct pci_device *d, irq_handler_t handler);

@@ -60,7 +60,8 @@ void fill_stat(const struct sys_stat &st, struct stat *out) {
 	memset(out, 0, sizeof(*out));
 	switch (st.type) {
 		case SYS_STAT_DIR:  out->st_mode = S_IFDIR | 0555; break;
-		case SYS_STAT_TTY:  out->st_mode = S_IFCHR | 0666; break;
+		case SYS_STAT_TTY:
+		case SYS_STAT_CHR:  out->st_mode = S_IFCHR | 0666; break;
 		case SYS_STAT_FILE: out->st_mode = S_IFREG | 0555; break;
 		default:            out->st_mode = S_IFIFO | 0600; break;
 	}
@@ -170,7 +171,7 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 		ent->d_ino = (ino_t)index;
 		ent->d_off = index;
 		ent->d_reclen = sizeof(struct dirent);
-		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : DT_REG;
+		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : d.type == SYS_STAT_CHR ? DT_CHR : DT_REG;
 		memcpy(ent->d_name, d.name, sizeof(d.name));
 		used += sizeof(struct dirent);
 	}

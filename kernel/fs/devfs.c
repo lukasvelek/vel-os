@@ -1,0 +1,119 @@
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "fs/devfs.h"
+#include "core/syscall.h"
+#include "lib/string.h"
+
+struct dev_node {
+    struct vnode vn;    // first, so a vnode * is a dev_node *
+    const char *name;
+    const struct file_ops *ops; // NULL: the console
+};
+
+static uint8_t *fb_bytes;
+
+static int64_t null_read(struct file *f, void *buf, uint64_t len)
+{
+    (void)f, (void)buf, (void)len;
+    return 0;
+}
+
+static int64_t sink_write(struct file *f, const void *buf, uint64_t len)
+{
+    (void)f, (void)buf;
+    return len;
+}
+
+static int64_t zero_read(struct file *f, void *buf, uint64_t len)
+{
+    (void)f;
+    memset(buf, 0, len);
+    return len;
+}
+
+// how many of len bytes at the file's offset fit in the framebuffer
+static uint64_t fb_span(struct file *f, uint64_t len)
+{
+    uint64_t size = f->vnode->size;
+    return f->offset >= size ? 0 : len < size - f->offset ? len : size - f->offset;
+}
+
+static int64_t fb_read(struct file *f, void *buf, uint64_t len)
+{
+    len = fb_span(f, len);
+    memcpy(buf, fb_bytes + f->offset, len);
+    f->offset += len;
+    return len;
+}
+
+// shortcut: the kernel console draws on the same pixels; give the framebuffer to one owner with the window server (M23)
+static int64_t fb_write(struct file *f, const void *buf, uint64_t len)
+{
+    uint64_t n = fb_span(f, len);
+    if (n == 0 && len > 0)
+        return -ENOSPC;
+    memcpy(fb_bytes + f->offset, buf, n);
+    f->offset += n;
+    return n;
+}
+
+static const struct file_ops null_ops = { .read = null_read, .write = sink_write };
+static const struct file_ops zero_ops = { .read = zero_read, .write = sink_write };
+static const struct file_ops fb_ops = { .read = fb_read, .write = fb_write };
+
+static struct dev_node nodes[] = {
+    { .name = "null", .ops = &null_ops },
+    { .name = "zero", .ops = &zero_ops },
+    { .name = "tty",  .ops = NULL },
+    { .name = "fb0",  .ops = &fb_ops },
+};
+#define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
+
+static struct vnode *devfs_lookup(struct vnode *dir, const char *name, size_t len)
+{
+    (void)dir;
+    for (size_t i = 0; i < NODE_COUNT; i++)
+        if (strlen(nodes[i].name) == len && memcmp(nodes[i].name, name, len) == 0)
+            return &nodes[i].vn;
+    return NULL;
+}
+
+static int devfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
+{
+    (void)dir;
+    if (index >= NODE_COUNT)
+        return -1;
+    memcpy(out->name, nodes[index].name, strlen(nodes[index].name) + 1);
+    out->type = VFS_DEV;
+    return 0;
+}
+
+static const struct vnode_ops dir_ops = { .lookup = devfs_lookup, .readdir = devfs_readdir };
+static const struct vnode_ops dev_ops = { 0 }; // devices are opened with devfs_open, not read through the vfs
+static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops };
+
+struct vnode *devfs_init(void *fb, uint64_t fb_size)
+{
+    fb_bytes = fb;
+    for (size_t i = 0; i < NODE_COUNT; i++)
+        nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops };
+    nodes[3].vn.size = fb_size;
+    return &dir;
+}
+
+struct file *devfs_open(struct vnode *dev)
+{
+    struct dev_node *n = (struct dev_node *)dev;
+    if (n->ops == NULL)
+        return console_open();
+
+    struct file *f = file_alloc(n->ops, SYS_STAT_CHR);
+    f->vnode = dev;
+    return f;
+}
+
+uint32_t devfs_stat_type(struct vnode *dev)
+{
+    return ((struct dev_node *)dev)->ops == NULL ? SYS_STAT_TTY : SYS_STAT_CHR;
+}

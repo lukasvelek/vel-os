@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M12 · Last updated: 2026-12-02
+Status: covers M0–M13 · Last updated: 2026-12-02
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -34,7 +34,8 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` in the in
 
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
 `paging: ...`, `mm self-test passed`, `vfs self-test passed`, the 1-second sleep,
-`smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
+one `pci ...` line per device (with `e1000e` and `edu` bound after their test
+interrupts arrived), `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 
 **Before every commit** run `make test`. It runs the kernel self-tests above plus the
@@ -86,8 +87,8 @@ kernel/
                           cpu.h (port I/O, MSRs, cli/sti, irq_save/irq_restore)
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
   drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
-                          PIT, timer
-  fs/                     VFS, tarfs (the initrd), open files (file.c), pipes
+                          PIT, timer, PCI (pci.c) and PCI drivers
+  fs/                     VFS, tarfs (the initrd), devfs (/dev), open files (file.c), pipes
   lib/                    string functions; flanterm (vendored terminal, don't edit)
   include/limine.h        vendored Limine protocol header (don't edit)
 user/                     user programs (init, sh, ls, cat, echo, wc; hello, evil, fuzz and test
@@ -261,6 +262,31 @@ Handlers run with interrupts off; EOI is already sent by the dispatcher.
 Keep them short: read the device, put data in a locked buffer, return. New IPI
 or internal vectors go in `idt.h` (`IRQ_*`, raise `IRQ_COUNT`).
 Shortcut for now: every device IRQ is delivered to the BSP.
+
+### Write a PCI driver
+
+```c
+static int mydev_probe(struct pci_device *d)
+{
+    volatile uint32_t *regs = pci_map_bar(d, 0, NULL);  // also enables memory decoding + bus mastering
+    if (regs == NULL || pci_enable_irq(d, mydev_irq) < 0) // MSI-X or MSI
+        return -1;                                        // not bound; the next driver may try
+    return 0;
+}
+static const struct pci_id mydev_ids[] = { { 0x1af4, 0x1042, PCI_ANY, PCI_ANY }, { 0 } };
+const struct pci_driver mydev_driver = { "mydev", mydev_ids, mydev_probe };
+```
+
+Add `&mydev_driver` to `drivers[]` in `drivers/pci.c`. Probes run on the BSP
+with interrupts on, before the other CPUs start, so a probe may sleep and wait
+for its device. `edu.c` is the smallest complete example. To test with a
+QEMU device, add it to `QEMU_DEVICES` in the Makefile.
+
+### Add a device to /dev
+
+Add a `struct file_ops` and an entry to `nodes[]` in `fs/devfs.c`. The ops get
+the open `struct file`; `f->offset` is the position, and `buf` is a user
+pointer the syscall layer has already checked.
 
 ### Start a kernel thread
 

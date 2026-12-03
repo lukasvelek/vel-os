@@ -35,7 +35,7 @@ static void put_str(const char *s)
         put(*s++);
 }
 
-static void put_uint(uint64_t value, unsigned base)
+static void put_uint(uint64_t value, unsigned base, int width)
 {
     char digits[20];
     int n = 0;
@@ -46,11 +46,14 @@ static void put_uint(uint64_t value, unsigned base)
         value /= base;
     } while (value != 0);
 
+    for (int i = n; i < width; i++)
+        put('0');
     while (n > 0)
         put(digits[--n]);
 }
 
-// Supports %s %c %d %i %u %x %p %% and the l modifier (%ld, %lu, %lx).
+// Supports %s %c %d %i %u %x %p %%, the l modifier (%ld, %lu, %lx) and a zero-padded width for
+// numbers (%02x, %08lx).
 void vkprintf(const char *fmt, va_list args)
 {
     uint64_t flags = spin_lock_irqsave(&print_lock);
@@ -64,6 +67,10 @@ void vkprintf(const char *fmt, va_list args)
         }
 
         fmt++;
+
+        int width = 0;
+        while (*fmt >= '0' && *fmt <= '9')
+            width = width * 10 + (*fmt++ - '0');
 
         bool is_long = false;
         if(*fmt == 'l')
@@ -83,18 +90,18 @@ void vkprintf(const char *fmt, va_list args)
                 if(v < 0)
                 {
                     put('-');
-                    put_uint((uint64_t)0 - (uint64_t)v, 10);
+                    put_uint((uint64_t)0 - (uint64_t)v, 10, width);
                 }
                 else
                 {
-                    put_uint((uint64_t)v, 10);
+                    put_uint((uint64_t)v, 10, width);
                 }
 
                 break;
             }
-            case 'u': put_uint(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned), 10); break;
-            case 'x': put_uint(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned), 16); break;
-            case 'p': put_str("0x"); put_uint((uintptr_t)va_arg(args, void *), 16); break;
+            case 'u': put_uint(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned), 10, width); break;
+            case 'x': put_uint(is_long ? va_arg(args, unsigned long) : va_arg(args, unsigned), 16, width); break;
+            case 'p': put_str("0x"); put_uint((uintptr_t)va_arg(args, void *), 16, 0); break;
             case '%': put('%'); break;
             case '\0': put('%'); fmt--; break;
             default: put('%'); put(*fmt); break;

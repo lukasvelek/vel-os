@@ -29,8 +29,8 @@ kernel/
   core/                   kmain, panic, kprintf
   arch/x86_64/            GDT, IDT, interrupt stubs, port I/O, CPU helpers
   mm/                     physical + virtual memory, heap
-  drivers/                serial, framebuffer console, keyboard, timer
-  fs/                     VFS layer, tarfs (the initrd)
+  drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
+  fs/                     VFS layer, tarfs (the initrd), devfs (/dev)
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the initrd's /bin;
                           mlibc/ holds the VEL OS sysdeps
 initrd/                   files copied as is into the initrd (packed as USTAR tar)
@@ -190,6 +190,24 @@ memory map/unmap runs without crashes or corruption.
 - **Validation.** All user pointers go through the copy helpers, which check
   the range and fault pages in first. `user/fuzz.c` calls every syscall with
   random arguments in many children; it is part of `make test`.
+
+### How M13 works
+
+- **PCI.** `drivers/pci.c` finds ECAM through the ACPI MCFG table and scans
+  from each segment's first bus, following PCI-to-PCI bridges. Drivers are
+  listed in `drivers[]` in `pci.c`; each device goes to the first driver whose
+  ids match and whose `probe` returns 0. The boot log prints every device and
+  its driver.
+- **Interrupts.** Devices get MSI-X (entry 0) or MSI, never legacy INTx (that
+  needs the ACPI `_PRT`, M16). `irq_alloc` hands out vectors 51–82; every MSI
+  goes to the BSP, like the ISA IRQs.
+- **Test devices.** QEMU's `edu` device (added to every QEMU run) and the q35
+  default NIC (e1000e) have stub drivers that only make the device raise one
+  interrupt, which proves MSI and MSI-X. `make test` fails if either does not bind.
+- **/dev** is `fs/devfs.c`, mounted over the initrd's empty `/dev` (the only
+  mount point so far): `null`, `zero`, `tty` and `fb0` (the boot framebuffer's
+  raw bytes, readable, writable and seekable). Devices ignore the open mode;
+  regular files are still read-only (`EROFS`).
 
 ### Automated testing (from M11)
 

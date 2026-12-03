@@ -242,6 +242,46 @@ static void test_files(void)
     close(fd);
 }
 
+static void test_devices(void)
+{
+    char buf[64];
+    struct stat st;
+
+    int fd = open("/dev/null", O_RDWR);
+    check(fd >= 0 && write(fd, "abc", 3) == 3 && read(fd, buf, sizeof(buf)) == 0, "/dev/null swallows and is empty");
+    check(fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) && !isatty(fd), "/dev/null is a character device, not a tty");
+    close(fd);
+
+    memset(buf, 'x', sizeof(buf));
+    fd = open("/dev/zero", O_RDONLY);
+    check(fd >= 0 && read(fd, buf, sizeof(buf)) == sizeof(buf) && buf[0] == 0 && buf[sizeof(buf) - 1] == 0,
+          "/dev/zero reads zeros");
+    close(fd);
+
+    fd = open("/dev/tty", O_WRONLY);
+    check(fd >= 0 && isatty(fd), "/dev/tty is the console");
+    close(fd);
+
+    // the top-left pixel: read it, write it back, read it again
+    fd = open("/dev/fb0", O_RDWR);
+    char pixel[4], again[4];
+    check(fd >= 0 && stat("/dev/fb0", &st) == 0 && st.st_size > 0 && read(fd, pixel, 4) == 4
+          && lseek(fd, 0, SEEK_SET) == 0 && write(fd, pixel, 4) == 4
+          && lseek(fd, 0, SEEK_SET) == 0 && read(fd, again, 4) == 4 && memcmp(pixel, again, 4) == 0, "/dev/fb0 reads and writes pixels");
+    check(lseek(fd, 0, SEEK_END) == st.st_size && write(fd, pixel, 4) == -1 && errno == ENOSPC,
+          "/dev/fb0: writing past the end is ENOSPC");
+    close(fd);
+
+    DIR *dir = opendir("/dev");
+    int count = 0;
+    struct dirent *d;
+    while (dir != NULL && (d = readdir(dir)) != NULL)
+        count += d->d_type == DT_CHR;
+    check(count == 4, "readdir /dev lists 4 devices");
+    if (dir != NULL)
+        closedir(dir);
+}
+
 // a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go
 static int start_blocked_child(int ignore_sigint, int new_group, int *unblock_fd)
 {
@@ -536,6 +576,7 @@ int main(int argc, char **argv)
     test_fork();
     test_pipes();
     test_files();
+    test_devices();
     test_signals();
     test_signal_handlers();
     test_memory();

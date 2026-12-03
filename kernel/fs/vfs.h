@@ -4,6 +4,7 @@
 
 #define VFS_FILE 1
 #define VFS_DIR  2
+#define VFS_DEV  3 // a device in devfs; open it with devfs_open
 
 #define VFS_NAME_MAX 255
 
@@ -34,6 +35,7 @@ struct vnode {
 };
 
 void vfs_mount_root(struct vnode *root);
+void vfs_mount(const char *path, struct vnode *root); // boot only, after vfs_mount_root; path must be a directory
 
 // absolute path ("/bin/hello"); NULL if it does not exist
 struct vnode *vfs_lookup(const char *path);

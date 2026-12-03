@@ -88,6 +88,14 @@ void irq_register(int irq, irq_handler_t handler)
         ioapic_route(irq);
 }
 
+int irq_alloc(irq_handler_t handler)
+{
+    for (int irq = IRQ_MSI_FIRST; irq < IRQ_COUNT; irq++)
+        if (__sync_bool_compare_and_swap(&irq_handlers[irq], NULL, handler))
+            return irq;
+    return -1;
+}
+
 // called from isr.S for every vector. IRQs return; exceptions are still fatal
 void isr_handler(struct interrupt_frame *f)
 {
