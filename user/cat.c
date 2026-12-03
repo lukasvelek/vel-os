@@ -9,7 +9,12 @@ static int copy(int fd, const char *name)
     long n;
 
     while ((n = read(fd, buf, sizeof(buf))) > 0)
-        write(STDOUT_FILENO, buf, n);
+        for (long done = 0, w; done < n; done += w)
+            if ((w = write(STDOUT_FILENO, buf + done, n - done)) <= 0)
+            {
+                dprintf(STDERR_FILENO, "cat: cannot write\n");
+                return 1; // a full disk must not look like a finished copy
+            }
 
     if (n < 0)
     {

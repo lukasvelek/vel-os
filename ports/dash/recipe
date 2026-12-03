@@ -1,0 +1,11 @@
+# dash, a POSIX shell: make runs its recipe lines with it (VEL OS's own /bin/sh is no POSIX shell).
+# Its own build system (configure); its helper programs build with the host's cc. Installs /bin/dash.
+url=http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.12.tar.gz
+sha256=6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a
+
+build() {
+	[ -f Makefile ] || $tree/configure --host=x86_64-elf --prefix=/ CC=velos-cc CC_FOR_BUILD=cc
+	make -j$JOBS
+	mkdir -p $DESTDIR/bin
+	cp src/dash $DESTDIR/bin/dash
+}

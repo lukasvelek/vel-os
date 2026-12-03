@@ -37,8 +37,9 @@ user/                     user programs (static ELF linked against mlibc, one pe
                           mlibc/ holds the VEL OS sysdeps
 root/                     files copied as is into the ext2 root filesystem
 linker.ld                 kernel memory layout
+kernel.mk                 the kernel build (the Makefile includes it; VEL OS runs it on itself)
 Makefile                  build kernel ELF, build the boot disk image, run QEMU
-tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test; port.sh builds a port from its recipe)
+tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test; port.sh builds a port from its recipe; velos-cc, velos-c++: the compilers for ports with their own build system)
 docs/                     this file, DEVELOPMENT.md (build, debug, coding rules)
 ```
 
@@ -90,7 +91,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M19 | Real hardware & ports | Boot from a USB stick on a real UEFI PC; port existing software (e.g. Lua, DOOM) | Boots on at least one physical machine and runs a ported program |
 | M20 | Security | Users and groups, ext2 permissions, `setuid`, `login`; NX, SMEP/SMAP, user-space ASLR; W^X in the kernel | An unprivileged user cannot read another user's files or crash the system |
 | M21 | Dynamic linking & ports | mlibc's dynamic linker (`ld.so`), shared libraries; a ports tree of build recipes (or a simple package format) | Ported programs link against a shared `libc.so`; a port builds from one recipe |
-| M22 | Self-hosting | Port binutils, GCC or clang, make, git | VEL OS rebuilds its own kernel and boots the result |
+| M22 | Self-hosting | Port clang and lld (one LLVM build, rather than GCC and binutils), make, git | VEL OS rebuilds its own kernel and boots the result |
 | M23 | Graphics | Input events (`/dev/input`); user-space window server/compositor on `/dev/fb0`, then virtio-gpu; SDL2 port | Several windowed apps run side by side; an SDL game runs |
 | M24 | Audio | Intel HDA and virtio-sound; simple PCM device; SDL audio backend | A ported game plays sound |
 | M25 | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling | Installs to and boots from a real laptop's disk and survives suspend/resume |
@@ -453,6 +454,45 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   the kernel, copy-on-write after a fork, making code executable, bad arguments) and that two runs
   of `lua` put both lua's own code and `libc.so`'s data at different addresses, besides the
   existing Lua checks. DOOM was checked by hand.
+
+### How M22 works
+
+- **Compiler: clang and lld**, not GCC and binutils: the kernel is already built with
+  `clang --target=x86_64-unknown-none` and `ld.lld`, and one LLVM build gives both. `ports/llvm`
+  builds in two cmake steps: libc++, libc++abi and libunwind for VEL OS (static), then clang and lld
+  against them, with LLVM's threads off (VEL OS has none) and only the X86 target. VEL OS gets
+  `/usr/bin/clang`, `/usr/bin/ld.lld` (real files: there are no symlinks) and clang's headers in
+  `/usr/lib/clang/21/include`. clang finds them from its own path, which `dladdr` gives it: `ld.so`
+  names the program after `AT_EXECFN`, now its absolute path rather than `argv[0]`.
+- **VEL OS is not Linux to its ports.** `tools/velos-cc` compiles for `x86_64-linux-musl` (for the
+  driver's unix defaults) with `__linux__` undefined and mlibc's headers, and links a PIE against
+  `libc.so`. Ports with their own build system (configure, make, cmake) use it through a `build()`
+  in their recipe. Where a port assumes something about every unix that mlibc lacks, a glue header
+  next to the recipe fills it in (`ports/llvm/include`); the sources stay untouched.
+- **What compilers and make need from the kernel:** a working directory per process (`chdir`,
+  `getcwd`, relative paths everywhere), `rename` (ext2), `access`, `fcntl` (close-on-exec,
+  `O_APPEND`), `pread`/`pwrite`, `pipe2`/`dup3`, `stat` with device, inode, link count and times,
+  read-only and private file mappings (copied in at `mmap` time), up to 16384 arguments
+  (256 KiB) to `execve`, `#!` scripts (one level, one argument, as on Linux) and `getrandom` (RDRAND).
+- **Ports:** GNU make (`/usr/bin/make`), dash (`/bin/dash`, the shell for scripts and make; VEL OS's
+  own `/bin/sh` stays the login shell), zlib (a static library for git) and git (`/usr/bin/git`
+  alone: its built-in commands need no other files; no http remotes, threads or Perl).
+- **Self-hosting.** The kernel build lives in `kernel.mk`, which the Makefile includes and which
+  needs only make, a shell, clang and ld.lld (no `find`: make's wildcard lists the sources). Every
+  image carries it with `kernel/` and `linker.ld` in `/usr/src/vel-os`; `/bin/selfhost` (a dash
+  script) runs `make -f kernel.mk -j4` there and writes `build/kernel.elf` over Limine's
+  `/boot/kernel` on the ESP (`/boot/boot/kernel` in VEL OS, which mounts the ESP on `/boot`), so
+  the next boot runs the kernel VEL OS built. make's `-j` needs no `pselect` (it is built without:
+  SIGCHLD interrupts its read instead) and no named pipes (`--jobserver-style=pipe`). The root filesystem grew to 1 GiB for it.
+- **Not done:** threads (`pthread_create` fails), symlinks and hard links, `setsid`, writable
+  shared mappings, `statvfs`, file mappings that share pages (each `mmap` copies), message catalogs
+  (`catopen` fails), C++ in VEL OS (clang can compile it, but libc++ is not installed there).
+- **Testing.** `make test` checks the new calls (working directory, `rename` cases, close-on-exec,
+  `access` as another user, `pread`/`pwrite`, file `mmap`, 4000 arguments, `#!`, `getentropy`),
+  `mkdir -p`, make running recipes with dash, a git commit, and clang plus ld.lld building a
+  freestanding file with clang's own headers. `make selfhost-test` is the milestone's own check:
+  VEL OS builds its kernel, the image's `/boot/kernel` is then not the host's build, and that kernel
+  boots and passes the whole test suite.
 
 ### Automated testing (from M11)
 

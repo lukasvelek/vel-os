@@ -53,6 +53,11 @@ struct vnode_ops {
     // chmod and chown: sets the vnode's mode (07777 bits), uid and gid and stores them.
     // NULL: they can't change (-EPERM)
     int (*setattr)(struct vnode *node, uint32_t mode, uint32_t uid, uint32_t gid);
+    // moves name[0..len) of dir to new_name[0..new_len) of new_dir, on the same filesystem,
+    // replacing what is there (the VFS checked that types match and a directory is not moved
+    // into itself). NULL: -EPERM
+    int (*rename)(struct vnode *dir, const char *name, size_t len,
+                  struct vnode *new_dir, const char *new_name, size_t new_len);
 };
 
 struct vnode {
@@ -61,13 +66,25 @@ struct vnode {
     uint32_t refs;  // for the filesystem's put (atomic)
     uint32_t mode;  // permission bits: VFS_SETUID etc. and rwxrwxrwx (07777)
     uint32_t uid, gid; // owner; kept up to date by the filesystem
+    // for stat, kept up to date by the filesystem: (dev, ino) names the file, dev the filesystem
+    // (vfs_new_dev); times are seconds since 1970 (0 if the filesystem has none)
+    uint32_t dev, nlink;
+    uint64_t ino;
+    int64_t atime, mtime, ctime;
     const struct vnode_ops *ops;
 };
+
+uint32_t vfs_new_dev(void); // a dev number for a filesystem being mounted
 
 // Boot only, before other cpus look up paths. The mounted roots keep a reference forever.
 void vfs_mount_root(struct vnode *root);
 void vfs_mount(const char *path, struct vnode *root); // path must be a directory
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
+
+// Makes path absolute (cwd in front of a relative one) and canonical in out: "." and ".."
+// resolved by name (exact, as there are no symlinks), no repeated or trailing slashes.
+// 0, -ENOENT for "", -ENAMETOOLONG.
+int vfs_abspath(const char *cwd, const char *path, char out[VFS_PATH_MAX]);
 
 // Absolute paths ("/bin/hello"). Every vnode returned has a reference: vfs_put it when done.
 // Permissions are checked for the current process (current_cred); the kernel may do anything.
@@ -76,6 +93,9 @@ void vfs_ref(struct vnode *node);
 void vfs_put(struct vnode *node);
 // may the current process do want (VFS_R | VFS_W | VFS_X) to node?
 bool vfs_permitted(struct vnode *node, uint32_t want);
+// the same for user uid in group gid (access() checks with the real ids)
+bool vfs_permitted_as(struct vnode *node, uint32_t want, uint32_t uid, uint32_t gid);
+int vfs_rename(const char *old_path, const char *new_path); // both canonical (vfs_abspath)
 // mode: the new node's permission bits (the caller applied the umask); out may be NULL
 int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **out);
 int vfs_unlink(const char *path, bool dir); // dir: rmdir, otherwise unlink

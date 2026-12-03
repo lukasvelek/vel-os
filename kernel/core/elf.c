@@ -6,6 +6,7 @@
 #include "mm/vmm.h"
 #include "mm/uspace.h"
 #include "core/syscall.h"
+#include "fs/vfs.h"
 
 struct elf64_ehdr {
     uint8_t  ident[16];
@@ -31,16 +32,16 @@ struct elf64_phdr {
 #define PF_R       4
 
 // The file comes from disk, so every field is checked before it is used.
-int elf_check(const void *image, size_t size, uint64_t *span, const char **interp)
+int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, const char **interp)
 {
-    const uint8_t *file = image;
-    const struct elf64_ehdr *eh = image;
+    const uint8_t *file = head;
+    const struct elf64_ehdr *eh = head;
 
-    if (size < sizeof(*eh) || memcmp(eh->ident, "\177ELF", 4) != 0
+    if (head_len < sizeof(*eh) || memcmp(eh->ident, "\177ELF", 4) != 0
         || eh->ident[4] != 2 || eh->ident[5] != 1 // 64-bit, little endian
         || (eh->type != ET_EXEC && eh->type != ET_DYN) || eh->machine != EM_X86_64
         || eh->phentsize != sizeof(struct elf64_phdr)
-        || eh->phoff > size || (uint64_t)eh->phnum * sizeof(struct elf64_phdr) > size - eh->phoff)
+        || eh->phoff > head_len || (uint64_t)eh->phnum * sizeof(struct elf64_phdr) > head_len - eh->phoff)
         return -ENOEXEC;
 
     *span = 0;
@@ -53,7 +54,7 @@ int elf_check(const void *image, size_t size, uint64_t *span, const char **inter
 
         if (ph->type == PT_INTERP)
         {
-            if (ph->filesz < 2 || file[ph->offset + ph->filesz - 1] != '\0')
+            if (ph->filesz < 2 || ph->offset + ph->filesz > head_len || file[ph->offset + ph->filesz - 1] != '\0')
                 return -ENOEXEC;
             *interp = (const char *)file + ph->offset;
         }
@@ -68,15 +69,16 @@ int elf_check(const void *image, size_t size, uint64_t *span, const char **inter
     return 0;
 }
 
-int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t base, uint64_t limit, struct uspace *us,
-             struct elf_info *info)
+// shortcut: every page is read in at execve, so a big program is slow to start and uses its
+// whole size in memory; map pages from a page cache on first touch once there is one
+int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_len, uint64_t base, uint64_t limit,
+             struct uspace *us, struct elf_info *info)
 {
-    const uint8_t *file = image;
-    const struct elf64_ehdr *eh = image;
+    const struct elf64_ehdr *eh = head;
     uint64_t span;
     const char *interp;
 
-    if (elf_check(image, size, &span, &interp) < 0)
+    if (elf_check(head, head_len, file->size, &span, &interp) < 0)
         return -ENOEXEC;
     uint64_t bias = eh->type == ET_DYN ? base : 0;
     if (bias % PAGE_SIZE != 0 || bias >= limit || eh->entry >= limit - bias)
@@ -87,7 +89,7 @@ int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t base, uint6
 
     for (uint16_t i = 0; i < eh->phnum; i++)
     {
-        const struct elf64_phdr *ph = (const struct elf64_phdr *)(file + eh->phoff) + i;
+        const struct elf64_phdr *ph = (const struct elf64_phdr *)((const uint8_t *)head + eh->phoff) + i;
 
         if (ph->type != PT_LOAD || ph->memsz == 0)
             continue;
@@ -131,11 +133,10 @@ int elf_load(uint64_t pml4, const void *image, size_t size, uint64_t base, uint6
             // copy the part of [vaddr, vaddr + filesz) that falls in this page
             uint64_t lo = page > vaddr ? page : vaddr;
             uint64_t hi = page + PAGE_SIZE < file_end ? page + PAGE_SIZE : file_end;
-            if (lo < hi)
-                memcpy((uint8_t *)PHYS_TO_VIRT(phys) + (lo - page),
-                       file + ph->offset + (lo - vaddr), hi - lo);
-
-            vmm_map_in(pml4, page, phys, flags);
+            vmm_map_in(pml4, page, phys, flags); // mapped first, so the caller frees it on failure
+            if (lo < hi && vfs_read(file, ph->offset + (lo - vaddr), (uint8_t *)PHYS_TO_VIRT(phys) + (lo - page),
+                                    hi - lo) != (int64_t)(hi - lo))
+                return -EIO;
         }
     }
 

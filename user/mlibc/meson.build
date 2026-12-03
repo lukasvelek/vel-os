@@ -31,7 +31,7 @@ if not no_headers
 		'access.h', 'socklen_t.h', 'socket.h', 'poll.h', 'resource.h', 'in.h', 'rlim_t.h',
 		'utsname.h', 'fd_set.h', 'sem.h', 'time.h', 'ipc.h', 'statvfs.h', 'fsblkcnt_t.h',
 		'fsfilcnt_t.h', 'shm.h', 'termios.h', 'msg.h', 'mqueue.h', 'utmp-defines.h', 'utmpx.h',
-		'sigset_t.h', 'aio.h', 'sched_param.h', 'reboot.h',
+		'sigset_t.h', 'aio.h', 'sched_param.h', 'reboot.h', 'ioctls.h', 'route.h',
 	]
 	abi_files = []
 	foreach h : abi_headers

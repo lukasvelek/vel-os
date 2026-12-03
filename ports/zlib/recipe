@@ -1,0 +1,9 @@
+# zlib, for git (which the Makefile builds after it): a static library and its headers in /usr
+url=https://zlib.net/fossils/zlib-1.3.1.tar.gz
+sha256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+
+build() {
+	[ -f Makefile ] || CC=velos-cc $tree/configure --static --prefix=/usr
+	make -j$JOBS libz.a
+	make install DESTDIR=$DESTDIR
+}

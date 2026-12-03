@@ -145,14 +145,17 @@ static int devfs_setattr(struct vnode *node, uint32_t mode, uint32_t uid, uint32
 
 // devices are opened with devfs_open, not read through the vfs
 static const struct vnode_ops dev_ops = { .setattr = devfs_setattr };
-static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops, .mode = 0755 };
+static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops, .mode = 0755, .ino = 1, .nlink = 2 };
 
 struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp)
 {
+    uint32_t devno = vfs_new_dev();
+    dir.dev = devno;
     fb_bytes = fb;
     fb_info = (typeof(fb_info)){ width, height, pitch, bpp };
     for (size_t i = 0; i < NODE_COUNT; i++)
-        nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode };
+        nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode, .dev = devno,
+                                      .ino = i + 2, .nlink = 1 };
     nodes[3].vn.size = (uint64_t)pitch * height;
     return &dir;
 }

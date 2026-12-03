@@ -34,6 +34,7 @@ struct fat_fs {
     bool readonly;
     uint8_t *zero;                      // a cluster of zeros
     struct fat_node *nodes;             // the vnodes in use
+    uint32_t devno;                     // st_dev (vfs_new_dev)
 };
 
 struct fat_node {
@@ -364,7 +365,8 @@ static struct fat_node *get_node(struct fat_fs *fs, uint64_t off, const uint8_t 
     struct fat_node *n = kmalloc(sizeof(*n));
     bool dir = raw[11] & ATTR_DIR;
     *n = (struct fat_node){ .vn = { .type = dir ? VFS_DIR : VFS_FILE, .size = dir ? 0 : rd32(raw + 28),
-                                    .refs = 1, .ops = &fat_ops, .mode = FAT_MODE },
+                                    .refs = 1, .ops = &fat_ops, .mode = FAT_MODE, .dev = fs->devno,
+                                    .ino = off, .nlink = 1 }, // shortcut: no times for stat
                             .fs = fs, .entry = off, .first = entry_first(raw), .next = fs->nodes };
     if (n->first != 0 && !valid_cluster(fs, n->first))
     {
@@ -939,7 +941,9 @@ struct vnode *fat_mount(struct block_dev *dev)
     set_dirty(fs, true);
 
     struct fat_node *root = kmalloc(sizeof(*root));
-    *root = (struct fat_node){ .vn = { .type = VFS_DIR, .refs = 1, .ops = &fat_ops, .mode = FAT_MODE }, .fs = fs,
+    fs->devno = vfs_new_dev();
+    *root = (struct fat_node){ .vn = { .type = VFS_DIR, .refs = 1, .ops = &fat_ops, .mode = FAT_MODE,
+                                       .dev = fs->devno, .ino = 1, .nlink = 1 }, .fs = fs,
                                .first = fs->root_cluster };
     kprintf("fat: %s: FAT32, %u clusters of %u bytes\n", dev->name, clusters, fs->cluster_bytes);
     result = &root->vn;

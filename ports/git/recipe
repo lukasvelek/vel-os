@@ -1,0 +1,15 @@
+# git: the one program, /usr/bin/git, whose built-in commands need no other files. Its own Makefile,
+# told it's on a plain unix: no Perl, Python, Tcl, translations, iconv, curl (no http remotes),
+# OpenSSL, threads or Unix sockets; its own regex. zlib is the zlib port's.
+url=https://www.kernel.org/pub/software/scm/git/git-2.49.1.tar.xz
+sha256=310831de967f1c8c5e8ff55f92807dea89f83dc3d3d2a5d16c209bd01a31def1
+
+build() {
+	[ -f Makefile ] || cp -r $tree/. . # git builds only in its source tree: a copy
+	make -j$JOBS git CC=velos-cc AR=ar uname_S=VELOS uname_O=VELOS uname_M=x86_64 uname_R=1 uname_V=1 \
+		prefix=/usr ZLIB_PATH=$DESTDIR/../../zlib/root/usr CSPRNG_METHOD=getentropy \
+		NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 NO_CURL=1 NO_EXPAT=1 NO_OPENSSL=1 \
+		NO_PTHREADS=1 NO_UNIX_SOCKETS=1 NO_REGEX=1
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/git git
+}

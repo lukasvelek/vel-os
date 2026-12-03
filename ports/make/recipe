@@ -1,0 +1,14 @@
+# GNU make, for building in VEL OS. Its own build system (configure, cross-compiling for a plain ELF
+# unix): no load average, no Guile, no translations. Installs /usr/bin/make only.
+url=https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz
+sha256=dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
+
+build() {
+	# no pselect (VEL OS has none): for -j, make then waits for children in a read that SIGCHLD
+	# interrupts. Configured again whenever these change.
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-nls --disable-load --without-guile
+		--without-dmalloc ac_cv_func_pselect=no"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	make install-binPROGRAMS DESTDIR=$DESTDIR
+}

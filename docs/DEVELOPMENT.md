@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M21 (of M19, the ports) · Last updated: 2026-12-03
+Status: covers M0–M22 · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build gdisk dosfstools mtools e2fsprogs
+sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -16,6 +16,10 @@ Limine is not installed by hand: the first `make` downloads the latest
 for mlibc: the first `make` clones the pinned release into `build/mlibc-src`,
 builds it with meson and installs headers, `libc.a`, `libc.so`, `ld.so` and `crt1.o` into
 `build/sysroot` (a minute or two; later builds only rebuild what changed).
+
+The first `make` also builds the ports, LLVM (clang and lld for VEL OS) the biggest: about an hour
+on 12 cores. On WSL keep the port builds off `/mnt/c`, which is many times slower: put
+`export PORTS_DIR=$HOME/velos-ports` in your shell profile (see "Add a port").
 
 If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path/to/OVMF.fd`.
 
@@ -27,6 +31,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, serial on the terminal |
 | `make run-bios` | Same, legacy BIOS |
 | `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
+| `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
@@ -110,13 +115,15 @@ kernel/
   lib/                    string functions; flanterm (vendored terminal), uacpi (vendored
                           AML interpreter, uACPI 7.0.0) and lwip (vendored TCP/IP, lwIP 2.2.1): don't edit them
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir, rm, rmdir, date, shutdown, reboot, ping, fetch; hello, evil, fuzz and test
+user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir (-p), rm, rmdir, date, shutdown, reboot, ping, fetch; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
 root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/resolv.conf, etc/services
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
 tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80)
 tools/port.sh             builds a port from its recipe (see "Add a port")
+tools/velos-cc, velos-c++ the C and C++ compilers for ports with their own build system
+kernel.mk                 the kernel's build (the Makefile includes it; VEL OS runs it on itself)
 linker.ld                 kernel memory layout
 ports/<name>/             a recipe per ported program plus its glue (sources are fetched into build/ports)
 ```
@@ -379,9 +386,18 @@ cflags='-DLUA_USE_C89'                          # extra compiler flags
 2. Ports are PIE, linked against `/lib/libc.so` and started by `/lib/ld.so` (DESIGN.md, How M21 works).
    Changing the recipe's version fetches again; changing anything in `ports/<name>/` rebuilds it.
 3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
-4. Not there yet for ports: `rename`, symlinks, threads, `mmap` of files, `ioctl`, termios and
-   relative paths (there is no working directory). A port made of several programs or libraries
-   needs the recipe format to grow.
+4. Not there yet for ports: threads, symlinks, `ioctl`, termios, writable shared `mmap`, `*at()` calls other
+   than with `AT_FDCWD`, and `O_NONBLOCK` (accepted, ignored).
+
+A port with its own build system (configure, make) defines `build()` in its recipe instead of
+`src`/`skip`/`cflags` (`ports/make/recipe`, `ports/dash/recipe`). It runs in
+`build/ports/<name>/build`, kept between builds, with `$tree` the sources, `$ports` a copy of the recipe's
+directory and `$JOBS` the host's cores, and installs into `$DESTDIR`, which is copied over the root
+filesystem: `/usr/bin/make`, `/bin/dash`. `tools/` is on its `PATH`, so it builds with `CC=velos-cc`
+(`velos-c++` for C++): clang for VEL OS with mlibc's headers, linking a PIE against `libc.so`.
+Configure scripts take `--host=x86_64-elf`, which they don't know but accept as cross compiling.
+`PORTS_DIR=/some/linux/dir make` keeps sources and builds outside `build/` (on WSL, off `/mnt/c`:
+big ports build many times faster there).
 
 ## 7. Workflow
 

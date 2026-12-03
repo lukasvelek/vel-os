@@ -40,7 +40,11 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
 bool user_readable(uint64_t addr, uint64_t len);
 bool user_writable(uint64_t addr, uint64_t len);
 
-int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags);
+struct vnode;
+// mmap: anonymous memory (file NULL) or a copy of file from offset (page aligned; the caller checked
+// the file may be read). Returns the address or -errno.
+int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
+                    struct vnode *file, uint64_t offset);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
 // changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped
 int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot);

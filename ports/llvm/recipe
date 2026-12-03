@@ -1,0 +1,47 @@
+# clang and lld, so VEL OS can build its own kernel (M22). Two cmake builds: first libc++, libc++abi
+# and libunwind for VEL OS (static, into build/cxx: clang and lld are C++), then clang and lld with
+# them. Big: build it with PORTS_DIR off /mnt/c (DEVELOPMENT.md, "Add a port").
+url=https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/llvm-project-21.1.8.src.tar.xz
+sha256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
+
+build() {
+	# cmake cross-compiling for VEL OS: "Linux" only for cmake's unix defaults; the code itself
+	# sees no __linux__ (tools/velos-cc). include/ holds glue headers that go before mlibc's.
+	cc=$(command -v velos-cc)
+	cross="-G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_BUILD_TYPE=Release
+		-DCMAKE_C_COMPILER=$cc -DCMAKE_ASM_COMPILER=$cc -DCMAKE_CXX_FLAGS=-I$ports/include"
+	# a build cached with another compiler path starts afresh: cmake would drop every -D option
+	for b in runtimes llvm; do
+		grep -qsx "CMAKE_C_COMPILER:[A-Z]*=$cc" $b/CMakeCache.txt || rm -f $b/CMakeCache.txt
+	done
+
+	cmake -S $tree/runtimes -B runtimes $cross -DCMAKE_CXX_COMPILER=$cc \
+		-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_INSTALL_PREFIX=$PWD/cxx \
+		-DLLVM_ENABLE_RUNTIMES='libcxx;libcxxabi;libunwind' \
+		-DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBUNWIND_ENABLE_SHARED=OFF \
+		-DLIBCXX_HAS_PTHREAD_API=ON -DLIBCXXABI_HAS_PTHREAD_API=ON -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+		-DLIBCXX_EXTRA_SITE_DEFINES=_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+		-DLIBCXX_USE_COMPILER_RT=ON -DLIBCXXABI_USE_COMPILER_RT=ON -DLIBUNWIND_USE_COMPILER_RT=ON \
+		-DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
+		-DLIBUNWIND_INCLUDE_TESTS=OFF
+	DESTDIR= ninja -C runtimes install # for building the rest, not for VEL OS
+
+	# clang and lld, without threads (VEL OS has none) and with only what building C needs.
+	# LLVM builds its own tablegen for the build machine first.
+	export VELOS_CXX_ROOT=$PWD/cxx
+	cmake -S $tree/llvm -B llvm $cross -DCMAKE_CXX_COMPILER="$(command -v velos-c++)" \
+		-DLLVM_ENABLE_PROJECTS='clang;lld' -DLLVM_TARGETS_TO_BUILD=X86 \
+		-DLLVM_HOST_TRIPLE=x86_64-unknown-linux-musl -DLLVM_ENABLE_THREADS=OFF \
+		-DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF \
+		-DLLVM_ENABLE_LIBPFM=OFF -DLLVM_ENABLE_PLUGINS=OFF -DCLANG_PLUGIN_SUPPORT=OFF \
+		-DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+		-DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+		-DLLVM_INCLUDE_DOCS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
+	ninja -C llvm clang lld clang-resource-headers
+
+	# no symlinks in VEL OS: the real binaries under the names the kernel build calls
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/clang/21
+	strip -o $DESTDIR/usr/bin/clang llvm/bin/clang-21
+	strip -o $DESTDIR/usr/bin/ld.lld llvm/bin/lld
+	cp -r llvm/lib/clang/21/include $DESTDIR/usr/lib/clang/21/
+}

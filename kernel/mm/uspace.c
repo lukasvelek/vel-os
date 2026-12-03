@@ -7,6 +7,7 @@
 #include "core/process.h"
 #include "core/syscall.h"
 #include "arch/x86_64/cpu.h"
+#include "fs/vfs.h"
 
 #define AREAS_MAX   1024                          // per process, so mmap can't eat the kernel heap
 #define MMAP_TOP    (USER_LIMIT - (16ULL << 30))  // mmap stays 16 GiB below the stack
@@ -201,12 +202,16 @@ static int64_t unmap(struct uspace *us, uint64_t start, uint64_t end)
     return err;
 }
 
-int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags)
+int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
+                    struct vnode *file, uint64_t offset)
 {
-    // shortcut: anonymous private memory only; files and shared mappings come with a page cache
+    // flags that change nothing here: memory is never reserved up front anyway
+    flags &= ~(uint64_t)(MAP_NORESERVE | MAP_POPULATE | MAP_STACK);
+    uint64_t kind = flags & (MAP_SHARED | MAP_PRIVATE);
     if (len == 0 || len > USER_LIMIT || (prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC))
-        || (flags & ~(uint64_t)MAP_FIXED) != (MAP_PRIVATE | MAP_ANONYMOUS))
-        return -EINVAL;
+        || (flags & ~(uint64_t)(MAP_FIXED | MAP_ANONYMOUS | MAP_SHARED | MAP_PRIVATE)) != 0
+        || (file == NULL ? kind != MAP_PRIVATE : kind == 0 || kind == (MAP_SHARED | MAP_PRIVATE)))
+        return -EINVAL; // shortcut: no shared anonymous memory (it needs a page cache)
     len = ALIGN_UP(len, PAGE_SIZE);
 
     if (flags & MAP_FIXED)
@@ -225,9 +230,30 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
     }
 
     int err = uspace_add(us, addr, addr + len, prot);
-    return err < 0 ? err : (int64_t)addr;
-}
+    if (err < 0)
+        return err;
+    if (file == NULL)
+        return (int64_t)addr;
 
+    // shortcut: the file is read in now, page by page (a copy, so later writes to the file don't
+    // show); map pages from a page cache on first touch once there is one
+    for (uint64_t off = 0; off < len && offset + off < file->size; off += PAGE_SIZE)
+    {
+        uint64_t n = file->size - (offset + off) < PAGE_SIZE ? file->size - (offset + off) : PAGE_SIZE;
+        if (!vmm_user_map_zero(addr + off, pte_flags(prot)))
+        {
+            unmap(us, addr, addr + len);
+            return -ENOMEM;
+        }
+        void *page = PHYS_TO_VIRT(vmm_user_entry(addr + off) & PTE_ADDR);
+        if (vfs_read(file, offset + off, page, n) < 0)
+        {
+            unmap(us, addr, addr + len);
+            return -EIO;
+        }
+    }
+    return (int64_t)addr;
+}
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len)
 {
     if (addr % PAGE_SIZE != 0 || len == 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr)

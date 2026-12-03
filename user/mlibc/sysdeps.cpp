@@ -9,8 +9,11 @@
 #include <poll.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
 #include <termios.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
@@ -71,7 +74,12 @@ void fill_stat(const struct sys_stat &st, struct stat *out) {
 	out->st_mode |= st.mode;
 	out->st_uid = st.uid;
 	out->st_gid = st.gid;
-	out->st_nlink = 1;
+	out->st_dev = st.dev;
+	out->st_ino = st.ino;
+	out->st_nlink = st.nlink;
+	out->st_atim.tv_sec = st.atime;
+	out->st_mtim.tv_sec = st.mtime;
+	out->st_ctim.tv_sec = st.ctime;
 	out->st_size = (off_t)st.size;
 	out->st_blksize = 4096;
 	out->st_blocks = (blkcnt_t)((st.size + 511) / 512);
@@ -125,11 +133,7 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
 }
 
 int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int fd, off_t offset, void **window) {
-	if (!(flags & MAP_ANONYMOUS))
-		return ENODEV; // shortcut: no file mappings until there is a page cache
-	(void)fd;
-	(void)offset;
-	long r = sc(SYS_MMAP, hint, size, prot, flags, -1, 0);
+	long r = sc(SYS_MMAP, hint, size, prot, flags, fd, offset);
 	if (r < 0)
 		return (int)-r;
 	*window = (void *)r;
@@ -263,7 +267,7 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int,
 	if (target == fsfd_target::fd || (target == fsfd_target::fd_path && path[0] == '\0'))
 		r = sc(SYS_FSTAT, fd, &st);
 	else if (path[0] == '/' || target == fsfd_target::path || fd == AT_FDCWD)
-		r = sc(SYS_STAT, path, &st); // shortcut: no working directory, every path is absolute
+		r = sc(SYS_STAT, path, &st); // relative paths are the working directory's
 	else
 		return ENOSYS; // relative to a directory fd
 	if (r < 0)
@@ -315,20 +319,115 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
 	return 0;
 }
 
-int Sysdeps<Pipe>::operator()(int *fds, int) {
-	return err(sc(SYS_PIPE, fds)); // shortcut: flags (O_CLOEXEC) ignored, there is no close-on-exec yet
+int Sysdeps<Pipe>::operator()(int *fds, int flags) {
+	return err(sc(SYS_PIPE, fds, flags));
 }
 
-int Sysdeps<Dup>::operator()(int fd, int, int *newfd) {
-	long r = sc(SYS_DUP, fd);
+int Sysdeps<Dup>::operator()(int fd, int flags, int *newfd) {
+	long r = flags & O_CLOEXEC ? sc(SYS_FCNTL, fd, F_DUPFD_CLOEXEC, 0) : sc(SYS_DUP, fd);
 	if (r < 0)
 		return (int)-r;
 	*newfd = (int)r;
 	return 0;
 }
 
-int Sysdeps<Dup2>::operator()(int fd, int, int newfd) {
-	return err(sc(SYS_DUP2, fd, newfd));
+int Sysdeps<Dup2>::operator()(int fd, int flags, int newfd) {
+	return err(sc(SYS_DUP2, fd, newfd, flags));
+}
+
+int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
+	switch (request) {
+		case F_DUPFD:
+		case F_DUPFD_CLOEXEC:
+		case F_SETFD:
+		case F_SETFL: {
+			long r = sc(SYS_FCNTL, fd, request, va_arg(args, int));
+			if (r < 0)
+				return (int)-r;
+			*result = (int)r;
+			return 0;
+		}
+		case F_GETFD:
+		case F_GETFL: {
+			long r = sc(SYS_FCNTL, fd, request, 0);
+			if (r < 0)
+				return (int)-r;
+			*result = (int)r;
+			return 0;
+		}
+		// shortcut: no record locks; every lock is granted (one process at a time uses a file so far)
+		case F_GETLK: {
+			struct sys_stat st;
+			if (long r = sc(SYS_FSTAT, fd, &st); r < 0)
+				return (int)-r;
+			va_arg(args, struct flock *)->l_type = F_UNLCK;
+			*result = 0;
+			return 0;
+		}
+		case F_SETLK:
+		case F_SETLKW: {
+			struct sys_stat st;
+			*result = 0;
+			return err(sc(SYS_FSTAT, fd, &st));
+		}
+		default:
+			return EINVAL;
+	}
+}
+
+int Sysdeps<Readv>::operator()(int fd, const struct iovec *iovs, int iovc, ssize_t *bytes_read) {
+	ssize_t done = 0;
+	for (int i = 0; i < iovc; i++) {
+		long r = sc(SYS_READ, fd, iovs[i].iov_base, iovs[i].iov_len);
+		if (r < 0) {
+			if (done > 0)
+				break;
+			return (int)-r;
+		}
+		done += r;
+		if ((size_t)r < iovs[i].iov_len)
+			break;
+	}
+	*bytes_read = done;
+	return 0;
+}
+
+int Sysdeps<Writev>::operator()(int fd, const struct iovec *iovs, int iovc, ssize_t *bytes_written) {
+	ssize_t done = 0;
+	for (int i = 0; i < iovc; i++) {
+		long r = sc(SYS_WRITE, fd, iovs[i].iov_base, iovs[i].iov_len);
+		if (r < 0) {
+			if (done > 0)
+				break;
+			return (int)-r;
+		}
+		done += r;
+		if ((size_t)r < iovs[i].iov_len)
+			break;
+	}
+	*bytes_written = done;
+	return 0;
+}
+
+int Sysdeps<Pread>::operator()(int fd, void *buf, size_t n, off_t off, ssize_t *bytes_read) {
+	long r = sc(SYS_PREAD, fd, buf, n, off);
+	if (r < 0)
+		return (int)-r;
+	*bytes_read = r;
+	return 0;
+}
+
+// getentropy, getrandom, arc4random
+int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
+	return err(sc(SYS_GETRANDOM, buffer, length));
+}
+
+int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off, ssize_t *bytes_written) {
+	long r = sc(SYS_PWRITE, fd, buf, n, off);
+	if (r < 0)
+		return (int)-r;
+	*bytes_written = r;
+	return 0;
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
@@ -356,9 +455,67 @@ int Sysdeps<Reboot>::operator()(int cmd) {
 }
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
-	if (size < 2)
-		return ERANGE;
-	memcpy(buffer, "/", 2); // shortcut: no chdir yet, so we are always at the root
+	return err(sc(SYS_GETCWD, buffer, size));
+}
+
+int Sysdeps<Chdir>::operator()(const char *path) {
+	return err(sc(SYS_CHDIR, path));
+}
+
+int Sysdeps<Rename>::operator()(const char *path, const char *new_path) {
+	return err(sc(SYS_RENAME, path, new_path));
+}
+
+int Sysdeps<Renameat>::operator()(int olddirfd, const char *old_path, int newdirfd, const char *new_path) {
+	if ((old_path[0] != '/' && olddirfd != AT_FDCWD) || (new_path[0] != '/' && newdirfd != AT_FDCWD))
+		return ENOSYS; // relative to a directory fd
+	return err(sc(SYS_RENAME, old_path, new_path));
+}
+
+int Sysdeps<Access>::operator()(const char *path, int mode) {
+	return err(sc(SYS_ACCESS, path, mode));
+}
+
+// shortcut: AT_EACCESS is ignored (the real ids are checked)
+int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int) {
+	if (path[0] != '/' && dirfd != AT_FDCWD)
+		return ENOSYS; // relative to a directory fd
+	return err(sc(SYS_ACCESS, path, mode));
+}
+
+int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
+	if (path[0] != '/' && dirfd != AT_FDCWD)
+		return ENOSYS; // relative to a directory fd
+	return sysdep<Open>(path, flags, mode, fd);
+}
+
+// there are no symlinks: an existing file is not one
+int Sysdeps<Readlink>::operator()(const char *path, void *, size_t, ssize_t *) {
+	struct sys_stat st;
+	long r = sc(SYS_STAT, path, &st);
+	return r < 0 ? (int)-r : EINVAL;
+}
+
+int Sysdeps<Uname>::operator()(struct utsname *buf) {
+	memset(buf, 0, sizeof(*buf));
+	memcpy(buf->sysname, "velos", sizeof("velos"));
+	memcpy(buf->nodename, "velos", sizeof("velos"));
+	memcpy(buf->release, "22", sizeof("22"));
+	memcpy(buf->version, "VEL OS", sizeof("VEL OS"));
+	memcpy(buf->machine, "x86_64", sizeof("x86_64"));
+	return 0;
+}
+
+int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
+	if (bufsize < sizeof("velos"))
+		return ENAMETOOLONG;
+	memcpy(buffer, "velos", sizeof("velos"));
+	return 0;
+}
+
+int Sysdeps<GetRlimit>::operator()(int resource, struct rlimit *limit) {
+	limit->rlim_cur = limit->rlim_max = resource == RLIMIT_NOFILE ? 64 // the kernel's FD_MAX
+		: resource == RLIMIT_STACK ? 8 << 20 : RLIM_INFINITY;
 	return 0;
 }
 

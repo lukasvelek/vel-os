@@ -4,11 +4,12 @@
 #include "arch/x86_64/idt.h"
 #include "core/sched.h"
 #include "core/syscall.h"
+#include "fs/vfs.h"
 #include "mm/uspace.h"
 
-#define ARGS_MAX       32   // most arguments (and, separately, environment strings) a program can start with
-#define ARGS_MAX_BYTES 3072 // their total size, NULs included (they share one stack page with the pointers)
-#define FD_MAX         32
+#define ARGS_MAX       16384       // most arguments (and, separately, environment strings) a program can start with
+#define ARGS_MAX_BYTES (256 * 1024) // their total size, NULs included
+#define FD_MAX         64          // a bit each in cloexec
 
 struct file;
 struct fpu_state;
@@ -40,6 +41,8 @@ struct process {
     uint64_t blocked;           // bit n: signal n waits in pending until unblocked
     struct uspace mem;
     struct file *fds[FD_MAX];
+    uint64_t cloexec;           // bit n: fd n closes at execve
+    char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;
     uint32_t umask;             // permission bits open and mkdir leave out

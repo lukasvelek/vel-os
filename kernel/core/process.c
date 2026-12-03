@@ -64,57 +64,77 @@ static void set_name(struct process *p, const char *path)
 }
 
 // copies the strings of a NULL-terminated array to just below *sp (user address of the
-// stack page at page); their user addresses go into ptrs
-static void push_strings(uint8_t *page, uint64_t base, uint64_t *sp, char *const strs[], uint64_t n, uint64_t *ptrs)
+// start-up block at blk, which begins at user address base); their user addresses go into ptrs
+static void push_strings(uint8_t *blk, uint64_t base, uint64_t *sp, char *const strs[], uint64_t n, uint64_t *ptrs)
 {
     for (uint64_t i = 0; i < n; i++)
     {
         size_t len = strlen(strs[i]) + 1;
         *sp -= len;
-        memcpy(page + (*sp - base), strs[i], len);
+        memcpy(blk + (*sp - base), strs[i], len);
         ptrs[i] = *sp;
     }
 }
 
-// Puts the System V start-up block on the stack page that ends at top:
-// argc, argv pointers, NULL, envp pointers, NULL, auxv (aux_words of aux, then our own), then the
-// strings above. Returns the user rsp, 16-byte aligned and pointing at argc, as _start expects.
-static uint64_t push_args(uint64_t top_page, uint64_t top, char *const argv[], uint64_t argc,
-                          char *const envp[], uint64_t envc, const uint64_t *aux, uint64_t aux_words)
+// Puts the System V start-up block at the top of the stack that ends at top, in fresh pages
+// mapped into pml4: argc, argv pointers, NULL, envp pointers, NULL, auxv (aux_words of aux, then
+// our own), then the strings above (bytes of them, path's included: AT_EXECFN). 0 with *rsp, the
+// user rsp: 16-byte aligned and pointing at argc, as _start expects. -ENOMEM.
+static int64_t push_args(uint64_t pml4, uint64_t top, const char *path, char *const argv[], uint64_t argc, char *const envp[],
+                         uint64_t envc, uint64_t bytes, const uint64_t *aux, uint64_t aux_words, uint64_t *rsp)
 {
-    uint8_t *page = PHYS_TO_VIRT(top_page); // user address top - PAGE_SIZE
-    uint64_t base = top - PAGE_SIZE;
+    uint64_t auxv[] = { AT_PAGESZ, PAGE_SIZE, AT_RANDOM, 0, AT_EXECFN, 0, AT_NULL, 0 };
+    uint64_t words = 1 + argc + 1 + envc + 1 + aux_words + sizeof(auxv) / 8;
+    uint64_t size = ALIGN_UP(16 + bytes + words * 8 + 16, PAGE_SIZE); // + the random bytes, alignment
+    uint64_t base = top - size;
+    uint8_t *blk = kmalloc(size);
+    uint64_t *ptrs = kmalloc((argc + envc + 1) * 8);
+    memset(blk, 0, size);
     uint64_t sp = top;
-    uint64_t argp[ARGS_MAX], envpp[ARGS_MAX];
 
     // 16 bytes for AT_RANDOM (stack protector canary)
     sp -= 16;
     for (int i = 0; i < 2; i++)
     {
         uint64_t r = random_u64();
-        memcpy(page + (sp - base) + 8 * i, &r, 8);
+        memcpy(blk + (sp - base) + 8 * i, &r, 8);
     }
-    uint64_t random = sp;
+    auxv[3] = sp;
 
-    push_strings(page, base, &sp, argv, argc, argp);
-    push_strings(page, base, &sp, envp, envc, envpp);
-
-    uint64_t auxv[] = { AT_PAGESZ, PAGE_SIZE, AT_RANDOM, random,
-                        AT_EXECFN, argc > 0 ? argp[0] : 0, AT_NULL, 0 };
-    uint64_t words = 1 + argc + 1 + envc + 1 + aux_words + sizeof(auxv) / 8;
+    // AT_EXECFN: the program's absolute path (ld.so names it so; dladdr reports it)
+    char *execfn[] = { (char *)path };
+    push_strings(blk, base, &sp, execfn, 1, &auxv[5]);
+    push_strings(blk, base, &sp, argv, argc, ptrs);
+    push_strings(blk, base, &sp, envp, envc, ptrs + argc);
     sp = ALIGN_DOWN(sp - words * 8, 16);
 
-    uint64_t *w = (uint64_t *)(page + (sp - base));
+    uint64_t *w = (uint64_t *)(blk + (sp - base));
     *w++ = argc;
     for (uint64_t i = 0; i < argc; i++)
-        *w++ = argp[i];
+        *w++ = ptrs[i];
     *w++ = 0;
     for (uint64_t i = 0; i < envc; i++)
-        *w++ = envpp[i];
+        *w++ = ptrs[argc + i];
     *w++ = 0;
     memcpy(w, aux, aux_words * 8);
     memcpy(w + aux_words, auxv, sizeof(auxv));
-    return sp;
+    kfree(ptrs);
+
+    int64_t err = 0;
+    for (uint64_t off = 0; off < size && err == 0; off += PAGE_SIZE)
+    {
+        uint64_t phys = pmm_alloc_user();
+        if (phys == 0)
+            err = -ENOMEM;
+        else
+        {
+            memcpy(PHYS_TO_VIRT(phys), blk + off, PAGE_SIZE);
+            vmm_map_in(pml4, base + off, phys, PTE_USER | PTE_WRITE | PTE_NX);
+        }
+    }
+    kfree(blk);
+    *rsp = sp;
+    return err;
 }
 
 // counts a NULL-terminated array, adding the string sizes to *bytes; -E2BIG if too long
@@ -130,33 +150,43 @@ static int64_t count_strings(char *const strs[], uint64_t *bytes)
     return (int64_t)n;
 }
 
-// Reads the program file at path (x permission needed) whole into the heap: 0 with *image (the
-// caller frees it), *size and the file's mode and owner, or -errno.
-static int64_t read_program(const char *path, void **image, uint64_t *size, uint32_t *mode,
-                            uint32_t *owner, uint32_t *group)
+// A program file to load: its vnode (with a reference) and its first bytes (ELF_HEAD_MAX at
+// most), which hold the ELF headers.
+struct program {
+    struct vnode *file;
+    uint8_t *head;
+    size_t head_len;
+};
+
+static void program_close(struct program *prog)
 {
-    struct vnode *f = vfs_lookup(path);
-    if (f == NULL)
+    if (prog->file != NULL)
+        vfs_put(prog->file);
+    kfree(prog->head);
+    *prog = (struct program){ 0 };
+}
+
+// Opens the program file at path (x permission needed): 0 or -errno.
+static int64_t program_open(const char *path, struct program *prog)
+{
+    *prog = (struct program){ .file = vfs_lookup(path) };
+    int64_t err = 0;
+    if (prog->file == NULL)
         return -ENOENT;
-    if (!vfs_permitted(f, VFS_X))
+    if (!vfs_permitted(prog->file, VFS_X))
+        err = -EACCES;
+    else if (prog->file->type != VFS_FILE || prog->file->size == 0)
+        err = -ENOEXEC;
+    else
     {
-        vfs_put(f);
-        return -EACCES;
+        prog->head_len = prog->file->size < ELF_HEAD_MAX ? prog->file->size : ELF_HEAD_MAX;
+        prog->head = kmalloc(prog->head_len);
+        if (vfs_read(prog->file, 0, prog->head, prog->head_len) != (int64_t)prog->head_len)
+            err = -EIO;
     }
-    *mode = f->mode, *owner = f->uid, *group = f->gid;
-    // shortcut: the whole file is read into the heap (so at most 64 MiB); map pages from a
-    // page cache once there is one
-    *size = f->size;
-    *image = NULL;
-    bool ok = f->type == VFS_FILE && *size > 0 && *size <= 64 * 1024 * 1024
-        && (*image = kmalloc(*size)) != NULL && vfs_read(f, 0, *image, *size) == (int64_t)*size;
-    vfs_put(f);
-    if (!ok)
-    {
-        kfree(*image);
-        return -ENOEXEC;
-    }
-    return 0;
+    if (err < 0)
+        program_close(prog);
+    return err;
 }
 
 // Builds a new address space and memory map running the ELF at path with argv and envp
@@ -165,74 +195,117 @@ static int64_t read_program(const char *path, void **image, uint64_t *size, uint
 // A dynamically linked program starts in its PT_INTERP (ld.so), loaded in the mmap area.
 static int64_t load_program(const char *path, char *const argv[], char *const envp[],
                             uint64_t *pml4_out, struct interrupt_frame *frame, struct uspace *mem,
-                            struct cred *cred)
+                            struct cred *cred, bool script_ok)
 {
     uint64_t bytes = 0;
     int64_t argc = count_strings(argv, &bytes);
     int64_t envc = count_strings(envp, &bytes);
+    bytes += strlen(path) + 1; // AT_EXECFN
     if (argc < 0 || envc < 0 || bytes > ARGS_MAX_BYTES)
         return -E2BIG;
 
-    void *image, *ld_image = NULL;
-    uint64_t size, ld_size = 0, span, ld_span = 0;
-    uint32_t mode, owner, group, ld_ids[3];
+    struct program prog, ld = { 0 };
+    uint64_t span, ld_span = 0;
     const char *interp, *ld_interp;
-    int64_t err = read_program(path, &image, &size, &mode, &owner, &group);
+    int64_t err = program_open(path, &prog);
     if (err < 0)
         return err;
-    err = elf_check(image, size, &span, &interp);
+    if (script_ok && prog.head_len > 2 && prog.head[0] == '#' && prog.head[1] == '!')
+    {
+        // a script: "#!sh [arg]" runs sh [arg] path argv[1]... (one level: sh must be a program).
+        // As on Linux, everything after sh is one argument.
+        char line[128];
+        size_t n = 0;
+        while (2 + n < prog.head_len && prog.head[2 + n] != '\n' && n < sizeof(line) - 1)
+        {
+            line[n] = prog.head[2 + n];
+            n++;
+        }
+        program_close(&prog);
+        while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r'))
+            n--;
+        line[n] = '\0';
+        char *sh = line, *arg = NULL;
+        while (*sh == ' ' || *sh == '\t')
+            sh++;
+        for (char *s = sh; *s; s++)
+            if (*s == ' ' || *s == '\t')
+            {
+                *s++ = '\0';
+                while (*s == ' ' || *s == '\t')
+                    s++;
+                arg = *s ? s : NULL;
+                break;
+            }
+        if (*sh == '\0')
+            return -ENOEXEC;
+
+        char **args = kmalloc((argc + 3) * sizeof(char *));
+        uint64_t k = 0;
+        args[k++] = sh;
+        if (arg != NULL)
+            args[k++] = arg;
+        args[k++] = (char *)path;
+        for (int64_t i = 1; i < argc; i++)
+            args[k++] = argv[i];
+        args[k] = NULL;
+        err = load_program(sh, args, envp, pml4_out, frame, mem, cred, false);
+        kfree(args);
+        return err;
+    }
+    err = elf_check(prog.head, prog.head_len, prog.file->size, &span, &interp);
     if (err == 0 && interp != NULL)
-        err = read_program(interp, &ld_image, &ld_size, &ld_ids[0], &ld_ids[1], &ld_ids[2]);
+        err = program_open(interp, &ld);
     // the interpreter is position independent and has none of its own
-    if (err == 0 && ld_image != NULL
-        && (elf_check(ld_image, ld_size, &ld_span, &ld_interp) < 0 || ld_span == 0 || ld_interp != NULL))
+    if (err == 0 && ld.file != NULL
+        && (elf_check(ld.head, ld.head_len, ld.file->size, &ld_span, &ld_interp) < 0 || ld_span == 0
+            || ld_interp != NULL))
         err = -ENOEXEC;
     if (err < 0)
     {
-        kfree(image);
-        kfree(ld_image);
+        program_close(&prog);
+        program_close(&ld);
         return err;
     }
+    uint32_t mode = prog.file->mode, owner = prog.file->uid, group = prog.file->gid;
 
     *mem = (struct uspace){ 0 };
     uint64_t pml4 = vmm_new_address_space();
-    struct elf_info prog, ld = { 0 };
+    struct elf_info info, ld_info = { 0 };
     uint64_t ld_base = 0;
-    err = elf_load(pml4, image, size, PIE_BASE + (random_u64() % 65536) * PAGE_SIZE, USER_PROGRAM_LIMIT,
-                   mem, &prog);
+    err = elf_load(pml4, prog.file, prog.head, prog.head_len, PIE_BASE + (random_u64() % 65536) * PAGE_SIZE,
+                   USER_PROGRAM_LIMIT, mem, &info);
     if (err == 0)
-        uspace_layout(mem, prog.end);
-    if (err == 0 && ld_image != NULL)
+        uspace_layout(mem, info.end);
+    if (err == 0 && ld.file != NULL)
     {
         ld_base = uspace_find_gap(mem, ld_span);
-        err = ld_base == 0 ? -ENOMEM : elf_load(pml4, ld_image, ld_size, ld_base, USER_LIMIT, mem, &ld);
+        err = ld_base == 0 ? -ENOMEM
+            : elf_load(pml4, ld.file, ld.head, ld.head_len, ld_base, USER_LIMIT, mem, &ld_info);
     }
-    kfree(image);
-    kfree(ld_image);
+    program_close(&prog);
+    program_close(&ld);
 
-    // the stack: an area that fills in as it's used, with the top page there from the start.
+    // the stack: an area that fills in as it's used, with the start-up block there from the start.
     // ASLR: its top moves down by up to 256 MiB (16 bits)
     uint64_t stack_top = USER_LIMIT - (random_u64() % 65536) * PAGE_SIZE;
-    uint64_t top_page = 0;
+    // AT_SECURE: ld.so then ignores LD_LIBRARY_PATH and LD_PRELOAD
+    uint64_t secure = cred != NULL && (mode & (VFS_SETUID | VFS_SETGID));
+    uint64_t aux[] = { AT_PHDR, info.phdr, AT_PHENT, 56, AT_PHNUM, info.phnum, AT_BASE, ld_base,
+                       AT_ENTRY, info.entry, AT_SECURE, secure };
+    uint64_t rsp;
     if (err == 0)
         err = uspace_add(mem, stack_top - USER_STACK_SIZE, stack_top, PROT_READ | PROT_WRITE);
-    if (err == 0 && (top_page = pmm_alloc_user()) == 0)
-        err = -ENOMEM;
+    if (err == 0)
+        err = push_args(pml4, stack_top, path, argv, argc, envp, envc, bytes, aux, sizeof(aux) / 8, &rsp);
     if (err < 0)
     {
         vmm_free_address_space(pml4);
         uspace_free(mem);
         return err;
     }
-    vmm_map_in(pml4, stack_top - PAGE_SIZE, top_page, PTE_USER | PTE_WRITE | PTE_NX);
-
-    // AT_SECURE: ld.so then ignores LD_LIBRARY_PATH and LD_PRELOAD
-    uint64_t secure = cred != NULL && (mode & (VFS_SETUID | VFS_SETGID));
-    uint64_t aux[] = { AT_PHDR, prog.phdr, AT_PHENT, 56, AT_PHNUM, prog.phnum, AT_BASE, ld_base,
-                       AT_ENTRY, prog.entry, AT_SECURE, secure };
     *pml4_out = pml4;
-    *frame = user_frame(ld_base != 0 ? ld.entry : prog.entry,
-                        push_args(top_page, stack_top, argv, argc, envp, envc, aux, sizeof(aux) / 8));
+    *frame = user_frame(ld_base != 0 ? ld_info.entry : info.entry, rsp);
 
     // a setuid (setgid) program runs as its file's owner (group); the saved ids follow, as POSIX says
     if (cred != NULL)
@@ -321,12 +394,13 @@ int64_t process_spawn(const char *path, char *const argv[])
     struct interrupt_frame frame;
     struct uspace mem;
     char *no_env[] = { NULL };
-    int64_t err = load_program(path, argv, no_env, &pml4, &frame, &mem, NULL);
+    int64_t err = load_program(path, argv, no_env, &pml4, &frame, &mem, NULL, true);
     if (err < 0)
         return err;
 
     struct process *p = process_alloc(path); // cred all zero: root
     p->umask = 022;
+    p->cwd[0] = '/';
     p->mem = mem;
     p->start_frame = kmalloc(sizeof(frame));
     *p->start_frame = frame;
@@ -389,6 +463,8 @@ int64_t process_fork(struct interrupt_frame *f)
     child->pgid = parent->pgid;
     child->cred = parent->cred;
     child->umask = parent->umask;
+    child->cloexec = parent->cloexec;
+    memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     memcpy(child->actions, parent->actions, sizeof(child->actions));
     child->blocked = parent->blocked;
     uspace_copy(&child->mem, &parent->mem);
@@ -420,7 +496,7 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     struct interrupt_frame frame;
     struct uspace mem;
     struct cred cred = current()->cred;
-    int64_t err = load_program(path, argv, envp, &pml4, &frame, &mem, &cred);
+    int64_t err = load_program(path, argv, envp, &pml4, &frame, &mem, &cred, true);
     if (err < 0)
         return err; // the old program carries on
 
@@ -438,6 +514,15 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
             p->actions[sig] = (struct sys_sigaction){ .handler = SIG_DFL };
     fpu_restore(&fpu_default);
     thread_set_fs_base(0);
+    for (int fd = 0; fd < FD_MAX; fd++)
+    {
+        if ((p->cloexec >> fd) & 1)
+        {
+            file_unref(p->fds[fd]);
+            p->fds[fd] = NULL;
+        }
+    }
+    p->cloexec = 0;
 
     set_name(p, path);
     *f = frame; // syscall_entry returns into the new program

@@ -84,6 +84,7 @@ struct ext2_fs {
     uint16_t mount_state;       // s_state when mounted: written back at unmount
     uint8_t *zero;              // one block of zeros
     struct ext2_node *nodes;    // the vnodes in use
+    uint32_t devno;             // st_dev (vfs_new_dev)
 };
 
 struct ext2_node {
@@ -158,14 +159,27 @@ static uint64_t inode_off(struct ext2_fs *fs, uint32_t ino)
     return (uint64_t)get32(fs, gd_off(fs, group, GD_INODE_TABLE)) * fs->bs + (uint64_t)index * fs->inode_size;
 }
 
+// the vnode's stat fields from the inode
+static void sync_stat(struct ext2_node *n)
+{
+    n->vn.dev = n->fs->devno;
+    n->vn.ino = n->ino;
+    n->vn.nlink = n->in.links;
+    n->vn.atime = n->in.atime;
+    n->vn.mtime = n->in.mtime;
+    n->vn.ctime = n->in.ctime;
+}
+
 static void write_inode(struct ext2_node *n)
 {
+    sync_stat(n);
     put_bytes(n->fs, inode_off(n->fs, n->ino), &n->in, sizeof(n->in));
 }
 
 // the vnode's mode and owner from the inode (Linux keeps the ids' high 16 bits in osd2)
 static void load_attrs(struct ext2_node *n)
 {
+    sync_stat(n);
     n->vn.mode = n->in.mode & 07777;
     n->vn.uid = n->in.uid | (uint32_t)rd16(n->in.osd2 + 4) << 16;
     n->vn.gid = n->in.gid | (uint32_t)rd16(n->in.osd2 + 6) << 16;
@@ -217,9 +231,9 @@ static struct ext2_node *get_node(struct ext2_fs *fs, uint32_t ino)
     }
     n->vn = (struct vnode){ .type = vfs_type(n->in.mode), .refs = 1, .ops = &ext2_ops };
     n->vn.size = n->in.size | (n->vn.type == VFS_FILE ? (uint64_t)n->in.size_high << 32 : 0);
-    load_attrs(n);
     n->fs = fs;
     n->ino = ino;
+    load_attrs(n);
     n->next = fs->nodes;
     fs->nodes = n;
     return n;
@@ -853,9 +867,9 @@ static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t 
     n->in = (struct ext2_inode){ .mode = is_dir ? S_IFDIR : S_IFREG,
                                  .links = is_dir ? 2 : 1, .atime = t, .ctime = t, .mtime = t };
     n->vn = (struct vnode){ .type = type, .size = 0, .refs = 1, .ops = &ext2_ops };
-    store_attrs(n, mode, uid, gid);
     n->fs = fs;
     n->ino = ino;
+    store_attrs(n, mode, uid, gid);
     n->next = fs->nodes;
     fs->nodes = n;
 
@@ -948,6 +962,90 @@ static int ext2_unlink(struct vnode *vn, const char *name, size_t len, bool want
     return err;
 }
 
+// points the directory entry at w to ino (of file type type)
+static int set_entry(struct ext2_node *dir, const struct where *w, uint32_t ino, uint8_t type)
+{
+    struct ext2_fs *fs = dir->fs;
+    uint8_t *buf = kmalloc(fs->bs);
+    int err = disk_rw(fs, (uint64_t)w->blk * fs->bs, buf, fs->bs, false);
+    if (err == 0)
+    {
+        wr32(buf + w->pos, ino);
+        if (fs->filetype)
+            buf[w->pos + 7] = type;
+        err = disk_rw(fs, (uint64_t)w->blk * fs->bs, buf, fs->bs, true);
+    }
+    kfree(buf);
+    dir_changed(dir);
+    return err;
+}
+
+static int ext2_rename(struct vnode *odir_vn, const char *oname, size_t olen,
+                       struct vnode *ndir_vn, const char *nname, size_t nlen)
+{
+    struct ext2_node *odir = (struct ext2_node *)odir_vn, *ndir = (struct ext2_node *)ndir_vn;
+    struct ext2_fs *fs = odir->fs;
+    struct where w;
+    int err = 0;
+
+    mutex_lock(&fs->lock);
+    int64_t ino = find(odir, oname, olen, NULL);
+    int64_t target = find(ndir, nname, nlen, &w);
+    struct ext2_node *n = ino > 0 ? get_node(fs, (uint32_t)ino) : NULL;
+    struct ext2_node *t = target > 0 ? get_node(fs, (uint32_t)target) : NULL;
+    bool is_dir = n != NULL && n->vn.type == VFS_DIR;
+    uint8_t type = is_dir ? FT_DIR : FT_REG;
+
+    if (fs->readonly)
+        err = -EROFS;
+    else if (ino < 0 || (target < 0 && target != -ENOENT))
+        err = ino < 0 ? (int)ino : (int)target;
+    else if (n == NULL || (target > 0 && t == NULL))
+        err = -EIO;
+    else if (ndir->in.links == 0)
+        err = -ENOENT; // removed while we held it
+    else if (t != NULL && is_dir && !dir_empty(t))
+        err = -ENOTEMPTY;
+
+    if (err == 0 && ino != target)
+    {
+        // the new name first: a crash in between leaves the file with two names, never none
+        err = t != NULL ? set_entry(ndir, &w, (uint32_t)ino, type) : add_entry(ndir, nname, nlen, (uint32_t)ino, type);
+        if (err == 0 && t != NULL)
+        {
+            if (is_dir)
+            {
+                t->in.links = 0;    // its entry and its own "."
+                ndir->in.links--;   // its ".."
+                write_inode(ndir);
+            }
+            else
+                t->in.links--;
+            t->in.ctime = now();
+            write_inode(t);
+        }
+        // the old entry, found again: adding the new one may have moved it within the block
+        if (err == 0)
+            err = find(odir, oname, olen, &w) > 0 ? remove_entry(odir, &w) : -EIO;
+        if (err == 0 && is_dir && odir != ndir)
+        {
+            err = find(n, "..", 2, &w) > 0 ? set_entry(n, &w, ndir->ino, FT_DIR) : -EIO;
+            odir->in.links--;
+            write_inode(odir);
+            ndir->in.links++;
+            write_inode(ndir);
+        }
+        n->in.ctime = now();
+        write_inode(n);
+    }
+    if (t != NULL)
+        put_locked(t); // frees a replaced file now unless it is still open
+    if (n != NULL)
+        put_locked(n);
+    mutex_unlock(&fs->lock);
+    return err;
+}
+
 static void ext2_put(struct vnode *vn)
 {
     struct ext2_node *n = (struct ext2_node *)vn;
@@ -999,6 +1097,7 @@ static const struct vnode_ops ext2_ops = {
     .put = ext2_put,
     .unmount = ext2_unmount,
     .setattr = ext2_setattr,
+    .rename = ext2_rename,
 };
 
 struct vnode *ext2_mount(struct block_dev *dev)
@@ -1044,6 +1143,7 @@ struct vnode *ext2_mount(struct block_dev *dev)
     fs->gdt = (uint64_t)(fs->first_data_block + 1) * fs->bs;
     fs->zero = kmalloc(fs->bs);
     memset(fs->zero, 0, fs->bs);
+    fs->devno = vfs_new_dev();
     if (ro_compat & ~RO_COMPAT_KNOWN)
     {
         fs->readonly = true;

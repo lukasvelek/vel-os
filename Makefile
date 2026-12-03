@@ -1,16 +1,7 @@
-CC  := clang
-LD  := ld.lld
+include kernel.mk # the kernel: CC, LD, CFLAGS, build/kernel.elf
+.DEFAULT_GOAL := all
+
 OVMF ?= /usr/share/ovmf/OVMF.fd
-
-CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
-          -ffreestanding -fno-stack-protector -fno-stack-check -fno-PIC \
-          -mno-red-zone -mcmodel=kernel -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
-          -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include \
-          -Ikernel/lib/lwip/src/include -Ikernel/net/port -MMD -MP
-LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
-
-SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
-OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 LIMINE := build/limine-binary
 
 # The C library: mlibc, pinned, with our sysdeps (user/mlibc), built with meson into a sysroot:
@@ -36,21 +27,8 @@ USER_LDFLAGS := -m elf_x86_64 -static -z max-page-size=0x1000
 USER_BINS := $(patsubst user/%.c,build/root/bin/%,$(wildcard user/*.c))
 ROOT_FILES := $(shell find root -type f)
 
-.PHONY: all run run-bios test clean build/test.img
+.PHONY: all run run-bios test selfhost-test clean build/test.img build/selfhost.img
 all: build/vel-os.img
-
-build/%.o: %.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-build/%.o: %.S
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-build/kernel.elf: $(OBJS) linker.ld
-	$(LD) $(LDFLAGS) $(OBJS) -o $@
-
--include $(OBJS:.o=.d) # headers each object was built from (-MMD), so changing one rebuilds them
 
 $(MLIBC_SRC)/meson.build:
 	git clone -c advice.detachedHead=false --depth 1 --branch v$(MLIBC_VERSION) https://github.com/managarm/mlibc.git $(MLIBC_SRC)
@@ -80,25 +58,30 @@ build/root/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
 
-# The shared C library and the dynamic linker every port starts with (its PT_INTERP)
-SHARED_LIBS := build/root/lib/ld.so build/root/lib/libc.so
+# The shared C library and the dynamic linker every port starts with (its PT_INTERP), and the
+# libraries mlibc keeps empty for programs linked with -lm, -ldl, -lpthread or -lrt (llvm)
+SHARED_LIBS := $(addprefix build/root/lib/,ld.so libc.so libm.so libdl.so libpthread.so librt.so)
 
 $(SHARED_LIBS): build/root/lib/%: $(MLIBC)
 	@mkdir -p $(dir $@)
 	cp $(SYSROOT)/lib/$* $@
 
 # Ports: existing programs, one recipe each (ports/<name>/recipe, built by tools/port.sh into
-# /bin/<name>; DEVELOPMENT.md, "Add a port"). Sources are fetched pinned into build/ports and never
-# edited; VEL OS glue sits next to the recipe. Ports are PIE programs linked against libc.so.
+# build/ports/<name>/root, which is copied into the root filesystem; DEVELOPMENT.md, "Add a port").
+# Sources are fetched pinned into build/ports and never edited; VEL OS glue sits next to the recipe.
+# Ports are PIE programs linked against libc.so.
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m elf_x86_64 -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
-PORT_BINS := $(patsubst ports/%/recipe,build/root/bin/%,$(wildcard ports/*/recipe))
+PORTS := $(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))
+PORT_STAMPS := $(PORTS:%=build/ports/%/installed)
 
 .SECONDEXPANSION: # $$* below: a port is rebuilt when anything in its directory changes
-$(PORT_BINS): build/root/bin/%: $$(wildcard ports/$$*/*) tools/port.sh $(MLIBC)
-	@mkdir -p $(dir $@)
+$(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh tools/velos-cc $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
-		PORT_LIBS='-lc $(BUILTINS)' sh tools/port.sh $* $@
+		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) sh tools/port.sh $* build/ports/$*/root
+	touch $@
+
+build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -114,8 +97,8 @@ $(LIMINE)/limine:
 # points) and, in the gap before the ESP, the BIOS boot partition for Limine's BIOS stage 2.
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
-ROOT_MB := 128
-IMG_DEPS := build/kernel.elf $(USER_BINS) $(PORT_BINS) $(SHARED_LIBS) $(ROOT_FILES) $(LIMINE)/limine
+ROOT_MB := 1024
+IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(PORT_STAMPS) $(SHARED_LIBS) $(ROOT_FILES) $(LIMINE)/limine
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
@@ -126,7 +109,7 @@ PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 01
 define set_perms
 	cd build/root && { find . -type d -printf 'sif /%P mode 040755\n'; \
 		find . -type f -printf 'sif /%P mode 0100644\n'; \
-		find bin lib -type f -printf 'sif /%p mode 0100755\n'; \
+		find bin lib $$(ls -d usr/bin usr/libexec 2>/dev/null) -type f -printf 'sif /%p mode 0100755\n'; \
 		find . -printf 'sif /%P uid 0\nsif /%P gid 0\n'; \
 		printf '%s\n' $(PERMS); } > $(abspath $(1)).perms
 	debugfs -w -f $(1).perms $(1) > /dev/null
@@ -136,6 +119,9 @@ endef
 define build_img
 	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user
 	cp -r root/. build/root/
+	mkdir -p build/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
+	cp -r kernel kernel.mk linker.ld build/root/usr/src/vel-os/
+	for port in $(PORTS); do cp -r build/ports/$$port/root/. build/root/; done
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
 	mkfs.fat -F 32 -n VELOS-ESP $@.esp > /dev/null
@@ -160,15 +146,19 @@ endef
 build/vel-os.img: boot/limine.conf $(IMG_DEPS)
 	$(call build_img,boot/limine.conf)
 
-# the same boot entry plus "cmdline: test": the kernel runs /bin/test instead of /bin/init
-# (appended, so it lands in the last entry: keep the VEL OS entry last in limine.conf)
-build/test-limine.conf: boot/limine.conf
+# the same boot entry plus "cmdline: test" (the kernel runs /bin/test instead of /bin/init) or
+# "cmdline: selfhost" (/bin/selfhost). Appended, so it lands in the last entry: keep the VEL OS
+# entry last in limine.conf
+build/%-limine.conf: boot/limine.conf
 	@mkdir -p build
-	{ cat $<; echo "    cmdline: test"; } > $@
+	{ cat $<; echo "    cmdline: $*"; } > $@
 
-# phony, so every make test starts from a fresh disk
+# phony, so every make test and selfhost-test starts from a fresh disk
 build/test.img: build/test-limine.conf $(IMG_DEPS)
 	$(call build_img,build/test-limine.conf)
+
+build/selfhost.img: build/selfhost-limine.conf $(IMG_DEPS)
+	$(call build_img,build/selfhost-limine.conf)
 
 # One scratch disk per block driver: 64 MiB with a GPT and one 32 MiB partition. Kept between
 # builds (make test writes a sector and restores it); delete them for fresh ones.
@@ -203,15 +193,33 @@ run: build/vel-os.img $(DISKS)
 run-bios: build/vel-os.img $(DISKS)
 	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
-# Boots the test disk headless; /bin/test reports to serial and the kernel exits QEMU
-# with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs. Then Linux's
-# tools check both filesystems and read what VEL OS wrote (tools/check-disk.sh).
-test: build/test.img $(DISKS)
-	@timeout 300 qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -display none \
+# Boots $< headless: the kernel exits QEMU with 1 (pass) or 3 (fail) through isa-debug-exit, and
+# timeout catches hangs (--foreground: run from a terminal, QEMU would be stopped for setting it up
+# from a background process group). $(1): seconds to allow it; $(2): the name to report a failure under.
+define run_headless
+	@timeout --foreground $(1) qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -display none \
 		-no-reboot -smp 4 $(QEMU_DEVICES) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
 	status=$$?; \
-	if [ $$status -ne 1 ]; then echo "make test: FAILED (qemu exit status $$status)"; exit 1; fi
+	if [ $$status -ne 1 ]; then echo "$(2): FAILED (qemu exit status $$status)"; exit 1; fi
+endef
+
+# /bin/test reports to serial. Then Linux's tools check both filesystems and read what VEL OS wrote
+# (tools/check-disk.sh).
+test: build/test.img $(DISKS)
+	$(call run_headless,300,make test)
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make test: passed"
+
+# M22, VEL OS rebuilds its own kernel and boots it. The first boot runs /bin/selfhost: VEL OS's
+# clang builds /usr/src/vel-os and the result replaces /boot/kernel. The second boots that kernel
+# with make test's command line, which runs the test suite on it. Slow: the build runs emulated
+# (without KVM, very slow).
+selfhost-test: build/selfhost.img build/test-limine.conf $(DISKS)
+	$(call run_headless,7200,make selfhost-test (the build))
+	mcopy -n -i $<@@1048576 ::/boot/kernel build/selfhost-kernel.elf
+	! cmp -s build/selfhost-kernel.elf build/kernel.elf # VEL OS's build, not the one make put there
+	mcopy -o -i $<@@1048576 build/test-limine.conf ::/boot/limine/limine.conf
+	$(call run_headless,600,make selfhost-test (the tests))
+	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 
 clean:
 	rm -rf build

@@ -1,5 +1,6 @@
 // The regression suite that make test runs (as init, see kernel.c). Prints PASS/FAIL per
 // check and exits with the number of failures. Add tests for each new milestone here.
+#define _GNU_SOURCE // pipe2, dup3
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
@@ -1084,6 +1085,28 @@ static void test_shell(void)
     check(exited_with(status, 127), "sh: unknown command exits 127");
 }
 
+// removes path and, if it is a directory, everything under it
+static void remove_tree(const char *path)
+{
+    DIR *dir = opendir(path);
+    struct dirent *d;
+    while (dir != NULL && (d = readdir(dir)) != NULL)
+    {
+        if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
+            continue;
+        char child[512];
+        snprintf(child, sizeof(child), "%s/%s", path, d->d_name);
+        remove_tree(child);
+    }
+    if (dir != NULL)
+    {
+        closedir(dir);
+        rmdir(path);
+    }
+    else
+        unlink(path);
+}
+
 static void test_ports(void)
 {
     char out[256];
@@ -1107,6 +1130,212 @@ static void test_ports(void)
     check(exited_with(sa, 0) && exited_with(sb, 0) && a2 != NULL && b2 != NULL
           && (a2 - a != b2 - b || strncmp(a, b, a2 - a) != 0) && strcmp(a2, b2) != 0,
           "dynamic linking: lua and libc.so load somewhere else each run");
+
+    // git, run by dash: a repository with one commit
+    remove_tree("/tmp/repo"); // left by an interrupted run
+    char *git[] = { "/bin/dash", "-c", "mkdir /tmp/repo && cd /tmp/repo && git init -q && echo hi > f && git add f"
+                    " && git -c user.name=t -c user.email=t@velos commit -q -m first && git log --format=%s", NULL };
+    status = run_capture(git, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "first\n") == 0, "git: init, add, commit, log");
+    remove_tree("/tmp/repo");
+
+    // clang and ld.lld, as the kernel build uses them: freestanding, with clang's own headers
+    char *cc[] = { "/bin/dash", "-c", "cd /tmp && clang --target=x86_64-unknown-none -ffreestanding -O2 -c cc.c"
+                   " && ld.lld -e answer cc.o -o cc && echo ok", NULL };
+    status = write_file("/tmp/cc.c", "#include <stdint.h>\nuint64_t answer(void) { return UINT64_C(42); }\n") == 0
+             ? run_capture(cc, out, sizeof(out)) : -1;
+    struct stat st;
+    check(exited_with(status, 0) && strcmp(out, "ok\n") == 0 && stat("/tmp/cc", &st) == 0 && st.st_size > 0,
+          "clang compiles and ld.lld links a freestanding C file");
+    unlink("/tmp/cc.c");
+    unlink("/tmp/cc.o");
+    unlink("/tmp/cc");
+}
+
+// ---- M22: what compilers and make need ----
+
+// prints "open" if fd is open in a freshly exec'd program, else "closed" (test --fd FD)
+static int fd_state_after_exec(int fd)
+{
+    char out[32], num[16];
+    snprintf(num, sizeof(num), "%d", fd);
+    char *argv[] = { "/bin/test", "--fd", num, NULL };
+    run_capture(argv, out, sizeof(out));
+    return strcmp(out, "open\n") == 0;
+}
+
+static int access_as_user(void)
+{
+    if (setgid(1000) < 0 || setuid(1000) < 0)
+        return 1;
+    return access("/etc/shadow", R_OK) == -1 && errno == EACCES && access("/etc/motd", R_OK) == 0 ? 0 : 1;
+}
+
+static void test_posix(void)
+{
+    char buf[256], out[256];
+    struct stat st, st2;
+
+    // the working directory, and relative paths everywhere
+    check(getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/") == 0, "getcwd starts at /");
+    check(chdir("/tmp") == 0 && getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/tmp") == 0, "chdir /tmp");
+    check(write_file("rel", "relative") == 0 && read_file("/tmp/rel", buf, sizeof(buf)) == 8, "a relative path is in the working directory");
+    check(stat("./../tmp//rel", &st) == 0 && S_ISREG(st.st_mode), ". and .. and // in a path");
+    check(chdir("..") == 0 && getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/") == 0
+          && chdir("..") == 0 && getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, "/") == 0, "chdir .. up to / and no further");
+    check(getcwd(buf, 1) == NULL && errno == ERANGE, "getcwd into a small buffer: ERANGE");
+    check(chdir("/etc/motd") == -1 && errno == ENOTDIR, "chdir to a file: ENOTDIR");
+    check(chdir("/nope") == -1 && errno == ENOENT, "chdir to a missing directory: ENOENT");
+    chdir("/bin");
+    char *rel_hello[] = { "./hello", NULL };
+    check(exited_with(run_capture(rel_hello, out, sizeof(out)), 0), "a child inherits the working directory (runs ./hello)");
+    chdir("/");
+
+    // stat: inode numbers, link counts, times
+    struct stat other;
+    check(stat("/tmp/rel", &st) == 0 && stat("/tmp/../tmp/rel", &st2) == 0 && stat("/etc/motd", &other) == 0
+          && st.st_ino == st2.st_ino && st.st_dev == st2.st_dev && st.st_ino != other.st_ino,
+          "stat: the same file has the same inode, another file another");
+    check(stat("/boot", &st2) == 0 && st2.st_dev != st.st_dev, "stat: each filesystem has its own st_dev");
+    check(stat("/tmp", &st2) == 0 && st2.st_nlink >= 2 && st.st_nlink == 1, "stat: link counts");
+    time_t now = time(NULL);
+    check(st.st_mtime > 1700000000 && st.st_mtime <= now && now - st.st_mtime < 60, "stat: a new file's mtime is now");
+    unlink("/tmp/rel");
+
+    // rename
+    unlink("/tmp/ren-a");
+    unlink("/tmp/ren-b");
+    unlink("/tmp/ren-dir2/sub/f"); // what the last run left for e2fsck
+    rmdir("/tmp/ren-dir2/sub");
+    rmdir("/tmp/ren-dir2");
+    rmdir("/tmp/ren-dir");
+    write_file("/tmp/ren-a", "first");
+    check(rename("/tmp/ren-a", "/tmp/ren-b") == 0 && access("/tmp/ren-a", F_OK) == -1
+          && read_file("/tmp/ren-b", buf, sizeof(buf)) == 5, "rename a file");
+    write_file("/tmp/ren-a", "second");
+    stat("/tmp/ren-a", &st);
+    check(rename("/tmp/ren-a", "/tmp/ren-b") == 0 && read_file("/tmp/ren-b", buf, sizeof(buf)) == 6
+          && strcmp(buf, "second") == 0 && stat("/tmp/ren-b", &st2) == 0 && st2.st_ino == st.st_ino,
+          "rename replaces the target");
+    check(rename("/tmp/ren-b", "/tmp/ren-b") == 0, "rename onto itself does nothing");
+    check(rename("/tmp/nope", "/tmp/x") == -1 && errno == ENOENT, "rename a missing file: ENOENT");
+    mkdir("/tmp/ren-dir", 0755);
+    mkdir("/tmp/ren-dir2", 0755);
+    check(rename("/tmp/ren-b", "/tmp/ren-dir") == -1 && errno == EISDIR, "rename a file over a directory: EISDIR");
+    check(rename("/tmp/ren-dir", "/tmp/ren-b") == -1 && errno == ENOTDIR, "rename a directory over a file: ENOTDIR");
+    check(rename("/tmp/ren-dir", "/tmp/ren-dir/in") == -1 && errno == EINVAL, "rename a directory into itself: EINVAL");
+    check(rename("/tmp/ren-b", "/boot/ren-b") == -1 && errno == EXDEV, "rename to another filesystem: EXDEV");
+    check(rename("/tmp/ren-dir", "/tmp/ren-dir2/sub") == 0 && dir_has("/tmp/ren-dir2", "sub")
+          && !dir_has("/tmp", "ren-dir") && stat("/tmp/ren-dir2", &st) == 0 && st.st_nlink == 3,
+          "rename a directory into another (its .. moves along; e2fsck checks it after the run)");
+    write_file("/tmp/ren-dir2/sub/f", "x");
+    check(rename("/tmp/ren-dir2", "/tmp/ren-b") == -1 && errno == ENOTDIR, "rename a full directory over a file: ENOTDIR");
+    mkdir("/tmp/ren-dir", 0755);
+    check(rename("/tmp/ren-dir", "/tmp/ren-dir2") == -1 && errno == ENOTEMPTY, "rename over a non-empty directory: ENOTEMPTY");
+    check(rename("/tmp/ren-dir2/sub/f", "/tmp/ren-dir/f") == 0 && rename("/tmp/ren-dir", "/tmp/ren-dir2/sub") == 0
+          && read_file("/tmp/ren-dir2/sub/f", buf, sizeof(buf)) == 1, "rename a directory over an empty one");
+    unlink("/tmp/ren-b");
+
+    // close-on-exec
+    int fd = open("/etc/motd", O_RDONLY | O_CLOEXEC);
+    check(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC && !fd_state_after_exec(fd), "O_CLOEXEC closes at exec");
+    check(fcntl(fd, F_SETFD, 0) == 0 && fcntl(fd, F_GETFD) == 0 && fd_state_after_exec(fd), "F_SETFD 0 keeps it open");
+    int high = fcntl(fd, F_DUPFD_CLOEXEC, 20);
+    check(high >= 20 && fcntl(high, F_GETFD) == FD_CLOEXEC && !fd_state_after_exec(high), "F_DUPFD_CLOEXEC from 20");
+    check(dup3(fd, 30, O_CLOEXEC) == 30 && !fd_state_after_exec(30) && dup2(fd, 30) == 30 && fd_state_after_exec(30),
+          "dup3 with O_CLOEXEC; dup2 clears it");
+    int fds[2];
+    check(pipe2(fds, O_CLOEXEC) == 0 && !fd_state_after_exec(fds[0]) && !fd_state_after_exec(fds[1]), "pipe2 with O_CLOEXEC");
+    close(fds[0]);
+    close(fds[1]);
+    close(high);
+    close(30);
+    check(fcntl(fd, F_GETFL) == O_RDONLY && fcntl(99, F_GETFD) == -1 && errno == EBADF, "F_GETFL; fcntl of a bad fd: EBADF");
+    close(fd);
+
+    // access, with the real ids
+    check(access("/etc/shadow", R_OK | W_OK) == 0 && access("/bin/hello", X_OK) == 0, "access as root");
+    check(access("/etc/motd", X_OK) == -1 && errno == EACCES && access("/nope", F_OK) == -1 && errno == ENOENT,
+          "access: EACCES, ENOENT");
+    check(exited_with(in_child(access_as_user), 0), "access as user 1000");
+
+    // pread and pwrite leave the offset alone
+    fd = open("/tmp/pio", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    check(write(fd, "0123456789", 10) == 10 && pwrite(fd, "ab", 2, 3) == 2 && pread(fd, buf, 5, 1) == 5
+          && strncmp(buf, "12ab5", 5) == 0 && lseek(fd, 0, SEEK_CUR) == 10, "pread and pwrite");
+    check(pread(fd, buf, 5, 100) == 0 && pread(fd, buf, 1, -1) == -1 && errno == EINVAL, "pread past the end; at -1: EINVAL");
+    close(fd);
+
+    // mmap of a file: a private copy
+    static char text[6000];
+    for (size_t i = 0; i < sizeof(text); i++)
+        text[i] = 'a' + i % 26;
+    fd = open("/tmp/pio", O_RDWR | O_TRUNC);
+    write(fd, text, sizeof(text));
+    char *m = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    check(m != MAP_FAILED && memcmp(m, text, sizeof(text)) == 0 && m[sizeof(text)] == 0 && m[8191] == 0,
+          "mmap a file (zeros after its end)");
+    if (m != MAP_FAILED)
+    {
+        m[0] = '!';
+        check(pread(fd, buf, 1, 0) == 1 && buf[0] == 'a', "writing a private mapping leaves the file alone");
+        munmap(m, 8192);
+    }
+    m = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 4096);
+    check(m != MAP_FAILED && memcmp(m, text + 4096, sizeof(text) - 4096) == 0, "mmap at an offset, MAP_SHARED read-only");
+    if (m != MAP_FAILED)
+        munmap(m, 4096);
+    check(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == ENODEV,
+          "a writable shared mapping is refused (ENODEV)");
+    check(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 100) == MAP_FAILED && errno == EINVAL, "mmap at an unaligned offset: EINVAL");
+    close(fd);
+    unlink("/tmp/pio");
+
+    // long command lines (a linker's)
+    static char words[4000][12];
+    static char *many[4003];
+    many[0] = "/bin/test";
+    many[1] = "--argc";
+    for (int i = 0; i < 4000; i++)
+    {
+        snprintf(words[i], sizeof(words[i]), "arg%d", i);
+        many[i + 2] = words[i];
+    }
+    many[4002] = NULL;
+    check(exited_with(run_capture(many, out, sizeof(out)), 0) && strcmp(out, "4002 arg3999\n") == 0,
+          "exec with 4000 arguments");
+
+    unsigned char r1[64] = { 0 }, r2[64] = { 0 };
+    check(getentropy(r1, sizeof(r1)) == 0 && getentropy(r2, sizeof(r2)) == 0 && memcmp(r1, r2, sizeof(r1)) != 0,
+          "getentropy: random bytes, different each time");
+
+    // a #! script runs its interpreter with the one argument after it, the script and its arguments
+    char *script[] = { "/tmp/script", "x", NULL };
+    check(write_file("/tmp/script", "#!/bin/test  --argc \nignored\n") == 0 && chmod("/tmp/script", 0755) == 0
+          && exited_with(run_capture(script, out, sizeof(out)), 0) && strcmp(out, "4 x\n") == 0,
+          "#! script: /bin/test --argc /tmp/script x");
+    unlink("/tmp/script");
+
+    char *mkdir_p[] = { "/bin/mkdir", "-p", "/tmp/p1/p2/p3", NULL };
+    check(exited_with(run_capture(mkdir_p, out, sizeof(out)), 0) && exited_with(run_capture(mkdir_p, out, sizeof(out)), 0)
+          && stat("/tmp/p1/p2/p3", &st) == 0 && S_ISDIR(st.st_mode), "mkdir -p, twice");
+    rmdir("/tmp/p1/p2/p3");
+    rmdir("/tmp/p1/p2");
+    rmdir("/tmp/p1");
+
+    // GNU make runs its recipes with dash, and only when the target is out of date
+    char *make[] = { "/bin/dash", "-c", "cd /tmp/mk && make SHELL=/bin/dash", NULL };
+    mkdir("/tmp/mk", 0755);
+    int made = write_file("/tmp/mk/Makefile", "out: in\n\tcat in > out\n\techo built $$((6 * 7))\n") == 0
+               && write_file("/tmp/mk/in", "input\n") == 0
+               && exited_with(run_capture(make, out, sizeof(out)), 0) && strstr(out, "built 42\n") != NULL
+               && read_file("/tmp/mk/out", buf, sizeof(buf)) == 6 && strcmp(buf, "input\n") == 0;
+    check(made && exited_with(run_capture(make, out, sizeof(out)), 0) && strstr(out, "up to date") != NULL,
+          "make with dash: builds, then is up to date");
+    unlink("/tmp/mk/out");
+    unlink("/tmp/mk/in");
+    unlink("/tmp/mk/Makefile");
+    rmdir("/tmp/mk");
 }
 
 static void test_fuzz(void)
@@ -1127,6 +1356,17 @@ int main(int argc, char **argv)
     {
         const char *value = getenv(argv[2]);
         printf("%s\n", value != NULL ? value : "(unset)");
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--fd") == 0) // for the close-on-exec checks
+    {
+        struct stat st;
+        printf("%s\n", fstat(atoi(argv[2]), &st) == 0 ? "open" : "closed");
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
+    {
+        printf("%d %s\n", argc, argv[argc - 1]);
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "--addresses") == 0) // for the ASLR check
@@ -1152,6 +1392,7 @@ int main(int argc, char **argv)
     test_net();
     test_shell();
     test_ports();
+    test_posix();
     test_fuzz();
 
     printf("test: %d failure(s)\n", failures);

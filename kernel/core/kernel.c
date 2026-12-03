@@ -425,6 +425,18 @@ static void run_tests(bool aml)
     qemu_exit(ok);
 }
 
+// make selfhost-test, first boot: /bin/selfhost rebuilds the kernel with VEL OS's own clang and
+// installs it on /boot; then QEMU exits with the result, as in make test
+static void run_selfhost(void)
+{
+    char *argv[] = { "/bin/selfhost", NULL };
+    int64_t pid = process_spawn(argv[0], argv);
+    int status = pid > 0 ? process_wait(pid) : (int)pid;
+    kprintf("make selfhost-test: %s (wait status %d)\n", status == 0 ? "built" : "FAIL", status);
+    vfs_unmount_all(); // writes the new kernel out
+    qemu_exit(status == 0);
+}
+
 void kmain(void)
 {
     cpu_init_bsp(); // before anything else: locks (and so kprintf/panic) need this_cpu()
@@ -443,8 +455,8 @@ void kmain(void)
 
     kprintf("velOS booting\n");
     kprintf("cpu protection: NX, write protection%s%s\n", smep_enabled ? ", SMEP" : "", smap_enabled ? ", SMAP" : "");
-    if (cmdline_has("test"))
-        panic_exits_qemu = true; // make test: a panic fails the run at once instead of hanging
+    if (cmdline_has("test") || cmdline_has("selfhost"))
+        panic_exits_qemu = true; // a test run: a panic fails it at once instead of hanging
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
             fb->width, fb->height, (unsigned)fb->bpp, fb->address);
     
@@ -501,6 +513,8 @@ void kmain(void)
 
     if (cmdline_has("test"))
         run_tests(aml);
+    if (cmdline_has("selfhost"))
+        run_selfhost();
 
     char *init_argv[] = { "/bin/init", NULL };
     int64_t init = process_spawn(init_argv[0], init_argv);

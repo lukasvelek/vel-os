@@ -10,10 +10,10 @@
 #define SYS_FORK        4  // fork() -> child pid in the parent, 0 in the child
 #define SYS_EXECVE      5  // execve(path, argv, envp)
 #define SYS_WAITPID     6  // waitpid(pid, int *status, options) -> pid, 0 with WNOHANG
-#define SYS_OPEN        7  // open(path, flags, mode) -> fd; O_CREAT makes a file with mode & ~umask
+#define SYS_OPEN        7  // open(path, flags, mode) -> fd; O_CREAT makes a file with mode & ~umask; O_CLOEXEC
 #define SYS_CLOSE       8  // close(fd)
-#define SYS_PIPE        9  // pipe(int fds[2]): fds[0] reads, fds[1] writes
-#define SYS_DUP2        10 // dup2(old, new) -> new
+#define SYS_PIPE        9  // pipe(int fds[2], flags): fds[0] reads, fds[1] writes; flags 0 or O_CLOEXEC
+#define SYS_DUP2        10 // dup3(old, new, flags) -> new; flags 0 or O_CLOEXEC; dup2 if old == new
 #define SYS_FSTAT       11 // fstat(fd, struct sys_stat *)
 #define SYS_READDIR     12 // readdir(fd, struct sys_dirent *) -> 1, 0 after the last entry
 #define SYS_KILL        13 // kill(pid, sig); pid < 0 means process group -pid, 0 our own group
@@ -24,7 +24,7 @@
 #define SYS_TCSETPGRP   18 // tcsetpgrp(pgid): the console's foreground process group (gets Ctrl-C)
 #define SYS_SIGPROCMASK 19 // sigprocmask(how, const uint64_t *set or NULL, uint64_t *old or NULL)
 #define SYS_SIGRETURN   20 // sigreturn(): only from the restorer a handler returns to
-#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous private only
+#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous, or a file copied in (MAP_PRIVATE, or MAP_SHARED read-only)
 #define SYS_MUNMAP      22 // munmap(addr, len)
 #define SYS_BRK         23 // brk(addr) -> the new break; brk(0) reports it
 #define SYS_SET_FS_BASE 24 // set_fs_base(addr): the thread pointer (TLS)
@@ -64,6 +64,15 @@
 #define SYS_UMASK       54 // umask(mask) -> the old mask
 #define SYS_TTY_ECHO    55 // tty_echo(1 on, 0 off, -1 just ask) -> 1 if the console echoed typed keys before
 #define SYS_MPROTECT    56 // mprotect(addr, len, prot): every page in the range must be mapped
+// Paths may be relative to the working directory from here on (and in every call above).
+#define SYS_CHDIR       57 // chdir(path): a directory the caller may search
+#define SYS_GETCWD      58 // getcwd(buf, size) -> length with the NUL; -ERANGE if size is too small
+#define SYS_RENAME      59 // rename(old, new): replaces new (a file with a file, an empty directory with a directory)
+#define SYS_ACCESS      60 // access(path, R_OK | W_OK | X_OK or F_OK), checked with the real ids
+#define SYS_FCNTL       61 // fcntl(fd, F_DUPFD / F_DUPFD_CLOEXEC / F_GETFD / F_SETFD / F_GETFL / F_SETFL, arg)
+#define SYS_PREAD       62 // pread(fd, buf, len, offset): a file; the fd's offset stays
+#define SYS_PWRITE      63 // pwrite(fd, buf, len, offset)
+#define SYS_GETRANDOM   64 // getrandom(buf, len): len random bytes (RDRAND), returns len
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -108,6 +117,7 @@
 #define EFAULT  14
 #define EBUSY   16
 #define EEXIST  17
+#define EXDEV   18
 #define ENODEV  19
 #define ENOTDIR 20
 #define EISDIR  21
@@ -121,6 +131,7 @@
 #define EPIPE   32
 #define ENAMETOOLONG 36
 #define ENOSYS  38
+#define ERANGE  34
 #define ENOTEMPTY 39
 #define ENOTSOCK 88
 #define EAFNOSUPPORT 97
@@ -155,6 +166,15 @@
 #define O_TRUNC     0x200
 #define O_APPEND    0x400
 #define O_DIRECTORY 0x10000
+#define O_NONBLOCK  0x800
+#define O_CLOEXEC   0x80000
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
 #define AT_REMOVEDIR 0x200
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -163,9 +183,13 @@
 #define PROT_READ  1
 #define PROT_WRITE 2
 #define PROT_EXEC  4
+#define MAP_SHARED    0x01
 #define MAP_PRIVATE   0x02
 #define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
+#define MAP_NORESERVE 0x4000
+#define MAP_POPULATE  0x8000
+#define MAP_STACK     0x20000
 
 #define CLOCK_REALTIME  0
 #define CLOCK_MONOTONIC 1
@@ -182,6 +206,9 @@ struct sys_stat {
     uint64_t size;  // bytes, for files
     uint32_t mode;  // permission bits (07777)
     uint32_t uid, gid;
+    uint32_t dev, nlink; // (dev, ino) names the file
+    uint64_t ino;
+    int64_t atime, mtime, ctime; // seconds since 1970
 };
 
 struct sys_dirent {

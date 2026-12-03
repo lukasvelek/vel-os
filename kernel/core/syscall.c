@@ -16,11 +16,13 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "net/socket.h"
+#include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/uspace.h"
 #include "mm/vmm.h"
 
-#define PATH_MAX 256
+#define PATH_MAX VFS_PATH_MAX
+_Static_assert(FD_MAX <= 64, "cloexec has a bit per fd");
 
 _Static_assert(SYS_STAT_FILE == VFS_FILE && SYS_STAT_DIR == VFS_DIR, "dirent types are passed through");
 _Static_assert(sizeof(((struct sys_dirent *)0)->name) == VFS_NAME_MAX + 1, "dirent names are passed through");
@@ -61,6 +63,16 @@ static int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
     }
 
     return -E2BIG;
+}
+
+// Copies a user path and makes it absolute and canonical (vfs_abspath): 0 or -errno.
+static int64_t copy_path_from_user(char path[PATH_MAX], uint64_t user)
+{
+    char raw[PATH_MAX];
+    int64_t err = copy_string_from_user(raw, user, sizeof(raw));
+    if (err == -E2BIG)
+        return -ENAMETOOLONG;
+    return err < 0 ? err : vfs_abspath(thread_current_process()->cwd, raw, path);
 }
 
 // Copies a user string array (NULL-terminated pointers; a NULL array means empty) into
@@ -124,22 +136,37 @@ static struct file *fd_get(int64_t fd)
     return thread_current_process()->fds[fd];
 }
 
-// lowest free fd for f, which it takes over; -EMFILE (and f closed) if there is none
-static int64_t fd_install(struct file *f)
+// puts f (which it takes over) at fd, closing what was there
+static void fd_set(int64_t fd, struct file *f, bool cloexec)
+{
+    struct process *p = thread_current_process();
+    if (p->fds[fd] != NULL)
+        file_unref(p->fds[fd]);
+    p->fds[fd] = f;
+    p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)(cloexec && f != NULL) << fd);
+}
+
+// lowest free fd at or above min for f, which it takes over; -EMFILE (and f closed) if there is none
+static int64_t fd_install_from(struct file *f, bool cloexec, int64_t min)
 {
     struct file **fds = thread_current_process()->fds;
 
-    for (int64_t fd = 0; fd < FD_MAX; fd++)
+    for (int64_t fd = min; fd < FD_MAX; fd++)
     {
         if (fds[fd] == NULL)
         {
-            fds[fd] = f;
+            fd_set(fd, f, cloexec);
             return fd;
         }
     }
 
     file_unref(f);
     return -EMFILE;
+}
+
+static int64_t fd_install(struct file *f, bool cloexec)
+{
+    return fd_install_from(f, cloexec, 0);
 }
 
 static int64_t sys_read(int64_t fd, uint64_t buf, uint64_t len)
@@ -168,43 +195,67 @@ static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len)
     return n;
 }
 
-static int64_t sys_open(uint64_t user_path, uint64_t flags, uint64_t mode)
-{
-    char path[PATH_MAX];
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
-    if (err < 0)
-        return err;
-
-    struct file *f = file_open(path, flags, mode & 07777 & ~thread_current_process()->umask, &err);
-    return f != NULL ? fd_install(f) : err;
-}
-
-static int64_t sys_close(int64_t fd)
+// pread and pwrite: at offset, without moving the file's own
+static int64_t sys_pread_pwrite(int64_t fd, uint64_t buf, uint64_t len, int64_t offset, bool write)
 {
     struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
+    if (f->vnode == NULL)
+        return -ESPIPE;
+    if (f->type != SYS_STAT_FILE)
+        return f->type == SYS_STAT_DIR ? -EISDIR : -EINVAL;
+    if (offset < 0)
+        return -EINVAL;
+    if ((f->flags & O_ACCMODE) == (write ? O_RDONLY : O_WRONLY))
+        return -EBADF;
+    if (write ? !user_readable(buf, len) : !user_writable(buf, len))
+        return -EFAULT;
 
-    thread_current_process()->fds[fd] = NULL;
-    file_unref(f);
+    user_access_begin();
+    int64_t n = write ? vfs_write(f->vnode, offset, (const void *)buf, len)
+                      : vfs_read(f->vnode, offset, (void *)buf, len);
+    user_access_end();
+    return n;
+}
+
+static int64_t sys_open(uint64_t user_path, uint64_t flags, uint64_t mode)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+
+    struct file *f = file_open(path, flags, mode & 07777 & ~thread_current_process()->umask, &err);
+    return f != NULL ? fd_install(f, flags & O_CLOEXEC) : err;
+}
+
+static int64_t sys_close(int64_t fd)
+{
+    if (fd_get(fd) == NULL)
+        return -EBADF;
+    fd_set(fd, NULL, false);
     return 0;
 }
 
-static int64_t sys_pipe(uint64_t user_fds)
+static int64_t sys_pipe(uint64_t user_fds, uint64_t flags)
 {
+    // shortcut: O_NONBLOCK is accepted and ignored: reads and writes still block
+    if (flags & ~(uint64_t)(O_CLOEXEC | O_NONBLOCK))
+        return -EINVAL;
     if (!user_writable(user_fds, 2 * sizeof(int)))
         return -EFAULT;
 
     struct file *r, *w;
     pipe_create(&r, &w);
 
-    int64_t rfd = fd_install(r);
+    int64_t rfd = fd_install(r, flags & O_CLOEXEC);
     if (rfd < 0)
     {
         file_unref(w);
         return rfd;
     }
-    int64_t wfd = fd_install(w);
+    int64_t wfd = fd_install(w, flags & O_CLOEXEC);
     if (wfd < 0)
     {
         sys_close(rfd);
@@ -224,23 +275,62 @@ static int64_t sys_dup(int64_t fd)
     if (f == NULL)
         return -EBADF;
     file_ref(f);
-    return fd_install(f);
+    return fd_install(f, false);
 }
 
-static int64_t sys_dup2(int64_t old, int64_t new)
+static int64_t sys_dup2(int64_t old, int64_t new, uint64_t flags)
 {
     struct file *f = fd_get(old);
     if (f == NULL || new < 0 || new >= FD_MAX)
         return -EBADF;
+    if (flags & ~(uint64_t)O_CLOEXEC)
+        return -EINVAL;
     if (old == new)
         return new;
 
-    struct file **fds = thread_current_process()->fds;
-    if (fds[new] != NULL)
-        file_unref(fds[new]);
     file_ref(f);
-    fds[new] = f;
+    fd_set(new, f, flags & O_CLOEXEC);
     return new;
+}
+
+static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
+{
+    struct process *p = thread_current_process();
+    struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+
+    switch (cmd)
+    {
+        case F_DUPFD:
+        case F_DUPFD_CLOEXEC:
+            if (arg >= FD_MAX)
+                return -EINVAL;
+            file_ref(f);
+            return fd_install_from(f, cmd == F_DUPFD_CLOEXEC, (int64_t)arg);
+        case F_GETFD:
+            return (p->cloexec >> fd) & 1 ? FD_CLOEXEC : 0;
+        case F_SETFD:
+            p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)(arg & FD_CLOEXEC) << fd);
+            return 0;
+        case F_GETFL:
+            return f->flags;
+        case F_SETFL:
+            // shortcut: O_NONBLOCK is accepted and ignored; reads and writes still block
+            mutex_lock(&f->lock);
+            f->flags = (f->flags & ~(uint32_t)O_APPEND) | (arg & O_APPEND);
+            mutex_unlock(&f->lock);
+            return 0;
+        default:
+            return -EINVAL;
+    }
+}
+
+static void fill_stat(struct sys_stat *st, uint32_t type, const struct vnode *v)
+{
+    *st = (struct sys_stat){ .type = type, .size = v->size, .mode = v->mode, .uid = v->uid, .gid = v->gid,
+                             .dev = v->dev, .ino = v->ino, .nlink = v->nlink,
+                             .atime = v->atime, .mtime = v->mtime, .ctime = v->ctime };
 }
 
 static int64_t sys_fstat(int64_t fd, uint64_t out)
@@ -250,47 +340,120 @@ static int64_t sys_fstat(int64_t fd, uint64_t out)
         return -EBADF;
 
     // pipes, sockets and the console have no vnode: they are the caller's, rw-------
-    struct vnode *v = f->vnode;
-    const struct cred *c = current_cred();
-    struct sys_stat st = { .type = f->type, .size = v != NULL ? v->size : 0, .mode = v != NULL ? v->mode : 0600,
-                           .uid = v != NULL ? v->uid : c->euid, .gid = v != NULL ? v->gid : c->egid };
+    struct sys_stat st;
+    if (f->vnode != NULL)
+        fill_stat(&st, f->type, f->vnode);
+    else
+    {
+        const struct cred *c = current_cred();
+        st = (struct sys_stat){ .type = f->type, .mode = 0600, .uid = c->euid, .gid = c->egid, .nlink = 1,
+                                .ino = (uint64_t)f }; // unique while it is open
+    }
     return copy_to_user(out, &st, sizeof(st));
 }
 
 static int64_t sys_stat(uint64_t user_path, uint64_t out)
 {
     char path[PATH_MAX];
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    int64_t err = copy_path_from_user(path, user_path);
     if (err < 0)
         return err;
 
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
-    uint32_t type = v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v) : SYS_STAT_FILE;
-    struct sys_stat st = { .type = type, .size = v->size, .mode = v->mode, .uid = v->uid, .gid = v->gid };
+    struct sys_stat st;
+    fill_stat(&st, v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v) : SYS_STAT_FILE, v);
     vfs_put(v);
     return copy_to_user(out, &st, sizeof(st));
+}
+
+static int64_t sys_access(uint64_t user_path, uint64_t mode)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+    if (mode & ~(uint64_t)(VFS_R | VFS_W | VFS_X))
+        return -EINVAL;
+
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+    const struct cred *c = current_cred();
+    err = vfs_permitted_as(v, mode, c->ruid, c->rgid) ? 0 : -EACCES;
+    vfs_put(v);
+    return err;
+}
+
+static int64_t sys_chdir(uint64_t user_path)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+    err = v->type != VFS_DIR ? -ENOTDIR : !vfs_permitted(v, VFS_X) ? -EACCES : 0;
+    vfs_put(v);
+    if (err == 0)
+        memcpy(thread_current_process()->cwd, path, PATH_MAX);
+    return err;
+}
+
+static int64_t sys_getcwd(uint64_t buf, uint64_t size)
+{
+    const char *cwd = thread_current_process()->cwd;
+    size_t len = strlen(cwd) + 1;
+    if (size < len)
+        return -ERANGE;
+    int64_t err = copy_to_user(buf, cwd, len);
+    return err < 0 ? err : (int64_t)len;
+}
+
+static int64_t sys_getrandom(uint64_t buf, uint64_t len)
+{
+    uint64_t chunk[32];
+    for (uint64_t done = 0; done < len; done += sizeof(chunk))
+    {
+        for (int i = 0; i < 32; i++)
+            chunk[i] = random_u64();
+        int64_t err = copy_to_user(buf + done, chunk, len - done < sizeof(chunk) ? len - done : sizeof(chunk));
+        if (err < 0)
+            return err;
+    }
+    return (int64_t)len;
+}
+
+static int64_t sys_rename(uint64_t user_old, uint64_t user_new)
+{
+    char old_path[PATH_MAX], new_path[PATH_MAX];
+    int64_t err = copy_path_from_user(old_path, user_old);
+    if (err == 0)
+        err = copy_path_from_user(new_path, user_new);
+    return err < 0 ? err : vfs_rename(old_path, new_path);
 }
 
 static int64_t sys_mkdir(uint64_t user_path, uint64_t mode)
 {
     char path[PATH_MAX];
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    int64_t err = copy_path_from_user(path, user_path);
     return err < 0 ? err : vfs_create(path, VFS_DIR, mode & 07777 & ~thread_current_process()->umask, NULL);
 }
 
 static int64_t sys_chmod(uint64_t user_path, uint64_t mode)
 {
     char path[PATH_MAX];
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    int64_t err = copy_path_from_user(path, user_path);
     return err < 0 ? err : vfs_chmod(path, mode & 07777);
 }
 
 static int64_t sys_chown(uint64_t user_path, uint64_t uid, uint64_t gid)
 {
     char path[PATH_MAX];
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    int64_t err = copy_path_from_user(path, user_path);
     return err < 0 ? err : vfs_chown(path, (uint32_t)uid, (uint32_t)gid);
 }
 
@@ -305,7 +468,7 @@ static int64_t sys_umask(uint64_t mask)
 static int64_t sys_unlink(uint64_t user_path, uint64_t flags)
 {
     char path[PATH_MAX];
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    int64_t err = copy_path_from_user(path, user_path);
     if (err == 0 && (flags & ~(uint64_t)AT_REMOVEDIR) != 0)
         err = -EINVAL;
     return err < 0 ? err : vfs_unlink(path, flags & AT_REMOVEDIR);
@@ -319,6 +482,25 @@ static int64_t sys_ftruncate(int64_t fd, int64_t size)
     if (f->type != SYS_STAT_FILE || (f->flags & O_ACCMODE) == O_RDONLY || size < 0)
         return -EINVAL;
     return vfs_truncate(f->vnode, (uint64_t)size);
+}
+
+static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, int64_t fd, int64_t offset)
+{
+    struct uspace *mem = &thread_current_process()->mem;
+    if (flags & MAP_ANONYMOUS)
+        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0);
+
+    struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != SYS_STAT_FILE || (f->flags & O_ACCMODE) == O_WRONLY)
+        return f->type == SYS_STAT_FILE ? -EACCES : -ENODEV;
+    // shortcut: the file is copied in, so a shared mapping would not write back: refused if writable
+    if ((flags & MAP_SHARED) && (prot & PROT_WRITE))
+        return -ENODEV;
+    if (offset < 0 || offset % PAGE_SIZE != 0)
+        return -EINVAL;
+    return uspace_mmap(mem, addr, len, prot, flags, f->vnode, (uint64_t)offset);
 }
 
 static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
@@ -416,7 +598,7 @@ static int64_t sys_socket(int64_t domain, int64_t type, int64_t protocol)
 {
     int64_t err;
     struct file *f = socket_open(domain, type, protocol, &err);
-    return f != NULL ? fd_install(f) : err;
+    return f != NULL ? fd_install(f, type & SYS_SOCK_CLOEXEC) : err;
 }
 
 static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bool bind)
@@ -456,7 +638,7 @@ static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
         file_unref(conn);
         return err;
     }
-    return fd_install(conn);
+    return fd_install(conn, false);
 }
 
 static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t addr_len)
@@ -533,19 +715,21 @@ static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
 static int64_t sys_execve(struct interrupt_frame *f, uint64_t user_path, uint64_t user_argv, uint64_t user_envp)
 {
     char path[PATH_MAX];
-    char strings[ARGS_MAX_BYTES];
-    char *argv[ARGS_MAX + 1], *envp[ARGS_MAX + 1];
+    char *strings = kmalloc(ARGS_MAX_BYTES);
+    char **argv = kmalloc((ARGS_MAX + 1) * sizeof(char *)), **envp = kmalloc((ARGS_MAX + 1) * sizeof(char *));
     size_t used = 0;
 
-    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    int64_t err = copy_path_from_user(path, user_path);
     if (err == 0)
         err = copy_strings_from_user(argv, strings, &used, user_argv);
     if (err == 0)
         err = copy_strings_from_user(envp, strings, &used, user_envp);
-    if (err < 0)
-        return err;
-
-    return process_execve(f, path, argv, envp);
+    if (err == 0)
+        err = process_execve(f, path, argv, envp);
+    kfree(strings);
+    kfree(argv);
+    kfree(envp);
+    return err;
 }
 
 static int64_t sys_waitpid(int64_t pid, uint64_t user_status, uint64_t options)
@@ -663,9 +847,9 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_WAITPID:     result = sys_waitpid(a1, a2, a3); break;
         case SYS_OPEN:        result = sys_open(a1, a2, a3); break;
         case SYS_CLOSE:       result = sys_close(a1); break;
-        case SYS_PIPE:        result = sys_pipe(a1); break;
+        case SYS_PIPE:        result = sys_pipe(a1, a2); break;
         case SYS_DUP:         result = sys_dup(a1); break;
-        case SYS_DUP2:        result = sys_dup2(a1, a2); break;
+        case SYS_DUP2:        result = sys_dup2(a1, a2, a3); break;
         case SYS_FSTAT:       result = sys_fstat(a1, a2); break;
         case SYS_STAT:        result = sys_stat(a1, a2); break;
         case SYS_MKDIR:       result = sys_mkdir(a1, a2); break;
@@ -694,7 +878,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_GETSOCKNAME: result = sys_sockname(a1, a2, a3, false); break;
         case SYS_GETPEERNAME: result = sys_sockname(a1, a2, a3, true); break;
         case SYS_POLL:        result = sys_poll(a1, a2, (int32_t)a3); break;
-        case SYS_MMAP:        result = uspace_mmap(mem, a1, a2, a3, a4); break; // a5, a6: fd and offset, unused
+        case SYS_MMAP:        result = sys_mmap(a1, a2, a3, a4, (int64_t)a5, (int64_t)a6); break;
         case SYS_MUNMAP:      result = uspace_munmap(mem, a1, a2); break;
         case SYS_MPROTECT:    result = uspace_mprotect(mem, a1, a2, a3); break;
         case SYS_BRK:         result = (int64_t)uspace_brk(mem, a1); break;
@@ -710,6 +894,14 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_CHOWN:       result = sys_chown(a1, a2, a3); break;
         case SYS_UMASK:       result = sys_umask(a1); break;
         case SYS_TTY_ECHO:    result = tty_echo((int64_t)a1 < 0 ? -1 : a1 != 0); break;
+        case SYS_CHDIR:       result = sys_chdir(a1); break;
+        case SYS_GETCWD:      result = sys_getcwd(a1, a2); break;
+        case SYS_RENAME:      result = sys_rename(a1, a2); break;
+        case SYS_ACCESS:      result = sys_access(a1, a2); break;
+        case SYS_FCNTL:       result = sys_fcntl(a1, a2, a3); break;
+        case SYS_PREAD:       result = sys_pread_pwrite(a1, a2, a3, (int64_t)a4, false); break;
+        case SYS_PWRITE:      result = sys_pread_pwrite(a1, a2, a3, (int64_t)a4, true); break;
+        case SYS_GETRANDOM:   result = sys_getrandom(a1, a2); break;
         default:              result = -ENOSYS; break;
     }
 

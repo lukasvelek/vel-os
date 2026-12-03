@@ -71,19 +71,66 @@ static struct vnode *covering(struct vnode *node)
     return node;
 }
 
-bool vfs_permitted(struct vnode *node, uint32_t want)
+uint32_t vfs_new_dev(void)
 {
-    const struct cred *c = current_cred();
-    if (c->euid == 0) // root may do anything but run a file that nobody may run
+    static uint32_t next = 1;
+    return __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED);
+}
+
+bool vfs_permitted_as(struct vnode *node, uint32_t want, uint32_t uid, uint32_t gid)
+{
+    if (uid == 0) // root may do anything but run a file that nobody may run
         return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
 
     // shortcut: no supplementary groups, a user is only in their own group; add setgroups when /etc/group needs it
-    uint32_t bits = c->euid == node->uid ? node->mode >> 6 : c->egid == node->gid ? node->mode >> 3 : node->mode;
+    uint32_t bits = uid == node->uid ? node->mode >> 6 : gid == node->gid ? node->mode >> 3 : node->mode;
     return (bits & want) == want;
 }
 
-// shortcut: ".." is whatever the filesystem says, so it does not climb out of a mount; fine
-// without a working directory, fix with chdir
+bool vfs_permitted(struct vnode *node, uint32_t want)
+{
+    const struct cred *c = current_cred();
+    return vfs_permitted_as(node, want, c->euid, c->egid);
+}
+
+int vfs_abspath(const char *cwd, const char *path, char out[VFS_PATH_MAX])
+{
+    if (path[0] == '\0')
+        return -ENOENT;
+
+    size_t n = 0; // out[0..n) is canonical: "" stands for "/"
+    for (int part = path[0] == '/' ? 1 : 0; part < 2; part++)
+    {
+        const char *p = part == 0 ? cwd : path;
+        while (*p)
+        {
+            while (*p == '/')
+                p++;
+            size_t len = 0;
+            while (p[len] && p[len] != '/')
+                len++;
+
+            if (len == 2 && p[0] == '.' && p[1] == '.')
+                while (n > 0 && out[--n] != '/') // drop the last name; "/.." is "/"
+                    ;
+            else if (len > 0 && !(len == 1 && p[0] == '.'))
+            {
+                if (n + 1 + len >= VFS_PATH_MAX)
+                    return -ENAMETOOLONG;
+                out[n++] = '/';
+                memcpy(out + n, p, len);
+                n += len;
+            }
+            p += len;
+        }
+    }
+    if (n == 0)
+        out[n++] = '/';
+    out[n] = '\0';
+    return 0;
+}
+
+// Paths are canonical (vfs_abspath), so ".." never reaches a filesystem.
 struct vnode *vfs_lookup(const char *path)
 {
     if (root == NULL || path[0] != '/')
@@ -162,6 +209,17 @@ static int lookup_parent(const char *path, struct vnode **dir, const char **name
     return 0;
 }
 
+// may the current process remove (or replace) node from dir? 0 or -errno
+static int may_remove(struct vnode *dir, struct vnode *node)
+{
+    const struct cred *c = current_cred();
+    if (!vfs_permitted(dir, VFS_W | VFS_X))
+        return -EACCES;
+    if ((dir->mode & VFS_STICKY) && c->euid != 0 && c->euid != node->uid && c->euid != dir->uid)
+        return -EPERM; // sticky directory: only the file's owner (or the directory's) may remove it
+    return is_mount_point(node) ? -EBUSY : 0;
+}
+
 int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **out)
 {
     struct vnode *dir, *node;
@@ -203,22 +261,66 @@ int vfs_unlink(const char *path, bool dir_wanted)
     if (err < 0)
         return err;
 
-    const struct cred *c = current_cred();
     struct vnode *node = dir->ops->lookup(dir, name, len);
     if (node == NULL)
         err = -ENOENT;
-    else if (!vfs_permitted(dir, VFS_W | VFS_X))
-        err = -EACCES;
-    else if ((dir->mode & VFS_STICKY) && c->euid != 0 && c->euid != node->uid && c->euid != dir->uid)
-        err = -EPERM; // sticky directory: only the file's owner (or the directory's) may remove it
-    else if (is_mount_point(node))
-        err = -EBUSY;
+    else if ((err = may_remove(dir, node)) < 0)
+        ;
     else
         err = dir->ops->unlink != NULL ? dir->ops->unlink(dir, name, len, dir_wanted) : -EROFS;
 
     if (node != NULL)
         vfs_put(node);
     vfs_put(dir);
+    return err;
+}
+
+int vfs_rename(const char *old_path, const char *new_path)
+{
+    struct vnode *odir, *ndir, *node = NULL, *target = NULL;
+    const char *oname, *nname;
+    size_t olen, nlen;
+
+    int err = lookup_parent(old_path, &odir, &oname, &olen);
+    if (err < 0)
+        return err == -EINVAL ? -EBUSY : err; // "/"
+    err = lookup_parent(new_path, &ndir, &nname, &nlen);
+    if (err < 0)
+    {
+        vfs_put(odir);
+        return err == -EINVAL ? -EBUSY : err;
+    }
+
+    size_t old_len = strlen(old_path);
+    node = odir->ops->lookup(odir, oname, olen);
+    if (node != NULL)
+        target = ndir->ops->lookup(ndir, nname, nlen);
+
+    if (node == NULL)
+        err = -ENOENT;
+    else if (target == node)
+        err = 0; // the same file: nothing to do (POSIX)
+    else if ((err = may_remove(odir, node)) < 0 || (target != NULL && (err = may_remove(ndir, target)) < 0))
+        ;
+    else if (!vfs_permitted(ndir, VFS_W | VFS_X))
+        err = -EACCES;
+    else if (odir->dev != ndir->dev)
+        err = -EXDEV;
+    else if (target != NULL && node->type == VFS_DIR && target->type != VFS_DIR)
+        err = -ENOTDIR;
+    else if (target != NULL && node->type != VFS_DIR && target->type == VFS_DIR)
+        err = -EISDIR;
+    else if (node->type == VFS_DIR && strncmp(new_path, old_path, old_len) == 0 && new_path[old_len] == '/')
+        err = -EINVAL; // into itself
+    else
+        err = odir->ops->rename != NULL ? odir->ops->rename(odir, oname, olen, ndir, nname, nlen) : -EPERM;
+
+    if (target != NULL)
+        vfs_put(target);
+    if (node != NULL)
+        vfs_put(node);
+    vfs_put(ndir);
+    vfs_put(odir);
     return err;
 }
 
