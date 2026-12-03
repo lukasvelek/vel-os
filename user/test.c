@@ -461,13 +461,22 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 5, "readdir /dev lists 5 devices");
+    check(count == 7, "readdir /dev lists 7 devices");
     if (dir != NULL)
         closedir(dir);
 
     // nobody moves the test machine's USB mouse, so nothing is queued; reads are whole reports
     fd = open("/dev/mouse", O_RDONLY);
     check(fd >= 0 && read(fd, buf, sizeof(buf)) == 0 && read(fd, buf, 2) == 0, "/dev/mouse is empty and doesn't block");
+    close(fd);
+
+    struct { uint32_t width, height, pitch, bpp; } fb;
+    fd = open("/dev/fbinfo", O_RDONLY);
+    check(fd >= 0 && read(fd, &fb, sizeof(fb)) == sizeof(fb) && fb.bpp == 32 && fb.height > 0
+        && fb.pitch >= fb.width * 4 && read(fd, &fb, sizeof(fb)) == 0, "/dev/fbinfo describes the framebuffer once");
+    close(fd);
+    fd = open("/dev/kbd", O_RDONLY);
+    check(fd >= 0 && read(fd, buf, sizeof(buf)) == 0, "/dev/kbd is empty and doesn't block");
     close(fd);
 }
 
@@ -898,6 +907,21 @@ static void test_shell(void)
     check(exited_with(status, 127), "sh: unknown command exits 127");
 }
 
+static void test_ports(void)
+{
+    char out[256];
+    char *lua[] = { "/bin/lua", "-e",
+            "print(string.format('%d %.2f %s', 6 * 7, 1 / 4, ('x'):rep(3)))"
+            " print(pcall(error, 'boom'))"
+            " local t = {3, 1, 2} table.sort(t) print(table.concat(t, ','))"
+            " local f = io.open('/tmp/lua', 'w') f:write('file') f:close()"
+            " print(io.open('/tmp/lua'):read('a'), os.remove('/tmp/lua'))", NULL };
+    int status = run_capture(lua, out, sizeof(out));
+
+    check(exited_with(status, 0) && strcmp(out, "42 0.25 xxx\nfalse\tboom\n1,2,3\nfile\ttrue\n") == 0,
+        "lua: floats, error (longjmp), tables, file I/O");
+}
+
 static void test_fuzz(void)
 {
     char out[256];
@@ -929,6 +953,7 @@ int main(int argc, char **argv)
     test_time();
     test_net();
     test_shell();
+    test_ports();
     test_fuzz();
 
     printf("test: %d failure(s)\n", failures);

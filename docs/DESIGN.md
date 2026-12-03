@@ -32,6 +32,7 @@ kernel/
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
   fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
   net/                    lwIP's port, the network cards as netifs, sockets
+ports/                    VEL OS glue for ported programs (sources are fetched into build/ports)
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
                           mlibc/ holds the VEL OS sysdeps
 root/                     files copied as is into the ext2 root filesystem
@@ -363,6 +364,29 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   request, and the answer leaves on the card that got it), and `fetch` of the test page. The fuzzer
   now covers the socket calls. Fetching a real site by name and booting with only one card were
   checked by hand.
+
+### How M19 works
+
+Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
+
+- **Ports** (`Makefile`, "Ports"). Each port is fetched pinned into `build/ports` (a release
+  tarball or a git commit, like Limine and mlibc), built with `PORT_CFLAGS` (the user-program flags,
+  warnings off: the sources are never edited) and linked with `PORT_LINK` like a user program, into
+  `/bin`. VEL OS glue lives in `ports/<name>/`. No ports tree or shared libraries until M21.
+- **Lua** 5.4.7, every source but `luac.c`, built with `LUA_USE_C89` (no `isatty`, `popen` or
+  `dlopen`). `os.rename` fails (no rename syscall).
+- **DOOM**: doomgeneric (pinned commit `e257a09`) plus `ports/doom/doomgeneric_velos.c`. It draws its
+  640x400 picture centred on `/dev/fb0`, a row per `lseek`/`write`, and reads keys from `/dev/kbd`.
+  The WAD is not in the repo (`*.wad` is ignored): put one in `root/` and run
+  `doom -iwad /freedoom1.wad`. Its config and save games use relative paths, so they fail quietly.
+- **/dev/fbinfo**: four `uint32_t`s, width, height, pitch and bpp, read once (there is no `ioctl`).
+- **/dev/kbd** (`drivers/kbd_raw.c`): raw key events for programs that need key releases. Bytes are
+  scancode set 1: `0xE0` before an extended key, bit 7 set on release. PS/2 passes its bytes through;
+  USB boot reports are turned into the same codes by comparing each report with the last one. While
+  `/dev/kbd` is open, keys skip the tty, so Ctrl-C does not reach the program. Reads never block.
+- **Testing.** `make test` runs a Lua script (floats, `error`/`pcall`, tables, file I/O) and checks
+  `/dev/fbinfo` and an empty `/dev/kbd`. DOOM was checked by hand in QEMU.
+
 
 ### Automated testing (from M11)
 

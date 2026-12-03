@@ -74,6 +74,45 @@ build/root/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
 
+# Ports: existing programs, fetched pinned like Limine and mlibc, built against mlibc like user/
+# programs and installed in /bin. Their sources are never edited; VEL OS glue lives in ports/<name>/
+PORT_CFLAGS := $(USER_CFLAGS) -w # their warnings are not ours to fix
+PORT_LINK = $(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $(1) $(MLIBC) $(BUILTINS) -o $@
+
+LUA_VERSION := 5.4.7
+LUA_SRC := build/ports/lua-$(LUA_VERSION)/src
+
+$(LUA_SRC)/lua.c:
+	@mkdir -p build/ports
+	curl -fL -o build/ports/lua.tar.gz https://www.lua.org/ftp/lua-$(LUA_VERSION).tar.gz
+	tar -xzf build/ports/lua.tar.gz -C build/ports
+	touch $@
+
+# C89 mode: no isatty, popen or dlopen. Shell glob, not $(wildcard): make caches directories
+build/root/bin/lua: $(LUA_SRC)/lua.c $(MLIBC)
+	@mkdir -p build/ports/lua-obj $(dir $@)
+	for f in $(LUA_SRC)/*.c; do [ $$f = $(LUA_SRC)/luac.c ] && continue; \
+		$(CC) $(PORT_CFLAGS) -DLUA_USE_C89 -c $$f -o build/ports/lua-obj/$$(basename $$f .c).o || exit 1; done
+	$(call PORT_LINK,build/ports/lua-obj/*.o)
+
+DOOMGENERIC_COMMIT := e257a09527062bfb986b6e5e0780839b6cbd5b71 # github.com/ozkl/doomgeneric master, 2026-12-03
+DOOM_SRC := build/ports/doomgeneric/doomgeneric
+
+$(DOOM_SRC)/doomgeneric.c:
+	git clone -q https://github.com/ozkl/doomgeneric.git build/ports/doomgeneric
+	git -C build/ports/doomgeneric -c advice.detachedHead=false checkout -q $(DOOMGENERIC_COMMIT)
+
+# every source but the other platforms' (doomgeneric_<os>.c, SDL, Allegro), plus ours
+build/root/bin/doom: $(DOOM_SRC)/doomgeneric.c ports/doom/doomgeneric_velos.c $(MLIBC)
+	@mkdir -p build/ports/doom-obj $(dir $@)
+	for f in $(DOOM_SRC)/*.c ports/doom/doomgeneric_velos.c; do \
+		case $$f in ports/*) ;; */doomgeneric_*|*/i_sdl*|*/i_allegro*) continue;; esac; \
+		$(CC) $(PORT_CFLAGS) -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -I$(DOOM_SRC) \
+			-c $$f -o build/ports/doom-obj/$$(basename $$f .c).o || exit 1; done
+	$(call PORT_LINK,build/ports/doom-obj/*.o)
+
+PORT_BINS := build/root/bin/lua build/root/bin/doom
+
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
 
@@ -89,7 +128,7 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 ROOT_MB := 128
-IMG_DEPS := build/kernel.elf $(USER_BINS) $(ROOT_FILES) $(LIMINE)/limine
+IMG_DEPS := build/kernel.elf $(USER_BINS) $(PORT_BINS) $(ROOT_FILES) $(LIMINE)/limine
 define build_img
 	mkdir -p build/root/dev build/root/boot build/root/tmp
 	cp -r root/. build/root/

@@ -221,7 +221,7 @@ static void mount_filesystems(struct limine_framebuffer *fb)
         panic("no ext2 root partition on the boot disk (a GPT disk with the kernel on its ESP)");
 
     vfs_mount_root(root);
-    vfs_mount("/dev", devfs_init(fb->address, fb->pitch * fb->height));
+    vfs_mount("/dev", devfs_init(fb->address, fb->width, fb->height, fb->pitch, fb->bpp));
     struct vnode *boot = esp != NULL ? fat_mount(esp) : NULL;
     if (boot != NULL)
     {

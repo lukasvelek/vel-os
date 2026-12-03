@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M18 · Last updated: 2026-12-03
+Status: covers M0–M18 and the ports of M19 · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -100,8 +100,10 @@ kernel/
                           PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c), virtio.c
-                          (shared virtio-pci setup), network cards (virtio_net.c, e1000e.c)
-  fs/                     VFS, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev),
+                          (shared virtio-pci setup), network cards (virtio_net.c, e1000e.c),
+                          raw key events for /dev/kbd (kbd_raw.c)
+  fs/                     VFS, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev: null, zero,
+                          tty, fb0, fbinfo, mouse, kbd),
                           open files (file.c), pipes
   net/                    lwIP's port (port/, sys_arch.c), cards as netifs + DHCP (net.c),
                           sockets (socket.c)
@@ -115,6 +117,7 @@ root/                     files copied as is into the ext2 root (user/ programs 
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
 tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80)
 linker.ld                 kernel memory layout
+ports/                    VEL OS glue for ported programs (the sources are fetched into build/ports)
 ```
 
 Includes are relative to `kernel/`: `#include "core/kprintf.h"`, and
@@ -265,6 +268,8 @@ Create `user/<name>.c` with an ordinary `int main(int argc, char **argv)` using
 the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...).
 `make` builds it against mlibc and puts it on the root disk as `/bin/<name>`. Not
 there yet: threads, `rename`, symlinks, `mmap` of files. Sockets are AF_INET only (see DESIGN.md, How M18 works).
+A program that needs key releases (a game) reads `/dev/kbd` and the framebuffer's size from
+`/dev/fbinfo` (DESIGN.md, How M19 works).
 Raw syscalls for tests go through `user/raw_syscall.h`.
 
 ### Add a test
@@ -353,6 +358,17 @@ Write a `static void name_selftest(void)` in `kernel.c` that uses `kassert` and
 ends with `kprintf("... passed\n")`, and call it from `kmain` after the
 subsystem's init. Free everything it allocates. Use these for kernel internals that
 user space can't reach; everything reachable through syscalls is tested in `user/test.c`.
+
+### Add a port
+
+1. Pin a version in the Makefile's "Ports" section and fetch it with `curl` or `git`, like the
+   Lua and DOOM rules. Never edit the fetched sources; VEL OS glue goes in `ports/<name>/`.
+2. Build every `.c` file it needs with `PORT_CFLAGS` (use a shell glob, not `$(wildcard)`: the
+   sources don't exist when make reads the Makefile).
+3. Link with `$(call PORT_LINK,<objects>)` and add the binary to `PORT_BINS`.
+4. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
+5. Not there yet for ports: `rename`, symlinks, threads, `mmap` of files, `ioctl`, termios and
+   relative paths (there is no working directory).
 
 ## 7. Workflow
 

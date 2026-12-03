@@ -4,6 +4,7 @@
 #include "arch/x86_64/idt.h"
 #include "drivers/keyboard.h"
 #include "drivers/tty.h"
+#include "drivers/kbd_raw.h"
 
 #define KBD_DATA   0x60
 #define KBD_STATUS 0x64
@@ -37,6 +38,12 @@ static bool extended; // previous byte was the 0xE0 prefix
 static void keyboard_irq(void)
 {
     uint8_t sc = inb(KBD_DATA);
+
+    if (kbd_raw_active())
+    {
+        kbd_raw_push(sc);
+        return;
+    }
 
     if (sc == 0xE0)
     {

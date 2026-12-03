@@ -5,6 +5,7 @@
 #include "drivers/usb.h"
 #include "core/syscall.h"
 #include "lib/string.h"
+#include "drivers/kbd_raw.h"
 
 struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
@@ -71,12 +72,44 @@ static int64_t mouse_read(struct file *f, void *buf, uint64_t len)
 
 static const struct file_ops mouse_ops = { .read = mouse_read, .write = sink_write };
 
+static struct { uint32_t width, height, pitch, bpp; } fb_info; // /dev/fbinfo, for programs that draw on fb0
+
+static int64_t fbinfo_read(struct file *f, void *buf, uint64_t len)
+{
+    if (f->offset != 0)
+        return 0;
+    if (len < sizeof(fb_info))
+        return -EINVAL;
+
+    memcpy(buf, &fb_info, sizeof(fb_info));
+    f->offset = sizeof(fb_info);
+
+    return sizeof(fb_info);
+}
+
+static int64_t kbd_read(struct file *f, void *buf, uint64_t len)
+{
+    (void)f;
+    return kbd_raw_read(buf, len);
+}
+
+static void kbd_close(struct file *f)
+{
+    (void)f;
+    kbd_raw_close();
+}
+
+static const struct file_ops fbinfo_ops = { .read = fbinfo_read, .write = sink_write };
+static const struct file_ops kbd_ops = { .read = kbd_read, .write = sink_write, .close = kbd_close };
+
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops },
     { .name = "zero", .ops = &zero_ops },
     { .name = "tty",  .ops = NULL },
     { .name = "fb0",  .ops = &fb_ops },
     { .name = "mouse", .ops = &mouse_ops },
+    { .name = "fbinfo", .ops = &fbinfo_ops },
+    { .name = "kbd", .ops = &kbd_ops },
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
@@ -103,12 +136,13 @@ static const struct vnode_ops dir_ops = { .lookup = devfs_lookup, .readdir = dev
 static const struct vnode_ops dev_ops = { 0 }; // devices are opened with devfs_open, not read through the vfs
 static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops };
 
-struct vnode *devfs_init(void *fb, uint64_t fb_size)
+struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp)
 {
     fb_bytes = fb;
+    fb_info = (typeof(fb_info)){ width, height, pitch, bpp };
     for (size_t i = 0; i < NODE_COUNT; i++)
         nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops };
-    nodes[3].vn.size = fb_size;
+    nodes[3].vn.size = (uint64_t)pitch * height;
     return &dir;
 }
 
@@ -120,6 +154,8 @@ struct file *devfs_open(struct vnode *dev)
 
     struct file *f = file_alloc(n->ops, SYS_STAT_CHR);
     f->vnode = dev;
+    if (n->ops == &kbd_ops)
+        kbd_raw_open();
     return f;
 }
 
