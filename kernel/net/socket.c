@@ -1,0 +1,295 @@
+// Sockets as files, on lwIP's socket API. Every lwIP socket is non-blocking, so lwIP never
+// sleeps for long inside a call: its waits can't be cut short by a signal. When a call would
+// block, the socket waits here instead, in poll slices, checking for signals between them.
+#include <stdint.h>
+#include <stdbool.h>
+#include "net/socket.h" // before lwIP's header, which skips the O_ flags syscall.h already has
+#include "lwip/sockets.h"
+#include "core/kprintf.h"
+#include "core/process.h"
+#include "core/sched.h"
+#include "drivers/timer.h"
+
+#define SLICE_MS 100 // how long a blocked call may take to notice a signal
+
+static int sock(struct file *f)
+{
+    return (int)(intptr_t)f->priv;
+}
+
+static int64_t lwip_error(void)
+{
+    return -(int64_t)errno; // lwIP's errno is per thread (port/arch/cc.h), with Linux's numbers
+}
+
+static bool nonblocking(struct file *f, uint64_t flags)
+{
+    return (flags & SYS_MSG_DONTWAIT) || (f->flags & SYS_SOCK_NONBLOCK);
+}
+
+static int64_t to_lwip(const struct sys_sockaddr_in *in, struct sockaddr_in *out)
+{
+    if (in->family != SYS_AF_INET)
+        return -EAFNOSUPPORT;
+    *out = (struct sockaddr_in){ .sin_len = sizeof(*out), .sin_family = AF_INET, .sin_port = in->port };
+    out->sin_addr.s_addr = in->addr;
+    return 0;
+}
+
+static void from_lwip(const struct sockaddr_in *in, struct sys_sockaddr_in *out)
+{
+    *out = (struct sys_sockaddr_in){ .family = SYS_AF_INET, .port = in->sin_port, .addr = in->sin_addr.s_addr };
+}
+
+// Waits until socket s has one of events (lwIP's POLL bits), or -EINTR.
+static int64_t wait_ready(int s, short events)
+{
+    struct pollfd p = { .fd = s, .events = events };
+    while (lwip_poll(&p, 1, SLICE_MS) == 0)
+        if (signal_pending())
+            return -EINTR;
+    return 0;
+}
+
+static int64_t sock_read(struct file *f, void *buf, uint64_t len)
+{
+    return socket_recvfrom(f, buf, len, 0, NULL);
+}
+
+static int64_t sock_write(struct file *f, const void *buf, uint64_t len)
+{
+    return socket_sendto(f, buf, len, 0, NULL);
+}
+
+static void sock_close(struct file *f)
+{
+    lwip_close(sock(f));
+}
+
+static const struct file_ops socket_ops = { .read = sock_read, .write = sock_write, .close = sock_close };
+
+static struct file *wrap(int s, bool nonblock)
+{
+    int on = 1;
+    lwip_ioctl(s, FIONBIO, &on);
+    struct file *f = file_alloc(&socket_ops, SYS_STAT_SOCKET);
+    f->priv = (void *)(intptr_t)s;
+    f->flags = nonblock ? SYS_SOCK_NONBLOCK : 0;
+    return f;
+}
+
+struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t *err)
+{
+    // shortcut: SOCK_CLOEXEC is accepted and ignored, there is no close-on-exec yet
+    int64_t kind = type & ~(int64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC);
+    *err = 0;
+    if (domain != SYS_AF_INET)
+        *err = -EAFNOSUPPORT;
+    else if ((kind != SOCK_STREAM && kind != SOCK_DGRAM && kind != SOCK_RAW) || protocol < 0 || protocol > 255)
+        *err = -EINVAL;
+    if (*err < 0)
+        return NULL;
+
+    // shortcut: anyone may open a raw socket (ping); only root once there are users (M20)
+    int s = lwip_socket(AF_INET, (int)kind, (int)protocol);
+    if (s < 0)
+    {
+        *err = lwip_error();
+        return NULL;
+    }
+    return wrap(s, type & SYS_SOCK_NONBLOCK);
+}
+
+int64_t socket_connect(struct file *f, const struct sys_sockaddr_in *addr)
+{
+    struct sockaddr_in a;
+    int64_t e = to_lwip(addr, &a);
+    if (e < 0)
+        return e;
+
+    int s = sock(f);
+    if (lwip_connect(s, (struct sockaddr *)&a, sizeof(a)) == 0)
+        return 0;
+    if (errno != EINPROGRESS || nonblocking(f, 0))
+        return lwip_error();
+
+    // TCP: wait for the handshake, which goes on if a signal ends the wait (as on Linux)
+    if ((e = wait_ready(s, POLLOUT)) < 0)
+        return e;
+    int so_error = 0;
+    socklen_t n = sizeof(so_error);
+    lwip_getsockopt(s, SOL_SOCKET, SO_ERROR, &so_error, &n);
+    return -(int64_t)so_error;
+}
+
+int64_t socket_bind(struct file *f, const struct sys_sockaddr_in *addr)
+{
+    struct sockaddr_in a;
+    int64_t e = to_lwip(addr, &a);
+    if (e < 0)
+        return e;
+    return lwip_bind(sock(f), (struct sockaddr *)&a, sizeof(a)) == 0 ? 0 : lwip_error();
+}
+
+int64_t socket_listen(struct file *f, int64_t backlog)
+{
+    backlog = backlog < 1 ? 1 : backlog > 255 ? 255 : backlog; // lwIP keeps it in a byte
+    return lwip_listen(sock(f), (int)backlog) == 0 ? 0 : lwip_error();
+}
+
+struct file *socket_accept(struct file *f, struct sys_sockaddr_in *peer, int64_t *err)
+{
+    for (;;)
+    {
+        struct sockaddr_in a;
+        socklen_t n = sizeof(a);
+        int s = lwip_accept(sock(f), (struct sockaddr *)&a, &n);
+        if (s >= 0)
+        {
+            from_lwip(&a, peer);
+            return wrap(s, false);
+        }
+        *err = lwip_error();
+        if (*err != -EAGAIN || nonblocking(f, 0))
+            return NULL;
+        if ((*err = wait_ready(sock(f), POLLIN)) < 0)
+            return NULL;
+    }
+}
+
+int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const struct sys_sockaddr_in *to)
+{
+    // shortcut: no SIGPIPE on a closed connection, as if MSG_NOSIGNAL was always set
+    if (flags & ~(uint64_t)(SYS_MSG_DONTWAIT | SYS_MSG_NOSIGNAL))
+        return -EOPNOTSUPP;
+    struct sockaddr_in a;
+    int64_t e = to != NULL ? to_lwip(to, &a) : 0;
+    if (e < 0)
+        return e;
+
+    int s = sock(f);
+    uint64_t done = 0;
+    do // a stream may take several calls; a datagram always goes in one
+    {
+        uint64_t chunk = len - done < INT_MAX ? len - done : INT_MAX;
+        int n = lwip_sendto(s, (const char *)buf + done, chunk, 0,
+                            to != NULL ? (struct sockaddr *)&a : NULL, to != NULL ? sizeof(a) : 0);
+        if (n >= 0)
+        {
+            done += n;
+            continue;
+        }
+        e = lwip_error();
+        if (e != -EAGAIN || nonblocking(f, flags) || (e = wait_ready(s, POLLOUT)) < 0)
+            return done > 0 ? (int64_t)done : e;
+    } while (done < len);
+    return done;
+}
+
+int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, struct sys_sockaddr_in *from)
+{
+    if (flags & ~(uint64_t)(SYS_MSG_DONTWAIT | SYS_MSG_PEEK))
+        return -EOPNOTSUPP;
+    int s = sock(f);
+    for (;;)
+    {
+        struct sockaddr_in a;
+        socklen_t n = sizeof(a);
+        int r = lwip_recvfrom(s, buf, len < INT_MAX ? len : INT_MAX, flags & SYS_MSG_PEEK ? MSG_PEEK : 0,
+                              (struct sockaddr *)&a, &n);
+        if (r >= 0)
+        {
+            if (from != NULL)
+                from_lwip(&a, from);
+            return r;
+        }
+        int64_t e = lwip_error();
+        if (e != -EAGAIN || nonblocking(f, flags) || (e = wait_ready(s, POLLIN)) < 0)
+            return e;
+    }
+}
+
+int64_t socket_shutdown(struct file *f, int64_t how)
+{
+    if (how < 0 || how > 2)
+        return -EINVAL;
+    return lwip_shutdown(sock(f), (int)how) == 0 ? 0 : lwip_error();
+}
+
+int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out)
+{
+    struct sockaddr_in a;
+    socklen_t n = sizeof(a);
+    int r = peer ? lwip_getpeername(sock(f), (struct sockaddr *)&a, &n)
+                 : lwip_getsockname(sock(f), (struct sockaddr *)&a, &n);
+    if (r < 0)
+        return lwip_error();
+    from_lwip(&a, out);
+    return 0;
+}
+
+// sleeps up to ms; a signal ends it early
+static void sleep_ms(int ms)
+{
+    spinlock_t lock = SPINLOCK_INIT;
+    struct waitq wq = WAITQ_INIT;
+    uint64_t flags = spin_lock_irqsave(&lock);
+    wait_on_until(&wq, &lock, timer_ns() + ms * 1000000ULL);
+    spin_unlock_irqrestore(&lock, flags);
+}
+
+int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
+{
+    kassert(n <= SOCKET_POLL_MAX);
+    struct pollfd socks[SOCKET_POLL_MAX]; // the sockets among fds, for lwip_poll
+    uint64_t index[SOCKET_POLL_MAX];      // socks[k] is fds[index[k]]
+    uint64_t nsocks = 0;
+    int64_t ready = 0;
+
+    for (uint64_t i = 0; i < n; i++)
+    {
+        fds[i].revents = 0;
+        if (fds[i].fd < 0)
+            continue;
+        if (files[i] == NULL)
+            fds[i].revents = SYS_POLLNVAL;
+        else if (files[i]->type != SYS_STAT_SOCKET) // shortcut: other files always count as ready; poll them for real when a program needs it
+            fds[i].revents = fds[i].events & (SYS_POLLIN | SYS_POLLOUT);
+        else
+        {
+            short events = (fds[i].events & SYS_POLLIN ? POLLIN : 0) | (fds[i].events & SYS_POLLOUT ? POLLOUT : 0);
+            socks[nsocks] = (struct pollfd){ .fd = sock(files[i]), .events = events };
+            index[nsocks++] = i;
+        }
+        ready += fds[i].revents != 0;
+    }
+
+    uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : timer_ns() + (uint64_t)timeout_ms * 1000000;
+    for (;;)
+    {
+        uint64_t now = timer_ns();
+        int slice = ready > 0 || now >= deadline ? 0
+                  : deadline - now >= SLICE_MS * 1000000ULL ? SLICE_MS : (int)((deadline - now + 999999) / 1000000);
+        int r = 0;
+        if (nsocks > 0)
+            r = lwip_poll(socks, nsocks, slice); // 0: just look
+        else if (slice > 0)
+            sleep_ms(slice);
+        if (r < 0)
+            return lwip_error();
+        if (r > 0 || ready > 0 || slice == 0)
+            break;
+        if (signal_pending())
+            return -EINTR;
+    }
+
+    for (uint64_t k = 0; k < nsocks; k++)
+    {
+        short got = socks[k].revents;
+        int16_t rev = (got & POLLIN ? SYS_POLLIN : 0) | (got & POLLOUT ? SYS_POLLOUT : 0) | (got & POLLERR ? SYS_POLLERR : 0)
+                    | (got & POLLHUP ? SYS_POLLHUP : 0) | (got & POLLNVAL ? SYS_POLLNVAL : 0);
+        fds[index[k]].revents = rev;
+        ready += rev != 0;
+    }
+    return ready;
+}

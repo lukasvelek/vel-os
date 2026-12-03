@@ -16,7 +16,10 @@ static uint32_t tick_hz;
 static void timer_irq(void)
 {
     if(this_cpu()->id == 0) // every cpu has its own timer, but only one may count time
+    {
         ticks++;
+        sched_wake_expired(timer_ns());
+    }
     schedule(); // every tick (10 ms at 100 hz) the next thread gets the cpu
 }
 

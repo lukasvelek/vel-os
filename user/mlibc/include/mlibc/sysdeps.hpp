@@ -47,7 +47,18 @@ struct VelosSysdepTags :
 	GetPpid,
 	GetPgid,
 	SetPgid,
-	Reboot
+	Reboot,
+	Socket,
+	Connect,
+	Bind,
+	Listen,
+	Accept,
+	Sendto,
+	Recvfrom,
+	Shutdown,
+	Sockname,
+	Peername,
+	Poll
 {};
 
 template<typename Tag>

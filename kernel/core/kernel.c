@@ -23,6 +23,7 @@
 #include "fs/devfs.h"
 #include "fs/ext2.h"
 #include "fs/fat.h"
+#include "net/net.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -361,15 +362,23 @@ static void run_tests(bool aml)
     uint64_t free_after[2];
     bool ok = true;
 
-    // the test machine has an edu, an e1000e, two virtio-blks (scratch and boot disk), the q35
-    // AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a stick (usb0);
-    // edu and e1000e bind only if MSI and MSI-X work
+    // the test machine has an edu, an e1000e and a virtio-net, two virtio-blks (scratch and
+    // boot disk), the q35 AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a
+    // stick (usb0); edu binds only if MSI works
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 7)
+    if (bound != 8)
     {
-        kprintf("make test: %d PCI drivers bound, expected 7\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 8\n", bound);
+        ok = false;
+    }
+    // both cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up
+    for (int i = 0; i < 100 && net_configured() < 2; i++)
+        timer_sleep_ms(100);
+    if (net_configured() != 2)
+    {
+        kprintf("make test: %d network cards got an address over DHCP, expected 2\n", net_configured());
         ok = false;
     }
     if (usb_keyboards != 1 || usb_mice != 1)
@@ -470,6 +479,7 @@ void kmain(void)
     syscall_init();
     pci_init(); // before smp_init: device interrupts go to the BSP, and drivers may wait for them
     bool aml = acpi_aml_init(); // after pci_init: AML may touch PCI config space
+    net_init();                 // after pci_init: the network card drivers registered their cards
     mount_filesystems(fb);      // after pci_init: needs the disk drivers
     vfs_selftest();
 

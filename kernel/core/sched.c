@@ -28,7 +28,10 @@ struct thread {
     struct waitq *waitq;    // the queue it sleeps in
     struct thread *wait_next;
     uint64_t fs_base;       // user TLS pointer (FS base msr), switched with the thread
-    struct fpu_state fpu;   // user x87/SSE registers while the thread is switched out
+    uint64_t wake_at;       // in wait_on_until: the timer_ns() it is woken at
+    struct thread *timed_next; // in the list of threads in wait_on_until
+    int errno_value;        // thread_errno()
+    struct fpu_state fpu;  // user x87/SSE registers while the thread is switched out
 };
 
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
@@ -41,6 +44,7 @@ void thread_trampoline(void);                             // switch.S
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static struct thread *queue_head, *queue_tail;   // ready to run, first in first out
 static struct thread *zombies;                   // exited, waiting to be freed
+static struct thread *timed;                     // in wait_on_until, linked through timed_next
 static uint64_t idle_cpus;                       // bit n: cpu n runs its idle thread
 
 static struct thread boot_thread;   // kmain
@@ -291,27 +295,67 @@ void wake_all(struct waitq *wq)
     spin_unlock_irqrestore(&sched_lock, flags);
 }
 
+// Takes t, asleep in a wait queue, out of it and makes it runnable. sched_lock held.
+static void unblock(struct thread *t)
+{
+    struct thread **link = &t->waitq->head;
+    while (*link != t)
+        link = &(*link)->wait_next;
+    *link = t->wait_next;
+
+    t->blocked = false;
+    t->waitq = NULL;
+    make_runnable(t);
+}
+
 void thread_wake(struct thread *t)
 {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
 
     if (t->blocked)
-    {
-        struct thread **link = &t->waitq->head;
-        while (*link != t)
-            link = &(*link)->wait_next;
-        *link = t->wait_next;
-
-        t->blocked = false;
-        t->waitq = NULL;
-        make_runnable(t);
-    }
+        unblock(t);
     else
-    {
         t->wake_pending = true;
-    }
 
     spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline)
+{
+    struct thread *t = this_cpu()->current; // interrupts are off: the caller holds lock
+
+    spin_lock(&sched_lock);
+    t->wake_at = deadline;
+    t->timed_next = timed;
+    timed = t;
+    spin_unlock(&sched_lock);
+
+    wait_on(wq, lock);
+
+    spin_lock(&sched_lock);
+    struct thread **link = &timed;
+    while (*link != t)
+        link = &(*link)->timed_next;
+    *link = t->timed_next;
+    spin_unlock(&sched_lock);
+}
+
+void sched_wake_expired(uint64_t now)
+{
+    spin_lock(&sched_lock);
+    // one not asleep yet is skipped: it falls asleep, and the next tick wakes it
+    for (struct thread *t = timed; t != NULL; t = t->timed_next)
+        if (t->blocked && t->wake_at <= now)
+            unblock(t);
+    spin_unlock(&sched_lock);
+}
+
+int *thread_errno(void)
+{
+    uint64_t flags = irq_save(); // stay on this cpu while reading its current thread
+    int *e = &this_cpu()->current->errno_value;
+    irq_restore(flags);
+    return e;
 }
 
 void thread_set_fs_base(uint64_t base)

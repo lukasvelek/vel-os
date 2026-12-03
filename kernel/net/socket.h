@@ -1,0 +1,28 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "core/syscall.h"
+#include "fs/file.h"
+
+// BSD sockets (AF_INET: TCP, UDP and raw IP) on lwIP's socket API, as open files of type
+// SYS_STAT_SOCKET; read and write are recv and send. Addresses are struct sys_sockaddr_in
+// (Linux's layout). buf arguments are user pointers the caller already checked. Errors are
+// -errno; a call that waits returns -EINTR when a signal comes, so Ctrl-C and kill work.
+
+struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t *err); // NULL and *err on failure
+int64_t socket_connect(struct file *f, const struct sys_sockaddr_in *addr);
+int64_t socket_bind(struct file *f, const struct sys_sockaddr_in *addr);
+int64_t socket_listen(struct file *f, int64_t backlog);
+// the next connection, and its address in *peer; NULL and *err on failure
+struct file *socket_accept(struct file *f, struct sys_sockaddr_in *peer, int64_t *err);
+// to: NULL for a connected socket. Returns the bytes sent: all of them unless non-blocking or interrupted
+int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const struct sys_sockaddr_in *to);
+// from may be NULL. Bytes received, 0 at the end of a stream
+int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, struct sys_sockaddr_in *from);
+int64_t socket_shutdown(struct file *f, int64_t how);
+int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out); // getpeername or getsockname
+
+// poll(2) on n entries, at most SOCKET_POLL_MAX (a kernel copy; revents are filled in); files[i]
+// is fds[i]'s open file, NULL if fds[i].fd is not open. Returns the number of entries with revents.
+#define SOCKET_POLL_MAX 64
+int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms);

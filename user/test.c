@@ -1,14 +1,19 @@
 // The regression suite that make test runs (as init, see kernel.c). Prints PASS/FAIL per
 // check and exits with the number of failures. Add tests for each new milestone here.
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/reboot.h>
@@ -776,6 +781,106 @@ static void test_time(void)
     printf("%s", out);
 }
 
+// a socket bound to 127.0.0.1 on a port the kernel picks; *addr gets its address
+static int bound_socket(int type, struct sockaddr_in *addr)
+{
+    int s = socket(AF_INET, type, 0);
+    *addr = (struct sockaddr_in){ .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof(*addr);
+    if (s < 0 || bind(s, (struct sockaddr *)addr, sizeof(*addr)) < 0
+        || getsockname(s, (struct sockaddr *)addr, &len) < 0 || len != sizeof(*addr))
+        return -1;
+    return s;
+}
+
+static int blocked_accept(void)
+{
+    struct sockaddr_in a;
+    int s = bound_socket(SOCK_STREAM, &a);
+    listen(s, 1);
+    accept(s, NULL, NULL); // nobody connects: only a signal ends this
+    return 0;
+}
+
+static void test_net(void)
+{
+    check(socket(AF_UNIX, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT, "socket rejects other families");
+    check(socket(AF_INET, 42, 0) == -1 && errno == EINVAL, "socket rejects unknown types");
+    check(listen(STDIN_FILENO, 1) == -1 && errno == ENOTSOCK, "listen on a non-socket gives ENOTSOCK");
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    check(RAW6(SYS_SENDTO, u, 0xffff800000000000ULL, 10, 0, 0, 0) == -EFAULT, "sendto checks the buffer");
+    check(RAW3(SYS_CONNECT, u, 16, 16) == -EFAULT, "connect checks the address");
+    close(u);
+
+    // TCP over the loopback interface
+    struct sockaddr_in addr, peer;
+    socklen_t len = sizeof(peer);
+    int server = bound_socket(SOCK_STREAM, &addr);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    check(server >= 0 && addr.sin_port != 0 && listen(server, 4) == 0, "TCP socket bound to 127.0.0.1 and listening");
+    check(connect(client, (struct sockaddr *)&addr, sizeof(addr)) == 0, "TCP connect to 127.0.0.1");
+    int conn = accept(server, (struct sockaddr *)&peer, &len);
+    struct sockaddr_in client_addr;
+    socklen_t clen = sizeof(client_addr);
+    getsockname(client, (struct sockaddr *)&client_addr, &clen);
+    check(conn >= 0 && len == sizeof(peer) && peer.sin_port == client_addr.sin_port, "accept reports the client's address");
+
+    char buf[64] = { 0 };
+    check(write(client, "ping over tcp", 13) == 13 && read(conn, buf, sizeof(buf)) == 13
+          && memcmp(buf, "ping over tcp", 13) == 0, "TCP data goes from client to server");
+    check(send(conn, "pong", 4, 0) == 4 && recv(client, buf, sizeof(buf), 0) == 4 && memcmp(buf, "pong", 4) == 0,
+          "and back");
+    close(client);
+    check(read(conn, buf, sizeof(buf)) == 0, "read gives end of file once the peer closes");
+    close(conn);
+    close(server);
+
+    // UDP, and poll
+    struct sockaddr_in a_addr, b_addr, from;
+    int a = bound_socket(SOCK_DGRAM, &a_addr), b = bound_socket(SOCK_DGRAM, &b_addr);
+    struct pollfd p = { .fd = b, .events = POLLIN };
+    check(poll(&p, 1, 0) == 0 && p.revents == 0, "poll: nothing to read yet");
+    sendto(a, "datagram", 8, 0, (struct sockaddr *)&b_addr, sizeof(b_addr));
+    check(poll(&p, 1, 1000) == 1 && p.revents == POLLIN, "poll: a datagram arrived");
+    len = sizeof(from);
+    check(recvfrom(b, buf, sizeof(buf), 0, (struct sockaddr *)&from, &len) == 8 && memcmp(buf, "datagram", 8) == 0
+          && from.sin_port == a_addr.sin_port, "UDP recvfrom gets the data and the sender");
+    check(recv(b, buf, sizeof(buf), MSG_DONTWAIT) == -1 && errno == EAGAIN, "MSG_DONTWAIT does not wait");
+    close(a);
+    close(b);
+
+    int pid = fork();
+    if (pid == 0)
+        _exit(blocked_accept());
+    usleep(200000);
+    kill(pid, SIGINT);
+    int status;
+    waitpid(pid, &status, 0);
+    check(killed_by(status, SIGINT), "a signal ends a blocked accept");
+
+    struct addrinfo hints = { .ai_family = AF_INET }, *res;
+    check(getaddrinfo("localhost", NULL, &hints, &res) == 0
+          && ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK), "localhost is in /etc/hosts");
+
+    // QEMU's user network (Makefile): its gateway answers pings, and the two cards got
+    // 10.0.2.15 and .16 over DHCP; one of them pings the other across the network
+    char out[1024];
+    const char *hosts[] = { "10.0.2.2", "10.0.2.15", "10.0.2.16" };
+    for (int i = 0; i < 3; i++)
+    {
+        char *ping[] = { "/bin/ping", "-c", "1", (char *)hosts[i], NULL };
+        status = run_capture(ping, out, sizeof(out));
+        char what[64];
+        snprintf(what, sizeof(what), "ping %s gets a reply", hosts[i]);
+        check(exited_with(status, 0) && strstr(out, "64 bytes from") != NULL, what);
+    }
+    printf("%s", out);
+
+    char *fetch[] = { "/bin/fetch", "http://10.0.2.100/", NULL };
+    status = run_capture(fetch, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "hello from the host\n") == 0, "fetch gets a page over HTTP");
+}
+
 static void test_shell(void)
 {
     char out[256];
@@ -822,6 +927,7 @@ int main(int argc, char **argv)
     test_signal_handlers();
     test_memory();
     test_time();
+    test_net();
     test_shell();
     test_fuzz();
 

@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M17 · Last updated: 2026-12-03
+Status: covers M0–M18 · Last updated: 2026-12-03
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -36,10 +36,13 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the ro
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
 `paging: ...`, `mm self-test passed`, `timer: TSC at ... MHz`,
 `rtc: <date> UTC`, the 1-second sleep,
-one `pci ...` line per device (with `e1000e` and `edu` bound after their test
-interrupts arrived; before the line of each disk controller, its disks and partitions:
+one `pci ...` line per device (with `edu` bound after its test
+interrupt arrived, `e1000e` and `virtio-net` bound; before the line of each disk controller, its disks and partitions:
 `vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device: storage and two `hid`), uACPI's `acpi info:` lines ending in
-`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look), `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`, `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
+`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look),
+`net: en1 is virtio-net, MAC ...` and `net: en2 is e1000e, ...`, `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`,
+two `net: enN (...) is 10.0.2.1x/24, gateway 10.0.2.2` lines (DHCP; they may come at any point from here on),
+`smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 
 **Before every commit** run `make test`. It runs the kernel self-tests above plus the
@@ -96,17 +99,21 @@ kernel/
   drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
                           PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
-                          (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c)
+                          (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c), virtio.c
+                          (shared virtio-pci setup), network cards (virtio_net.c, e1000e.c)
   fs/                     VFS, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev),
                           open files (file.c), pipes
-  lib/                    string functions; flanterm (vendored terminal) and uacpi (vendored
-                          AML interpreter, uACPI 7.0.0): don't edit either
+  net/                    lwIP's port (port/, sys_arch.c), cards as netifs + DHCP (net.c),
+                          sockets (socket.c)
+  lib/                    string functions; flanterm (vendored terminal), uacpi (vendored
+                          AML interpreter, uACPI 7.0.0) and lwip (vendored TCP/IP, lwIP 2.2.1): don't edit them
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir, rm, rmdir, date, shutdown, reboot; hello, evil, fuzz and test
+user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir, rm, rmdir, date, shutdown, reboot, ping, fetch; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
-root/                     files copied as is into the ext2 root (user/ programs go to /bin)
+root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/resolv.conf, etc/services
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
+tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80)
 linker.ld                 kernel memory layout
 ```
 
@@ -161,6 +168,8 @@ wake_all(&obj->waitq);
 
 `pipe.c` and `tty.c` are short examples. Signals wake sleepers through
 `thread_wake`, which is why the `signal_pending()` check is needed.
+For a timeout, `wait_on_until(wq, lock, deadline)` also returns at the first timer tick after
+`timer_ns()` reaches `deadline` (`sys_arch.c` uses it).
 - Taking a lock you already hold panics (the lock records its owner CPU).
 - Spinning with interrupts off must keep serving TLB shootdowns:
   `spin_lock` does this; any other busy-wait with interrupts off must call
@@ -225,7 +234,7 @@ on a subsystem: it says what it doesn't handle yet.
   before calling); one line where possible. Put the contract in the header.
 - No SSE/FPU in kernel code (`-mno-sse`): no `float`/`double`. User FPU state
   is only saved and restored at thread switches, so the kernel must not touch it.
-- Vendored code (`lib/flanterm`, `lib/uacpi`, `include/limine.h`, mlibc, later lwIP)
+- Vendored code (`lib/flanterm`, `lib/uacpi`, `lib/lwip`, `include/limine.h`, mlibc)
   is not edited; VEL OS code talks to it only through its port layer.
 
 ## 6. How to …
@@ -255,7 +264,7 @@ on a subsystem: it says what it doesn't handle yet.
 Create `user/<name>.c` with an ordinary `int main(int argc, char **argv)` using
 the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...).
 `make` builds it against mlibc and puts it on the root disk as `/bin/<name>`. Not
-there yet: threads, sockets, `rename`, symlinks, `mmap` of files.
+there yet: threads, `rename`, symlinks, `mmap` of files. Sockets are AF_INET only (see DESIGN.md, How M18 works).
 Raw syscalls for tests go through `user/raw_syscall.h`.
 
 ### Add a test
@@ -307,6 +316,15 @@ The IRQ handler, holding `d->lock`, sets `d->done` and calls `wake_all(&d->wq)` 
 command has really finished (check the device, not just that an interrupt came).
 `virtio_blk.c` is the smallest example. Name the disk the Linux way (`vda`, `sda`,
 `nvme0n1`) and add a scratch disk for it to the Makefile and `block_selftest` in `kernel.c`.
+
+### Write a network driver
+
+A network card driver is a PCI driver whose probe fills in a `struct nic` (`net/net.h`: the MAC,
+`send` and `recv`) and calls `net_register`; it never sees lwIP. Embed the `nic` first in the
+driver's struct. `send` copies one frame out and may sleep; `recv` sleeps until a frame arrives
+(the IRQ handler only wakes it, holding the driver's lock) and copies it in. `net.c` calls `send`
+from lwIP and `recv` from a thread per card. `virtio_net.c` is the smallest example. Add the card
+to the hub in `QEMU_DEVICES` and raise the expected counts in `run_tests` (`kernel.c`).
 
 ### Add a device to /dev
 

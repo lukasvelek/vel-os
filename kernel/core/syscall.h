@@ -38,6 +38,20 @@
 #define SYS_MKDIR       32 // mkdir(path)
 #define SYS_UNLINK      33 // unlink(path, flags): a file, or with AT_REMOVEDIR an empty directory
 #define SYS_FTRUNCATE   34 // ftruncate(fd, size); fd must be open for writing
+// Sockets: AF_INET only, SOCK_STREAM (TCP), SOCK_DGRAM (UDP) or SOCK_RAW (IP, e.g. ICMP for ping).
+// Addresses are struct sys_sockaddr_in; addrlen pointers are uint32_t * (Linux's socklen_t):
+// in, the buffer's size; out, the address's size. read and write work on connected sockets.
+#define SYS_SOCKET      35 // socket(domain, type | SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC, protocol) -> fd
+#define SYS_CONNECT     36 // connect(fd, addr, addrlen)
+#define SYS_BIND        37 // bind(fd, addr, addrlen)
+#define SYS_LISTEN      38 // listen(fd, backlog)
+#define SYS_ACCEPT      39 // accept(fd, addr or NULL, addrlen or NULL) -> fd of the new connection
+#define SYS_SENDTO      40 // sendto(fd, buf, len, flags, addr or NULL, addrlen) -> bytes sent
+#define SYS_RECVFROM    41 // recvfrom(fd, buf, len, flags, addr or NULL, addrlen or NULL) -> bytes, 0 at end of stream
+#define SYS_SHUTDOWN    42 // shutdown(fd, how): 0 reading, 1 writing, 2 both
+#define SYS_GETSOCKNAME 43 // getsockname(fd, addr, addrlen)
+#define SYS_GETPEERNAME 44 // getpeername(fd, addr, addrlen)
+#define SYS_POLL        45 // poll(struct sys_pollfd *, n <= 64, timeout ms or -1) -> entries with revents
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -45,6 +59,20 @@
 #define SYS_STAT_PIPE_READ  4
 #define SYS_STAT_PIPE_WRITE 5
 #define SYS_STAT_CHR        6 // a device in /dev other than the tty
+#define SYS_STAT_SOCKET     7
+
+// Linux's values, named with SYS_ because lwIP's headers use the plain names for other values
+#define SYS_AF_INET       2
+#define SYS_SOCK_NONBLOCK 0x800
+#define SYS_SOCK_CLOEXEC  0x80000
+#define SYS_MSG_PEEK      0x2
+#define SYS_MSG_DONTWAIT  0x40
+#define SYS_MSG_NOSIGNAL  0x4000
+#define SYS_POLLIN        0x1
+#define SYS_POLLOUT       0x4
+#define SYS_POLLERR       0x8
+#define SYS_POLLHUP       0x10
+#define SYS_POLLNVAL      0x20
 
 // The constants below have the Linux values, so a libc for Linux (mlibc's abi-bits) agrees
 // with them; it defines them itself (define VELOS_LIBC before including this).
@@ -81,6 +109,8 @@
 #define ENAMETOOLONG 36
 #define ENOSYS  38
 #define ENOTEMPTY 39
+#define ENOTSOCK 88
+#define EAFNOSUPPORT 97
 
 #define SIGILL  4
 #define SIGFPE  8
@@ -150,6 +180,20 @@ struct sys_sigaction {
     uint64_t mask;     // also blocked while the handler runs
     uint64_t flags;    // SA_*; a handler needs SA_RESTORER
     uint64_t restorer; // the handler returns here; it must make the SYS_SIGRETURN call
+};
+
+// Linux's struct sockaddr_in; port and addr in network byte order
+struct sys_sockaddr_in {
+    uint16_t family;    // SYS_AF_INET
+    uint16_t port;
+    uint32_t addr;
+    uint8_t zero[8];
+};
+
+// Linux's struct pollfd; events are SYS_POLLIN and SYS_POLLOUT
+struct sys_pollfd {
+    int32_t fd;         // < 0: skipped
+    int16_t events, revents;
 };
 
 // what the second handler argument points at (the start of Linux's siginfo_t)

@@ -31,6 +31,7 @@ kernel/
   mm/                     physical + virtual memory, heap
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
   fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
+  net/                    lwIP's port, the network cards as netifs, sockets
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
                           mlibc/ holds the VEL OS sysdeps
 root/                     files copied as is into the ext2 root filesystem
@@ -206,6 +207,7 @@ memory map/unmap runs without crashes or corruption.
 - **Test devices.** QEMU's `edu` device (added to every QEMU run) and the q35
   default NIC (e1000e) have stub drivers that only make the device raise one
   interrupt, which proves MSI and MSI-X. `make test` fails if either does not bind.
+  (M18 replaced the e1000e stub with a real driver; MSI-X is now proven by its traffic.)
 - **/dev** is `fs/devfs.c`, mounted over the initrd's empty `/dev` (the only
   mount point so far): `null`, `zero`, `tty` and `fb0` (the boot framebuffer's
   raw bytes, readable, writable and seekable). Devices ignore the open mode;
@@ -323,6 +325,43 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   on `build/usb.img`. `make test` checks the xHCI binds, one keyboard and one mouse are found,
   and writes and reads back a sector on `usb0p1`; `/bin/test` reads the empty `/dev/mouse`.
   Typing with PS/2 removed (QEMU monitor `sendkey`) and mouse reports (`mouse_move`) were
+  checked by hand.
+
+### How M18 works
+
+- **lwIP** 2.2.1 is vendored in `lib/lwip` (unmodified: `src/core`, `src/api`, the Ethernet
+  layer and the headers; `VERSION` says where from) and built with the kernel. Its port is
+  `net/port/` (`lwipopts.h`, `arch/cc.h`, `arch/sys_arch.h`, and tiny `string.h`/`stdlib.h`/`stdio.h`
+  for the few libc names it wants) plus `net/sys_arch.c`: kernel threads, semaphores and mailboxes
+  on wait queues, mutexes on `struct mutex`, `SYS_ARCH_PROTECT` as a nesting spinlock. Timed waits
+  use `wait_on_until` (new in `sched.c`: the timer tick wakes sleepers whose deadline passed; uACPI's
+  timed semaphores use it too). Memory comes from the kernel heap, not static pools. API calls take
+  lwIP's core lock instead of messaging its `tcpip` thread. Its `errno` is per thread (`thread_errno`).
+- **Cards** (`net/net.c`, `net/net.h`). A driver's probe registers a `struct nic`: a MAC and
+  `send`/`recv(frame)`, nothing lwIP-specific. `net_init` (after `pci_init`) starts lwIP with
+  127.0.0.1, makes each card a netif (`en1`, `en2`, ...: lwIP numbers all netifs, `lo0` first), and
+  starts DHCP; a thread per card moves received frames into lwIP. The first card with an address
+  is the default route; the boot log prints each address as it arrives.
+- **Drivers.** virtio-net (modern only; 16 receive and 16 send buffers of 2 KiB; the handshake and
+  queue setup are now shared with virtio-blk in `drivers/virtio.c`) and the Intel 82574 (e1000e,
+  legacy descriptors, 32 each way). The original e1000 (82540) has no MSI, so it is not supported.
+- **Sockets** (`net/socket.c`, syscalls 35–45). A socket is an open file (`read`/`write` are
+  `recv`/`send`) holding an lwIP socket. AF_INET only: TCP, UDP and raw IP (`ping`); addresses are
+  Linux's `sockaddr_in`. Every lwIP socket is non-blocking: a call that would block waits in the
+  kernel in 100 ms `lwip_poll` slices, so a signal (Ctrl-C, SIGKILL) ends any wait. lwIP's own waits
+  can't be cut short. `poll` works on sockets; other files count as ready. Not there yet:
+  `setsockopt`/`getsockopt`, `sendmsg`/`recvmsg`, SIGPIPE, close-on-exec, IPv6.
+- **Names.** mlibc resolves them itself: `/etc/hosts`, then DNS to the server in
+  `/etc/resolv.conf` (QEMU's 10.0.2.3; a fixed file, not taken from DHCP yet). mlibc also needs
+  `/etc/services` to find the DNS port, so a two-line one ships.
+- **Programs.** `/bin/ping` (a raw ICMP socket) and `/bin/fetch http://host[:port]/path` (HTTP/1.0).
+- **Testing.** Every QEMU run puts both cards on one hub with QEMU's user network (DHCP, NAT, DNS);
+  its `guestfwd` runs `tools/http-test.sh` for each connection to 10.0.2.100:80. `make test` checks
+  that both cards get an address within 10 s; `user/test.c` covers TCP and UDP over 127.0.0.1, `poll`,
+  a signal ending a blocked `accept`, bad arguments, `ping` of the gateway and of both cards (the
+  ping between the cards crosses the hub one way: lwIP picks the first card on the subnet for the
+  request, and the answer leaves on the card that got it), and `fetch` of the test page. The fuzzer
+  now covers the socket calls. Fetching a real site by name and booting with only one card were
   checked by hand.
 
 ### Automated testing (from M11)

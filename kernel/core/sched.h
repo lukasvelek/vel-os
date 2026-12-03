@@ -21,6 +21,9 @@ uint64_t thread_fs_base(void);
 void thread_yield(void);
 __attribute__((noreturn)) void thread_exit(void);
 void schedule(void); // switch to the next thread; call with interrupts disabled
+// The timer tick (on one cpu, interrupts off): wakes wait_on_until sleepers whose deadline is <= now.
+void sched_wake_expired(uint64_t now);
+int *thread_errno(void); // the current thread's errno, for vendored code that sets one (lwIP's sockets)
 
 // Wait queues. A thread sleeps in one until it is woken; it then re-checks what it waits for.
 struct waitq {
@@ -33,6 +36,8 @@ struct waitq {
 // condition isn't met yet; lock is released while asleep and held again on return.
 // May return early (thread_wake), so always call it in a loop.
 void wait_on(struct waitq *wq, spinlock_t *lock);
+// wait_on that also returns by the first timer tick after timer_ns() reaches deadline
+void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline);
 void wake_all(struct waitq *wq);
 // Wakes t from whatever it sleeps on, or makes its next wait_on return at once (signals).
 void thread_wake(struct thread *t);

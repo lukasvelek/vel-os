@@ -134,10 +134,7 @@ uacpi_status uacpi_kernel_wait_for_semaphore(uacpi_handle h, uacpi_u16 timeout_m
             spin_unlock_irqrestore(&s->lock, flags);
             return UACPI_STATUS_TIMEOUT;
         }
-        // shortcut: wait queues have no timeout, so a timed wait yields in a loop; add timed wait_on when something else needs it
-        spin_unlock_irqrestore(&s->lock, flags);
-        thread_yield();
-        flags = spin_lock_irqsave(&s->lock);
+        wait_on_until(&s->wq, &s->lock, deadline);
     }
     s->units--;
     spin_unlock_irqrestore(&s->lock, flags);

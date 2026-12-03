@@ -1,0 +1,2 @@
+domain 53/udp
+http 80/tcp

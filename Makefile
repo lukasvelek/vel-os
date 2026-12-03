@@ -5,7 +5,8 @@ OVMF ?= /usr/share/ovmf/OVMF.fd
 CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
           -ffreestanding -fno-stack-protector -fno-stack-check -fno-PIC \
           -mno-red-zone -mcmodel=kernel -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
-          -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include -MMD -MP
+          -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include \
+          -Ikernel/lib/lwip/src/include -Ikernel/net/port -MMD -MP
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
 
 SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
@@ -135,8 +136,13 @@ build/%.img:
 
 # the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot.
 # The AHCI disk goes on port 1 of the q35 controller. The boot disk ($<) comes after the
-# scratch virtio disk, so it is vdb.
+# scratch virtio disk, so it is vdb. Both network cards sit on one hub with QEMU's user network
+# (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test.
 QEMU_DEVICES = -device edu \
+	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh' \
+	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
+	-netdev hubport,id=hub-vnet,hubid=0 -device virtio-net-pci,netdev=hub-vnet,disable-legacy=on \
+	-netdev hubport,id=hub-e1000e,hubid=0 -device e1000e,netdev=hub-e1000e \
 	-drive file=build/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
 	-drive file=build/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
 	-drive file=build/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0 \

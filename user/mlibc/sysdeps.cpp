@@ -6,8 +6,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <termios.h>
 #include <bits/ensure.h>
@@ -372,6 +374,79 @@ int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, si
 		return (int)-r;
 	if (retrieve != nullptr)
 		from_kernel_mask(k_old, retrieve);
+	return 0;
+}
+
+// Sockets: mlibc's sockaddr_in, pollfd, flags and socket types have Linux's layout and values,
+// which is what the kernel takes.
+
+int Sysdeps<Socket>::operator()(int family, int type, int protocol, int *fd) {
+	long r = sc(SYS_SOCKET, family, type, protocol);
+	if (r < 0)
+		return (int)-r;
+	*fd = (int)r;
+	return 0;
+}
+
+int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *addr, socklen_t len) {
+	return err(sc(SYS_CONNECT, fd, addr, len));
+}
+
+int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr, socklen_t len) {
+	return err(sc(SYS_BIND, fd, addr, len));
+}
+
+int Sysdeps<Listen>::operator()(int fd, int backlog) {
+	return err(sc(SYS_LISTEN, fd, backlog));
+}
+
+int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr, socklen_t *len, int flags) {
+	if (flags & ~SOCK_CLOEXEC)
+		return EINVAL; // shortcut: accept4 can't make a non-blocking socket; close-on-exec doesn't exist yet
+	long r = sc(SYS_ACCEPT, fd, addr, addr != nullptr ? len : nullptr);
+	if (r < 0)
+		return (int)-r;
+	*newfd = (int)r;
+	return 0;
+}
+
+int Sysdeps<Sendto>::operator()(int fd, const void *buf, size_t size, int flags, const struct sockaddr *addr,
+		socklen_t len, ssize_t *sent) {
+	long r = sc(SYS_SENDTO, fd, buf, size, flags, addr, len);
+	if (r < 0)
+		return (int)-r;
+	*sent = r;
+	return 0;
+}
+
+int Sysdeps<Recvfrom>::operator()(int fd, void *buf, size_t size, int flags, struct sockaddr *addr,
+		socklen_t *len, ssize_t *received) {
+	long r = sc(SYS_RECVFROM, fd, buf, size, flags, addr, addr != nullptr ? len : nullptr);
+	if (r < 0)
+		return (int)-r;
+	*received = r;
+	return 0;
+}
+
+int Sysdeps<Shutdown>::operator()(int fd, int how) {
+	return err(sc(SYS_SHUTDOWN, fd, how));
+}
+
+int Sysdeps<Sockname>::operator()(int fd, struct sockaddr *addr, socklen_t max_len, socklen_t *len) {
+	*len = max_len;
+	return err(sc(SYS_GETSOCKNAME, fd, addr, len));
+}
+
+int Sysdeps<Peername>::operator()(int fd, struct sockaddr *addr, socklen_t max_len, socklen_t *len) {
+	*len = max_len;
+	return err(sc(SYS_GETPEERNAME, fd, addr, len));
+}
+
+int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *num_events) {
+	long r = sc(SYS_POLL, fds, count, timeout);
+	if (r < 0)
+		return (int)-r;
+	*num_events = (int)r;
 	return 0;
 }
 

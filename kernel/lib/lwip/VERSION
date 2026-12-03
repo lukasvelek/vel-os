@@ -1,0 +1,1 @@
+lwIP 2.2.1 (tag STABLE-2_2_1_RELEASE, commit 77dcd25a72509eb83f72b033d219b1d40cd8eb95) from https://github.com/lwip-tcpip/lwip. Unmodified. Only src/core, src/api, src/netif/ethernet.c and the headers under src/include (minus lwip/apps and init.h.cmake.in) are vendored.

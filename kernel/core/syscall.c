@@ -15,6 +15,7 @@
 #include "fs/pipe.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
+#include "net/socket.h"
 #include "mm/pmm.h"
 #include "mm/uspace.h"
 #include "mm/vmm.h"
@@ -332,6 +333,152 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
     return 1;
 }
 
+// ---- sockets ----
+
+static struct file *socket_get(int64_t fd, int64_t *err)
+{
+    struct file *f = fd_get(fd);
+    *err = f == NULL ? -EBADF : f->type != SYS_STAT_SOCKET ? -ENOTSOCK : 0;
+    return *err == 0 ? f : NULL;
+}
+
+static int64_t copy_addr_from_user(struct sys_sockaddr_in *addr, uint64_t user, uint64_t len)
+{
+    if (len < sizeof(*addr))
+        return -EINVAL;
+    return copy_from_user(addr, user, sizeof(*addr));
+}
+
+// checked before a call that would lose data if the address can't be written afterwards
+static bool addr_writable(uint64_t user, uint64_t user_len)
+{
+    uint32_t len;
+    return copy_from_user(&len, user_len, sizeof(len)) == 0 && (len == 0 || user_writable(user, len));
+}
+
+// as Linux: at most *user_len bytes of addr, then *user_len = its whole size
+static int64_t copy_addr_to_user(uint64_t user, uint64_t user_len, const struct sys_sockaddr_in *addr)
+{
+    uint32_t len;
+    if (copy_from_user(&len, user_len, sizeof(len)) < 0)
+        return -EFAULT;
+    if (len > 0 && copy_to_user(user, addr, len < sizeof(*addr) ? len : sizeof(*addr)) < 0)
+        return -EFAULT;
+    len = sizeof(*addr);
+    return copy_to_user(user_len, &len, sizeof(len));
+}
+
+static int64_t sys_socket(int64_t domain, int64_t type, int64_t protocol)
+{
+    int64_t err;
+    struct file *f = socket_open(domain, type, protocol, &err);
+    return f != NULL ? fd_install(f) : err;
+}
+
+static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bool bind)
+{
+    struct sys_sockaddr_in addr;
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f != NULL)
+        err = copy_addr_from_user(&addr, user_addr, len);
+    if (err < 0)
+        return err;
+    return bind ? socket_bind(f, &addr) : socket_connect(f, &addr);
+}
+
+static int64_t sys_listen(int64_t fd, int64_t backlog)
+{
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    return f != NULL ? socket_listen(f, backlog) : err;
+}
+
+static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
+{
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f == NULL)
+        return err;
+    if (user_addr != 0 && !addr_writable(user_addr, user_len))
+        return -EFAULT;
+
+    struct sys_sockaddr_in peer;
+    struct file *conn = socket_accept(f, &peer, &err);
+    if (conn == NULL)
+        return err;
+    if (user_addr != 0 && (err = copy_addr_to_user(user_addr, user_len, &peer)) < 0)
+    {
+        file_unref(conn);
+        return err;
+    }
+    return fd_install(conn);
+}
+
+static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t addr_len)
+{
+    struct sys_sockaddr_in addr;
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f == NULL)
+        return err;
+    if (!user_readable(buf, len))
+        return -EFAULT;
+    if (user_addr != 0 && (err = copy_addr_from_user(&addr, user_addr, addr_len)) < 0)
+        return err;
+    return socket_sendto(f, (const void *)buf, len, flags, user_addr != 0 ? &addr : NULL);
+}
+
+static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t user_len)
+{
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f == NULL)
+        return err;
+    if (!user_writable(buf, len) || (user_addr != 0 && !addr_writable(user_addr, user_len)))
+        return -EFAULT;
+
+    struct sys_sockaddr_in from;
+    int64_t n = socket_recvfrom(f, (void *)buf, len, flags, user_addr != 0 ? &from : NULL);
+    if (n >= 0 && user_addr != 0 && (err = copy_addr_to_user(user_addr, user_len, &from)) < 0)
+        return err;
+    return n;
+}
+
+static int64_t sys_shutdown(int64_t fd, int64_t how)
+{
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    return f != NULL ? socket_shutdown(f, how) : err;
+}
+
+static int64_t sys_sockname(int64_t fd, uint64_t user_addr, uint64_t user_len, bool peer)
+{
+    struct sys_sockaddr_in addr;
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f != NULL)
+        err = socket_name(f, peer, &addr);
+    return err < 0 ? err : copy_addr_to_user(user_addr, user_len, &addr);
+}
+
+static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
+{
+    struct sys_pollfd fds[SOCKET_POLL_MAX];
+    struct file *files[SOCKET_POLL_MAX];
+    if (n > SOCKET_POLL_MAX)
+        return -EINVAL;
+    if (n > 0 && copy_from_user(fds, user_fds, n * sizeof(fds[0])) < 0)
+        return -EFAULT;
+
+    for (uint64_t i = 0; i < n; i++)
+        files[i] = fds[i].fd >= 0 ? fd_get(fds[i].fd) : NULL;
+    int64_t ready = socket_poll(files, fds, n, timeout_ms);
+    if (ready >= 0 && n > 0 && copy_to_user(user_fds, fds, n * sizeof(fds[0])) < 0)
+        return -EFAULT;
+    return ready;
+}
+
 // ---- processes ----
 
 static int64_t sys_execve(struct interrupt_frame *f, uint64_t user_path, uint64_t user_argv, uint64_t user_envp)
@@ -446,7 +593,7 @@ static int64_t sys_clock_get(uint64_t clock)
 // called from syscall_entry with interrupts enabled; the result goes into f->rax
 void syscall_dispatch(struct interrupt_frame *f)
 {
-    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10; // r8 and r9 (5th, 6th) are mmap's fd and offset: unused
+    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
     struct uspace *mem = &thread_current_process()->mem;
     int64_t result;
 
@@ -482,7 +629,18 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_GETPGID:     result = process_getpgid(a1); break;
         case SYS_TCSETPGRP:   tty_set_foreground(a1); result = 0; break;
         case SYS_TCGETPGRP:   result = tty_foreground(); break;
-        case SYS_MMAP:        result = uspace_mmap(mem, a1, a2, a3, a4); break;
+        case SYS_SOCKET:      result = sys_socket(a1, a2, a3); break;
+        case SYS_CONNECT:     result = sys_connect_bind(a1, a2, a3, false); break;
+        case SYS_BIND:        result = sys_connect_bind(a1, a2, a3, true); break;
+        case SYS_LISTEN:      result = sys_listen(a1, a2); break;
+        case SYS_ACCEPT:      result = sys_accept(a1, a2, a3); break;
+        case SYS_SENDTO:      result = sys_sendto(a1, a2, a3, a4, a5, a6); break;
+        case SYS_RECVFROM:    result = sys_recvfrom(a1, a2, a3, a4, a5, a6); break;
+        case SYS_SHUTDOWN:    result = sys_shutdown(a1, a2); break;
+        case SYS_GETSOCKNAME: result = sys_sockname(a1, a2, a3, false); break;
+        case SYS_GETPEERNAME: result = sys_sockname(a1, a2, a3, true); break;
+        case SYS_POLL:        result = sys_poll(a1, a2, (int32_t)a3); break;
+        case SYS_MMAP:        result = uspace_mmap(mem, a1, a2, a3, a4); break; // a5, a6: fd and offset, unused
         case SYS_MUNMAP:      result = uspace_munmap(mem, a1, a2); break;
         case SYS_BRK:         result = (int64_t)uspace_brk(mem, a1); break;
         case SYS_SET_FS_BASE: result = sys_set_fs_base(a1); break;
