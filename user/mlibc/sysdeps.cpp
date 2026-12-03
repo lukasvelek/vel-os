@@ -59,10 +59,10 @@ void from_kernel_mask(uint64_t mask, sigset_t *set) {
 void fill_stat(const struct sys_stat &st, struct stat *out) {
 	memset(out, 0, sizeof(*out));
 	switch (st.type) {
-		case SYS_STAT_DIR:  out->st_mode = S_IFDIR | 0555; break;
+		case SYS_STAT_DIR:  out->st_mode = S_IFDIR | 0755; break;
 		case SYS_STAT_TTY:
 		case SYS_STAT_CHR:  out->st_mode = S_IFCHR | 0666; break;
-		case SYS_STAT_FILE: out->st_mode = S_IFREG | 0555; break;
+		case SYS_STAT_FILE: out->st_mode = S_IFREG | 0755; break;
 		default:            out->st_mode = S_IFIFO | 0600; break;
 	}
 	out->st_nlink = 1;
@@ -135,11 +135,35 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 }
 
 int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
-	long r = sc(SYS_OPEN, path, flags & ~(O_CLOEXEC | O_NOCTTY | O_DIRECTORY));
+	long r = sc(SYS_OPEN, path, flags); // shortcut: mode ignored, new files are 0644 (no users until M20)
 	if (r < 0)
 		return (int)-r;
 	*fd = (int)r;
 	return 0;
+}
+
+int Sysdeps<Mkdir>::operator()(const char *path, mode_t) {
+	return err(sc(SYS_MKDIR, path));
+}
+
+int Sysdeps<Rmdir>::operator()(const char *path) {
+	return err(sc(SYS_UNLINK, path, AT_REMOVEDIR));
+}
+
+int Sysdeps<Unlinkat>::operator()(int dirfd, const char *path, int flags) {
+	if (path[0] != '/' && dirfd != AT_FDCWD)
+		return ENOSYS; // relative to a directory fd
+	return err(sc(SYS_UNLINK, path, flags));
+}
+
+int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
+	return err(sc(SYS_FTRUNCATE, fd, size));
+}
+
+// every write goes to the disk before it returns: nothing to flush
+int Sysdeps<Fsync>::operator()(int fd) {
+	struct sys_stat st;
+	return err(sc(SYS_FSTAT, fd, &st));
 }
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {

@@ -220,7 +220,7 @@ static void test_files(void)
     check(dup2(99, 3) == -1 && errno == EBADF, "dup2 of a bad fd: EBADF");
 
     check(open("/nope", O_RDONLY) == -1 && errno == ENOENT, "open a missing file: ENOENT");
-    check(open("/etc/motd", O_WRONLY) == -1 && errno == EROFS, "open for writing: EROFS");
+    check(open("/etc", O_WRONLY) == -1 && errno == EISDIR, "open a directory for writing: EISDIR");
     check(stat("/bin", &st) == 0 && S_ISDIR(st.st_mode), "stat a directory");
     check(isatty(STDOUT_FILENO) && !isatty(fd), "isatty");
 
@@ -242,6 +242,183 @@ static void test_files(void)
     fd = open("/bin", O_RDONLY);
     check(read(fd, buf, 1) == -1 && errno == EISDIR, "read a directory: EISDIR");
     close(fd);
+}
+
+// ---- the disk: ext2 on /, FAT32 on /boot ----
+
+// path's whole content into buf (NUL-terminated); its length, or -1
+static long read_file(const char *path, char *buf, size_t size)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    long len = 0, n;
+    while (len < (long)size - 1 && (n = read(fd, buf + len, size - 1 - len)) > 0)
+        len += n;
+    close(fd);
+    buf[len] = '\0';
+    return len;
+}
+
+static int write_file(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    long n = write(fd, text, strlen(text));
+    close(fd);
+    return n == (long)strlen(text) ? 0 : -1;
+}
+
+static int dir_has(const char *dir_path, const char *name)
+{
+    DIR *dir = opendir(dir_path);
+    struct dirent *d;
+    int found = 0;
+    while (dir != NULL && (d = readdir(dir)) != NULL)
+        found |= strcmp(d->d_name, name) == 0;
+    if (dir != NULL)
+        closedir(dir);
+    return found;
+}
+
+static char big[300 * 1024];
+static char big_back[sizeof(big)];
+
+// files and directories on dir ("/tmp" on ext2, "/boot" on FAT32)
+static void test_fs_ops(const char *dir, const char *fs)
+{
+    char path[128], path2[128], what[128], buf[256];
+    struct stat st;
+
+    snprintf(path, sizeof(path), "%s/velos-test", dir);
+    unlink(path); // left over from a run that crashed
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    snprintf(what, sizeof(what), "%s: create, write and read back", fs);
+    check(fd >= 0 && write(fd, "hello", 5) == 5 && lseek(fd, 0, SEEK_SET) == 0
+          && read(fd, buf, sizeof(buf)) == 5 && memcmp(buf, "hello", 5) == 0
+          && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 5, what);
+    close(fd);
+
+    snprintf(what, sizeof(what), "%s: O_CREAT | O_EXCL on an existing file: EEXIST", fs);
+    check(open(path, O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST, what);
+
+    fd = open(path, O_WRONLY | O_APPEND);
+    snprintf(what, sizeof(what), "%s: O_APPEND writes at the end", fs);
+    check(fd >= 0 && lseek(fd, 0, SEEK_SET) == 0 && write(fd, " world", 6) == 6
+          && read_file(path, buf, sizeof(buf)) == 11 && strcmp(buf, "hello world") == 0, what);
+    snprintf(what, sizeof(what), "%s: read on a write-only fd: EBADF", fs);
+    check(read(fd, buf, 1) == -1 && errno == EBADF, what);
+    close(fd);
+
+    fd = open(path, O_RDWR);
+    snprintf(what, sizeof(what), "%s: ftruncate grows with zeros and shrinks", fs);
+    memset(buf, 'x', sizeof(buf));
+    check(fd >= 0 && ftruncate(fd, 5000) == 0 && fstat(fd, &st) == 0 && st.st_size == 5000
+          && lseek(fd, 4990, SEEK_SET) == 4990 && read(fd, buf, 20) == 10 && buf[0] == 0 && buf[9] == 0
+          && ftruncate(fd, 3) == 0 && read_file(path, buf, sizeof(buf)) == 3 && strcmp(buf, "hel") == 0, what);
+    snprintf(what, sizeof(what), "%s: writing past the end leaves zeros in the gap", fs);
+    check(lseek(fd, 10000, SEEK_SET) == 10000 && write(fd, "!", 1) == 1 && fstat(fd, &st) == 0
+          && st.st_size == 10001 && lseek(fd, 3, SEEK_SET) == 3 && read(fd, buf, 100) == 100
+          && buf[0] == 0 && buf[99] == 0, what);
+    close(fd);
+
+    fd = open(path, O_WRONLY | O_TRUNC);
+    snprintf(what, sizeof(what), "%s: O_TRUNC empties it", fs);
+    check(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == 0, what);
+    close(fd);
+
+    // 300 KiB: past ext2's 12 direct blocks and across many FAT clusters
+    for (size_t i = 0; i < sizeof(big); i++)
+        big[i] = (char)(i * 7 + i / 4096);
+    fd = open(path, O_RDWR | O_TRUNC);
+    long n = fd >= 0 ? write(fd, big, sizeof(big)) : -1;
+    memset(big_back, 0, sizeof(big_back));
+    long back = fd >= 0 && lseek(fd, 0, SEEK_SET) == 0 ? read(fd, big_back, sizeof(big_back)) : -1;
+    snprintf(what, sizeof(what), "%s: a 300 KiB file reads back the same", fs);
+    check(n == (long)sizeof(big) && back == n && memcmp(big, big_back, sizeof(big)) == 0, what);
+    close(fd);
+
+    // removing a file that is still open: it stays readable until closed
+    fd = open(path, O_RDONLY);
+    snprintf(what, sizeof(what), "%s: an unlinked file stays readable while open", fs);
+    check(fd >= 0 && unlink(path) == 0 && stat(path, &st) == -1 && errno == ENOENT
+          && read(fd, big_back, 4096) == 4096 && memcmp(big, big_back, 4096) == 0, what);
+    close(fd);
+    snprintf(what, sizeof(what), "%s: unlink of a missing file: ENOENT", fs);
+    check(unlink(path) == -1 && errno == ENOENT, what);
+
+    // directories
+    snprintf(path, sizeof(path), "%s/velos-dir", dir);
+    snprintf(path2, sizeof(path2), "%s/velos-dir/inner file", dir);
+    snprintf(what, sizeof(what), "%s: mkdir, a file in it, readdir lists both", fs);
+    check(mkdir(path, 0755) == 0 && stat(path, &st) == 0 && S_ISDIR(st.st_mode) && write_file(path2, "x") == 0
+          && dir_has(dir, "velos-dir") && dir_has(path, "inner file"), what);
+    snprintf(what, sizeof(what), "%s: mkdir of an existing name: EEXIST", fs);
+    check(mkdir(path, 0755) == -1 && errno == EEXIST, what);
+    snprintf(what, sizeof(what), "%s: rmdir of a non-empty directory: ENOTEMPTY", fs);
+    check(rmdir(path) == -1 && errno == ENOTEMPTY, what);
+    snprintf(what, sizeof(what), "%s: unlink of a directory: EISDIR; rmdir of a file: ENOTDIR", fs);
+    check(unlink(path) == -1 && errno == EISDIR && rmdir(path2) == -1 && errno == ENOTDIR, what);
+    snprintf(what, sizeof(what), "%s: rmdir once it is empty", fs);
+    check(unlink(path2) == 0 && rmdir(path) == 0 && stat(path, &st) == -1 && errno == ENOENT
+          && !dir_has(dir, "velos-dir"), what);
+    snprintf(what, sizeof(what), "%s: creating in a missing directory: ENOENT", fs);
+    check(open(path2, O_WRONLY | O_CREAT, 0644) == -1 && errno == ENOENT
+          && mkdir(path2, 0755) == -1 && errno == ENOENT, what);
+
+    // enough entries that the directory needs more than one block (ext2) or cluster (FAT)
+    snprintf(path, sizeof(path), "%s/velos-many", dir);
+    mkdir(path, 0755);
+    int made = 0, listed = 0, removed = 0;
+    for (int i = 0; i < 120; i++)
+    {
+        snprintf(path2, sizeof(path2), "%s/a file with a rather long name number %d", path, i);
+        made += write_file(path2, "") == 0;
+    }
+    DIR *d = opendir(path);
+    while (d != NULL && readdir(d) != NULL)
+        listed++;
+    if (d != NULL)
+        closedir(d);
+    for (int i = 0; i < 120; i++)
+    {
+        snprintf(path2, sizeof(path2), "%s/a file with a rather long name number %d", path, i);
+        removed += unlink(path2) == 0;
+    }
+    snprintf(what, sizeof(what), "%s: a directory of 120 files grows, lists them all and empties", fs);
+    check(made == 120 && listed == 120 && removed == 120 && rmdir(path) == 0, what);
+}
+
+static void test_disk(void)
+{
+    char buf[512];
+    struct stat st;
+
+    check(dir_has("/", "bin") && dir_has("/", "boot") && dir_has("/", "tmp") && dir_has("/", "lost+found"),
+          "/ is the ext2 root on disk");
+    check(dir_has("/boot", "EFI") && read_file("/boot/boot/limine/limine.conf", buf, sizeof(buf)) > 0
+          && strstr(buf, "protocol: limine") != NULL, "/boot is the ESP: Limine's config reads back");
+    check(stat("/boot/BOOT/LIMINE/Limine.CONF", &st) == 0 && S_ISREG(st.st_mode), "FAT32 names ignore case");
+    check(rmdir("/boot") == -1 && errno == EBUSY && rmdir("/dev") == -1 && errno == EBUSY,
+          "mount points can't be removed: EBUSY");
+
+    test_fs_ops("/tmp", "ext2");
+    test_fs_ops("/boot", "FAT32");
+
+    char out[64];
+    char *redirect[] = { "/bin/sh", "-c", "echo hi > /tmp/velos-sh", NULL };
+    char *append[] = { "/bin/sh", "-c", "echo there >>/tmp/velos-sh", NULL };
+    int ok = exited_with(run_capture(redirect, out, sizeof(out)), 0)
+        && exited_with(run_capture(append, out, sizeof(out)), 0);
+    check(ok && read_file("/tmp/velos-sh", buf, sizeof(buf)) > 0 && strcmp(buf, "hi\nthere\n") == 0,
+          "sh: > and >> write to files");
+    unlink("/tmp/velos-sh");
+
+    // left on the disk on purpose: make test reads them on Linux (tools/check-disk.sh)
+    check(write_file("/tmp/from-velos.txt", "written by VEL OS\n") == 0
+          && write_file("/boot/A long file name from VEL OS.txt", "written by VEL OS\n") == 0
+          && dir_has("/boot", "A long file name from VEL OS.txt"), "files for Linux to read");
 }
 
 static void test_devices(void)
@@ -634,6 +811,7 @@ int main(int argc, char **argv)
     test_fork();
     test_pipes();
     test_files();
+    test_disk();
     test_devices();
     test_signals();
     test_signal_handlers();

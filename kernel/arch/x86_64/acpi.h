@@ -20,5 +20,6 @@ uint64_t acpi_rsdp_phys(void);
 // uacpi_port.c. acpi_aml_init: after pci_init (AML reads PCI config space), with interrupts on;
 // loads the namespace and enables the power button. false if the firmware's AML can't be used.
 bool acpi_aml_init(void);
+// both unmount the filesystems first, so call them from a thread, not an interrupt handler
 __attribute__((noreturn)) void acpi_poweroff(void); // S5; panics if the machine stays on
 __attribute__((noreturn)) void acpi_reboot(void);   // the FADT reset register, else the keyboard controller

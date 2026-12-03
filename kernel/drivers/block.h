@@ -8,6 +8,7 @@
 
 struct block_dev {
     char name[16];          // "vda", "sda", "nvme0n1"; partitions add a number: "vda1", "nvme0n1p1"
+    uint8_t guid[16];       // GPT: the disk GUID, or the partition's unique GUID (as stored on disk)
     uint32_t sector_size;   // from the device (512 on qemu); at most PAGE_SIZE
     uint64_t sectors;
     // raw driver ops (NULL on partitions): kernel buffer, count * sector_size <= PAGE_SIZE,
@@ -32,6 +33,9 @@ struct block_dev *block_find(const char *name);
 // through the cache; lba is relative to d (partition or disk). 0, -EINVAL (out of range) or -EIO
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf);
 int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // write-through
+// Any byte range at off bytes into d, through the cache: whole sectors go straight to buf,
+// parts of sectors are read (and for a write patched and written back). 0, -EINVAL or -EIO
+int block_access(struct block_dev *d, uint64_t off, void *buf, uint64_t len, bool write);
 
 // One command at a time per disk. A driver op does:
 //   block_begin(d);                          // sleeps until the device is free

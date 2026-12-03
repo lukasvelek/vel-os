@@ -8,10 +8,10 @@ Status: draft · Last updated: 2026-12-03
 |---|---|---|
 | Architecture | x86_64 | Modern target, no 32-bit legacy to migrate away from later |
 | Bootloader | Limine (Limine boot protocol) | Enters the kernel already in 64-bit long mode with paging set up; same interface on BIOS and UEFI |
-| Firmware | UEFI primary, hybrid ISO also boots on BIOS | Limine hides the difference; costs nothing extra |
+| Firmware | UEFI primary; the GPT boot disk also boots on BIOS (Limine's BIOS boot partition) | Limine hides the difference; costs nothing extra |
 | Kernel layout | Higher half, loaded at `0xffffffff80000000` | Required by the Limine protocol; keeps the lower half for user space |
 | Kernel output | Limine framebuffer (pixels) + COM1 serial | VGA text mode (`0xB8000`) does not exist under UEFI |
-| Toolchain | `clang --target=x86_64-unknown-none` (or `x86_64-elf-gcc`), `ld.lld`/`ld`, `xorriso`, `make` | clang is a cross compiler out of the box, so no toolchain build |
+| Toolchain | `clang --target=x86_64-unknown-none` (or `x86_64-elf-gcc`), `ld.lld`/`ld`, `make`; mtools, dosfstools, e2fsprogs and sgdisk build the disk image | clang is a cross compiler out of the box, so no toolchain build |
 | Test platform | QEMU (`qemu-system-x86_64`) + OVMF for UEFI | Fast iteration, gdb support |
 | Language | Freestanding C (C17) + minimal assembly | |
 | Kernel architecture | Monolithic (kept modular internally) | Simplest path to a working system: subsystems call each other directly, no IPC layer to design first; fastest by default; one address space is easy to debug; most reference material (OSDev wiki, xv6) assumes it. Cost: no fault isolation between drivers, so internal interfaces are kept clean by discipline |
@@ -30,19 +30,19 @@ kernel/
   arch/x86_64/            GDT, IDT, interrupt stubs, port I/O, CPU helpers
   mm/                     physical + virtual memory, heap
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
-  fs/                     VFS layer, tarfs (the initrd), devfs (/dev)
-user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the initrd's /bin;
+  fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
+user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
                           mlibc/ holds the VEL OS sysdeps
-initrd/                   files copied as is into the initrd (packed as USTAR tar)
+root/                     files copied as is into the ext2 root filesystem
 linker.ld                 kernel memory layout
-Makefile                  build kernel ELF, build ISO, run QEMU
-tools/                    helper scripts (e.g. fetching Limine, OVMF)
+Makefile                  build kernel ELF, build the boot disk image, run QEMU
+tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test)
 docs/                     this file, DEVELOPMENT.md (build, debug, coding rules)
 ```
 
 ## 3. Boot flow
 
-1. Firmware (UEFI or BIOS) starts Limine from the ISO.
+1. Firmware (UEFI or BIOS) starts Limine from the boot disk's ESP (or, on BIOS, its BIOS boot partition).
 2. Limine reads `boot/limine.conf`, loads the kernel ELF into the higher half.
 3. Limine switches to long mode, sets up paging (kernel mapping + HHDM, a direct
    map of all physical memory), a stack, and answers the kernel's *requests*
@@ -220,8 +220,8 @@ memory map/unmap runs without crashes or corruption.
   disk and go through the cache.
 - **Cache.** 64 sector-sized entries keyed by (disk, LBA), least recently used
   replaced first, each with a busy flag so disk I/O never happens under a
-  spinlock. Writes go through to the disk at once, so nothing needs `sync` yet
-  (write-back comes with ext2, M15).
+  spinlock. Writes go through to the disk at once, so nothing needs `sync`
+  (M15 kept it that way; it grew to 256 entries and multi-sector runs).
 - **GPT.** `block_register` reads the primary header at LBA 1 and checks its
   signature and both CRC32s (header and entry table) before registering
   partitions. The backup header is not read. UEFI firmware repairs a broken
@@ -238,8 +238,7 @@ memory map/unmap runs without crashes or corruption.
 
 ### How M16 works
 
-M16 was done before M15: nothing in it needs a filesystem, and the block cache is still
-write-through, so there is nothing to `sync` at shutdown yet. M15 adds that to the power-off path.
+M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting to the power-off path.
 
 - **uACPI** 7.0.0 is vendored in `lib/uacpi` (unmodified; `VERSION` says where from) and built
   with the kernel. `arch/x86_64/uacpi_port.c` is its kernel API and the only file that includes
@@ -267,9 +266,41 @@ write-through, so there is nothing to `sync` at shutdown yet. M15 adds that to t
   be checked from inside `make test` (it ends through isa-debug-exit); `shutdown`, `reboot`
   and QEMU's `system_powerdown` were checked by hand.
 
+### How M15 works
+
+- **Boot disk.** `make` builds `build/vel-os.img`: GPT with the ESP (FAT32, 64 MiB: Limine,
+  `/boot/kernel`, `limine.conf`), the root (ext2, 128 MiB, 4 KiB blocks, made by `mkfs.ext2 -d`
+  from `root/` plus the user programs) and a BIOS boot partition for Limine's BIOS stage.
+  The initrd and tarfs are gone. The image is rebuilt only when an input changes, so what VEL OS
+  writes to it survives reboots until then.
+- **Finding the disk.** Limine's executable-file response gives the GPT disk and partition
+  GUIDs it booted from. The partition with that GUID mounts on `/boot` (FAT32); the first ext2
+  partition on the same disk mounts as `/`. Each `block_dev` keeps its GPT partition GUID.
+- **VFS.** Vnodes are reference counted: `vfs_lookup` returns a reference, `vfs_put` drops it,
+  and an open file holds one. New ops: `write`, `truncate`, `create` (files and directories),
+  `unlink` (files and empty directories; `EBUSY` on a mount point), `put` and `unmount`.
+  Syscalls: `mkdir`, `unlink` (with `AT_REMOVEDIR` for rmdir), `ftruncate`, and `open` with
+  `O_CREAT`/`O_EXCL`/`O_TRUNC`/`O_APPEND` and access modes. No rename or symlinks yet.
+- **ext2** (`fs/ext2.c`): revision 0 and 1, any block size, direct and 1–3 level indirect
+  blocks, linear directories (an `htree` directory is read linearly and its index flag cleared
+  on change). Unknown incompat features refuse to mount; unknown ro_compat ones mount read-only.
+  A file unlinked while open is freed at its last reference.
+- **FAT32** (`fs/fat.c`): long file names (UTF-8 in, UCS-2 on disk) and generated `~N` short
+  names; names compare case-insensitively. A node is identified by its directory entry's disk
+  offset. FAT12/16 are not supported. The FSInfo free count is set to unknown on mount.
+- **Locking.** Each mounted filesystem has one sleeping mutex (`struct mutex`, `core/sched.h`),
+  held across its disk I/O.
+- **Shutdown.** No write-back cache, so nothing to `sync`: `vfs_unmount_all()` (power off,
+  reboot, and the end of `make test`) marks ext2 clean (`s_state`) and clears the FAT dirty bit.
+- **Testing.** `make test` boots a fresh `build/test.img`; `user/test.c` creates, writes,
+  appends, truncates, lists and removes files and directories on `/tmp` (ext2) and `/boot`
+  (FAT32), and leaves one file on each. Then `tools/check-disk.sh` runs `e2fsck -fn` and
+  `fsck.fat -n` on the image and reads those files back with `debugfs` and `mtype`.
+  Booting a used disk a second time and BIOS boot were checked by hand.
+
 ### Automated testing (from M11)
 
-`make test` boots the ISO headless in QEMU with a test `init`. The test init
+`make test` boots the test disk image headless in QEMU with a test `init`. The test init
 runs a suite of user programs and prints `PASS`/`FAIL` to serial, then exits
 QEMU through `isa-debug-exit`. Every milestone after M11 adds its tests there,
 so earlier milestones don't break silently.

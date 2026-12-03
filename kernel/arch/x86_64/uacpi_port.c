@@ -15,6 +15,7 @@
 #include "drivers/timer.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
+#include "fs/vfs.h"
 
 // ---- memory, logging, tables ----
 
@@ -328,6 +329,7 @@ bool acpi_aml_init(void)
 
 void acpi_poweroff(void)
 {
+    vfs_unmount_all();
     if (aml_ready && check(uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5), "preparing for S5"))
     {
         cli(); // entering S5 must not be interrupted
@@ -338,6 +340,7 @@ void acpi_poweroff(void)
 
 void acpi_reboot(void)
 {
+    vfs_unmount_all();
     if (aml_ready)
         check(uacpi_reboot(), "reset register");
     // the reset register is missing or ignored: the keyboard controller's reset line, then a triple fault

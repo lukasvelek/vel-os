@@ -13,14 +13,14 @@ static struct block_dev *devices;
 
 // --- the cache: one sector per entry, keyed by (disk, lba); partitions map onto their disk ---
 
-#define CACHE_SIZE 64
+#define CACHE_SIZE 256 // 1 MiB: a page per sector. shortcut: pages are mostly empty with 512-byte sectors
 
 struct centry {
     struct block_dev *dev;  // NULL: empty
     uint64_t lba;
     uint64_t stamp;         // last use, for least-recently-used replacement
     bool busy;              // someone is reading or filling it; others wait
-    uint8_t *data;          // a page, allocated on first use
+    uint8_t *data;          // a page, allocated at the first block_register
 };
 
 static spinlock_t cache_lock = SPINLOCK_INIT;
@@ -28,8 +28,10 @@ static struct waitq cache_wq = WAITQ_INIT;
 static struct centry cache[CACHE_SIZE];
 static uint64_t cache_clock;
 
-// the entry for (dev, lba), marked busy; *hit says whether it already holds the data
-static struct centry *cache_get(struct block_dev *dev, uint64_t lba, bool *hit)
+// The entry for (dev, lba), marked busy; *hit says whether it already holds the data. With
+// wait false it returns NULL instead of sleeping, so a caller already holding entries (a run,
+// taken in increasing lba order) never waits for another one and can't deadlock.
+static struct centry *cache_get(struct block_dev *dev, uint64_t lba, bool *hit, bool wait)
 {
     uint64_t flags = spin_lock_irqsave(&cache_lock);
     for (;;)
@@ -48,6 +50,11 @@ static struct centry *cache_get(struct block_dev *dev, uint64_t lba, bool *hit)
         }
         if ((e != NULL && e->busy) || (e == NULL && victim == NULL))
         {
+            if (!wait)
+            {
+                spin_unlock_irqrestore(&cache_lock, flags);
+                return NULL;
+            }
             wait_on(&cache_wq, &cache_lock); // in use, or every entry busy
             continue;
         }
@@ -63,8 +70,6 @@ static struct centry *cache_get(struct block_dev *dev, uint64_t lba, bool *hit)
         e->stamp = ++cache_clock;
         spin_unlock_irqrestore(&cache_lock, flags);
 
-        if (e->data == NULL)
-            e->data = PHYS_TO_VIRT(pmm_alloc());
         return e;
     }
 }
@@ -93,49 +98,95 @@ static int resolve(struct block_dev **d, uint64_t *lba, uint32_t count)
     return 0;
 }
 
-// shortcut: one device command per sector on a miss; read whole runs once ext2 makes this slow
+// Entries for the sectors after run[0] (lba + 1 ...), at most max in all, as long as they can
+// be had without waiting and (with stop_at_hit) are not cached yet. Returns the run's length.
+static uint32_t take_run(struct block_dev *d, uint64_t lba, uint32_t max, bool stop_at_hit, struct centry **run)
+{
+    uint32_t n = 1;
+    while (n < max)
+    {
+        bool hit;
+        struct centry *e = cache_get(d, lba + n, &hit, false);
+        if (e == NULL)
+            break;
+        if (hit && stop_at_hit)
+        {
+            cache_put(e, true);
+            break;
+        }
+        run[n++] = e;
+    }
+    return n;
+}
+
+#define RUN_MAX (PAGE_SIZE / 512) // sectors in one driver command (the drivers take a page)
+
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
 {
     int err = resolve(&d, &lba, count);
     if (err < 0)
         return err;
 
+    uint32_t ss = d->sector_size, max = PAGE_SIZE / ss;
     uint8_t *out = buf;
-    for (uint32_t i = 0; i < count; i++)
+    for (uint32_t i = 0; i < count; )
     {
+        struct centry *run[RUN_MAX];
         bool hit;
-        struct centry *e = cache_get(d, lba + i, &hit);
-        if (!hit && d->read(d, lba + i, 1, e->data) < 0)
+        run[0] = cache_get(d, lba + i, &hit, true);
+        if (hit)
         {
-            cache_put(e, false);
-            return -EIO;
+            memcpy(out + (uint64_t)i * ss, run[0]->data, ss);
+            cache_put(run[0], true);
+            i++;
+            continue;
         }
-        memcpy(out + (uint64_t)i * d->sector_size, e->data, d->sector_size);
-        cache_put(e, true);
+
+        // a miss: the missing sectors after it come in the same command, into run[0]'s page
+        uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, true, run);
+        bool ok = d->read(d, lba + i, n, run[0]->data) == 0;
+        for (uint32_t k = 0; k < n; k++)
+        {
+            if (ok && k > 0)
+                memcpy(run[k]->data, run[0]->data + (uint64_t)k * ss, ss);
+            if (ok)
+                memcpy(out + (uint64_t)(i + k) * ss, run[k]->data, ss);
+            cache_put(run[k], ok);
+        }
+        if (!ok)
+            return -EIO;
+        i += n;
     }
     return 0;
 }
 
-// shortcut: write-through, no dirty blocks; add write-back with sync in M15
+// Write-through: every write is on the disk when this returns, so there is nothing to sync.
+// shortcut: no write-back; add dirty entries and a flush if writes get too slow
 int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf)
 {
     int err = resolve(&d, &lba, count);
     if (err < 0)
         return err;
 
+    uint32_t ss = d->sector_size, max = PAGE_SIZE / ss;
     const uint8_t *in = buf;
-    for (uint32_t i = 0; i < count; i++)
+    for (uint32_t i = 0; i < count; )
     {
+        struct centry *run[RUN_MAX];
         bool hit;
-        struct centry *e = cache_get(d, lba + i, &hit);
-        const uint8_t *src = in + (uint64_t)i * d->sector_size;
-        if (d->write(d, lba + i, 1, src) < 0)
+        run[0] = cache_get(d, lba + i, &hit, true);
+        uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, false, run);
+        const uint8_t *src = in + (uint64_t)i * ss;
+        bool ok = d->write(d, lba + i, n, src) == 0;
+        for (uint32_t k = 0; k < n; k++)
         {
-            cache_put(e, false);
-            return -EIO;
+            if (ok)
+                memcpy(run[k]->data, src + (uint64_t)k * ss, ss);
+            cache_put(run[k], ok);
         }
-        memcpy(e->data, src, d->sector_size);
-        cache_put(e, true);
+        if (!ok)
+            return -EIO;
+        i += n;
     }
     return 0;
 }
@@ -252,6 +303,7 @@ static void read_gpt(struct block_dev *d)
         goto out;
     }
 
+    memcpy(d->guid, hdr + 56, 16);
     static const uint8_t unused[16];
     for (uint32_t i = 0; i < count; i++)
     {
@@ -268,6 +320,7 @@ static void read_gpt(struct block_dev *d)
         *p = (struct block_dev){ .lock = SPINLOCK_INIT, .sector_size = ss,
                                  .sectors = last - first + 1, .parent = d, .start = first };
         partition_name(p->name, d->name, i + 1);
+        memcpy(p->guid, e + 16, 16);
         add(p);
         kprintf("%s: sectors %lu-%lu\n", p->name, first, last);
     }
@@ -281,6 +334,9 @@ out:
 
 void block_register(struct block_dev *d)
 {
+    if (cache[0].data == NULL) // all at once, so the cache never looks like a leak to make test
+        for (int i = 0; i < CACHE_SIZE; i++)
+            cache[i].data = PHYS_TO_VIRT(pmm_alloc());
     kassert(d->sector_size > 0 && d->sector_size <= PAGE_SIZE && d->read != NULL && d->write != NULL);
     add(d);
     kprintf("%s: %lu sectors of %u bytes\n", d->name, d->sectors, d->sector_size);
@@ -301,4 +357,45 @@ struct block_dev *block_find(const char *name)
         d = d->next;
     spin_unlock_irqrestore(&list_lock, flags);
     return d;
+}
+
+int block_access(struct block_dev *d, uint64_t off, void *buf, uint64_t len, bool write)
+{
+    uint32_t ss = d->sector_size;
+    uint8_t *p = buf, *sec = NULL;
+    int err = 0;
+
+    while (len > 0 && err == 0)
+    {
+        uint64_t lba = off / ss;
+        uint32_t in = off % ss;
+        uint64_t n;
+
+        if (in == 0 && len >= ss)
+        {
+            uint32_t count = len / ss > 64 ? 64 : len / ss;
+            n = (uint64_t)count * ss;
+            err = write ? block_write(d, lba, count, p) : block_read(d, lba, count, p);
+        }
+        else
+        {
+            // part of a sector: read it whole, then copy out or patch and write back
+            n = len < ss - in ? len : ss - in;
+            if (sec == NULL)
+                sec = kmalloc(ss);
+            err = block_read(d, lba, 1, sec);
+            if (err == 0 && write)
+            {
+                memcpy(sec + in, p, n);
+                err = block_write(d, lba, 1, sec);
+            }
+            else if (err == 0)
+                memcpy(p, sec + in, n);
+        }
+        off += n;
+        p += n;
+        len -= n;
+    }
+    kfree(sec);
+    return err;
 }

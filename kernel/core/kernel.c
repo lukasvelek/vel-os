@@ -20,7 +20,8 @@
 #include "drivers/block.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
-#include "fs/tarfs.h"
+#include "fs/ext2.h"
+#include "fs/fat.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -72,8 +73,8 @@ static volatile struct limine_executable_cmdline_request cmdline_request = {
 };
 
 __attribute__((used, section(".limine_requests")))
-static volatile struct limine_module_request module_request = {
-    .id = LIMINE_MODULE_REQUEST_ID,
+static volatile struct limine_executable_file_request executable_file_request = {
+    .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
     .revision = 0
 };
 
@@ -194,14 +195,39 @@ static void smp_stress_test(uint32_t cpu_count)
             STRESS_THREADS + 2 * cpu_count, STRESS_REMAPS);
 }
 
-static void initrd_mount(void)
+// The disk Limine loaded the kernel from holds the filesystems: the kernel's own partition is
+// the ESP (FAT32, mounted on /boot), and the first ext2 partition on that disk is the root.
+static void mount_filesystems(struct limine_framebuffer *fb)
 {
-    if (module_request.response == NULL || module_request.response->module_count < 1)
-        panic("Limine did not load the initrd module");
+    if (executable_file_request.response == NULL)
+        panic("Limine did not say where the kernel was loaded from");
+    struct limine_file *kernel = executable_file_request.response->executable_file;
+    const uint8_t *disk = (const uint8_t *)&kernel->gpt_disk_uuid, *part = (const uint8_t *)&kernel->gpt_part_uuid;
 
-    struct limine_file *f = module_request.response->modules[0];
-    vfs_mount_root(tarfs_mount(f->address, f->size));
-    kprintf("initrd: %lu KiB at %p, mounted as /\n", f->size / 1024, f->address);
+    struct block_dev *esp = NULL;
+    struct vnode *root = NULL;
+    for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
+    {
+        if (d->parent == NULL || memcmp(d->parent->guid, disk, 16) != 0)
+            continue;
+        if (memcmp(d->guid, part, 16) == 0)
+            esp = d;
+        else if (root == NULL && (root = ext2_mount(d)) != NULL)
+            kprintf("%s mounted as /\n", d->name);
+    }
+    if (root == NULL)
+        panic("no ext2 root partition on the boot disk (a GPT disk with the kernel on its ESP)");
+
+    vfs_mount_root(root);
+    vfs_mount("/dev", devfs_init(fb->address, fb->pitch * fb->height));
+    struct vnode *boot = esp != NULL ? fat_mount(esp) : NULL;
+    if (boot != NULL)
+    {
+        vfs_mount("/boot", boot);
+        kprintf("%s mounted on /boot\n", esp->name);
+    }
+    else
+        kprintf("the kernel's partition is not FAT32: nothing on /boot\n");
 }
 
 static void vfs_list(struct vnode *dir, const char *path, int depth)
@@ -223,22 +249,29 @@ static void vfs_list(struct vnode *dir, const char *path, int depth)
 
         if (d.type == VFS_DIR && depth < 8)
             vfs_list(n, child, depth + 1);
+        vfs_put(n);
     }
 }
 
 static void vfs_selftest(void)
 {
-    vfs_list(vfs_lookup("/"), "", 0);
+    struct vnode *root = vfs_lookup("/");
+    vfs_list(root, "", 0);
+    vfs_put(root);
 
-    struct vnode *motd = vfs_lookup("/etc/motd");
+    struct vnode *motd = vfs_lookup("/etc/motd"), *v;
     kassert(motd != NULL && motd->type == VFS_FILE && motd->size > 4);
-    kassert(vfs_lookup("//etc/./motd") == motd);
+    kassert((v = vfs_lookup("//etc/./motd")) == motd); // one vnode per file
+    vfs_put(v);
     kassert(vfs_lookup("/etc/motd/x") == NULL);
     kassert(vfs_lookup("/nope") == NULL);
     kassert(vfs_lookup("etc/motd") == NULL); // only absolute paths
-    kassert(vfs_read(vfs_lookup("/etc"), 0, NULL, 0) == -1);
-    kassert(vfs_lookup("/dev")->type == VFS_DIR && vfs_lookup("/dev/null")->type == VFS_DEV);
+    kassert((v = vfs_lookup("/etc")) != NULL && vfs_read(v, 0, NULL, 0) == -EISDIR);
+    vfs_put(v);
+    kassert((v = vfs_lookup("/dev")) != NULL && v->type == VFS_DIR); // devfs, mounted over the disk's /dev
+    kassert((v = vfs_lookup("/dev/null")) != NULL && v->type == VFS_DEV);
     kassert(vfs_lookup("/dev/nope") == NULL);
+    kassert(vfs_unlink("/dev", true) == -EBUSY && vfs_unlink("/", true) == -EBUSY);
 
     char buf[256];
     uint64_t len = motd->size < sizeof(buf) - 1 ? motd->size : sizeof(buf) - 1;
@@ -249,6 +282,7 @@ static void vfs_selftest(void)
     kassert(vfs_read(motd, motd->size, tail, sizeof(tail)) == 0);
     buf[len] = '\0';
     kprintf("/etc/motd: %s", buf);
+    vfs_put(motd);
 
     kprintf("vfs self-test passed\n");
 }
@@ -326,14 +360,15 @@ static void run_tests(bool aml)
     uint64_t free_after[2];
     bool ok = true;
 
-    // the test machine has an edu, an e1000e, a virtio-blk, the q35 AHCI controller and an NVMe;
+    // the test machine has an edu, an e1000e, two virtio-blks (scratch and boot disk), the q35
+    // AHCI controller and an NVMe;
     // edu and e1000e bind only if MSI and MSI-X work
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 5)
+    if (bound != 6)
     {
-        kprintf("make test: %d PCI drivers bound, expected 5\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 6\n", bound);
         ok = false;
     }
     ok = block_selftest() && ok;
@@ -366,6 +401,7 @@ static void run_tests(bool aml)
     }
 
     kprintf("make test: %s\n", ok ? "PASS" : "FAIL");
+    vfs_unmount_all(); // as at power off: then Linux checks the disk (tools/check-disk.sh)
     qemu_exit(ok);
 }
 
@@ -403,10 +439,6 @@ void kmain(void)
 
     mm_selftest();
 
-    initrd_mount();
-    vfs_mount("/dev", devfs_init(fb->address, fb->pitch * fb->height));
-    vfs_selftest();
-
     sched_init();
     
     if (rsdp_request.response == NULL)
@@ -432,6 +464,8 @@ void kmain(void)
     syscall_init();
     pci_init(); // before smp_init: device interrupts go to the BSP, and drivers may wait for them
     bool aml = acpi_aml_init(); // after pci_init: AML may touch PCI config space
+    mount_filesystems(fb);      // after pci_init: needs the disk drivers
+    vfs_selftest();
 
     uint32_t cpu_count = smp_init(mp_request.response);
     for (uint32_t i = 0; i < 2 * cpu_count; i++)

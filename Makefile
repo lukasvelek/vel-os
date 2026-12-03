@@ -5,7 +5,7 @@ OVMF ?= /usr/share/ovmf/OVMF.fd
 CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
           -ffreestanding -fno-stack-protector -fno-stack-check -fno-PIC \
           -mno-red-zone -mcmodel=kernel -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
-          -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include
+          -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include -MMD -MP
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
 
 SRCS := $(shell find kernel -name "*.c" -o -name "*.S")
@@ -23,14 +23,15 @@ MLIBC_SYSDEPS := $(shell find user/mlibc -type f) kernel/core/syscall.h
 BUILTINS := $(shell $(CC) --target=x86_64-linux-gnu -rtlib=compiler-rt -print-libgcc-file-name)
 
 # user programs: each user/<name>.c is a static ELF linked with mlibc, installed as /bin/<name>
+# in the root filesystem
 USER_CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
                -fno-stack-protector -fno-PIC -isystem $(SYSROOT)/include
 USER_LDFLAGS := -m elf_x86_64 -static -z max-page-size=0x1000
-USER_BINS := $(patsubst user/%.c,build/initrd/bin/%,$(wildcard user/*.c))
-INITRD_FILES := $(shell find initrd -type f)
+USER_BINS := $(patsubst user/%.c,build/root/bin/%,$(wildcard user/*.c))
+ROOT_FILES := $(shell find root -type f)
 
-.PHONY: all run run-bios test clean
-all: build/vel-os.iso
+.PHONY: all run run-bios test clean build/test.img
+all: build/vel-os.img
 
 build/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -42,6 +43,8 @@ build/%.o: %.S
 
 build/kernel.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
+
+-include $(OBJS:.o=.d) # headers each object was built from (-MMD), so changing one rebuilds them
 
 $(MLIBC_SRC)/meson.build:
 	git clone -c advice.detachedHead=false --depth 1 --branch v$(MLIBC_VERSION) https://github.com/managarm/mlibc.git $(MLIBC_SRC)
@@ -66,17 +69,12 @@ build/user/%.o: user/%.c $(wildcard user/*.h) $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-build/initrd/bin/%: build/user/%.o $(MLIBC)
+build/root/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
 
 .SECONDARY: # keep the user .o files make sees as intermediate
-
-# initrd/ is copied as is; files are sorted so the archive is the same on every build
-build/initrd.tar: $(USER_BINS) $(INITRD_FILES)
-	mkdir -p build/initrd/dev
-	cp -r initrd/. build/initrd/
-	tar --format=ustar --owner=0 --group=0 --sort=name -cf $@ -C build/initrd .
+.DELETE_ON_ERROR: # a half-built disk image must not look up to date
 
 $(LIMINE)/limine:
 	@mkdir -p build
@@ -84,27 +82,38 @@ $(LIMINE)/limine:
 	tar -xzf build/limine-binary.tar.gz -C build
 	$(MAKE) -C $(LIMINE)
 
-ISO_DEPS := build/kernel.elf build/initrd.tar $(LIMINE)/limine
-
-# $(1): the limine.conf to boot with. Builds the hybrid BIOS/UEFI ISO $@.
-define build_iso
-	rm -rf $@.root
-	mkdir -p $@.root/boot/limine $@.root/EFI/BOOT
-	cp build/kernel.elf $@.root/boot/kernel
-	cp build/initrd.tar $@.root/boot/initrd.tar
-	cp $(1) $@.root/boot/limine/limine.conf
-	cp $(LIMINE)/limine-bios.sys $(LIMINE)/limine-bios-cd.bin $(LIMINE)/limine-uefi-cd.bin $@.root/boot/limine/
-	cp $(LIMINE)/BOOTX64.EFI $@.root/EFI/BOOT/
-	xorriso -as mkisofs -R -r -J \
-		-b boot/limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
-		-hfsplus -apm-block-size 2048 \
-		--efi-boot boot/limine/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label \
-		$@.root -o $@
-	$(LIMINE)/limine bios-install $@
+# The boot disk: GPT with the ESP (FAT32: Limine, the kernel, limine.conf), the root
+# filesystem (ext2: root/ plus the user programs and an empty /tmp; /dev and /boot are mount
+# points) and, in the gap before the ESP, the BIOS boot partition for Limine's BIOS stage 2.
+# $(1): the limine.conf to boot with.
+ESP_MB := 64
+ROOT_MB := 128
+IMG_DEPS := build/kernel.elf $(USER_BINS) $(ROOT_FILES) $(LIMINE)/limine
+define build_img
+	mkdir -p build/root/dev build/root/boot build/root/tmp
+	cp -r root/. build/root/
+	rm -f $@ $@.esp $@.root
+	truncate -s $(ESP_MB)M $@.esp
+	mkfs.fat -F 32 -n VELOS-ESP $@.esp > /dev/null
+	mmd -i $@.esp ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine
+	mcopy -i $@.esp $(LIMINE)/BOOTX64.EFI ::/EFI/BOOT/
+	mcopy -i $@.esp $(LIMINE)/limine-bios.sys ::/boot/limine/
+	mcopy -i $@.esp build/kernel.elf ::/boot/kernel
+	mcopy -i $@.esp $(1) ::/boot/limine/limine.conf
+	truncate -s $(ROOT_MB)M $@.root
+	mkfs.ext2 -q -F -b 4096 -L velos-root -O ^dir_index -E root_owner=0:0 -d build/root $@.root
+	truncate -s $$((1 + $(ESP_MB) + $(ROOT_MB) + 1))M $@
+	sgdisk -a 1 -n 1:2048:+$(ESP_MB)M -t 1:ef00 -c 1:esp -n 2:0:+$(ROOT_MB)M -t 2:8300 -c 2:velos-root \
+		-n 3:34:2047 -t 3:ef02 -c 3:limine-bios $@ > /dev/null
+	dd if=$@.esp of=$@ bs=1M seek=1 conv=notrunc,sparse status=none
+	dd if=$@.root of=$@ bs=1M seek=$$((1 + $(ESP_MB))) conv=notrunc,sparse status=none
+	rm $@.esp $@.root
+	$(LIMINE)/limine bios-install $@ > /dev/null
 endef
 
-build/vel-os.iso: boot/limine.conf $(ISO_DEPS)
-	$(call build_iso,boot/limine.conf)
+# Rebuilt only when an input changes; rebuilding wipes what VEL OS wrote to it.
+build/vel-os.img: boot/limine.conf $(IMG_DEPS)
+	$(call build_img,boot/limine.conf)
 
 # the same boot entry plus "cmdline: test": the kernel runs /bin/test instead of /bin/init
 # (appended, so it lands in the last entry: keep the VEL OS entry last in limine.conf)
@@ -112,8 +121,9 @@ build/test-limine.conf: boot/limine.conf
 	@mkdir -p build
 	{ cat $<; echo "    cmdline: test"; } > $@
 
-build/test.iso: build/test-limine.conf $(ISO_DEPS)
-	$(call build_iso,build/test-limine.conf)
+# phony, so every make test starts from a fresh disk
+build/test.img: build/test-limine.conf $(IMG_DEPS)
+	$(call build_img,build/test-limine.conf)
 
 # One scratch disk per block driver: 64 MiB with a GPT and one 32 MiB partition. Kept between
 # builds (make test writes a sector and restores it); delete them for fresh ones.
@@ -124,26 +134,29 @@ build/%.img:
 	sgdisk -n 1:2048:+32M -c 1:velos-test $@ > /dev/null
 
 # the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot.
-# The AHCI disk goes on port 1 of the q35 controller (-cdrom takes port 2).
-QEMU_DEVICES := -device edu \
+# The AHCI disk goes on port 1 of the q35 controller. The boot disk ($<) comes after the
+# scratch virtio disk, so it is vdb.
+QEMU_DEVICES = -device edu \
 	-drive file=build/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
 	-drive file=build/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
-	-drive file=build/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0
+	-drive file=build/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0 \
+	-drive file=$<,if=none,id=boot,format=raw -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0
 
-run: build/vel-os.iso $(DISKS)
-	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+run: build/vel-os.img $(DISKS)
+	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
-run-bios: build/vel-os.iso $(DISKS)
-	qemu-system-x86_64 -M q35 -m 2G -boot d -cdrom $< -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+run-bios: build/vel-os.img $(DISKS)
+	qemu-system-x86_64 -M q35 -m 2G -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
-# Boots the test ISO headless; /bin/test reports to serial and the kernel exits QEMU
-# with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs.
-test: build/test.iso $(DISKS)
-	@timeout 180 qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -cdrom $< -serial stdio -display none \
+# Boots the test disk headless; /bin/test reports to serial and the kernel exits QEMU
+# with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs. Then Linux's
+# tools check both filesystems and read what VEL OS wrote (tools/check-disk.sh).
+test: build/test.img $(DISKS)
+	@timeout 300 qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -serial stdio -display none \
 		-no-reboot -smp 4 $(QEMU_DEVICES) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
 	status=$$?; \
-	if [ $$status -eq 1 ]; then echo "make test: passed"; \
-	else echo "make test: FAILED (qemu exit status $$status)"; exit 1; fi
+	if [ $$status -ne 1 ]; then echo "make test: FAILED (qemu exit status $$status)"; exit 1; fi
+	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make test: passed"
 
 clean:
 	rm -rf build

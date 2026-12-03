@@ -10,7 +10,7 @@
 struct file *file_alloc(const struct file_ops *ops, uint32_t type)
 {
     struct file *f = kmalloc(sizeof(*f));
-    *f = (struct file){ .refs = 1, .type = type, .ops = ops };
+    *f = (struct file){ .refs = 1, .type = type, .ops = ops, .lock = MUTEX_INIT };
     return f;
 }
 
@@ -26,6 +26,8 @@ void file_unref(struct file *f)
 
     if (f->ops->close != NULL)
         f->ops->close(f);
+    if (f->vnode != NULL)
+        vfs_put(f->vnode);
     kfree(f);
 }
 
@@ -33,42 +35,75 @@ void file_unref(struct file *f)
 
 static int64_t vnode_read(struct file *f, void *buf, uint64_t len)
 {
-    if (f->vnode->type == VFS_DIR)
-        return -EISDIR;
+    if ((f->flags & O_ACCMODE) == O_WRONLY)
+        return -EBADF;
 
+    mutex_lock(&f->lock);
     int64_t n = vfs_read(f->vnode, f->offset, buf, len);
     if (n > 0)
         f->offset += n;
-    return n < 0 ? -EIO : n;
+    mutex_unlock(&f->lock);
+    return n;
 }
 
 static int64_t vnode_write(struct file *f, const void *buf, uint64_t len)
 {
-    (void)f, (void)buf, (void)len;
-    return -EBADF; // opened read-only: the vfs can't write yet
+    if ((f->flags & O_ACCMODE) == O_RDONLY)
+        return -EBADF;
+
+    mutex_lock(&f->lock);
+    // shortcut: O_APPEND reads the size, then writes; two writers appending to one file at once
+    // can land on the same offset. Move the append into the filesystem's lock if that matters
+    uint64_t at = f->flags & O_APPEND ? f->vnode->size : f->offset;
+    int64_t n = vfs_write(f->vnode, at, buf, len);
+    if (n > 0)
+        f->offset = at + n;
+    mutex_unlock(&f->lock);
+    return n;
 }
 
 static const struct file_ops vnode_ops = { .read = vnode_read, .write = vnode_write };
 
 struct file *file_open(const char *path, uint64_t flags, int64_t *err)
 {
+    uint64_t mode = flags & O_ACCMODE;
     struct vnode *v = vfs_lookup(path);
-    if (v == NULL)
+
+    if (v != NULL && (flags & O_CREAT) && (flags & O_EXCL))
+        *err = -EEXIST;
+    else if (v == NULL && (flags & O_CREAT))
     {
-        *err = -ENOENT;
-        return NULL;
+        *err = vfs_create(path, VFS_FILE, &v);
+        if (*err == -EEXIST && !(flags & O_EXCL))
+            v = vfs_lookup(path); // made by someone else in the meantime
+        *err = v == NULL ? *err : 0;
     }
-    // shortcut: devices ignore the access mode (a read-only /dev/null can be written)
-    if (v->type == VFS_DEV)
-        return devfs_open(v);
-    if ((flags & 3) != O_RDONLY)
+    else
+        *err = v == NULL ? -ENOENT : 0;
+
+    if (*err == 0 && mode == O_ACCMODE)
+        *err = -EINVAL;
+    else if (*err == 0 && v->type == VFS_DIR && mode != O_RDONLY)
+        *err = -EISDIR;
+    else if (*err == 0 && v->type != VFS_DIR && (flags & O_DIRECTORY))
+        *err = -ENOTDIR;
+    else if (*err == 0 && v->type == VFS_FILE && (flags & O_TRUNC) && mode != O_RDONLY)
+        *err = vfs_truncate(v, 0);
+
+    if (*err < 0)
     {
-        *err = -EROFS; // the initrd is read-only; other flags (O_CLOEXEC...) are ignored
+        if (v != NULL)
+            vfs_put(v);
         return NULL;
     }
 
+    // shortcut: devices ignore the access mode (a read-only /dev/null can be written)
+    if (v->type == VFS_DEV)
+        return devfs_open(v);
+
     struct file *f = file_alloc(&vnode_ops, v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE);
     f->vnode = v;
+    f->flags = flags & (O_ACCMODE | O_APPEND);
     return f;
 }
 

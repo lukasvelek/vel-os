@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build gdisk
+sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build gdisk dosfstools mtools e2fsprogs
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -23,22 +23,23 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 
 | Command | What it does |
 |---|---|
-| `make` | Builds `build/kernel.elf` and the hybrid ISO `build/vel-os.iso` |
-| `make run` | Boots the ISO in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, serial on the terminal |
+| `make` | Builds `build/kernel.elf` and the boot disk `build/vel-os.img` (GPT: FAT32 ESP + ext2 root) |
+| `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, serial on the terminal |
 | `make run-bios` | Same, legacy BIOS |
-| `make test` | Builds `build/test.iso` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes and the second run leaks no pages |
+| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
-no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` in the initrd.
+no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the root disk.
+`build/vel-os.img` is rebuilt (and what VEL OS wrote to it lost) only when one of its inputs changes.
 
 **A good boot** prints, in order: framebuffer info, `GDT and IDT loaded`,
-`paging: ...`, `mm self-test passed`, `vfs self-test passed`, `timer: TSC at ... MHz`,
+`paging: ...`, `mm self-test passed`, `timer: TSC at ... MHz`,
 `rtc: <date> UTC`, the 1-second sleep,
 one `pci ...` line per device (with `e1000e` and `edu` bound after their test
 interrupts arrived; before the line of each disk controller, its disks and partitions:
 `vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`), uACPI's `acpi info:` lines ending in
-`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look), `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
+`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look), `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`, `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 
 **Before every commit** run `make test`. It runs the kernel self-tests above plus the
@@ -96,14 +97,16 @@ kernel/
                           PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c)
-  fs/                     VFS, tarfs (the initrd), devfs (/dev), open files (file.c), pipes
+  fs/                     VFS, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev),
+                          open files (file.c), pipes
   lib/                    string functions; flanterm (vendored terminal) and uacpi (vendored
                           AML interpreter, uACPI 7.0.0): don't edit either
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh, ls, cat, echo, wc, date, shutdown, reboot; hello, evil, fuzz and test
+user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir, rm, rmdir, date, shutdown, reboot; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
-initrd/                   files copied as is into the initrd (user/ programs go to /bin)
+root/                     files copied as is into the ext2 root (user/ programs go to /bin)
+tools/check-disk.sh       make test's check of the disk image with Linux's tools
 linker.ld                 kernel memory layout
 ```
 
@@ -251,8 +254,8 @@ on a subsystem: it says what it doesn't handle yet.
 
 Create `user/<name>.c` with an ordinary `int main(int argc, char **argv)` using
 the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...).
-`make` builds it against mlibc and puts it in the initrd as `/bin/<name>`. Not
-there yet: threads, sockets, files outside the read-only initrd, `mmap` of files.
+`make` builds it against mlibc and puts it on the root disk as `/bin/<name>`. Not
+there yet: threads, sockets, `rename`, symlinks, `mmap` of files.
 Raw syscalls for tests go through `user/raw_syscall.h`.
 
 ### Add a test

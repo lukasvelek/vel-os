@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include "core/spinlock.h"
 
 struct thread;
@@ -35,3 +36,16 @@ void wait_on(struct waitq *wq, spinlock_t *lock);
 void wake_all(struct waitq *wq);
 // Wakes t from whatever it sleeps on, or makes its next wait_on return at once (signals).
 void thread_wake(struct thread *t);
+
+// A lock that sleeps instead of spinning, for state guarded across disk I/O (filesystems).
+// Not taken in IRQ handlers; not recursive.
+struct mutex {
+    spinlock_t lock;
+    struct waitq wq;
+    bool held;
+};
+
+#define MUTEX_INIT { SPINLOCK_INIT, WAITQ_INIT, false }
+
+void mutex_lock(struct mutex *m);
+void mutex_unlock(struct mutex *m);

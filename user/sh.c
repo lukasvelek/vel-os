@@ -1,7 +1,9 @@
-// The shell: runs commands and pipelines (a | b | c). Commands without a slash are looked up
-// in /bin. Each pipeline is a process group in the foreground, so Ctrl-C ends it, not the shell.
+// The shell: runs commands and pipelines (a | b | c), with output to a file (> file replaces it,
+// >> file appends to it). Commands without a slash are looked up in /bin.
+// Each pipeline is a process group in the foreground, so Ctrl-C ends it, not the shell.
 //   sh            interactive, reads lines from stdin
 //   sh -c LINE    runs LINE and exits with its status
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +46,28 @@ static int split_words(char *s, char *argv[])
     return argc;
 }
 
+// Takes "> file" and ">> file" (also written ">file") out of argv; *file gets the last one, or
+// NULL. Returns the words left, or -1 if a > has no file.
+static int take_redirect(char *argv[], char **file, int *append)
+{
+    int n = 0;
+    *file = NULL;
+    for (int i = 0; argv[i] != NULL; i++)
+    {
+        if (argv[i][0] != '>')
+        {
+            argv[n++] = argv[i];
+            continue;
+        }
+        *append = argv[i][1] == '>';
+        *file = argv[i] + 1 + *append;
+        if (**file == '\0' && (*file = argv[++i]) == NULL)
+            return -1;
+    }
+    argv[n] = NULL;
+    return n;
+}
+
 // in a child: replaces it with the program, or exits 127
 static void exec_command(char **argv)
 {
@@ -84,14 +108,18 @@ static int run_line(char *line)
         cmds[n++] = p + 1;
     }
 
+    char *outs[CMDS_MAX];
+    int appends[CMDS_MAX];
     for (int i = 0; i < n; i++)
     {
         int argc = split_words(cmds[i], argvs[i]);
         if (argc == 0 && n == 1)
             return -1; // empty line
+        if (argc > 0)
+            argc = take_redirect(argvs[i], &outs[i], &appends[i]);
         if (argc <= 0)
         {
-            fprintf(stderr, argc < 0 ? "sh: too many arguments\n" : "sh: syntax error near |\n");
+            fprintf(stderr, argc < 0 ? "sh: too many arguments, or > without a file\n" : "sh: syntax error\n");
             return -1;
         }
     }
@@ -131,6 +159,17 @@ static int run_line(char *line)
                 dup2(fds[1], STDOUT_FILENO);
                 close(fds[1]);
                 close(fds[0]);
+            }
+            if (outs[i] != NULL)
+            {
+                int fd = open(outs[i], O_WRONLY | O_CREAT | (appends[i] ? O_APPEND : O_TRUNC), 0644);
+                if (fd < 0)
+                {
+                    fprintf(stderr, "sh: %s: cannot open\n", outs[i]);
+                    _exit(1);
+                }
+                dup2(fd, STDOUT_FILENO);
+                close(fd);
             }
             exec_command(argvs[i]);
         }

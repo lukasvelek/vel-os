@@ -10,7 +10,7 @@
 #define SYS_FORK        4  // fork() -> child pid in the parent, 0 in the child
 #define SYS_EXECVE      5  // execve(path, argv, envp)
 #define SYS_WAITPID     6  // waitpid(pid, int *status, options) -> pid, 0 with WNOHANG
-#define SYS_OPEN        7  // open(path, flags) -> fd; read-only for now
+#define SYS_OPEN        7  // open(path, flags) -> fd; O_CREAT makes a file (mode 0644; no mode argument)
 #define SYS_CLOSE       8  // close(fd)
 #define SYS_PIPE        9  // pipe(int fds[2]): fds[0] reads, fds[1] writes
 #define SYS_DUP2        10 // dup2(old, new) -> new
@@ -35,6 +35,9 @@
 #define SYS_DUP         29 // dup(fd) -> lowest free fd
 #define SYS_TCGETPGRP   30 // tcgetpgrp() -> the console's foreground process group
 #define SYS_REBOOT      31 // reboot(RB_POWER_OFF or RB_AUTOBOOT); returns only on failure
+#define SYS_MKDIR       32 // mkdir(path)
+#define SYS_UNLINK      33 // unlink(path, flags): a file, or with AT_REMOVEDIR an empty directory
+#define SYS_FTRUNCATE   34 // ftruncate(fd, size); fd must be open for writing
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -62,16 +65,22 @@
 #define EAGAIN  11
 #define ENOMEM  12
 #define EFAULT  14
+#define EBUSY   16
+#define EEXIST  17
+#define ENODEV  19
 #define ENOTDIR 20
 #define EISDIR  21
 #define EINVAL  22
 #define EMFILE  24
 #define ENOTTY  25
+#define EFBIG   27
 #define ENOSPC  28
 #define EROFS   30
 #define ESPIPE  29
 #define EPIPE   32
+#define ENAMETOOLONG 36
 #define ENOSYS  38
+#define ENOTEMPTY 39
 
 #define SIGILL  4
 #define SIGFPE  8
@@ -94,7 +103,16 @@
 #define SIG_SETMASK 2
 
 #define WNOHANG 1
-#define O_RDONLY 0
+#define O_RDONLY    0
+#define O_WRONLY    1
+#define O_RDWR      2
+#define O_ACCMODE   3
+#define O_CREAT     0x40
+#define O_EXCL      0x80
+#define O_TRUNC     0x200
+#define O_APPEND    0x400
+#define O_DIRECTORY 0x10000
+#define AT_REMOVEDIR 0x200
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2

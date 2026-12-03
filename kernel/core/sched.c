@@ -326,3 +326,20 @@ uint64_t thread_fs_base(void)
 {
     return this_cpu()->current->fs_base;
 }
+
+void mutex_lock(struct mutex *m)
+{
+    uint64_t flags = spin_lock_irqsave(&m->lock);
+    while (m->held)
+        wait_on(&m->wq, &m->lock); // not interruptible: holders only wait for disks
+    m->held = true;
+    spin_unlock_irqrestore(&m->lock, flags);
+}
+
+void mutex_unlock(struct mutex *m)
+{
+    uint64_t flags = spin_lock_irqsave(&m->lock);
+    m->held = false;
+    wake_all(&m->wq);
+    spin_unlock_irqrestore(&m->lock, flags);
+}

@@ -139,28 +139,24 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     struct vnode *f = vfs_lookup(path);
     if (f == NULL)
         return -ENOENT;
-    if (f->type != VFS_FILE || f->size == 0)
-        return -ENOEXEC;
-
-    // initrd files are used in place; others are read into the heap first.
-    // shortcut: the heap copy is the whole file; map pages from the page cache once there is one
-    const void *image = f->ops->data != NULL ? f->ops->data(f) : NULL;
-    void *copy = NULL;
-    if (image == NULL)
+    // shortcut: the whole file is read into the heap (so at most 64 MiB); map pages from a
+    // page cache once there is one
+    uint64_t size = f->size;
+    void *image = NULL;
+    bool ok = f->type == VFS_FILE && size > 0 && size <= 64 * 1024 * 1024
+        && (image = kmalloc(size)) != NULL && vfs_read(f, 0, image, size) == (int64_t)size;
+    vfs_put(f);
+    if (!ok)
     {
-        if ((copy = kmalloc(f->size)) == NULL || vfs_read(f, 0, copy, f->size) != (int64_t)f->size)
-        {
-            kfree(copy);
-            return -ENOEXEC;
-        }
-        image = copy;
+        kfree(image);
+        return -ENOEXEC;
     }
 
     *mem = (struct uspace){ 0 };
     uint64_t pml4 = vmm_new_address_space();
     uint64_t entry, end;
-    int64_t err = elf_load(pml4, image, f->size, USER_PROGRAM_LIMIT, mem, &entry, &end);
-    kfree(copy);
+    int64_t err = elf_load(pml4, image, size, USER_PROGRAM_LIMIT, mem, &entry, &end);
+    kfree(image);
 
     // the stack: an area that fills in as it's used, with the top page there from the start
     uint64_t top_page = 0;

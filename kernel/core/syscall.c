@@ -248,7 +248,34 @@ static int64_t sys_stat(uint64_t user_path, uint64_t out)
         return -ENOENT;
     uint32_t type = v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v) : SYS_STAT_FILE;
     struct sys_stat st = { .type = type, .size = v->size };
+    vfs_put(v);
     return copy_to_user(out, &st, sizeof(st));
+}
+
+static int64_t sys_mkdir(uint64_t user_path)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    return err < 0 ? err : vfs_create(path, VFS_DIR, NULL);
+}
+
+static int64_t sys_unlink(uint64_t user_path, uint64_t flags)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    if (err == 0 && (flags & ~(uint64_t)AT_REMOVEDIR) != 0)
+        err = -EINVAL;
+    return err < 0 ? err : vfs_unlink(path, flags & AT_REMOVEDIR);
+}
+
+static int64_t sys_ftruncate(int64_t fd, int64_t size)
+{
+    struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+    if (f->type != SYS_STAT_FILE || (f->flags & O_ACCMODE) == O_RDONLY || size < 0)
+        return -EINVAL;
+    return vfs_truncate(f->vnode, (uint64_t)size);
 }
 
 static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
@@ -272,8 +299,12 @@ static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
     if ((offset > 0 && base > INT64_MAX - offset) || base + offset < 0)
         return -EINVAL;
 
-    f->offset = base + offset; // shortcut: no lock; two processes sharing an open file race here
-    return (int64_t)f->offset;
+    // shortcut: SEEK_CUR read the offset before taking the lock; a read or write by another
+    // process sharing the file in between is lost from the result
+    mutex_lock(&f->lock);
+    f->offset = base + offset;
+    mutex_unlock(&f->lock);
+    return base + offset;
 }
 
 static int64_t sys_readdir(int64_t fd, uint64_t out)
@@ -288,9 +319,12 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
     if (!user_writable(out, sizeof(struct sys_dirent)))
         return -EFAULT;
 
-    if (vfs_readdir(f->vnode, f->offset, &d) < 0)
+    mutex_lock(&f->lock);
+    bool more = vfs_readdir(f->vnode, f->offset, &d) == 0;
+    f->offset += more;
+    mutex_unlock(&f->lock);
+    if (!more)
         return 0; // no more entries
-    f->offset++;
 
     struct sys_dirent *u = (struct sys_dirent *)out;
     memcpy(u->name, d.name, sizeof(u->name));
@@ -433,6 +467,9 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_DUP2:        result = sys_dup2(a1, a2); break;
         case SYS_FSTAT:       result = sys_fstat(a1, a2); break;
         case SYS_STAT:        result = sys_stat(a1, a2); break;
+        case SYS_MKDIR:       result = sys_mkdir(a1); break;
+        case SYS_UNLINK:      result = sys_unlink(a1, a2); break;
+        case SYS_FTRUNCATE:   result = sys_ftruncate(a1, (int64_t)a2); break;
         case SYS_SEEK:        result = sys_seek(a1, (int64_t)a2, a3); break;
         case SYS_READDIR:     result = sys_readdir(a1, a2); break;
         case SYS_KILL:        result = process_kill(a1, (int)a2); break;

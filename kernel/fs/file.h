@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "core/sched.h"
 #include "fs/vfs.h"
 
 // An open file: what a file descriptor points at. Shared by fds after dup2 and fork.
@@ -15,11 +16,11 @@ struct file_ops {
 struct file {
     uint32_t refs;
     uint32_t type;      // SYS_STAT_* (syscall.h), for fstat
+    uint32_t flags;     // O_ACCMODE bits and O_APPEND, for files in the vfs
     const struct file_ops *ops;
-    struct vnode *vnode; // for files and directories
-    // shortcut: not locked; two processes using one shared file at once may read the same
-    // bytes. Lock it when reads can sleep (ext2, M15).
-    uint64_t offset;    // read position; the entry index for directories
+    struct vnode *vnode; // files, directories and devices: a reference, dropped at the last close
+    struct mutex lock;  // guards offset for files in the vfs, whose reads and writes sleep
+    uint64_t offset;    // read/write position; the entry index for directories
     void *priv;         // the pipe, for pipe ends
 };
 
@@ -27,5 +28,7 @@ struct file *file_alloc(const struct file_ops *ops, uint32_t type);
 void file_ref(struct file *f);
 void file_unref(struct file *f); // closes it when the last reference goes
 
-struct file *file_open(const char *path, uint64_t flags, int64_t *err); // NULL and -errno in *err on failure
+// open(2): flags are O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY (others are
+// ignored). NULL and -errno in *err on failure
+struct file *file_open(const char *path, uint64_t flags, int64_t *err);
 struct file *console_open(void);  // the keyboard (through the tty) and the screen
