@@ -1,5 +1,5 @@
-// The first user process. Shows the message of the day, keeps a shell running, and collects
-// the exit status of every orphan it adopts.
+// The first user process (root). Shows the message of the day, keeps a login prompt running
+// on the console, and collects the exit status of every orphan it adopts.
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -19,23 +19,23 @@ int main(void)
 
     for (;;)
     {
-        int shell = fork();
-        if (shell == 0)
+        int login = fork();
+        if (login == 0)
         {
-            char *argv[] = { "/bin/sh", NULL };
+            char *argv[] = { "/bin/login", NULL };
             execv(argv[0], argv);
-            dprintf(STDERR_FILENO, "init: cannot start /bin/sh\n");
+            dprintf(STDERR_FILENO, "init: cannot start /bin/login\n");
             _exit(127);
         }
-        if (shell < 0)
+        if (login < 0)
             return 1;
 
         int status = 0, pid;
-        while ((pid = wait(&status)) != shell && pid > 0)
+        while ((pid = wait(&status)) != login && pid > 0)
             ; // an adopted orphan: nothing to do but collect it
 
         if (WIFEXITED(status) && WEXITSTATUS(status) == 127)
-            return 1; // the shell can't start; the kernel reports that init exited
-        printf("init: shell exited, starting a new one\n");
+            return 1; // login can't start; the kernel reports that init exited
+        printf("init: session ended, starting a new login\n");
     }
 }

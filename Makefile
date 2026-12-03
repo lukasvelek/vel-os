@@ -129,8 +129,25 @@ $(LIMINE)/limine:
 ESP_MB := 64
 ROOT_MB := 128
 IMG_DEPS := build/kernel.elf $(USER_BINS) $(PORT_BINS) $(ROOT_FILES) $(LIMINE)/limine
+
+# Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
+# /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
+# directories 0755, programs 0755, other files 0644, then these exceptions.
+PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' \
+	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
+# $(1): the ext2 image made from build/root
+define set_perms
+	cd build/root && { find . -type d -printf 'sif /%P mode 040755\n'; \
+		find . -type f -printf 'sif /%P mode 0100644\n'; \
+		find bin -type f -printf 'sif /%p mode 0100755\n'; \
+		find . -printf 'sif /%P uid 0\nsif /%P gid 0\n'; \
+		printf '%s\n' $(PERMS); } > $(abspath $(1)).perms
+	debugfs -w -f $(1).perms $(1) > /dev/null
+	rm $(1).perms
+endef
+
 define build_img
-	mkdir -p build/root/dev build/root/boot build/root/tmp
+	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user
 	cp -r root/. build/root/
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
@@ -142,6 +159,7 @@ define build_img
 	mcopy -i $@.esp $(1) ::/boot/limine/limine.conf
 	truncate -s $(ROOT_MB)M $@.root
 	mkfs.ext2 -q -F -b 4096 -L velos-root -O ^dir_index -E root_owner=0:0 -d build/root $@.root
+	$(call set_perms,$@.root)
 	truncate -s $$((1 + $(ESP_MB) + $(ROOT_MB) + 1))M $@
 	sgdisk -a 1 -n 1:2048:+$(ESP_MB)M -t 1:ef00 -c 1:esp -n 2:0:+$(ROOT_MB)M -t 2:8300 -c 2:velos-root \
 		-n 3:34:2047 -t 3:ef02 -c 3:limine-bios $@ > /dev/null
@@ -177,6 +195,9 @@ build/%.img:
 # The AHCI disk goes on port 1 of the q35 controller. The boot disk ($<) comes after the
 # scratch virtio disk, so it is vdb. Both network cards sit on one hub with QEMU's user network
 # (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test.
+# SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
+QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand
+
 QEMU_DEVICES = -device edu \
 	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh' \
 	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
@@ -190,16 +211,16 @@ QEMU_DEVICES = -device edu \
 	-drive file=$<,if=none,id=boot,format=raw -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0
 
 run: build/vel-os.img $(DISKS)
-	qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
 run-bios: build/vel-os.img $(DISKS)
-	qemu-system-x86_64 -M q35 -m 2G -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
 
 # Boots the test disk headless; /bin/test reports to serial and the kernel exits QEMU
 # with 1 (pass) or 3 (fail) through isa-debug-exit. timeout catches hangs. Then Linux's
 # tools check both filesystems and read what VEL OS wrote (tools/check-disk.sh).
 test: build/test.img $(DISKS)
-	@timeout 300 qemu-system-x86_64 -M q35 -m 2G -bios $(OVMF) -serial stdio -display none \
+	@timeout 300 qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -display none \
 		-no-reboot -smp 4 $(QEMU_DEVICES) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
 	status=$$?; \
 	if [ $$status -ne 1 ]; then echo "make test: FAILED (qemu exit status $$status)"; exit 1; fi

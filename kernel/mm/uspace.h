@@ -15,6 +15,7 @@ struct uspace {
     struct vm_area *areas;
     uint32_t count;
     uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
+    uint64_t mmap_top;       // mmap looks for room below this
 };
 
 // Nothing is mapped at or above this: the top user page stays unmapped, so a user rip or
@@ -25,6 +26,8 @@ struct uspace {
 enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM };
 
 int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot); // 0 or -ENOMEM
+// ASLR for a new program that ends at program_end: puts the brk heap and the mmap area at random places
+void uspace_layout(struct uspace *us, uint64_t program_end);
 void uspace_free(struct uspace *us); // the area list; the pages go with the address space
 void uspace_copy(struct uspace *dst, const struct uspace *src); // for fork
 

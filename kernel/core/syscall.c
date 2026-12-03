@@ -39,7 +39,7 @@ void syscall_init(void)
     // (user selectors) is only filled in for completeness.
     wrmsr(MSR_STAR, ((uint64_t)(GDT_USER_DATA - 8) << 48) | ((uint64_t)GDT_KERNEL_CODE << 32));
     wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
-    wrmsr(MSR_SFMASK, 0x700); // clear tf, if and df on entry
+    wrmsr(MSR_SFMASK, 0x40700); // clear tf, if, df and ac on entry (a user's ac would turn SMAP off)
 }
 
 
@@ -53,7 +53,9 @@ static int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
         if ((i == 0 || (src + i) % PAGE_SIZE == 0) && !user_readable(src + i, 1))
             return -EFAULT;
 
+        user_access_begin();
         dst[i] = ((const char *)src)[i];
+        user_access_end();
         if (dst[i] == '\0')
             return 0;
     }
@@ -73,7 +75,9 @@ static int64_t copy_strings_from_user(char *strs[ARGS_MAX + 1], char *buf, size_
         if (slot < user_array || !user_readable(slot, sizeof(uint64_t)))
             return -EFAULT;
 
+        user_access_begin();
         uint64_t str = *(const uint64_t *)slot;
+        user_access_end();
         if (str == 0)
             break;
         if (n == ARGS_MAX)
@@ -95,7 +99,9 @@ static int64_t copy_from_user(void *dst, uint64_t src, size_t len)
 {
     if (!user_readable(src, len))
         return -EFAULT;
+    user_access_begin();
     memcpy(dst, (const void *)src, len);
+    user_access_end();
     return 0;
 }
 
@@ -103,7 +109,9 @@ static int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
 {
     if (!user_writable(dst, len))
         return -EFAULT;
+    user_access_begin();
     memcpy((void *)dst, src, len);
+    user_access_end();
     return 0;
 }
 
@@ -141,7 +149,10 @@ static int64_t sys_read(int64_t fd, uint64_t buf, uint64_t len)
         return -EBADF;
     if (!user_writable(buf, len))
         return -EFAULT;
-    return f->ops->read(f, (void *)buf, len);
+    user_access_begin(); // the file writes straight into the user's buffer
+    int64_t n = f->ops->read(f, (void *)buf, len);
+    user_access_end();
+    return n;
 }
 
 static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len)
@@ -151,17 +162,20 @@ static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len)
         return -EBADF;
     if (!user_readable(buf, len))
         return -EFAULT;
-    return f->ops->write(f, (const void *)buf, len);
+    user_access_begin(); // the file reads straight from the user's buffer
+    int64_t n = f->ops->write(f, (const void *)buf, len);
+    user_access_end();
+    return n;
 }
 
-static int64_t sys_open(uint64_t user_path, uint64_t flags)
+static int64_t sys_open(uint64_t user_path, uint64_t flags, uint64_t mode)
 {
     char path[PATH_MAX];
     int64_t err = copy_string_from_user(path, user_path, sizeof(path));
     if (err < 0)
         return err;
 
-    struct file *f = file_open(path, flags, &err);
+    struct file *f = file_open(path, flags, mode & 07777 & ~thread_current_process()->umask, &err);
     return f != NULL ? fd_install(f) : err;
 }
 
@@ -197,8 +211,10 @@ static int64_t sys_pipe(uint64_t user_fds)
         return wfd;
     }
 
+    user_access_begin();
     ((int *)user_fds)[0] = (int)rfd;
     ((int *)user_fds)[1] = (int)wfd;
+    user_access_end();
     return 0;
 }
 
@@ -233,7 +249,11 @@ static int64_t sys_fstat(int64_t fd, uint64_t out)
     if (f == NULL)
         return -EBADF;
 
-    struct sys_stat st = { .type = f->type, .size = f->vnode != NULL ? f->vnode->size : 0 };
+    // pipes, sockets and the console have no vnode: they are the caller's, rw-------
+    struct vnode *v = f->vnode;
+    const struct cred *c = current_cred();
+    struct sys_stat st = { .type = f->type, .size = v != NULL ? v->size : 0, .mode = v != NULL ? v->mode : 0600,
+                           .uid = v != NULL ? v->uid : c->euid, .gid = v != NULL ? v->gid : c->egid };
     return copy_to_user(out, &st, sizeof(st));
 }
 
@@ -248,16 +268,38 @@ static int64_t sys_stat(uint64_t user_path, uint64_t out)
     if (v == NULL)
         return -ENOENT;
     uint32_t type = v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v) : SYS_STAT_FILE;
-    struct sys_stat st = { .type = type, .size = v->size };
+    struct sys_stat st = { .type = type, .size = v->size, .mode = v->mode, .uid = v->uid, .gid = v->gid };
     vfs_put(v);
     return copy_to_user(out, &st, sizeof(st));
 }
 
-static int64_t sys_mkdir(uint64_t user_path)
+static int64_t sys_mkdir(uint64_t user_path, uint64_t mode)
 {
     char path[PATH_MAX];
     int64_t err = copy_string_from_user(path, user_path, sizeof(path));
-    return err < 0 ? err : vfs_create(path, VFS_DIR, NULL);
+    return err < 0 ? err : vfs_create(path, VFS_DIR, mode & 07777 & ~thread_current_process()->umask, NULL);
+}
+
+static int64_t sys_chmod(uint64_t user_path, uint64_t mode)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    return err < 0 ? err : vfs_chmod(path, mode & 07777);
+}
+
+static int64_t sys_chown(uint64_t user_path, uint64_t uid, uint64_t gid)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_string_from_user(path, user_path, sizeof(path));
+    return err < 0 ? err : vfs_chown(path, (uint32_t)uid, (uint32_t)gid);
+}
+
+static int64_t sys_umask(uint64_t mask)
+{
+    struct process *p = thread_current_process();
+    uint32_t old = p->umask;
+    p->umask = mask & 0777;
+    return old;
 }
 
 static int64_t sys_unlink(uint64_t user_path, uint64_t flags)
@@ -328,8 +370,10 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
         return 0; // no more entries
 
     struct sys_dirent *u = (struct sys_dirent *)out;
+    user_access_begin();
     memcpy(u->name, d.name, sizeof(u->name));
     u->type = d.type == VFS_DIR ? SYS_STAT_DIR : d.type == VFS_DEV ? SYS_STAT_CHR : SYS_STAT_FILE;
+    user_access_end();
     return 1;
 }
 
@@ -426,7 +470,10 @@ static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags
         return -EFAULT;
     if (user_addr != 0 && (err = copy_addr_from_user(&addr, user_addr, addr_len)) < 0)
         return err;
-    return socket_sendto(f, (const void *)buf, len, flags, user_addr != 0 ? &addr : NULL);
+    user_access_begin();
+    int64_t n = socket_sendto(f, (const void *)buf, len, flags, user_addr != 0 ? &addr : NULL);
+    user_access_end();
+    return n;
 }
 
 static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t user_len)
@@ -439,7 +486,9 @@ static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t fla
         return -EFAULT;
 
     struct sys_sockaddr_in from;
+    user_access_begin();
     int64_t n = socket_recvfrom(f, (void *)buf, len, flags, user_addr != 0 ? &from : NULL);
+    user_access_end();
     if (n >= 0 && user_addr != 0 && (err = copy_addr_to_user(user_addr, user_len, &from)) < 0)
         return err;
     return n;
@@ -510,7 +559,11 @@ static int64_t sys_waitpid(int64_t pid, uint64_t user_status, uint64_t options)
 
     // writable again: waiting may have taken a while, but nothing else runs in this address space
     if (result > 0 && user_status != 0 && user_writable(user_status, sizeof(int)))
+    {
+        user_access_begin();
         *(int *)user_status = status;
+        user_access_end();
+    }
     return result;
 }
 
@@ -537,9 +590,10 @@ static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
     return 0;
 }
 
-// shortcut: anyone may power off; only root once there are users (M20)
 static int64_t sys_reboot(uint64_t cmd)
 {
+    if (current_cred()->euid != 0)
+        return -EPERM;
     if (cmd == RB_POWER_OFF)
         acpi_poweroff();
     if (cmd == RB_AUTOBOOT)
@@ -607,14 +661,14 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_FORK:        result = process_fork(f); break;
         case SYS_EXECVE:      result = sys_execve(f, a1, a2, a3); break;
         case SYS_WAITPID:     result = sys_waitpid(a1, a2, a3); break;
-        case SYS_OPEN:        result = sys_open(a1, a2); break;
+        case SYS_OPEN:        result = sys_open(a1, a2, a3); break;
         case SYS_CLOSE:       result = sys_close(a1); break;
         case SYS_PIPE:        result = sys_pipe(a1); break;
         case SYS_DUP:         result = sys_dup(a1); break;
         case SYS_DUP2:        result = sys_dup2(a1, a2); break;
         case SYS_FSTAT:       result = sys_fstat(a1, a2); break;
         case SYS_STAT:        result = sys_stat(a1, a2); break;
-        case SYS_MKDIR:       result = sys_mkdir(a1); break;
+        case SYS_MKDIR:       result = sys_mkdir(a1, a2); break;
         case SYS_UNLINK:      result = sys_unlink(a1, a2); break;
         case SYS_FTRUNCATE:   result = sys_ftruncate(a1, (int64_t)a2); break;
         case SYS_SEEK:        result = sys_seek(a1, (int64_t)a2, a3); break;
@@ -645,6 +699,16 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_BRK:         result = (int64_t)uspace_brk(mem, a1); break;
         case SYS_SET_FS_BASE: result = sys_set_fs_base(a1); break;
         case SYS_CLOCK_GET:   result = sys_clock_get(a1); break;
+        case SYS_GETUID:      result = current_cred()->ruid; break;
+        case SYS_GETEUID:     result = current_cred()->euid; break;
+        case SYS_GETGID:      result = current_cred()->rgid; break;
+        case SYS_GETEGID:     result = current_cred()->egid; break;
+        case SYS_SETUID:      result = process_setuid(a1); break;
+        case SYS_SETGID:      result = process_setgid(a1); break;
+        case SYS_CHMOD:       result = sys_chmod(a1, a2); break;
+        case SYS_CHOWN:       result = sys_chown(a1, a2, a3); break;
+        case SYS_UMASK:       result = sys_umask(a1); break;
+        case SYS_TTY_ECHO:    result = tty_echo((int64_t)a1 < 0 ? -1 : a1 != 0); break;
         default:              result = -ENOSYS; break;
     }
 

@@ -48,6 +48,10 @@ struct fat_node {
 
 static const struct vnode_ops fat_ops;
 
+// FAT has no owners or permissions: everything belongs to root, rwxr-xr-x (as Linux mounts it by
+// default), so only root changes the ESP
+#define FAT_MODE 0755
+
 static uint16_t rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -360,7 +364,7 @@ static struct fat_node *get_node(struct fat_fs *fs, uint64_t off, const uint8_t 
     struct fat_node *n = kmalloc(sizeof(*n));
     bool dir = raw[11] & ATTR_DIR;
     *n = (struct fat_node){ .vn = { .type = dir ? VFS_DIR : VFS_FILE, .size = dir ? 0 : rd32(raw + 28),
-                                    .refs = 1, .ops = &fat_ops },
+                                    .refs = 1, .ops = &fat_ops, .mode = FAT_MODE },
                             .fs = fs, .entry = off, .first = entry_first(raw), .next = fs->nodes };
     if (n->first != 0 && !valid_cluster(fs, n->first))
     {
@@ -657,8 +661,10 @@ static int make_short(struct fat_node *d, const char *name, size_t len, uint8_t 
     return result;
 }
 
-static int fat_create(struct vnode *vn, const char *name, size_t len, uint32_t type, struct vnode **out)
+static int fat_create(struct vnode *vn, const char *name, size_t len, uint32_t type, uint32_t mode,
+                      uint32_t uid, uint32_t gid, struct vnode **out)
 {
+    (void)mode, (void)uid, (void)gid; // FAT has no owners: see FAT_MODE
     struct fat_node *d = (struct fat_node *)vn;
     struct fat_fs *fs = d->fs;
     struct fat_entry *e = kmalloc(sizeof(*e));
@@ -933,7 +939,7 @@ struct vnode *fat_mount(struct block_dev *dev)
     set_dirty(fs, true);
 
     struct fat_node *root = kmalloc(sizeof(*root));
-    *root = (struct fat_node){ .vn = { .type = VFS_DIR, .refs = 1, .ops = &fat_ops }, .fs = fs,
+    *root = (struct fat_node){ .vn = { .type = VFS_DIR, .refs = 1, .ops = &fat_ops, .mode = FAT_MODE }, .fs = fs,
                                .first = fs->root_cluster };
     kprintf("fat: %s: FAT32, %u clusters of %u bytes\n", dev->name, clusters, fs->cluster_bytes);
     result = &root->vn;

@@ -163,6 +163,25 @@ static void write_inode(struct ext2_node *n)
     put_bytes(n->fs, inode_off(n->fs, n->ino), &n->in, sizeof(n->in));
 }
 
+// the vnode's mode and owner from the inode (Linux keeps the ids' high 16 bits in osd2)
+static void load_attrs(struct ext2_node *n)
+{
+    n->vn.mode = n->in.mode & 07777;
+    n->vn.uid = n->in.uid | (uint32_t)rd16(n->in.osd2 + 4) << 16;
+    n->vn.gid = n->in.gid | (uint32_t)rd16(n->in.osd2 + 6) << 16;
+}
+
+// sets mode (permission bits) and owner in the inode and the vnode; the caller writes the inode
+static void store_attrs(struct ext2_node *n, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+    n->in.mode = (n->in.mode & S_IFMT) | (mode & 07777);
+    n->in.uid = (uint16_t)uid;
+    n->in.gid = (uint16_t)gid;
+    wr16(n->in.osd2 + 4, (uint16_t)(uid >> 16));
+    wr16(n->in.osd2 + 6, (uint16_t)(gid >> 16));
+    load_attrs(n);
+}
+
 static uint32_t vfs_type(uint16_t mode)
 {
     return (mode & S_IFMT) == S_IFDIR ? VFS_DIR : (mode & S_IFMT) == S_IFREG ? VFS_FILE : 0;
@@ -198,6 +217,7 @@ static struct ext2_node *get_node(struct ext2_fs *fs, uint32_t ino)
     }
     n->vn = (struct vnode){ .type = vfs_type(n->in.mode), .refs = 1, .ops = &ext2_ops };
     n->vn.size = n->in.size | (n->vn.type == VFS_FILE ? (uint64_t)n->in.size_high << 32 : 0);
+    load_attrs(n);
     n->fs = fs;
     n->ino = ino;
     n->next = fs->nodes;
@@ -793,7 +813,8 @@ static int ext2_readdir(struct vnode *vn, uint64_t index, struct vfs_dirent *out
     return r == 1 ? 0 : -1;
 }
 
-static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t type, struct vnode **out)
+static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t type, uint32_t mode,
+                       uint32_t uid, uint32_t gid, struct vnode **out)
 {
     struct ext2_node *dir = (struct ext2_node *)vn;
     struct ext2_fs *fs = dir->fs;
@@ -829,9 +850,10 @@ static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t 
     put_bytes(fs, at, fs->zero, fs->inode_size);
     struct ext2_node *n = kmalloc(sizeof(*n));
     uint32_t t = now();
-    n->in = (struct ext2_inode){ .mode = is_dir ? S_IFDIR | 0755 : S_IFREG | 0644,
+    n->in = (struct ext2_inode){ .mode = is_dir ? S_IFDIR : S_IFREG,
                                  .links = is_dir ? 2 : 1, .atime = t, .ctime = t, .mtime = t };
     n->vn = (struct vnode){ .type = type, .size = 0, .refs = 1, .ops = &ext2_ops };
+    store_attrs(n, mode, uid, gid);
     n->fs = fs;
     n->ino = ino;
     n->next = fs->nodes;
@@ -935,6 +957,21 @@ static void ext2_put(struct vnode *vn)
     mutex_unlock(&fs->lock);
 }
 
+static int ext2_setattr(struct vnode *vn, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    mutex_lock(&n->fs->lock);
+    int err = n->fs->readonly ? -EROFS : 0;
+    if (err == 0)
+    {
+        store_attrs(n, mode, uid, gid);
+        n->in.ctime = now();
+        write_inode(n);
+    }
+    mutex_unlock(&n->fs->lock);
+    return err;
+}
+
 static void ext2_unmount(struct vnode *root)
 {
     struct ext2_fs *fs = ((struct ext2_node *)root)->fs;
@@ -961,6 +998,7 @@ static const struct vnode_ops ext2_ops = {
     .unlink = ext2_unlink,
     .put = ext2_put,
     .unmount = ext2_unmount,
+    .setattr = ext2_setattr,
 };
 
 struct vnode *ext2_mount(struct block_dev *dev)

@@ -21,6 +21,7 @@
 #include "raw_syscall.h"
 
 static int failures;
+static int capture_uid = -1; // >= 0: run_capture's program runs as this user (and group)
 
 static void check(int ok, const char *what)
 {
@@ -42,6 +43,8 @@ static int run_capture(char *const argv[], char *out, size_t size)
         dup2(fds[1], STDOUT_FILENO);
         close(fds[0]);
         close(fds[1]);
+        if (capture_uid >= 0 && (setgid(capture_uid) < 0 || setuid(capture_uid) < 0))
+            _exit(126);
         execv(argv[0], argv);
         _exit(127);
     }
@@ -96,7 +99,7 @@ static void test_exec(void)
 
     char *none[] = { "x", NULL };
     check(execv("/nope", none) == -1 && errno == ENOENT, "execve of a missing file: ENOENT");
-    check(execv("/etc/motd", none) == -1 && errno == ENOEXEC, "execve of a text file: ENOEXEC");
+    check(execv("/etc/motd", none) == -1 && errno == EACCES, "execve of a file without x permission: EACCES");
     check(execv("/bin", none) == -1 && errno == ENOEXEC, "execve of a directory: ENOEXEC");
 
     // the environment reaches the new program (this program, in its --getenv mode)
@@ -426,6 +429,95 @@ static void test_disk(void)
           && dir_has("/boot", "A long file name from VEL OS.txt"), "files for Linux to read");
 }
 
+// ---- users and permissions (M20) ----
+
+// a copy of src at dst; 0 or -1
+static int copy_file(const char *src, const char *dst)
+{
+    int in = open(src, O_RDONLY), out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    char buf[4096];
+    long n = -1;
+    while (in >= 0 && out >= 0 && (n = read(in, buf, sizeof(buf))) > 0)
+        if (write(out, buf, n) != n)
+        {
+            n = -1;
+            break;
+        }
+    close(in);
+    close(out);
+    return n == 0 ? 0 : -1;
+}
+
+// runs as uid 1000 in a child of root; returns how many of its checks failed
+static int as_user(void)
+{
+    int before = failures;
+    struct stat st;
+
+    check(setgid(1000) == 0 && setuid(1000) == 0 && getuid() == 1000 && geteuid() == 1000
+          && getgid() == 1000 && getegid() == 1000, "user: setgid + setuid drop root");
+    check(setuid(0) == -1 && errno == EPERM, "user: root can't be had back");
+    check(open("/tmp/secret", O_RDONLY) == -1 && errno == EACCES, "user: can't read root's 0600 file");
+    check(open("/etc/shadow", O_RDONLY) == -1 && errno == EACCES, "user: can't read /etc/shadow");
+    check(open("/tmp/private/f", O_RDONLY) == -1, "user: can't open a file in root's 0700 directory");
+    check(open("/bin/new", O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES, "user: can't create files in /bin");
+    check(open("/dev/kbd", O_RDONLY) == -1 && errno == EACCES, "user: can't read root's keyboard");
+    check(unlink("/tmp/secret") == -1 && errno == EPERM, "user: can't remove root's file from sticky /tmp");
+    check(chmod("/tmp/secret", 0666) == -1 && errno == EPERM, "user: can't chmod root's file");
+    check(chown("/tmp/secret", 1000, 1000) == -1 && errno == EPERM, "user: can't chown");
+    check(kill(getppid(), SIGKILL) == -1 && errno == EPERM, "user: can't kill a root process");
+    check(reboot(RB_POWER_OFF) == -1 && errno == EPERM, "user: can't power off");
+    check(socket(AF_INET, SOCK_RAW, IPPROTO_ICMP) == -1 && errno == EPERM, "user: can't open a raw socket");
+
+    int fd = open("/tmp/mine", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    check(fd >= 0 && fstat(fd, &st) == 0 && st.st_uid == 1000 && st.st_gid == 1000 && (st.st_mode & 07777) == 0600,
+          "user: a new file is the user's, with the mode asked for");
+    close(fd);
+    check(chmod("/tmp/mine", 0644) == 0 && stat("/tmp/mine", &st) == 0 && (st.st_mode & 07777) == 0644,
+          "user: may chmod their own file");
+    check(unlink("/tmp/mine") == 0, "user: may remove their own file from /tmp");
+    return failures - before;
+}
+
+static void test_users(void)
+{
+    struct stat st;
+    char out[128];
+
+    check(getuid() == 0 && geteuid() == 0, "the test suite runs as root");
+    check(stat("/tmp", &st) == 0 && (st.st_mode & 07777) == 01777 && st.st_uid == 0, "/tmp is root's, 1777");
+    check(stat("/etc/shadow", &st) == 0 && (st.st_mode & 07777) == 0600 && st.st_uid == 0, "/etc/shadow is root's, 0600");
+    check(stat("/home/user", &st) == 0 && st.st_uid == 1000 && st.st_gid == 1000, "/home/user is user's");
+
+    check(umask(077) == 022 && umask(022) == 077, "umask starts at 022");
+    int fd = open("/tmp/umask", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    check(fd >= 0 && fstat(fd, &st) == 0 && (st.st_mode & 07777) == 0644 && st.st_uid == 0, "open applies the umask");
+    close(fd);
+    unlink("/tmp/umask");
+
+    check(write_file("/tmp/secret", "s") == 0 && chmod("/tmp/secret", 0600) == 0 && stat("/tmp/secret", &st) == 0
+          && (st.st_mode & 07777) == 0600, "chmod 0600");
+    check(mkdir("/tmp/private", 0700) == 0 && write_file("/tmp/private/f", "x") == 0, "mkdir 0700");
+    check(exited_with(in_child(as_user), 0), "an unprivileged user is kept out (the user: checks)");
+
+    // a setuid program runs as its owner; the same program without the bit, as its caller
+    char *suid[] = { "/tmp/suid-id", NULL }, *plain[] = { "/bin/id", NULL };
+    check(copy_file("/bin/id", "/tmp/suid-id") == 0 && chmod("/tmp/suid-id", 04755) == 0, "a setuid root copy of /bin/id");
+    capture_uid = 1000;
+    int status = run_capture(suid, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "uid=1000 euid=0 gid=1000 egid=1000\n") == 0, "setuid: runs as root");
+    status = run_capture(plain, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "uid=1000 euid=1000 gid=1000 egid=1000\n") == 0, "and plain /bin/id as the user");
+    capture_uid = -1;
+    check(chown("/tmp/suid-id", 1000, 1000) == 0 && stat("/tmp/suid-id", &st) == 0 && st.st_uid == 1000
+          && (st.st_mode & 07777) == 0755, "chown clears setuid");
+
+    unlink("/tmp/suid-id");
+    unlink("/tmp/secret");
+    unlink("/tmp/private/f");
+    rmdir("/tmp/private");
+}
+
 static void test_devices(void)
 {
     char buf[64];
@@ -641,6 +733,22 @@ static double spin_math(int seed)
     return x;
 }
 
+// NX: code in writable memory never runs
+static int stack_code(void)
+{
+    volatile unsigned char code[] = { 0xC3 }; // ret
+    ((void (*)(void))(uintptr_t)code)();
+    return 0;
+}
+
+static int mmap_code(void)
+{
+    unsigned char *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    code[0] = 0xC3; // ret
+    ((void (*)(void))code)();
+    return 0;
+}
+
 static int fpu_child(void)
 {
     return spin_math(7) == spin_math(7) ? 0 : 1;
@@ -729,6 +837,18 @@ static void test_memory(void)
     }
 
     check(killed_by(in_child(greedy_child), SIGKILL), "out of memory kills the greedy process, not the kernel");
+    check(killed_by(in_child(stack_code), SIGSEGV), "NX: code on the stack doesn't run");
+    check(killed_by(in_child(mmap_code), SIGSEGV), "NX: nor in writable mmap memory");
+
+    // ASLR: each run of a program gets its stack, mmap area and heap somewhere else (16+ random
+    // bits each, so this fails by chance about once in 30000 runs)
+    char *where[] = { "/bin/test", "--addresses", NULL };
+    char a[128], b[128];
+    unsigned long sa = 0, ma = 0, ha = 0, sb = 0, mb = 0, hb = 0;
+    int sta = run_capture(where, a, sizeof(a)), stb = run_capture(where, b, sizeof(b));
+    check(exited_with(sta, 0) && exited_with(stb, 0) && sscanf(a, "%lx %lx %lx", &sa, &ma, &ha) == 3
+          && sscanf(b, "%lx %lx %lx", &sb, &mb, &hb) == 3 && sa != sb && ma != mb && ha != hb,
+          "ASLR: stack, mmap and heap move between runs");
 
     tls_counter = 7;
     check(exited_with(in_child(tls_child), 0) && tls_counter == 7, "thread-local variables (FS base), per process");
@@ -926,9 +1046,11 @@ static void test_fuzz(void)
 {
     char out[256];
     char *fuzz[] = { "/bin/fuzz", "64", "500", NULL };
+    capture_uid = 1000; // the done-when of M20: an unprivileged user can't crash the system
     int status = run_capture(fuzz, out, sizeof(out));
+    capture_uid = -1;
     check(exited_with(status, 0) && strncmp(out, "fuzz: 64 children", 17) == 0,
-          "the kernel survives 32000 garbage system calls");
+          "the kernel survives 32000 garbage system calls from an unprivileged user");
     printf("%s", out);
 }
 
@@ -940,11 +1062,19 @@ int main(int argc, char **argv)
         printf("%s\n", value != NULL ? value : "(unset)");
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--addresses") == 0) // for the ASLR check
+    {
+        int local;
+        void *m = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        printf("%lx %lx %lx\n", (unsigned long)&local, (unsigned long)m, (unsigned long)RAW1(SYS_BRK, 0));
+        return 0;
+    }
 
     test_exec();
     test_fork();
     test_pipes();
     test_files();
+    test_users();
     test_disk();
     test_devices();
     test_signals();

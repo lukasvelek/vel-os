@@ -6,6 +6,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/smp.h"
 #include "core/spinlock.h"
+#include "core/kprintf.h"
 
 // defined in linker.ld
 extern char __text_start[], __rodata_start[], __data_start[], __kernel_end[];
@@ -34,6 +35,8 @@ void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags)
 
 void vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
 {
+    // W^X in the kernel half: no kernel page is both writable and executable
+    kassert(virt < USER_END || !(flags & PTE_WRITE) || (flags & PTE_NX));
     uint64_t irq = spin_lock_irqsave(&vmm_lock);
 
     uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);

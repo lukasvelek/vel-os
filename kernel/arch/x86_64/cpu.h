@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 
 static inline void outb(uint16_t port, uint8_t value)
 {
@@ -104,3 +105,23 @@ static inline void wrmsr(uint32_t msr, uint64_t value)
 {
     __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)));
 }
+
+// Set by cpu_init (percpu.c) from CPUID; the same on every cpu.
+extern bool smep_enabled; // the kernel can't run code in user pages
+extern bool smap_enabled; // the kernel can't touch user pages outside user_access_begin/end
+
+// Brackets kernel code that reads or writes user memory on purpose (SMAP's stac/clac, which
+// fault on cpus without SMAP). The region may sleep: switch_context keeps each thread's AC flag.
+static inline void user_access_begin(void)
+{
+    if (smap_enabled)
+        __asm__ volatile ("stac" : : : "memory");
+}
+
+static inline void user_access_end(void)
+{
+    if (smap_enabled)
+        __asm__ volatile ("clac" : : : "memory");
+}
+
+uint64_t random_u64(void); // RDRAND if the cpu has it (percpu.c)

@@ -6,6 +6,7 @@
 #include "mm/vmm.h"
 #include "core/process.h"
 #include "core/syscall.h"
+#include "arch/x86_64/cpu.h"
 
 #define AREAS_MAX   1024                          // per process, so mmap can't eat the kernel heap
 #define MMAP_TOP    (USER_LIMIT - (16ULL << 30))  // mmap stays 16 GiB below the stack
@@ -94,6 +95,14 @@ static int remove_range(struct uspace *us, uint64_t start, uint64_t end)
     return 0;
 }
 
+void uspace_layout(struct uspace *us, uint64_t program_end)
+{
+    // the heap starts up to 256 MiB past the program, mmap's top moves down by up to 1 TiB
+    uint64_t heap = program_end + (random_u64() % 65536) * PAGE_SIZE;
+    us->brk_start = us->brk = heap <= MMAP_BOTTOM ? heap : program_end;
+    us->mmap_top = MMAP_TOP - (random_u64() % (1ULL << 28)) * PAGE_SIZE;
+}
+
 void uspace_free(struct uspace *us)
 {
     while (us->areas != NULL)
@@ -107,7 +116,7 @@ void uspace_free(struct uspace *us)
 
 void uspace_copy(struct uspace *dst, const struct uspace *src)
 {
-    *dst = (struct uspace){ .brk_start = src->brk_start, .brk = src->brk, .count = src->count };
+    *dst = (struct uspace){ .brk_start = src->brk_start, .brk = src->brk, .mmap_top = src->mmap_top, .count = src->count };
     struct vm_area **link = &dst->areas;
     for (const struct vm_area *a = src->areas; a != NULL; a = a->next)
     {
@@ -168,16 +177,16 @@ bool user_writable(uint64_t addr, uint64_t len)
     return user_access(addr, len, true);
 }
 
-// the highest free gap of len bytes in [MMAP_BOTTOM, MMAP_TOP), or 0
+// the highest free gap of len bytes in [MMAP_BOTTOM, mmap_top), or 0
 static uint64_t find_gap(struct uspace *us, uint64_t len)
 {
-    uint64_t best = 0, prev_end = MMAP_BOTTOM;
+    uint64_t best = 0, prev_end = MMAP_BOTTOM, top = us->mmap_top;
     for (struct vm_area *a = us->areas; ; a = a->next)
     {
-        uint64_t gap_end = a == NULL || a->start > MMAP_TOP ? MMAP_TOP : a->start;
+        uint64_t gap_end = a == NULL || a->start > top ? top : a->start;
         if (gap_end > prev_end && gap_end - prev_end >= len)
             best = gap_end - len;
-        if (a == NULL || a->start >= MMAP_TOP)
+        if (a == NULL || a->start >= top)
             return best;
         if (a->end > prev_end)
             prev_end = a->end;

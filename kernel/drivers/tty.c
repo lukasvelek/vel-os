@@ -18,6 +18,7 @@ static char ready[READY_SIZE];      // finished lines, as a ring
 static uint64_t ready_head, ready_tail;
 static uint32_t eofs;               // Ctrl-Ds on an empty line not read yet
 static int64_t foreground;          // process group that gets Ctrl-C; 0 = none
+static bool echo = true;            // show typed keys; login turns it off for the password
 static struct waitq readers = WAITQ_INIT;
 
 // moves the typed line to the readers; called with tty_lock held
@@ -57,7 +58,8 @@ void tty_input(char c)
         if (line_len > 0)
         {
             line_len--;
-            kprintf("\b \b");
+            if (echo)
+                kprintf("\b \b");
         }
     }
     else if (c == '\n' || (c >= ' ' && c <= '~') || c == '\t')
@@ -65,7 +67,8 @@ void tty_input(char c)
         if (line_len < LINE_MAX - 1 || c == '\n') // always leave room for the newline
         {
             line[line_len++] = c;
-            kprintf("%c", c);
+            if (echo)
+                kprintf("%c", c);
         }
         if (c == '\n')
             finish_line();
@@ -125,4 +128,14 @@ void tty_set_foreground(int64_t pgid)
 int64_t tty_foreground(void)
 {
     return __atomic_load_n(&foreground, __ATOMIC_RELAXED);
+}
+
+int tty_echo(int on)
+{
+    uint64_t flags = spin_lock_irqsave(&tty_lock);
+    int old = echo;
+    if (on >= 0)
+        echo = on;
+    spin_unlock_irqrestore(&tty_lock, flags);
+    return old;
 }

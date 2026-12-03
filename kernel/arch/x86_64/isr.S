@@ -76,6 +76,12 @@ ISR_NOERR 255 // local apic spurious interrupt
 .global isr255
 
 isr_common:
+    // AC may be set (by user code, or in a user_access_begin region): SMAP back on for the
+    // handler; iretq restores AC for whatever was interrupted
+    cmpb $0, smap_enabled(%rip)
+    je 0f
+    clac
+0:
     // Coming from user mode? Then GS base is the user's: switch to our struct cpu.
     // (Stack here: vector, error code, then the CPU's frame: RIP, CS, ...)
     testb $3, 24(%rsp)

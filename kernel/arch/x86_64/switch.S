@@ -1,6 +1,7 @@
 // void switch_context(uint64_t *old_rsp, uint64_t new_rsp)
-// Saves the callee-saved registers on the current stack, stores the stack pointer
-// in *old_rsp, then loads new_rsp and restores that thread's registers.
+// Saves the callee-saved registers and RFLAGS on the current stack, stores the stack pointer
+// in *old_rsp, then loads new_rsp and restores that thread's registers. RFLAGS is kept per
+// thread for its AC bit: a thread may sleep inside a user_access_begin region (SMAP).
 // The C compiler already saves all other registers around the call.
 .global switch_context
 switch_context:
@@ -10,8 +11,10 @@ switch_context:
     pushq %r13
     pushq %r14
     pushq %r15
+    pushfq
     movq %rsp, (%rdi)
     movq %rsi, %rsp
+    popfq
     popq %r15
     popq %r14
     popq %r13

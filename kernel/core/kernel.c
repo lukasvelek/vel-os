@@ -387,6 +387,11 @@ static void run_tests(bool aml)
         ok = false;
     }
     ok = block_selftest() && ok;
+    if (!smep_enabled || !smap_enabled)
+    {
+        kprintf("make test: SMEP and SMAP are not both on (QEMU needs -cpu ...,+smep,+smap)\n");
+        ok = false;
+    }
     if (!aml)
     {
         kprintf("make test: uACPI could not load the AML namespace\n");
@@ -437,6 +442,7 @@ void kmain(void)
     console_init(fb);
 
     kprintf("velOS booting\n");
+    kprintf("cpu protection: NX, write protection%s%s\n", smep_enabled ? ", SMEP" : "", smap_enabled ? ", SMAP" : "");
     if (cmdline_has("test"))
         panic_exits_qemu = true; // make test: a panic fails the run at once instead of hanging
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",

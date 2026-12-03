@@ -61,12 +61,16 @@ void from_kernel_mask(uint64_t mask, sigset_t *set) {
 void fill_stat(const struct sys_stat &st, struct stat *out) {
 	memset(out, 0, sizeof(*out));
 	switch (st.type) {
-		case SYS_STAT_DIR:  out->st_mode = S_IFDIR | 0755; break;
+		case SYS_STAT_DIR:  out->st_mode = S_IFDIR; break;
 		case SYS_STAT_TTY:
-		case SYS_STAT_CHR:  out->st_mode = S_IFCHR | 0666; break;
-		case SYS_STAT_FILE: out->st_mode = S_IFREG | 0755; break;
-		default:            out->st_mode = S_IFIFO | 0600; break;
+		case SYS_STAT_CHR:  out->st_mode = S_IFCHR; break;
+		case SYS_STAT_FILE: out->st_mode = S_IFREG; break;
+		case SYS_STAT_SOCKET: out->st_mode = S_IFSOCK; break;
+		default:            out->st_mode = S_IFIFO; break;
 	}
+	out->st_mode |= st.mode;
+	out->st_uid = st.uid;
+	out->st_gid = st.gid;
 	out->st_nlink = 1;
 	out->st_size = (off_t)st.size;
 	out->st_blksize = 4096;
@@ -136,16 +140,32 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 	return err(sc(SYS_MUNMAP, pointer, size));
 }
 
-int Sysdeps<Open>::operator()(const char *path, int flags, mode_t, int *fd) {
-	long r = sc(SYS_OPEN, path, flags); // shortcut: mode ignored, new files are 0644 (no users until M20)
+int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd) {
+	long r = sc(SYS_OPEN, path, flags, mode);
 	if (r < 0)
 		return (int)-r;
 	*fd = (int)r;
 	return 0;
 }
 
-int Sysdeps<Mkdir>::operator()(const char *path, mode_t) {
-	return err(sc(SYS_MKDIR, path));
+int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
+	return err(sc(SYS_MKDIR, path, mode));
+}
+
+int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
+	return err(sc(SYS_CHMOD, path, mode));
+}
+
+// shortcut: no symlinks yet, so AT_SYMLINK_NOFOLLOW changes nothing
+int Sysdeps<Fchownat>::operator()(int dirfd, const char *path, uid_t uid, gid_t gid, int) {
+	if (path[0] != '/' && dirfd != AT_FDCWD)
+		return ENOSYS; // relative to a directory fd
+	return err(sc(SYS_CHOWN, path, uid, gid));
+}
+
+int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
+	*old = (mode_t)sc(SYS_UMASK, mode);
+	return 0;
 }
 
 int Sysdeps<Rmdir>::operator()(const char *path) {
@@ -271,6 +291,23 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *re
 			return EINVAL;
 	}
 	*result = 0;
+	return 0;
+}
+
+// shortcut: echo is the only terminal setting (login turns it off for the password); the rest
+// reads back as a canonical, signal-generating line discipline and can't be changed
+int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
+	if (int e = sysdep<Isatty>(fd))
+		return e;
+	memset(attr, 0, sizeof(*attr));
+	attr->c_lflag = ICANON | ISIG | (sc(SYS_TTY_ECHO, -1) ? ECHO : 0);
+	return 0;
+}
+
+int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
+	if (int e = sysdep<Isatty>(fd))
+		return e;
+	sc(SYS_TTY_ECHO, (attr->c_lflag & ECHO) ? 1 : 0);
 	return 0;
 }
 
@@ -468,6 +505,30 @@ int Sysdeps<GetPgid>::operator()(pid_t pid, pid_t *pgid) {
 
 int Sysdeps<SetPgid>::operator()(pid_t pid, pid_t pgid) {
 	return err(sc(SYS_SETPGID, pid, pgid));
+}
+
+uid_t Sysdeps<GetUid>::operator()() {
+	return (uid_t)sc(SYS_GETUID);
+}
+
+uid_t Sysdeps<GetEuid>::operator()() {
+	return (uid_t)sc(SYS_GETEUID);
+}
+
+gid_t Sysdeps<GetGid>::operator()() {
+	return (gid_t)sc(SYS_GETGID);
+}
+
+gid_t Sysdeps<GetEgid>::operator()() {
+	return (gid_t)sc(SYS_GETEGID);
+}
+
+int Sysdeps<SetUid>::operator()(uid_t uid) {
+	return err(sc(SYS_SETUID, uid));
+}
+
+int Sysdeps<SetGid>::operator()(gid_t gid) {
+	return err(sc(SYS_SETGID, gid));
 }
 
 } // namespace mlibc

@@ -10,7 +10,7 @@
 #define SYS_FORK        4  // fork() -> child pid in the parent, 0 in the child
 #define SYS_EXECVE      5  // execve(path, argv, envp)
 #define SYS_WAITPID     6  // waitpid(pid, int *status, options) -> pid, 0 with WNOHANG
-#define SYS_OPEN        7  // open(path, flags) -> fd; O_CREAT makes a file (mode 0644; no mode argument)
+#define SYS_OPEN        7  // open(path, flags, mode) -> fd; O_CREAT makes a file with mode & ~umask
 #define SYS_CLOSE       8  // close(fd)
 #define SYS_PIPE        9  // pipe(int fds[2]): fds[0] reads, fds[1] writes
 #define SYS_DUP2        10 // dup2(old, new) -> new
@@ -34,14 +34,14 @@
 #define SYS_GETPPID     28 // getppid() -> parent pid, 0 if none
 #define SYS_DUP         29 // dup(fd) -> lowest free fd
 #define SYS_TCGETPGRP   30 // tcgetpgrp() -> the console's foreground process group
-#define SYS_REBOOT      31 // reboot(RB_POWER_OFF or RB_AUTOBOOT); returns only on failure
-#define SYS_MKDIR       32 // mkdir(path)
+#define SYS_REBOOT      31 // reboot(RB_POWER_OFF or RB_AUTOBOOT); root only; returns only on failure
+#define SYS_MKDIR       32 // mkdir(path, mode): mode & ~umask
 #define SYS_UNLINK      33 // unlink(path, flags): a file, or with AT_REMOVEDIR an empty directory
 #define SYS_FTRUNCATE   34 // ftruncate(fd, size); fd must be open for writing
 // Sockets: AF_INET only, SOCK_STREAM (TCP), SOCK_DGRAM (UDP) or SOCK_RAW (IP, e.g. ICMP for ping).
 // Addresses are struct sys_sockaddr_in; addrlen pointers are uint32_t * (Linux's socklen_t):
 // in, the buffer's size; out, the address's size. read and write work on connected sockets.
-#define SYS_SOCKET      35 // socket(domain, type | SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC, protocol) -> fd
+#define SYS_SOCKET      35 // socket(domain, type | SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC, protocol) -> fd; SOCK_RAW: root only
 #define SYS_CONNECT     36 // connect(fd, addr, addrlen)
 #define SYS_BIND        37 // bind(fd, addr, addrlen)
 #define SYS_LISTEN      38 // listen(fd, backlog)
@@ -52,6 +52,17 @@
 #define SYS_GETSOCKNAME 43 // getsockname(fd, addr, addrlen)
 #define SYS_GETPEERNAME 44 // getpeername(fd, addr, addrlen)
 #define SYS_POLL        45 // poll(struct sys_pollfd *, n <= 64, timeout ms or -1) -> entries with revents
+// Users: 0 is root. Ids are 32-bit; -1 (UINT32_MAX) is never one.
+#define SYS_GETUID      46 // getuid() -> real user id
+#define SYS_GETEUID     47 // geteuid() -> effective user id (what permissions are checked against)
+#define SYS_GETGID      48 // getgid() -> real group id
+#define SYS_GETEGID     49 // getegid() -> effective group id
+#define SYS_SETUID      50 // setuid(uid): root sets real, effective and saved; others only effective, to real or saved
+#define SYS_SETGID      51 // setgid(gid): the same for groups (root: effective user id 0)
+#define SYS_CHMOD       52 // chmod(path, mode): the owner or root
+#define SYS_CHOWN       53 // chown(path, uid, gid): root only; -1 keeps that id
+#define SYS_UMASK       54 // umask(mask) -> the old mask
+#define SYS_TTY_ECHO    55 // tty_echo(1 on, 0 off, -1 just ask) -> 1 if the console echoed typed keys before
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -92,6 +103,7 @@
 #define ECHILD  10
 #define EAGAIN  11
 #define ENOMEM  12
+#define EACCES  13
 #define EFAULT  14
 #define EBUSY   16
 #define EEXIST  17
@@ -167,6 +179,8 @@
 struct sys_stat {
     uint32_t type;  // SYS_STAT_*
     uint64_t size;  // bytes, for files
+    uint32_t mode;  // permission bits (07777)
+    uint32_t uid, gid;
 };
 
 struct sys_dirent {

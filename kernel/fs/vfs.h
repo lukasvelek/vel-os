@@ -10,6 +10,15 @@
 #define VFS_NAME_MAX 255
 #define VFS_PATH_MAX 256 // with the NUL; what the syscalls copy in
 
+// vfs_permitted's wants, as in a mode's rwx bits
+#define VFS_R 4
+#define VFS_W 2
+#define VFS_X 1 // run a file; search (look up names in) a directory
+// mode bits above rwxrwxrwx
+#define VFS_SETUID 04000 // the program runs as the file's owner
+#define VFS_SETGID 02000 // the program runs with the file's group
+#define VFS_STICKY 01000 // in a directory: only a file's owner may remove it (/tmp)
+
 struct vnode;
 
 struct vfs_dirent {
@@ -29,9 +38,11 @@ struct vnode_ops {
     struct vnode *(*lookup)(struct vnode *dir, const char *name, size_t len);
     // fills out with the index-th entry of dir ("." and ".." are not listed); -1 past the last
     int (*readdir)(struct vnode *dir, uint64_t index, struct vfs_dirent *out);
-    // makes an empty file or directory (type) called name[0..len) in dir; *out gets it with a
+    // makes an empty file or directory (type) called name[0..len) in dir, with permission bits
+    // mode and owner uid:gid (a filesystem without owners ignores them); *out gets it with a
     // reference. -EEXIST if the name is taken
-    int (*create)(struct vnode *dir, const char *name, size_t len, uint32_t type, struct vnode **out);
+    int (*create)(struct vnode *dir, const char *name, size_t len, uint32_t type, uint32_t mode,
+                  uint32_t uid, uint32_t gid, struct vnode **out);
     // removes name[0..len) from dir: a file (-EISDIR for a directory), or with is_dir an
     // empty directory (-ENOTDIR, -ENOTEMPTY). An open file lives on until its last put
     int (*unlink)(struct vnode *dir, const char *name, size_t len, bool is_dir);
@@ -39,12 +50,17 @@ struct vnode_ops {
     void (*put)(struct vnode *node);
     // on a mounted root at shutdown: marks the filesystem clean; it is read-only afterwards
     void (*unmount)(struct vnode *root);
+    // chmod and chown: sets the vnode's mode (07777 bits), uid and gid and stores them.
+    // NULL: they can't change (-EPERM)
+    int (*setattr)(struct vnode *node, uint32_t mode, uint32_t uid, uint32_t gid);
 };
 
 struct vnode {
     uint32_t type;
     uint64_t size;  // bytes; kept up to date by the filesystem
     uint32_t refs;  // for the filesystem's put (atomic)
+    uint32_t mode;  // permission bits: VFS_SETUID etc. and rwxrwxrwx (07777)
+    uint32_t uid, gid; // owner; kept up to date by the filesystem
     const struct vnode_ops *ops;
 };
 
@@ -54,11 +70,17 @@ void vfs_mount(const char *path, struct vnode *root); // path must be a director
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
 
 // Absolute paths ("/bin/hello"). Every vnode returned has a reference: vfs_put it when done.
-struct vnode *vfs_lookup(const char *path); // NULL if it does not exist
+// Permissions are checked for the current process (current_cred); the kernel may do anything.
+struct vnode *vfs_lookup(const char *path); // NULL if it does not exist or a directory on the way can't be searched
 void vfs_ref(struct vnode *node);
 void vfs_put(struct vnode *node);
-int vfs_create(const char *path, uint32_t type, struct vnode **out); // out may be NULL
+// may the current process do want (VFS_R | VFS_W | VFS_X) to node?
+bool vfs_permitted(struct vnode *node, uint32_t want);
+// mode: the new node's permission bits (the caller applied the umask); out may be NULL
+int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **out);
 int vfs_unlink(const char *path, bool dir); // dir: rmdir, otherwise unlink
+int vfs_chmod(const char *path, uint32_t mode); // the owner or root
+int vfs_chown(const char *path, uint32_t uid, uint32_t gid); // root only; UINT32_MAX keeps that id
 
 int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len);
 int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t len);

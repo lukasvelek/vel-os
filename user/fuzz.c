@@ -52,7 +52,7 @@ static void child(int calls)
 {
     for (int i = 0; i < calls; i++)
     {
-        uint64_t n = next() % 4 == 0 ? next() : next() % 48;
+        uint64_t n = next() % 4 == 0 ? next() : next() % 64;
         if (skipped(n))
             continue;
         if (n == SYS_NANOSLEEP)

@@ -17,7 +17,6 @@
 #include "mm/uspace.h"
 #include "mm/vmm.h"
 
-#define USER_STACK_TOP  USER_LIMIT
 #define USER_STACK_SIZE (8ULL << 20) // demand-zero: only the pages it touches use memory
 #define PROCESS_MAX     256          // fork fails with EAGAIN beyond this
 
@@ -70,24 +69,22 @@ static void push_strings(uint8_t *page, uint64_t base, uint64_t *sp, char *const
     }
 }
 
-// Puts the System V start-up block on the stack page that ends at USER_STACK_TOP:
+// Puts the System V start-up block on the stack page that ends at top:
 // argc, argv pointers, NULL, envp pointers, NULL, auxv, then the strings above.
 // Returns the user rsp, 16-byte aligned and pointing at argc, as _start expects.
-static uint64_t push_args(uint64_t top_page, char *const argv[], uint64_t argc,
+static uint64_t push_args(uint64_t top_page, uint64_t top, char *const argv[], uint64_t argc,
                           char *const envp[], uint64_t envc, uint64_t entry)
 {
-    uint8_t *page = PHYS_TO_VIRT(top_page); // user address USER_STACK_TOP - PAGE_SIZE
-    uint64_t base = USER_STACK_TOP - PAGE_SIZE;
-    uint64_t sp = USER_STACK_TOP;
+    uint8_t *page = PHYS_TO_VIRT(top_page); // user address top - PAGE_SIZE
+    uint64_t base = top - PAGE_SIZE;
+    uint64_t sp = top;
     uint64_t argp[ARGS_MAX], envpp[ARGS_MAX];
 
-    // 16 bytes for AT_RANDOM (stack protector canary). shortcut: the timestamp counter, not a real entropy source
+    // 16 bytes for AT_RANDOM (stack protector canary)
     sp -= 16;
     for (int i = 0; i < 2; i++)
     {
-        uint64_t lo, hi;
-        __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-        uint64_t r = ((hi << 32) | lo) * 0x9E3779B97F4A7C15ULL;
+        uint64_t r = random_u64();
         memcpy(page + (sp - base) + 8 * i, &r, 8);
     }
     uint64_t random = sp;
@@ -126,9 +123,11 @@ static int64_t count_strings(char *const strs[], uint64_t *bytes)
 }
 
 // Builds a new address space and memory map running the ELF at path with argv and envp
-// (kernel memory). 0 and the address space + start registers, or -errno.
+// (kernel memory). 0 and the address space + start registers, or -errno. cred (NULL for the
+// kernel's processes) is the caller's: a setuid or setgid program changes it.
 static int64_t load_program(const char *path, char *const argv[], char *const envp[],
-                            uint64_t *pml4_out, struct interrupt_frame *frame, struct uspace *mem)
+                            uint64_t *pml4_out, struct interrupt_frame *frame, struct uspace *mem,
+                            struct cred *cred)
 {
     uint64_t bytes = 0;
     int64_t argc = count_strings(argv, &bytes);
@@ -139,6 +138,12 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     struct vnode *f = vfs_lookup(path);
     if (f == NULL)
         return -ENOENT;
+    if (!vfs_permitted(f, VFS_X))
+    {
+        vfs_put(f);
+        return -EACCES;
+    }
+    uint32_t mode = f->mode, owner = f->uid, group = f->gid;
     // shortcut: the whole file is read into the heap (so at most 64 MiB); map pages from a
     // page cache once there is one
     uint64_t size = f->size;
@@ -158,10 +163,13 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     int64_t err = elf_load(pml4, image, size, USER_PROGRAM_LIMIT, mem, &entry, &end);
     kfree(image);
 
-    // the stack: an area that fills in as it's used, with the top page there from the start
+    // the stack: an area that fills in as it's used, with the top page there from the start.
+    // ASLR: its top moves down by up to 256 MiB (16 bits). shortcut: the program itself loads
+    // where its ELF says; PIE programs can move with the dynamic linker (M21)
+    uint64_t stack_top = USER_LIMIT - (random_u64() % 65536) * PAGE_SIZE;
     uint64_t top_page = 0;
     if (err == 0)
-        err = uspace_add(mem, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_TOP, PROT_READ | PROT_WRITE);
+        err = uspace_add(mem, stack_top - USER_STACK_SIZE, stack_top, PROT_READ | PROT_WRITE);
     if (err == 0 && (top_page = pmm_alloc_user()) == 0)
         err = -ENOMEM;
     if (err < 0)
@@ -170,11 +178,22 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         uspace_free(mem);
         return err;
     }
-    vmm_map_in(pml4, USER_STACK_TOP - PAGE_SIZE, top_page, PTE_USER | PTE_WRITE | PTE_NX);
+    vmm_map_in(pml4, stack_top - PAGE_SIZE, top_page, PTE_USER | PTE_WRITE | PTE_NX);
 
-    mem->brk_start = mem->brk = end;
+    uspace_layout(mem, end);
     *pml4_out = pml4;
-    *frame = user_frame(entry, push_args(top_page, argv, argc, envp, envc, entry));
+    *frame = user_frame(entry, push_args(top_page, stack_top, argv, argc, envp, envc, entry));
+
+    // a setuid (setgid) program runs as its file's owner (group); the saved ids follow, as POSIX says
+    if (cred != NULL)
+    {
+        if (mode & VFS_SETUID)
+            cred->euid = owner;
+        if (mode & VFS_SETGID)
+            cred->egid = group;
+        cred->suid = cred->euid;
+        cred->sgid = cred->egid;
+    }
     return 0;
 }
 
@@ -252,11 +271,12 @@ int64_t process_spawn(const char *path, char *const argv[])
     struct interrupt_frame frame;
     struct uspace mem;
     char *no_env[] = { NULL };
-    int64_t err = load_program(path, argv, no_env, &pml4, &frame, &mem);
+    int64_t err = load_program(path, argv, no_env, &pml4, &frame, &mem, NULL);
     if (err < 0)
         return err;
 
-    struct process *p = process_alloc(path);
+    struct process *p = process_alloc(path); // cred all zero: root
+    p->umask = 022;
     p->mem = mem;
     p->start_frame = kmalloc(sizeof(frame));
     *p->start_frame = frame;
@@ -317,6 +337,8 @@ int64_t process_fork(struct interrupt_frame *f)
     struct process *child = process_alloc(parent->name);
 
     child->pgid = parent->pgid;
+    child->cred = parent->cred;
+    child->umask = parent->umask;
     memcpy(child->actions, parent->actions, sizeof(child->actions));
     child->blocked = parent->blocked;
     uspace_copy(&child->mem, &parent->mem);
@@ -347,7 +369,8 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     uint64_t pml4;
     struct interrupt_frame frame;
     struct uspace mem;
-    int64_t err = load_program(path, argv, envp, &pml4, &frame, &mem);
+    struct cred cred = current()->cred;
+    int64_t err = load_program(path, argv, envp, &pml4, &frame, &mem, &cred);
     if (err < 0)
         return err; // the old program carries on
 
@@ -357,6 +380,7 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     vmm_free_address_space(old);
 
     struct process *p = current();
+    p->cred = cred;
     uspace_free(&p->mem);
     p->mem = mem;
     for (int sig = 0; sig < NSIG; sig++) // handlers are gone with the old program; ignoring stays
@@ -487,34 +511,54 @@ void process_exit(int status)
     thread_exit();
 }
 
-int64_t process_kill_group(int64_t pgid, int sig)
+// may the current process signal p? Linux's rule without capabilities: root, or a real or
+// effective id that is p's real or saved id. Called with process_lock held
+static bool may_signal(const struct process *p)
 {
-    if (sig < 0 || sig >= NSIG || pgid <= 0)
+    const struct cred *c = current_cred();
+    return c->euid == 0 || c->ruid == p->cred.ruid || c->ruid == p->cred.suid
+        || c->euid == p->cred.ruid || c->euid == p->cred.suid;
+}
+
+// Sends sig to every live process in group pgid, or with pgid 0 to every one but init and the
+// caller (kill(-1)). checked: only those the caller may signal; -EPERM if that left none.
+static int64_t kill_matching(int64_t pgid, int sig, bool checked)
+{
+    if (sig < 0 || sig >= NSIG)
         return -EINVAL;
 
-    bool found = false;
+    bool found = false, denied = false;
     uint64_t flags = spin_lock_irqsave(&process_lock);
     for (struct process *p = processes; p != NULL; p = p->next)
     {
-        if (p->pgid == pgid && !p->zombie)
+        if (p->zombie || (pgid != 0 ? p->pgid != pgid : p == init_process || p == current()))
+            continue;
+        if (checked && !may_signal(p))
         {
-            send_signal(p, sig);
-            found = true;
+            denied = true;
+            continue;
         }
+        send_signal(p, sig);
+        found = true;
     }
     spin_unlock_irqrestore(&process_lock, flags);
 
-    return found ? 0 : -ESRCH;
+    return found ? 0 : denied ? -EPERM : -ESRCH;
+}
+
+int64_t process_kill_group(int64_t pgid, int sig)
+{
+    return pgid <= 0 ? -EINVAL : kill_matching(pgid, sig, false);
 }
 
 int64_t process_kill(int64_t pid, int sig)
 {
     if (pid == 0)
-        return process_kill_group(current()->pgid, sig);
+        return kill_matching(current()->pgid, sig, true);
     if (pid == -1)
-        return -EINVAL; // shortcut: "every process" not supported; add with users and permissions (M20)
+        return kill_matching(0, sig, true);
     if (pid < 0)
-        return pid == INT64_MIN ? -ESRCH : process_kill_group(-pid, sig);
+        return pid == INT64_MIN ? -ESRCH : kill_matching(-pid, sig, true);
     if (sig < 0 || sig >= NSIG)
         return -EINVAL;
 
@@ -524,8 +568,9 @@ int64_t process_kill(int64_t pid, int sig)
     {
         if (p->pid == pid && !p->zombie)
         {
-            send_signal(p, sig);
-            err = 0;
+            err = may_signal(p) ? 0 : -EPERM;
+            if (err == 0)
+                send_signal(p, sig);
             break;
         }
     }
@@ -631,11 +676,13 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
         return false;
 
     struct signal_frame *frame = (struct signal_frame *)sp;
+    user_access_begin();
     frame->restorer = a->restorer;
     frame->info = (struct sys_siginfo){ .signo = sig };
     frame->regs = *f;
     frame->blocked = p->blocked;
     fpu_save((struct fpu_state *)frame->fpu);
+    user_access_end();
 
     f->rip = a->handler;
     f->rsp = sp;
@@ -688,9 +735,12 @@ void process_sigreturn(struct interrupt_frame *f)
         process_exit(W_SIGNALED(SIGSEGV));
 
     const struct signal_frame *frame = (const struct signal_frame *)addr;
-    struct interrupt_frame regs = frame->regs;
     struct fpu_state fpu;
+    user_access_begin();
+    struct interrupt_frame regs = frame->regs;
+    uint64_t blocked = frame->blocked;
     memcpy(&fpu, frame->fpu, sizeof(fpu));
+    user_access_end();
 
     // the frame is user memory: never let it give the process kernel privileges or make iretq fault
     if (regs.rip >= USER_LIMIT || regs.rsp >= USER_LIMIT)
@@ -702,7 +752,7 @@ void process_sigreturn(struct interrupt_frame *f)
 
     *f = regs;
     fpu_restore(&fpu);
-    p->blocked = frame->blocked & SIG_VALID & ~UNBLOCKABLE;
+    p->blocked = blocked & SIG_VALID & ~UNBLOCKABLE;
 }
 
 int64_t process_setpgid(int64_t pid, int64_t pgid)
@@ -728,6 +778,40 @@ int64_t process_setpgid(int64_t pid, int64_t pgid)
     }
     spin_unlock_irqrestore(&process_lock, flags);
     return err;
+}
+
+const struct cred *current_cred(void)
+{
+    static const struct cred kernel_cred; // all ids 0: root
+    struct process *p = current();
+    return p != NULL ? &p->cred : &kernel_cred;
+}
+
+// setuid(2) and setgid(2) on one set of ids (real, effective, saved): root sets all three,
+// anyone else only the effective one, and only to the real or the saved id
+static int64_t set_id(uint32_t *real, uint32_t *effective, uint32_t *saved, uint64_t id)
+{
+    if (id >= UINT32_MAX) // -1 is "no id" in chown, never an id
+        return -EINVAL;
+    if (current()->cred.euid == 0)
+        *real = *effective = *saved = (uint32_t)id;
+    else if (id == *real || id == *saved)
+        *effective = (uint32_t)id;
+    else
+        return -EPERM;
+    return 0;
+}
+
+int64_t process_setuid(uint64_t uid)
+{
+    struct cred *c = &current()->cred;
+    return set_id(&c->ruid, &c->euid, &c->suid, uid);
+}
+
+int64_t process_setgid(uint64_t gid)
+{
+    struct cred *c = &current()->cred;
+    return set_id(&c->rgid, &c->egid, &c->sgid, gid);
 }
 
 int64_t process_getpgid(int64_t pid)

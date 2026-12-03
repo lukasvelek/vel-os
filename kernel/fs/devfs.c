@@ -11,6 +11,7 @@ struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
     const char *name;
     const struct file_ops *ops; // NULL: the console
+    uint32_t mode;              // at boot; login gives the screen and input devices to its user
 };
 
 static uint8_t *fb_bytes;
@@ -103,13 +104,13 @@ static const struct file_ops fbinfo_ops = { .read = fbinfo_read, .write = sink_w
 static const struct file_ops kbd_ops = { .read = kbd_read, .write = sink_write, .close = kbd_close };
 
 static struct dev_node nodes[] = {
-    { .name = "null", .ops = &null_ops },
-    { .name = "zero", .ops = &zero_ops },
-    { .name = "tty",  .ops = NULL },
-    { .name = "fb0",  .ops = &fb_ops },
-    { .name = "mouse", .ops = &mouse_ops },
-    { .name = "fbinfo", .ops = &fbinfo_ops },
-    { .name = "kbd", .ops = &kbd_ops },
+    { .name = "null", .ops = &null_ops, .mode = 0666 },
+    { .name = "zero", .ops = &zero_ops, .mode = 0666 },
+    { .name = "tty",  .ops = NULL, .mode = 0666 },
+    { .name = "fb0",  .ops = &fb_ops, .mode = 0600 },       // the screen: only its owner reads it
+    { .name = "mouse", .ops = &mouse_ops, .mode = 0600 },
+    { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
+    { .name = "kbd", .ops = &kbd_ops, .mode = 0600 },       // every key typed: no keyloggers
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
@@ -133,15 +134,25 @@ static int devfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *o
 }
 
 static const struct vnode_ops dir_ops = { .lookup = devfs_lookup, .readdir = devfs_readdir };
-static const struct vnode_ops dev_ops = { 0 }; // devices are opened with devfs_open, not read through the vfs
-static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops };
+// chmod and chown change a device until the next boot
+static int devfs_setattr(struct vnode *node, uint32_t mode, uint32_t uid, uint32_t gid)
+{
+    node->mode = mode;
+    node->uid = uid;
+    node->gid = gid;
+    return 0;
+}
+
+// devices are opened with devfs_open, not read through the vfs
+static const struct vnode_ops dev_ops = { .setattr = devfs_setattr };
+static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops, .mode = 0755 };
 
 struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp)
 {
     fb_bytes = fb;
     fb_info = (typeof(fb_info)){ width, height, pitch, bpp };
     for (size_t i = 0; i < NODE_COUNT; i++)
-        nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops };
+        nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode };
     nodes[3].vn.size = (uint64_t)pitch * height;
     return &dir;
 }

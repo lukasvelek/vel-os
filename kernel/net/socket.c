@@ -87,10 +87,11 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
         *err = -EAFNOSUPPORT;
     else if ((kind != SOCK_STREAM && kind != SOCK_DGRAM && kind != SOCK_RAW) || protocol < 0 || protocol > 255)
         *err = -EINVAL;
+    else if (kind == SOCK_RAW && current_cred()->euid != 0)
+        *err = -EPERM; // raw sockets can forge packets: root only (so ping is too)
     if (*err < 0)
         return NULL;
 
-    // shortcut: anyone may open a raw socket (ping); only root once there are users (M20)
     int s = lwip_socket(AF_INET, (int)kind, (int)protocol);
     if (s < 0)
     {

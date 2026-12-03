@@ -1,5 +1,6 @@
 #include "fs/vfs.h"
 #include "core/kprintf.h"
+#include "core/process.h"
 #include "core/syscall.h"
 #include "lib/string.h"
 
@@ -70,6 +71,17 @@ static struct vnode *covering(struct vnode *node)
     return node;
 }
 
+bool vfs_permitted(struct vnode *node, uint32_t want)
+{
+    const struct cred *c = current_cred();
+    if (c->euid == 0) // root may do anything but run a file that nobody may run
+        return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
+
+    // shortcut: no supplementary groups, a user is only in their own group; add setgroups when /etc/group needs it
+    uint32_t bits = c->euid == node->uid ? node->mode >> 6 : c->egid == node->gid ? node->mode >> 3 : node->mode;
+    return (bits & want) == want;
+}
+
 // shortcut: ".." is whatever the filesystem says, so it does not climb out of a mount; fine
 // without a working directory, fix with chdir
 struct vnode *vfs_lookup(const char *path)
@@ -95,7 +107,8 @@ struct vnode *vfs_lookup(const char *path)
             continue;
         }
 
-        if (node->type != VFS_DIR || node->ops->lookup == NULL)
+        // shortcut: a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it
+        if (node->type != VFS_DIR || node->ops->lookup == NULL || !vfs_permitted(node, VFS_X))
         {
             vfs_put(node);
             return NULL;
@@ -149,7 +162,7 @@ static int lookup_parent(const char *path, struct vnode **dir, const char **name
     return 0;
 }
 
-int vfs_create(const char *path, uint32_t type, struct vnode **out)
+int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **out)
 {
     struct vnode *dir, *node;
     const char *name;
@@ -161,7 +174,13 @@ int vfs_create(const char *path, uint32_t type, struct vnode **out)
     if (err < 0)
         return err;
 
-    err = dir->ops->create != NULL ? dir->ops->create(dir, name, len, type, &node) : -EROFS;
+    const struct cred *c = current_cred();
+    if (!vfs_permitted(dir, VFS_W | VFS_X))
+        err = -EACCES;
+    else if (dir->ops->create == NULL)
+        err = -EROFS;
+    else
+        err = dir->ops->create(dir, name, len, type, mode & 07777, c->euid, c->egid, &node);
     vfs_put(dir);
     if (err < 0)
         return err;
@@ -184,9 +203,14 @@ int vfs_unlink(const char *path, bool dir_wanted)
     if (err < 0)
         return err;
 
+    const struct cred *c = current_cred();
     struct vnode *node = dir->ops->lookup(dir, name, len);
     if (node == NULL)
         err = -ENOENT;
+    else if (!vfs_permitted(dir, VFS_W | VFS_X))
+        err = -EACCES;
+    else if ((dir->mode & VFS_STICKY) && c->euid != 0 && c->euid != node->uid && c->euid != dir->uid)
+        err = -EPERM; // sticky directory: only the file's owner (or the directory's) may remove it
     else if (is_mount_point(node))
         err = -EBUSY;
     else
@@ -195,6 +219,33 @@ int vfs_unlink(const char *path, bool dir_wanted)
     if (node != NULL)
         vfs_put(node);
     vfs_put(dir);
+    return err;
+}
+
+int vfs_chmod(const char *path, uint32_t mode)
+{
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+
+    uint32_t euid = current_cred()->euid;
+    int err = (euid != 0 && euid != v->uid) || v->ops->setattr == NULL ? -EPERM
+            : v->ops->setattr(v, mode & 07777, v->uid, v->gid);
+    vfs_put(v);
+    return err;
+}
+
+int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
+{
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+
+    // as on Linux, a new owner drops setuid and setgid: they were granted by the old one
+    uint32_t mode = v->type == VFS_DIR ? v->mode : v->mode & ~(uint32_t)(VFS_SETUID | VFS_SETGID);
+    int err = current_cred()->euid != 0 || v->ops->setattr == NULL ? -EPERM
+            : v->ops->setattr(v, mode, uid != UINT32_MAX ? uid : v->uid, gid != UINT32_MAX ? gid : v->gid);
+    vfs_put(v);
     return err;
 }
 

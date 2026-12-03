@@ -253,8 +253,8 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   GPEs and installs the power-button fixed event; the button starts a thread that powers off.
   `acpi_poweroff()` is S5 (`_PTS`, then SLP_TYP/SLP_EN). `acpi_reboot()` writes the FADT reset
   register, then falls back to the keyboard controller and a triple fault. User space gets
-  them through `reboot(RB_POWER_OFF / RB_AUTOBOOT)` (`/bin/shutdown`, `/bin/reboot`); anyone may
-  call it until there are users (M20).
+  them through `reboot(RB_POWER_OFF / RB_AUTOBOOT)` (`/bin/shutdown`, `/bin/reboot`); only root
+  may call it (M20).
 - **Time.** `timer_ns()` reads the TSC, calibrated against the HPET for 20 ms in `timer_init`
   (tick resolution if there is no HPET). The TSC is assumed constant-rate and in sync across
   CPUs; the boot log says whether CPUID reports it invariant (QEMU TCG does not, but its TSC is
@@ -387,6 +387,45 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
 - **Testing.** `make test` runs a Lua script (floats, `error`/`pcall`, tables, file I/O) and checks
   `/dev/fbinfo` and an empty `/dev/kbd`. DOOM was checked by hand in QEMU.
 
+### How M20 works
+
+- **Users.** Each process has real, effective and saved user and group ids (`struct cred`,
+  `core/process.h`) and a umask (022 at boot); fork copies them. Uid 0 is root and passes every
+  check. `setuid`/`setgid` follow POSIX: root sets all three ids, anyone else only the effective
+  one, back to the real or saved id. No supplementary groups yet. The kernel's own threads act as root.
+- **Permissions.** Every vnode has `mode` (07777), `uid` and `gid`; ext2 keeps them in the inode
+  (with Linux's high 16 bits of the ids), FAT has none (everything is root's, 0755), devfs keeps them
+  in memory. `vfs_permitted` checks rwx for owner, group or others. Looking up a path needs x on
+  every directory (one we can't search reads as missing, `ENOENT`); creating or removing needs w+x
+  on the directory, and a sticky directory (`/tmp`, 1777) only lets the owner remove a file. `open`
+  checks r/w, `execve` x. `chmod` is for the owner or root, `chown` for root; a new owner drops the
+  setuid and setgid bits.
+- **setuid programs.** `execve` of a file with the setuid (setgid) bit sets the effective uid (gid)
+  to the file's owner (group); the saved ids follow.
+- **Root only:** `reboot`, raw sockets (so `ping`), signalling other users' processes (Linux's
+  rule: the sender's real or effective uid must match the target's real or saved uid).
+  `kill(-1)` signals every process the caller may signal but init and itself.
+- **Login.** init (root) runs `/bin/login`, which checks `/etc/passwd` and `/etc/shadow` (0600,
+  plain-text passwords for now), hands `/dev/fb0`, `/dev/kbd` and `/dev/mouse` (root's, 0600, at
+  boot) to the user, drops to their ids and starts their shell. Accounts: `root`/`root`,
+  `user`/`user` (home `/home/user`). The tty can turn echo off (`SYS_TTY_ECHO`, behind
+  `tcsetattr`'s `ECHO`). The disk image gets its owners and modes from `debugfs` after `mkfs.ext2`
+  (`set_perms` in the Makefile), since `mkfs.ext2 -d` copies the build machine's.
+- **Memory protection.** Every cpu sets EFER.NXE, CR0.WP (read-only pages hold in ring 0 too) and,
+  if the cpu has them, SMEP and SMAP (QEMU needs `-cpu qemu64,+smep,+smap`; `make test` fails
+  without them). Kernel code touches user memory only between `user_access_begin`/`end` (stac/clac):
+  the copy helpers, file reads and writes into user buffers, socket send/receive and signal frames.
+  Such a region may sleep, so `switch_context` saves RFLAGS per thread; interrupt entry clears AC
+  and `syscall` masks it. W^X in the kernel: each kernel section is mapped with only the rights
+  it needs (since M4), and `vmm_map_in` refuses a writable, executable kernel page.
+- **ASLR.** Per `execve`: the stack top moves down by up to 256 MiB, the brk heap starts up to
+  256 MiB past the program, and mmap's top moves down by up to 1 TiB. Programs are static `ET_EXEC`
+  files, so the program itself stays where it was linked until PIE comes with M21. Randomness is
+  RDRAND, or the TSC through splitmix64 without it; AT_RANDOM uses it too.
+- **Testing.** `make test` checks the protections from a root process and from a child that dropped
+  to uid 1000 (files, `/etc/shadow`, `/tmp`, kill, reboot, raw sockets), a setuid copy of `/bin/id`,
+  NX on the stack and in mmap memory, and that two runs of a program get different addresses. The
+  fuzzer runs as uid 1000.
 
 ### Automated testing (from M11)
 

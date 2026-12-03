@@ -64,16 +64,18 @@ static int64_t vnode_write(struct file *f, const void *buf, uint64_t len)
 
 static const struct file_ops vnode_ops = { .read = vnode_read, .write = vnode_write };
 
-struct file *file_open(const char *path, uint64_t flags, int64_t *err)
+struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t *err)
 {
     uint64_t mode = flags & O_ACCMODE;
     struct vnode *v = vfs_lookup(path);
+    bool created = false;
 
     if (v != NULL && (flags & O_CREAT) && (flags & O_EXCL))
         *err = -EEXIST;
     else if (v == NULL && (flags & O_CREAT))
     {
-        *err = vfs_create(path, VFS_FILE, &v);
+        *err = vfs_create(path, VFS_FILE, perm, &v);
+        created = *err == 0;
         if (*err == -EEXIST && !(flags & O_EXCL))
             v = vfs_lookup(path); // made by someone else in the meantime
         *err = v == NULL ? *err : 0;
@@ -81,8 +83,11 @@ struct file *file_open(const char *path, uint64_t flags, int64_t *err)
     else
         *err = v == NULL ? -ENOENT : 0;
 
+    uint32_t want = mode == O_RDONLY ? VFS_R : mode == O_WRONLY ? VFS_W : VFS_R | VFS_W;
     if (*err == 0 && mode == O_ACCMODE)
         *err = -EINVAL;
+    else if (*err == 0 && !created && !vfs_permitted(v, want))
+        *err = -EACCES; // a file this call made opens as asked, whatever its mode (POSIX)
     else if (*err == 0 && v->type == VFS_DIR && mode != O_RDONLY)
         *err = -EISDIR;
     else if (*err == 0 && v->type != VFS_DIR && (flags & O_DIRECTORY))

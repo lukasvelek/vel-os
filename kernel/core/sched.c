@@ -76,7 +76,7 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
     *t = (struct thread){ .name = name, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = kmalloc(STACK_SIZE) };
     t->fpu = fpu_default;
 
-    // Build the stack switch_context expects: 6 saved registers, then the return address.
+    // Build the stack switch_context expects: RFLAGS, 6 saved registers, then the return address.
     uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
     *--sp = (uint64_t)thread_trampoline; // switch_context "returns" here
     *--sp = 0;                           // rbp
@@ -85,6 +85,7 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
     *--sp = (uint64_t)arg;               // r13
     *--sp = 0;                           // r14
     *--sp = 0;                           // r15
+    *--sp = 0x2;                         // rflags: interrupts off (thread_trampoline turns them on), AC clear
     t->rsp = (uint64_t)sp;
     return t;
 }
