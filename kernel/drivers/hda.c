@@ -15,7 +15,7 @@
 // each interrupting when played. The stream runs while periods are queued and stops a period
 // after the last is played; the next play resets it and starts it there, with the list rotated so
 // that period is entry 0. (A period queued in that silent one is partly played: an underrun.)
-// shortcut: no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M25 laptops
+// shortcut: no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M29 laptops
 
 #define GCAP      0x00
 #define GCTL      0x08

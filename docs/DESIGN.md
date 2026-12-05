@@ -94,7 +94,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M22 | Done | Self-hosting | Port clang and lld (one LLVM build, rather than GCC and binutils), make, git | VEL OS rebuilds its own kernel and boots the result |
 | M23 | Done | Graphics | Input events (`/dev/input`); user-space window server/compositor on `/dev/fb0`, then virtio-gpu; SDL2 port | Several windowed apps run side by side; an SDL game runs |
 | M24 | Done | Audio | Intel HDA and virtio-sound; simple PCM device; SDL audio backend | A ported game plays sound |
-| M25 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
+| M25 | Planned | Packages (`vpkg`) | Binary packages (`.vpkg`: tar.gz with a `.PKGINFO`), the `vpkg` tool (`install`, `remove`, `list`, `update`), a static repository signed with ed25519 (vendored Monocypher) and built by CI from the ports tree; the graphical store comes in M28 (see §7, "M25 plan") | `vpkg install lua` on a running VEL OS downloads, verifies and installs Lua, `lua` runs, and `vpkg remove lua` deletes every file it installed; a package or index changed on the server is refused |
 | M26a | Planned | Kernel checks & hardening | Debug checks first, so they catch bugs in the rest of M26: UBSan handlers (`-fsanitize=undefined`), a lock-order checker for DEVELOPMENT.md §5; kernel hardening after M20: guard pages under kernel stacks, `-fstack-protector` | A kernel stack overflow panics cleanly; `make test` runs with UBSan and the lock-order checker on and neither reports anything |
 | M26b | Planned | Threads & timers | Threads (`clone`, real futexes, per-thread signal masks); high-resolution timers (LAPIC one-shot TSC-deadline, tickless; sleeps no longer round up to the 10 ms tick) | `pthread_create` works and SDL audio plays from its own thread; `nanosleep` of 1 ms takes about 1 ms |
 | M26c | Planned | Page cache & links | Shared page cache (file pages shared between processes, a bigger block cache with writeback instead of write-through), `mmap` of files mapping cache pages (writable shared mappings too) and `ld.so` mapping libraries instead of reading them; symlinks and hard links | Every process maps the same `libc.so` pages; a `MAP_SHARED` write reaches the file; `ln` and `ln -s` work |
@@ -102,8 +102,9 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M26e | Planned | Local sockets | AF_UNIX stream sockets (paths in the VFS) with `SCM_RIGHTS` | A client connects to a running server over AF_UNIX and receives an shm fd |
 | M26f | Planned | System services | USB hot plug (port change events, hubs' status endpoints, stall recovery); a small `/proc` (process list, `meminfo`, `mounts`); hashed passwords (sha512-crypt or yescrypt behind `auth.h`, before the M27 greeter); DNS server from DHCP written to `resolv.conf`, clock sync with lwIP's SNTP, `clock_settime`, a time zone for `date` | A mouse plugged in after boot works; `ps` reads `/proc`; `/etc/shadow` holds no plain-text password; `date` prints the local time after an SNTP sync |
 | M27 | Planned | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
-| M28 | Planned | Complete window manager & apps | Several windows per program, titles, resize, maximize/minimize, Alt+Tab, clipboard, cursor shapes; scroll wheel, USB key repeat, double-click, keyboard layouts (Czech first); fonts (libschrift or stb_truetype) and a small UI library (microui or Nuklear); virtio-gpu with its own resources (resolution change, hardware cursor); file manager, text editor, settings (resolution, layout, volume), image viewer, task manager (process list via `/proc` or a syscall) | Everyday use (files, editing, settings) works from the desktop alone |
-| Later | Planned | | IPv6 (lwIP has it), TLS (mbedTLS), SSH port (needs the M26f hashed passwords), SMP scalability (the global `waitq_lock` and `process_lock`, load balancing beyond stealing when idle) | |
+| M28 | Planned | Complete window manager & apps | Several windows per program, titles, resize, maximize/minimize, Alt+Tab, clipboard, cursor shapes; scroll wheel, USB key repeat, double-click, keyboard layouts (Czech first); fonts (libschrift or stb_truetype) and a small UI library (microui or Nuklear); virtio-gpu with its own resources (resolution change, hardware cursor); file manager, text editor, settings (resolution, layout, volume), image viewer, task manager (process list via `/proc` or a syscall), package store (a graphical front end over M25's `vpkg`) | Everyday use (files, editing, settings, installing apps) works from the desktop alone |
+| M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
+| Later | Planned | | IPv6 (lwIP has it), TLS (mbedTLS, for `fetch https://`; see §11), SSH port (needs the M26f hashed passwords), SMP scalability (the global `waitq_lock` and `process_lock`, load balancing beyond stealing when idle) | |
 
 ## 6. SMP plan
 
@@ -180,14 +181,14 @@ Item 3 came after M24: until then one run queue behind one `sched_lock` served e
 - **Self-hosting (M22) before graphics (M23).** Once VEL OS builds itself, most
   later work can happen inside it. The two can swap without breaking anything.
 
-- **After Later: the desktop (M26–M28).** The goal is that a user never needs the
+- **After M24: the desktop (M26–M28).** The goal is that a user never needs the
   text console. Kernel features first (M26a–M26f), since a terminal needs ptys and late
   clients need AF_UNIX; then the smallest session that replaces the console (M27:
   terminal, greeter, panel); then everything that makes the WM complete (M28).
   The text console stays as the recovery path. No X11/Wayland compatibility for now.
-- **Gaps closed before the desktop.** USB hubs move into M19, because a real
+- **Gaps closed.** USB hubs move into M19, because a real
   machine's keyboard often sits behind an internal hub. Getting online without a
-  wired port and `e2fsck` at boot go into M25 (laptops, power loss). M26 also gets
+  wired port and `e2fsck` at boot go into M29 (laptops, power loss). M26 also gets
   what the desktop and the ports depend on: the page cache and file mappings (a
   session of wm, panel, terminal and SDL apps would otherwise hold one copy of
   `libc.so` each, and the emulated kernel build takes about 37 minutes),
@@ -201,6 +202,17 @@ Item 3 came after M24: until then one run queue behind one `sched_lock` served e
   what M27's terminal and late clients need. M26f gathers small, independent pieces
   (hot plug, `/proc`, hashed passwords, DNS and time) that only have to land before
   M27. M26d–M26f don't depend on each other and can go in any order.
+- **Packages first (M25).** The command-line part needs only M21 (shared libraries) and
+  `fetch`, so nothing holds it back, and from then on new ports can reach a running system without
+  a new image. An installed system (M29) has no other way to update itself. Signed indexes rather
+  than TLS keep it off the "Later" TLS work. How many ports it can offer grows with M26 (threads,
+  symlinks, ptys, AF_UNIX); the graphical store comes with M28's UI library.
+- **Installer and laptops last (M29).** What gets installed should be the finished system: it
+  boots to the desktop (M27–M28), keeps hashed passwords (M26f) and updates itself with `vpkg`
+  (M25). The laptop work also builds on M26: S3 resume has to restore M26b's one-shot LAPIC
+  timers, so it is written once against them; a USB Ethernet adapter or a phone is usually plugged
+  in after boot (M26f's hot plug); and `e2fsck` at boot matters most once M26c's block cache writes
+  back instead of through.
 
 ### Rules
 
@@ -522,7 +534,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   the recipe as PIE, and links against `libc.so` into `/bin/<name>`. The Makefile finds the recipes.
 - **Not done:** `dlopen` from ports (`ld.so` supports it, nothing uses it yet), file mappings (the
   libraries are read, not shared, so each process has its own copy), symbol versioning, a package
-  format (the recipes build from source at image build time).
+  format (the recipes build from source at image build time; M25 adds one).
 - **Testing.** `make test` checks `mprotect` (read-only and `PROT_NONE` faults from user space and
   the kernel, copy-on-write after a fork, making code executable, bad arguments) and that two runs
   of `lua` put both lua's own code and `libc.so`'s data at different addresses, besides the
@@ -681,6 +693,38 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   22050 Hz mono through SDL, whose callback must run at the card's pace. DOOM's sound effects were
   checked in a recording.
 
+### M25 plan: vpkg
+
+- **Format.** `name-version.vpkg` is a gzipped USTAR tar (zlib is a port; the initrd already reads
+  USTAR). It starts with `.PKGINFO`, `key = value` lines: `name`, `version` (upstream version plus
+  a `-N` package revision), `depends` (one line per package, names only, no version ranges), and
+  `desc`; the rest are the files, relative to `/`. No install scripts: a port that needs setup
+  ships the result.
+- **Building.** `tools/port.sh` already installs into `$DESTDIR`; with `PKG=1` it writes
+  `.PKGINFO` from the recipe (`version=`, optional `depends=`) and packs `$DESTDIR` into a `.vpkg`.
+- **Repository.** Static files, no server code: the packages and an `index` with one entry per
+  package (name, version, depends, size, sha256), plus `index.sig`, an ed25519 signature of the
+  `index`. CI builds every recipe on Linux, packs it, rebuilds the index and signs it; the private
+  key lives only in CI's secrets. The repository URL is in `/etc/vpkg.conf`.
+- **Trust.** The public key ships in `/etc/vpkg.pub`. `vpkg update` fetches `index` and
+  `index.sig` and keeps the new index only if the signature checks; `install` refuses a package
+  whose sha256 differs from the index. So plain HTTP (`fetch`) is enough against tampering;
+  TLS would only add privacy. Monocypher (one C file, BSD/CC0) is vendored for ed25519.
+- **Installing.** `vpkg install` resolves `depends` from the index, refuses a file that already
+  exists and belongs to another package (or to the base image), unpacks into `/`, and records the
+  file list in `/var/lib/vpkg/<name>/files` next to its `.PKGINFO`. `remove` deletes those files and
+  refuses if an installed package depends on it. Writes go to a temporary name and are renamed in
+  place, so a power cut never leaves a half-written binary. Needs root (`sudo vpkg ...`).
+- **Base image.** Ports built into the image are recorded as installed packages too, so
+  `vpkg update` can upgrade them.
+- **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
+  Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
+  installed apps appear there without extra steps.
+- **Not in M25:** version ranges and conflicts, install scripts, several repositories, third-party
+  uploads (the repository holds only packages CI built from this tree), delta updates.
+- **Testing.** `make test` serves a small repository from the host over QEMU's network and checks
+  install, remove, a dependency pulled in, a tampered package and a tampered index refused.
+
 ### Automated testing (from M11)
 
 `make test` boots the test disk image headless in QEMU with a test `init`. The test init
@@ -793,7 +837,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 |---|---|
 | `kernel/drivers/console.c:72` | flanterm doesn't say which rows it drew |
 | `kernel/drivers/e1000e.c:234` | the pages and the struct stay allocated |
-| `kernel/drivers/hda.c:18` | no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M25 laptops (the comment in the code ends here) |
+| `kernel/drivers/hda.c:18` | no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M29 laptops (the comment in the code ends here) |
 | `kernel/drivers/hda.c:165` | an entry marking a range of nodes is taken as the single node it names |
 | `kernel/drivers/hda.c:297` | stays claimed if the probe fails |
 | `kernel/drivers/pci.c:108` | scans only from the first bus of each segment, so a second host bridge's root bus is missed; fine on QEMU and PCs with one |
@@ -859,7 +903,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 Proposals from a review of this document and the shortcuts in §10 (2026-12-05). None is decided yet:
 when one is taken up, move it into the roadmap (§5) and delete it here. The page cache, high-resolution
 timers, symlinks, hashed passwords, `/proc`, kernel hardening and checks and the network and time
-fixes moved into M26; filesystem recovery and getting laptops online into M25; USB hubs into M19,
+fixes moved into M26; filesystem recovery and getting laptops online into M29; packages (`vpkg`) into M25; USB hubs into M19,
 where they are done. The roadmap now has a status column.
 
 ### Not on any milestone yet
@@ -869,6 +913,42 @@ where they are done. The roadmap now has a status column.
   `panic` draw the backtrace on the framebuffer; this fits M27's "a panic redraws the console".
 - **Sound mixing, in M28.** `/dev/dsp` has one stream and two writers interleave. A desktop needs a
   mixer, in a small user-space sound server or in the kernel. Shortcut: `SDL_velosaudio.c:6`.
+- **HTTPS for `fetch`.** `fetch` speaks only HTTP/1.0 on port 80 and refuses any URL that isn't
+  `http://`; nothing in the tree does TLS (git is built with `NO_CURL` and `NO_OPENSSL` too). It
+  needs: an mbedTLS port; `fetch` taking `https://` (port 443, the handshake over the socket it
+  already opens); a CA bundle in the image (`/etc/ssl/certs/ca-certificates.crt`); a strong random
+  source, since the TSC-seeded xorshift (shortcut `sys_arch.c:38`) is not enough for TLS (RDRAND/RDSEED
+  behind a `getrandom` syscall); and a right clock for certificate dates (the RTC, or M26f's SNTP).
+- **Chromium, as a milestone after M28.** Most of the work is in the kernel and mlibc, and
+  M26b (threads, futexes, high-resolution timers), M26c (shared and writable file mappings,
+  symlinks), M26e (AF_UNIX with `SCM_RIGHTS`, which Mojo IPC runs on) and M26f (`/proc/self`) are
+  prerequisites. Not on the roadmap yet:
+  - `poll` with real readiness for pipes and sockets and no 64-fd limit, ideally `epoll` and
+    `eventfd`: Chromium's message loop sleeps on fds, and "other files count as ready" makes it spin.
+  - `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR` for non-blocking connects, `TCP_NODELAY`,
+    `SO_REUSEADDR`); `accept4` with `SOCK_NONBLOCK`/`SOCK_CLOEXEC` (shortcut `sysdeps.cpp:603`).
+  - Memory: large cheap `PROT_NONE` reservations committed later (V8's pointer-compression cage
+    alone reserves 4 GiB per process), frequent RW/RX `mprotect` flips, `madvise(MADV_DONTNEED/FREE)`.
+    Check the mmap area fits several such reservations per process.
+  - Smaller calls: `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`,
+    `getrusage`, `fsync`/`fdatasync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`.
+  - Fonts (`.ttf` files and a `fonts.conf`; Chromium bundles FreeType and fontconfig) and 4 GB of
+    RAM in QEMU.
+
+  Chromium side: cross-build from WSL (100+ GB disk, hours), never on VEL OS. Target "Linux" with an
+  mlibc sysroot rather than a new `target_os`, patching glibc assumptions (Alpine's musl patches
+  are the template); `is_component_build=false`, `use_ozone=true`, and glib, dbus, udev, ALSA,
+  PulseAudio, CUPS, GTK, Qt and Kerberos off (check flag names against the pinned release). Run with
+  `--no-sandbox --no-zygote` (the Linux sandbox needs seccomp-bpf and namespaces) and stub the raw
+  `syscall(__NR_...)` calls in the sandbox, crash reporting and tcmalloc. Graphics through a new
+  Ozone platform for wm (start from Ozone's headless platform: windows on SYS_SHM buffers,
+  `/dev/input` events, cursor), software rendering only (`--disable-gpu`). TLS and DNS come with it
+  (BoringSSL, its own resolver reading `resolv.conf`), so this doesn't wait on mbedTLS.
+
+  Done when, in order: `content_shell --headless --dump-dom http://example.com` prints the page's
+  HTML (threads, IPC, network and V8 work, no graphics); content_shell shows a page in a wm window
+  and links can be clicked; then the full `chrome` binary. If the goal is just a browser, NetSurf
+  (C, framebuffer frontend, no JS engine) or WPE WebKit are far smaller ports.
 
 ### Process and docs
 
@@ -877,8 +957,6 @@ where they are done. The roadmap now has a status column.
 - **License (§12).** Everything vendored (Limine, lwIP, uACPI, mlibc, flanterm) is BSD or MIT, so
   BSD-2 or MIT fits. The image also ships GPL programs (git, make, DOOM): add a third-party license
   notice and treat the pinned recipe sources as the source offer.
-- **Updates after M25.** An installed system has no way to update itself (recipes build only at
-  image build time); a minimal package format, or `port.sh` running inside VEL OS, would close that.
 
 ## 12. Open questions
 
