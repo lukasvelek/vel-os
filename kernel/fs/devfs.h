@@ -3,7 +3,8 @@
 #include "fs/vfs.h"
 #include "fs/file.h"
 
-// /dev: null, zero, tty (the console), fb0 (the boot framebuffer's bytes; while it is open the
+// /dev: null, zero, tty (the caller's controlling terminal, else the console), ptmx and pts/N
+// (ptys, pty.h), fb0 (the boot framebuffer's bytes; while it is open the
 // console doesn't draw), fbinfo (its width, height, pitch and bpp), input (key and mouse
 // events, input.h) and dsp (sound, audio.h; ENXIO without a sound card).
 

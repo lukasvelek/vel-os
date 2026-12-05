@@ -6,6 +6,8 @@
 #define VFS_FILE 1
 #define VFS_DIR  2
 #define VFS_DEV  3 // a device in devfs; open it with devfs_open
+#define VFS_LINK 4 // a symbolic link (M26c): lookups follow it to the path it holds
+#define VFS_SOCK 5 // an AF_UNIX socket's name (M26e): bind makes it, connect finds it; it can't be opened
 
 #define VFS_NAME_MAX 255
 #define VFS_PATH_MAX 256 // with the NUL; what the syscalls copy in
@@ -58,6 +60,14 @@ struct vnode_ops {
     // into itself). NULL: -EPERM
     int (*rename)(struct vnode *dir, const char *name, size_t len,
                   struct vnode *new_dir, const char *new_name, size_t new_len);
+    // links (M26c). NULL: the filesystem has none (-EPERM).
+    // a hard link: name[0..len) in dir becomes another name of node (a file, never a directory)
+    int (*link)(struct vnode *dir, const char *name, size_t len, struct vnode *node);
+    // a symbolic link called name[0..len) in dir holding target[0..target_len), owned by uid:gid
+    int (*symlink)(struct vnode *dir, const char *name, size_t len, const char *target, size_t target_len,
+                   uint32_t uid, uint32_t gid);
+    // the target of the link node into buf (no NUL): its length, at most size
+    int64_t (*readlink)(struct vnode *node, char *buf, uint64_t size);
 };
 
 struct vnode {
@@ -72,23 +82,31 @@ struct vnode {
     uint64_t ino;
     int64_t atime, mtime, ctime;
     const struct vnode_ops *ops;
+    struct pcache *cache;  // its pages that are mapped (fs/pcache.c); NULL until the first. The filesystem calls pcache_free when it frees the vnode
 };
 
 uint32_t vfs_new_dev(void); // a dev number for a filesystem being mounted
 
 // Boot only, before other cpus look up paths. The mounted roots keep a reference forever.
-void vfs_mount_root(struct vnode *root);
-void vfs_mount(const char *path, struct vnode *root); // path must be a directory
+// source and type are what /proc/mounts shows (a block device's name, "ext2"); kept, not copied
+void vfs_mount_root(struct vnode *root, const char *source, const char *type);
+void vfs_mount(const char *path, struct vnode *root, const char *source, const char *type); // path must be a directory
+size_t vfs_format_mounts(char *buf, size_t size); // /proc/mounts' lines into buf; the length they need
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
 
 // Makes path absolute (cwd in front of a relative one) and canonical in out: "." and ".."
-// resolved by name (exact, as there are no symlinks), no repeated or trailing slashes.
+// resolved by name, no repeated or trailing slashes. shortcut: ".." after a symlink goes back
+// past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell)
 // 0, -ENOENT for "", -ENAMETOOLONG.
 int vfs_abspath(const char *cwd, const char *path, char out[VFS_PATH_MAX]);
 
 // Absolute paths ("/bin/hello"). Every vnode returned has a reference: vfs_put it when done.
 // Permissions are checked for the current process (current_cred); the kernel may do anything.
 struct vnode *vfs_lookup(const char *path); // NULL if it does not exist or a directory on the way can't be searched
+struct vnode *vfs_lookup_link(const char *path); // the same, but a symlink at the end is returned itself (lstat)
+int vfs_link(const char *old_path, const char *new_path); // a hard link: new_path names old_path's file too
+int vfs_symlink(const char *target, const char *path); // path becomes a symlink holding target
+int64_t vfs_readlink(const char *path, char *buf, uint64_t size); // length, or -EINVAL if not a link
 void vfs_ref(struct vnode *node);
 void vfs_put(struct vnode *node);
 // may the current process do want (VFS_R | VFS_W | VFS_X) to node?

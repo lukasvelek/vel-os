@@ -7,6 +7,7 @@
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/acpi.h"
+#include "drivers/block.h"
 #include "drivers/rtc.h"
 #include "drivers/timer.h"
 #include "drivers/tty.h"
@@ -17,6 +18,7 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "net/socket.h"
+#include "net/unix.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/uspace.h"
@@ -88,8 +90,9 @@ static int64_t copy_strings_from_user(char *strs[ARGS_MAX + 1], char *buf, size_
         if (slot < user_array || !user_readable(slot, sizeof(uint64_t)))
             return -EFAULT;
 
+        uint64_t str;
         user_access_begin();
-        uint64_t str = *(const uint64_t *)slot;
+        memcpy(&str, (const void *)slot, sizeof(str)); // the array may be misaligned
         user_access_end();
         if (str == 0)
             break;
@@ -264,9 +267,9 @@ static int64_t sys_pipe(uint64_t user_fds, uint64_t flags)
         return wfd;
     }
 
+    int fds[2] = { (int)rfd, (int)wfd };
     user_access_begin();
-    ((int *)user_fds)[0] = (int)rfd;
-    ((int *)user_fds)[1] = (int)wfd;
+    memcpy((void *)user_fds, fds, sizeof(fds)); // user_fds may be misaligned
     user_access_end();
     return 0;
 }
@@ -360,18 +363,20 @@ static int64_t sys_fstat(int64_t fd, uint64_t out)
     return copy_to_user(out, &st, sizeof(st));
 }
 
-static int64_t sys_stat(uint64_t user_path, uint64_t out)
+// stat and (follow false) lstat
+static int64_t sys_stat(uint64_t user_path, uint64_t out, bool follow)
 {
     char path[PATH_MAX];
     int64_t err = copy_path_from_user(path, user_path);
     if (err < 0)
         return err;
 
-    struct vnode *v = vfs_lookup(path);
+    struct vnode *v = follow ? vfs_lookup(path) : vfs_lookup_link(path);
     if (v == NULL)
         return -ENOENT;
     struct sys_stat st;
-    fill_stat(&st, v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v) : SYS_STAT_FILE, v);
+    fill_stat(&st, v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v)
+                 : v->type == VFS_LINK ? SYS_STAT_LINK : v->type == VFS_SOCK ? SYS_STAT_SOCKET : SYS_STAT_FILE, v);
     vfs_put(v);
     return copy_to_user(out, &st, sizeof(st));
 }
@@ -451,6 +456,37 @@ static int64_t sys_rename(uint64_t user_old, uint64_t user_new)
     return err < 0 ? err : vfs_rename(old_path, new_path);
 }
 
+static int64_t sys_link(uint64_t user_old, uint64_t user_new)
+{
+    char old_path[PATH_MAX], new_path[PATH_MAX];
+    int64_t err = copy_path_from_user(old_path, user_old);
+    if (err == 0)
+        err = copy_path_from_user(new_path, user_new);
+    return err < 0 ? err : vfs_link(old_path, new_path);
+}
+
+static int64_t sys_symlink(uint64_t user_target, uint64_t user_path)
+{
+    char target[PATH_MAX], path[PATH_MAX];
+    int64_t err = copy_string_from_user(target, user_target, sizeof(target)); // as given: relative stays relative
+    if (err == -E2BIG)
+        err = -ENAMETOOLONG;
+    if (err == 0)
+        err = copy_path_from_user(path, user_path);
+    return err < 0 ? err : vfs_symlink(target, path);
+}
+
+static int64_t sys_readlink(uint64_t user_path, uint64_t buf, uint64_t size)
+{
+    char path[PATH_MAX], target[PATH_MAX];
+    int64_t n = copy_path_from_user(path, user_path);
+    if (n == 0)
+        n = vfs_readlink(path, target, size < sizeof(target) ? size : sizeof(target));
+    if (n > 0 && copy_to_user(buf, target, (size_t)n) < 0)
+        return -EFAULT;
+    return n;
+}
+
 static int64_t sys_mkdir(uint64_t user_path, uint64_t mode)
 {
     char path[PATH_MAX];
@@ -503,7 +539,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
 {
     struct uspace *mem = &thread_current_process()->mem;
     if (flags & MAP_ANONYMOUS)
-        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, NULL);
+        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, false, NULL);
 
     struct file *f = fd_get(fd);
     if (f == NULL)
@@ -516,16 +552,13 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
         if (offset < 0 || offset % PAGE_SIZE != 0 || !(prot & PROT_READ) || len == 0
             || (uint64_t)offset / PAGE_SIZE > npages || len > (npages - offset / PAGE_SIZE) * PAGE_SIZE)
             return -EINVAL;
-        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, pages + offset / PAGE_SIZE);
+        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, false, pages + offset / PAGE_SIZE);
     }
     if (f->type != SYS_STAT_FILE || (f->flags & O_ACCMODE) == O_WRONLY)
         return f->type == SYS_STAT_FILE ? -EACCES : -ENODEV;
-    // shortcut: the file is copied in, so a shared mapping would not write back: refused if writable
-    if ((flags & MAP_SHARED) && (prot & PROT_WRITE))
-        return -ENODEV;
     if (offset < 0 || offset % PAGE_SIZE != 0)
         return -EINVAL;
-    return uspace_mmap(mem, addr, len, prot, flags, f->vnode, (uint64_t)offset, NULL);
+    return uspace_mmap(mem, addr, len, prot, flags, f->vnode, (uint64_t)offset, (f->flags & O_ACCMODE) == O_RDWR, NULL);
 }
 
 static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
@@ -576,10 +609,12 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
     if (!more)
         return 0; // no more entries
 
-    struct sys_dirent *u = (struct sys_dirent *)out;
+    struct sys_dirent u;
+    memcpy(u.name, d.name, sizeof(u.name));
+    u.type = d.type == VFS_DIR ? SYS_STAT_DIR : d.type == VFS_DEV ? SYS_STAT_CHR : d.type == VFS_LINK ? SYS_STAT_LINK
+           : d.type == VFS_SOCK ? SYS_STAT_SOCKET : SYS_STAT_FILE;
     user_access_begin();
-    memcpy(u->name, d.name, sizeof(u->name));
-    u->type = d.type == VFS_DIR ? SYS_STAT_DIR : d.type == VFS_DEV ? SYS_STAT_CHR : SYS_STAT_FILE;
+    memcpy((void *)out, &u, sizeof(u)); // out may be misaligned
     user_access_end();
     return 1;
 }
@@ -619,11 +654,71 @@ static int64_t copy_addr_to_user(uint64_t user, uint64_t user_len, const struct 
     return copy_to_user(user_len, &len, sizeof(len));
 }
 
+// An AF_UNIX address from the user: its path made absolute and canonical
+static int64_t copy_un_from_user(char path[PATH_MAX], uint64_t user, uint64_t len)
+{
+    struct sys_sockaddr_un a;
+    if (len <= sizeof(a.family) || len > sizeof(a))
+        return -EINVAL;
+    memset(&a, 0, sizeof(a));
+    if (copy_from_user(&a, user, len) < 0)
+        return -EFAULT;
+    if (a.family != SYS_AF_UNIX)
+        return -EAFNOSUPPORT;
+    char raw[sizeof(a.path) + 1];
+    memcpy(raw, a.path, sizeof(a.path));
+    raw[sizeof(a.path)] = '\0'; // a path may fill the whole array
+    if (raw[0] == '\0')
+        return -ENOENT; // shortcut: no abstract names (a leading NUL); a path in the VFS is needed
+    return vfs_abspath(thread_current_process()->cwd, raw, path);
+}
+
+// as copy_addr_to_user, for an AF_UNIX name ("" for an unnamed socket: just the family)
+static int64_t copy_un_to_user(uint64_t user, uint64_t user_len, const char *path)
+{
+    struct sys_sockaddr_un a = { .family = SYS_AF_UNIX };
+    size_t n = strlen(path);
+    memcpy(a.path, path, n);
+    uint32_t len, size = (uint32_t)(sizeof(a.family) + (n > 0 ? n + 1 : 0));
+    if (copy_from_user(&len, user_len, sizeof(len)) < 0)
+        return -EFAULT;
+    if (len > 0 && copy_to_user(user, &a, len < size ? len : size) < 0)
+        return -EFAULT;
+    return copy_to_user(user_len, &size, sizeof(size));
+}
+
 static int64_t sys_socket(int64_t domain, int64_t type, int64_t protocol)
 {
     int64_t err;
-    struct file *f = socket_open(domain, type, protocol, &err);
+    struct file *f = domain == SYS_AF_UNIX ? unix_open(type, &err) : socket_open(domain, type, protocol, &err);
     return f != NULL ? fd_install(f, type & SYS_SOCK_CLOEXEC) : err;
+}
+
+static int64_t sys_socketpair(int64_t domain, int64_t type, int64_t protocol, uint64_t user_fds)
+{
+    (void)protocol;
+    if (domain != SYS_AF_UNIX)
+        return -EOPNOTSUPP;
+    if (!user_writable(user_fds, 2 * sizeof(int32_t)))
+        return -EFAULT;
+    struct file *f[2];
+    int64_t err = unix_socketpair(type, f);
+    if (err < 0)
+        return err;
+    int32_t fds[2] = { -1, -1 };
+    fds[0] = (int32_t)fd_install(f[0], type & SYS_SOCK_CLOEXEC);
+    if (fds[0] < 0)
+    {
+        file_unref(f[1]);
+        return fds[0];
+    }
+    fds[1] = (int32_t)fd_install(f[1], type & SYS_SOCK_CLOEXEC);
+    if (fds[1] < 0)
+    {
+        sys_close(fds[0]);
+        return fds[1];
+    }
+    return copy_to_user(user_fds, fds, sizeof(fds));
 }
 
 static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bool bind)
@@ -631,6 +726,13 @@ static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bo
     struct sys_sockaddr_in addr;
     int64_t err;
     struct file *f = socket_get(fd, &err);
+    if (f != NULL && unix_is(f))
+    {
+        char path[PATH_MAX];
+        if ((err = copy_un_from_user(path, user_addr, len)) < 0)
+            return err;
+        return bind ? unix_bind(f, path) : unix_connect(f, path);
+    }
     if (f != NULL)
         err = copy_addr_from_user(&addr, user_addr, len);
     if (err < 0)
@@ -642,7 +744,7 @@ static int64_t sys_listen(int64_t fd, int64_t backlog)
 {
     int64_t err;
     struct file *f = socket_get(fd, &err);
-    return f != NULL ? socket_listen(f, backlog) : err;
+    return f == NULL ? err : unix_is(f) ? unix_listen(f, backlog) : socket_listen(f, backlog);
 }
 
 static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
@@ -655,10 +757,13 @@ static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
         return -EFAULT;
 
     struct sys_sockaddr_in peer;
-    struct file *conn = socket_accept(f, &peer, &err);
+    bool local = unix_is(f);
+    struct file *conn = local ? unix_accept(f, f->flags & SYS_SOCK_NONBLOCK, &err) : socket_accept(f, &peer, &err);
     if (conn == NULL)
         return err;
-    if (user_addr != 0 && (err = copy_addr_to_user(user_addr, user_len, &peer)) < 0)
+    // the client is unnamed: AF_UNIX connections come from sockets that didn't bind
+    if (user_addr != 0 && (err = local ? copy_un_to_user(user_addr, user_len, "")
+                                       : copy_addr_to_user(user_addr, user_len, &peer)) < 0)
     {
         file_unref(conn);
         return err;
@@ -675,6 +780,13 @@ static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags
         return err;
     if (!user_readable(buf, len))
         return -EFAULT;
+    if (unix_is(f)) // connected: an address is ignored
+    {
+        user_access_begin();
+        int64_t n = unix_send(f, (const void *)buf, len, NULL, 0, flags & SYS_MSG_DONTWAIT);
+        user_access_end();
+        return n;
+    }
     if (user_addr != 0 && (err = copy_addr_from_user(&addr, user_addr, addr_len)) < 0)
         return err;
     user_access_begin();
@@ -691,6 +803,19 @@ static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t fla
         return err;
     if (!user_writable(buf, len) || (user_addr != 0 && !addr_writable(user_addr, user_len)))
         return -EFAULT;
+    if (unix_is(f))
+    {
+        if (flags & SYS_MSG_PEEK)
+            return -EOPNOTSUPP; // shortcut: no MSG_PEEK on AF_UNIX; add it when a program needs it
+        uint32_t nfiles = 0;
+        bool truncated;
+        user_access_begin();
+        int64_t n = unix_recv(f, (void *)buf, len, NULL, &nfiles, &truncated, flags & SYS_MSG_DONTWAIT);
+        user_access_end();
+        if (n >= 0 && user_addr != 0 && (err = copy_un_to_user(user_addr, user_len, "")) < 0)
+            return err;
+        return n;
+    }
 
     struct sys_sockaddr_in from;
     user_access_begin();
@@ -705,7 +830,7 @@ static int64_t sys_shutdown(int64_t fd, int64_t how)
 {
     int64_t err;
     struct file *f = socket_get(fd, &err);
-    return f != NULL ? socket_shutdown(f, how) : err;
+    return f == NULL ? err : unix_is(f) ? unix_shutdown(f, how) : socket_shutdown(f, how);
 }
 
 static int64_t sys_sockname(int64_t fd, uint64_t user_addr, uint64_t user_len, bool peer)
@@ -713,9 +838,196 @@ static int64_t sys_sockname(int64_t fd, uint64_t user_addr, uint64_t user_len, b
     struct sys_sockaddr_in addr;
     int64_t err;
     struct file *f = socket_get(fd, &err);
+    if (f != NULL && unix_is(f))
+    {
+        char path[UNIX_PATH_MAX];
+        err = unix_name(f, peer, path);
+        return err < 0 ? err : copy_un_to_user(user_addr, user_len, path);
+    }
     if (f != NULL)
         err = socket_name(f, peer, &addr);
     return err < 0 ? err : copy_addr_to_user(user_addr, user_len, &addr);
+}
+
+#define MSG_IOV_MAX 64 // shortcut: sendmsg and recvmsg take at most 64 iovecs (Linux: 1024)
+
+static int64_t copy_msg_from_user(struct sys_msghdr *m, struct sys_iovec iov[MSG_IOV_MAX], uint64_t user)
+{
+    if (copy_from_user(m, user, sizeof(*m)) < 0)
+        return -EFAULT;
+    if (m->iovlen > MSG_IOV_MAX)
+        return -EMSGSIZE;
+    if (m->iovlen > 0 && copy_from_user(iov, m->iov, m->iovlen * sizeof(iov[0])) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+// sendmsg: the iovecs in turn; on AF_UNIX the files of SYS_SCM_RIGHTS records go with the first byte
+static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
+{
+    struct sys_msghdr m;
+    struct sys_iovec iov[MSG_IOV_MAX];
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f == NULL)
+        return err;
+    if ((err = copy_msg_from_user(&m, iov, user_msg)) < 0)
+        return err;
+    for (uint32_t i = 0; i < m.iovlen; i++)
+        if (!user_readable(iov[i].base, iov[i].len))
+            return -EFAULT;
+
+    struct sys_sockaddr_in addr;
+    bool local = unix_is(f);
+    if (!local && m.name != 0 && (err = copy_addr_from_user(&addr, m.name, m.namelen)) < 0)
+        return err;
+
+    struct file *files[UNIX_RIGHTS_MAX];
+    uint32_t nfiles = 0;
+    if (local && m.control != 0)
+    {
+        // the records, each a header and its fds, 8-byte aligned
+        uint64_t off = 0;
+        while (err == 0 && off + sizeof(struct sys_cmsghdr) <= m.controllen)
+        {
+            struct sys_cmsghdr h;
+            if (copy_from_user(&h, m.control + off, sizeof(h)) < 0)
+                err = -EFAULT;
+            else if (h.len < sizeof(h) || h.len > m.controllen - off)
+                err = -EINVAL;
+            else if (h.level == SYS_SOL_SOCKET && h.type == SYS_SCM_RIGHTS)
+            {
+                uint64_t n = (h.len - sizeof(h)) / sizeof(int32_t);
+                for (uint64_t i = 0; err == 0 && i < n; i++)
+                {
+                    int32_t sent_fd;
+                    struct file *sf;
+                    if (copy_from_user(&sent_fd, m.control + off + sizeof(h) + i * sizeof(int32_t), sizeof(sent_fd)) < 0)
+                        err = -EFAULT;
+                    else if (nfiles == UNIX_RIGHTS_MAX)
+                        err = -EINVAL; // shortcut: 16 files a message (Linux: 253)
+                    else if ((sf = fd_get(sent_fd)) == NULL)
+                        err = -EBADF;
+                    // shortcut: AF_UNIX sockets can't be sent: one in its own ring (or a chain of
+                    // them) would never be closed, or close recursively; Linux has a cycle collector
+                    else if (unix_is(sf))
+                        err = -EINVAL;
+                    else
+                    {
+                        file_ref(sf);
+                        files[nfiles++] = sf;
+                    }
+                }
+            }
+            off += (h.len + 7) & ~7ULL;
+        }
+        if (err < 0)
+        {
+            for (uint32_t i = 0; i < nfiles; i++)
+                file_unref(files[i]);
+            return err;
+        }
+    }
+
+    int64_t total = 0;
+    for (uint32_t i = 0; i < m.iovlen; i++)
+    {
+        if (iov[i].len == 0)
+            continue;
+        user_access_begin();
+        int64_t n = local ? unix_send(f, (const void *)iov[i].base, iov[i].len, files, nfiles, flags & SYS_MSG_DONTWAIT)
+                          : socket_sendto(f, (const void *)iov[i].base, iov[i].len, flags, m.name != 0 ? &addr : NULL);
+        user_access_end();
+        nfiles = 0; // the files went with the first send, or back if it failed
+        if (n < 0)
+            return total > 0 ? total : n;
+        total += n;
+        if ((uint64_t)n < iov[i].len)
+            break;
+    }
+    for (uint32_t i = 0; i < nfiles; i++) // nothing to send them with
+        file_unref(files[i]);
+    return total;
+}
+
+// recvmsg: into the first non-empty iovec only (a stream read may always come up short); on
+// AF_UNIX, the files that came with the bytes become fds in one SYS_SCM_RIGHTS record
+static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
+{
+    struct sys_msghdr m;
+    struct sys_iovec iov[MSG_IOV_MAX];
+    int64_t err;
+    struct file *f = socket_get(fd, &err);
+    if (f == NULL)
+        return err;
+    if ((err = copy_msg_from_user(&m, iov, user_msg)) < 0)
+        return err;
+    uint32_t i = 0;
+    while (i < m.iovlen && iov[i].len == 0)
+        i++;
+    uint64_t buf = i < m.iovlen ? iov[i].base : 0, len = i < m.iovlen ? iov[i].len : 0;
+    if (!user_writable(buf, len) || (m.control != 0 && !user_writable(m.control, m.controllen)))
+        return -EFAULT;
+
+    int64_t n;
+    m.flags = 0;
+    if (unix_is(f) && (flags & SYS_MSG_PEEK))
+        return -EOPNOTSUPP; // as in sys_recvfrom
+    if (unix_is(f))
+    {
+        struct file *files[UNIX_RIGHTS_MAX];
+        uint64_t room = m.control != 0 && m.controllen > sizeof(struct sys_cmsghdr)
+                      ? (m.controllen - sizeof(struct sys_cmsghdr)) / sizeof(int32_t) : 0;
+        uint32_t nfiles = room < UNIX_RIGHTS_MAX ? (uint32_t)room : UNIX_RIGHTS_MAX;
+        bool truncated;
+        user_access_begin();
+        n = unix_recv(f, (void *)buf, len, files, &nfiles, &truncated, flags & SYS_MSG_DONTWAIT);
+        user_access_end();
+        if (n < 0)
+            return n;
+        int32_t fds[UNIX_RIGHTS_MAX];
+        uint32_t got = 0;
+        for (uint32_t k = 0; k < nfiles; k++)
+        {
+            int64_t nfd = fd_install(files[k], flags & SYS_MSG_CMSG_CLOEXEC); // takes the reference, even on failure
+            if (nfd < 0)
+                truncated = true;
+            else
+                fds[got++] = (int32_t)nfd;
+        }
+        m.flags = truncated ? SYS_MSG_CTRUNC : 0;
+        if (got > 0)
+        {
+            struct sys_cmsghdr h = { .len = sizeof(h) + got * sizeof(int32_t), .level = SYS_SOL_SOCKET,
+                                     .type = SYS_SCM_RIGHTS };
+            copy_to_user(m.control, &h, sizeof(h));
+            copy_to_user(m.control + sizeof(h), fds, got * sizeof(int32_t));
+            m.controllen = (h.len + 7) & ~7ULL;
+        }
+        else
+            m.controllen = 0;
+        m.namelen = 0; // the peer is unnamed (see sys_accept)
+    }
+    else
+    {
+        struct sys_sockaddr_in from;
+        user_access_begin();
+        n = socket_recvfrom(f, (void *)buf, len, flags, m.name != 0 ? &from : NULL);
+        user_access_end();
+        if (n < 0)
+            return n;
+        if (m.name != 0)
+        {
+            uint32_t k = m.namelen < sizeof(from) ? m.namelen : sizeof(from);
+            if (copy_to_user(m.name, &from, k) < 0)
+                return -EFAULT;
+            m.namelen = sizeof(from);
+        }
+        m.controllen = 0;
+    }
+    if (copy_to_user(user_msg, &m, sizeof(m)) < 0)
+        return -EFAULT;
+    return n;
 }
 
 static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
@@ -770,13 +1082,15 @@ static int64_t sys_waitpid(int64_t pid, uint64_t user_status, uint64_t options)
     if (result > 0 && user_status != 0 && user_writable(user_status, sizeof(int)))
     {
         user_access_begin();
-        *(int *)user_status = status;
+        memcpy((void *)user_status, &status, sizeof(status)); // may be misaligned
         user_access_end();
     }
     return result;
 }
 
-// shortcut: sleeps end on a timer tick, so they last at least ns rounded up to 10 ms; a timer queue would wake on time
+static spinlock_t sleep_lock = SPINLOCK_INIT;
+static struct waitq sleepers = WAITQ_INIT; // nanosleep's: only ever woken by their deadline or a signal
+
 static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
 {
     if (user_left != 0 && !user_writable(user_left, sizeof(uint64_t)))
@@ -784,19 +1098,111 @@ static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
     uint64_t now = timer_ns();
     uint64_t end = ns > UINT64_MAX - now ? UINT64_MAX : now + ns;
 
-    while ((now = timer_ns()) < end)
-    {
-        if (signal_pending())
-        {
-            uint64_t left = end - now;
-            if (user_left != 0 && copy_to_user(user_left, &left, sizeof(left)) < 0)
-                return -EFAULT;
-            return -EINTR;
-        }
-        timer_sleep_ms(1); // until the next tick, so a signal ends the sleep quickly
-    }
+    uint64_t flags = spin_lock_irqsave(&sleep_lock);
+    while ((now = timer_ns()) < end && !signal_pending())
+        wait_on_until(&sleepers, &sleep_lock, end); // the timer wakes it at end, not on a tick (M26b)
+    spin_unlock_irqrestore(&sleep_lock, flags);
 
+    if (now < end)
+    {
+        uint64_t left = end - now;
+        if (user_left != 0 && copy_to_user(user_left, &left, sizeof(left)) < 0)
+            return -EFAULT;
+        return -EINTR;
+    }
     return 0;
+}
+
+// ---- futexes (M26b) ----
+
+// Waiters sleep in the bucket of their futex word's physical address, so threads of different
+// processes sharing a page meet too. A wake wakes the whole bucket; waiters for other words just
+// return early, which callers allow for.
+#define FUTEX_BUCKETS 64
+static struct {
+    spinlock_t lock;
+    struct waitq wq;
+} futex_buckets[FUTEX_BUCKETS]; // all zero is an unlocked LOCK_ANY spinlock and an empty queue
+
+static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t timeout)
+{
+    if (addr % 4 != 0 || !user_readable(addr, 4))
+        return -EFAULT;
+    struct uspace *mem = &thread_current_process()->mem;
+    uint64_t deadline = timeout == UINT64_MAX ? UINT64_MAX : timer_ns() + timeout;
+
+    // the address space lock keeps the page where it is while it is read under the bucket's spinlock
+    mutex_lock(&mem->lock);
+    uint64_t e = vmm_user_entry(addr);
+    if (!(e & PTE_PRESENT) || !(e & PTE_USER)) // another thread unmapped it just now
+    {
+        mutex_unlock(&mem->lock);
+        return -EFAULT;
+    }
+    uint64_t phys = (e & PTE_ADDR) + addr % PAGE_SIZE;
+    uint32_t i = (uint32_t)((phys >> 2) * 0x9E3779B97F4A7C15ULL >> 58); // the top 6 bits: FUTEX_BUCKETS
+    spinlock_t *lock = &futex_buckets[i].lock;
+    struct waitq *wq = &futex_buckets[i].wq;
+
+    uint64_t flags = spin_lock_irqsave(lock);
+    if (op == SYS_FUTEX_WAKE)
+    {
+        mutex_unlock(&mem->lock);
+        wake_all(wq);
+        spin_unlock_irqrestore(lock, flags);
+        return 0;
+    }
+    if (op != SYS_FUTEX_WAIT)
+    {
+        mutex_unlock(&mem->lock);
+        spin_unlock_irqrestore(lock, flags);
+        return -EINVAL;
+    }
+    uint32_t word = *(volatile uint32_t *)PHYS_TO_VIRT(phys);
+    mutex_unlock(&mem->lock);
+
+    int64_t result = 0;
+    if (word != (uint32_t)val)
+        result = -EAGAIN;
+    else if (signal_pending())
+        result = -EINTR;
+    else if (timer_ns() >= deadline)
+        result = -ETIMEDOUT;
+    else
+    {
+        // a waker changes the word before taking this lock, so it can't slip in between
+        wait_on_until(wq, lock, deadline);
+        if (signal_pending())
+            result = -EINTR;
+        else if (timer_ns() >= deadline)
+            result = -ETIMEDOUT;
+    }
+    spin_unlock_irqrestore(lock, flags);
+    return result;
+}
+
+static int64_t sys_ioctl(int64_t fd, uint64_t request, uint64_t arg)
+{
+    struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+    if (f->ops->ioctl == NULL)
+        return -ENOTTY;
+    user_access_begin(); // arg may point at the user's memory; each request checks it
+    int64_t r = f->ops->ioctl(f, request, arg);
+    user_access_end();
+    return r;
+}
+
+// make test's check that processes share the page cache's pages (M26c)
+static int64_t sys_page_phys(uint64_t addr)
+{
+    if (current_cred()->euid != 0)
+        return -EPERM;
+    struct uspace *mem = &thread_current_process()->mem;
+    if (addr >= USER_LIMIT || uspace_fault(mem, addr, false, false) != FAULT_OK)
+        return -EFAULT;
+    return (int64_t)(vmm_user_entry(addr) & 0x000FFFFFFFFFF000ULL);
 }
 
 static int64_t sys_reboot(uint64_t cmd)
@@ -853,6 +1259,16 @@ static int64_t sys_clock_get(uint64_t clock)
     return (int64_t)(clock == CLOCK_REALTIME ? rtc_realtime_ns() : timer_ns());
 }
 
+static int64_t sys_clock_set(uint64_t clock, int64_t ns)
+{
+    if (clock != CLOCK_REALTIME || ns < 0)
+        return -EINVAL;
+    if (current_cred()->euid != 0)
+        return -EPERM;
+    rtc_set_realtime_ns((uint64_t)ns);
+    return 0;
+}
+
 // called from syscall_entry with interrupts enabled; the result goes into f->rax
 void syscall_dispatch(struct interrupt_frame *f)
 {
@@ -863,6 +1279,11 @@ void syscall_dispatch(struct interrupt_frame *f)
     switch (f->rax)
     {
         case SYS_EXIT:        process_exit(W_EXITCODE(a1));
+        case SYS_THREAD_EXIT: process_thread_exit();
+        case SYS_CLONE:       result = process_clone(f, a1, a2); break;
+        case SYS_FUTEX:       result = sys_futex(a1, a2, a3, a4); break;
+        case SYS_GETTID:      result = process_gettid(); break;
+        case SYS_TGKILL:      result = process_tgkill(a1, a2, (int)a3); break;
         case SYS_WRITE:       result = sys_write(a1, a2, a3); break;
         case SYS_NANOSLEEP:   result = sys_nanosleep(a1, a2); break;
         case SYS_REBOOT:      result = sys_reboot(a1); break;
@@ -876,7 +1297,19 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_DUP:         result = sys_dup(a1); break;
         case SYS_DUP2:        result = sys_dup2(a1, a2, a3); break;
         case SYS_FSTAT:       result = sys_fstat(a1, a2); break;
-        case SYS_STAT:        result = sys_stat(a1, a2); break;
+        case SYS_STAT:        result = sys_stat(a1, a2, true); break;
+        case SYS_LSTAT:       result = sys_stat(a1, a2, false); break;
+        case SYS_LINK:        result = sys_link(a1, a2); break;
+        case SYS_SYMLINK:     result = sys_symlink(a1, a2); break;
+        case SYS_READLINK:    result = sys_readlink(a1, a2, a3); break;
+        case SYS_SYNC:        block_sync(); result = 0; break;
+        case SYS_PAGE_PHYS:   result = sys_page_phys(a1); break;
+        case SYS_IOCTL:       result = sys_ioctl((int64_t)a1, a2, a3); break;
+        case SYS_SETSID:      result = process_setsid(); break;
+        case SYS_GETSID:      result = process_getsid((int64_t)a1); break;
+        case SYS_SOCKETPAIR:  result = sys_socketpair(a1, a2, a3, a4); break;
+        case SYS_SENDMSG:     result = sys_sendmsg(a1, a2, a3); break;
+        case SYS_RECVMSG:     result = sys_recvmsg(a1, a2, a3); break;
         case SYS_MKDIR:       result = sys_mkdir(a1, a2); break;
         case SYS_UNLINK:      result = sys_unlink(a1, a2); break;
         case SYS_FTRUNCATE:   result = sys_ftruncate(a1, (int64_t)a2); break;
@@ -909,6 +1342,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_BRK:         result = (int64_t)uspace_brk(mem, a1); break;
         case SYS_SET_FS_BASE: result = sys_set_fs_base(a1); break;
         case SYS_CLOCK_GET:   result = sys_clock_get(a1); break;
+        case SYS_CLOCK_SET:   result = sys_clock_set(a1, (int64_t)a2); break;
         case SYS_GETUID:      result = current_cred()->ruid; break;
         case SYS_GETEUID:     result = current_cred()->euid; break;
         case SYS_GETGID:      result = current_cred()->rgid; break;

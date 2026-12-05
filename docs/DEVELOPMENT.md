@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M25 · Last updated: 2026-12-05
+Status: covers M0–M26f · Last updated: 2026-12-05
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl
+sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -30,7 +30,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make` | Builds `build/kernel.elf` and the boot disk `build/vel-os.img` (GPT: FAT32 ESP + ext2 root) |
 | `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, virtio-gpu, a USB tablet (the mouse works without grabbing it), virtio-sound and HDA played through PulseAudio (`make run AUDIO=none` for silence), serial on the terminal. Try `wm paint + doom -iwad /doom/doom.wad` (Ctrl+Alt+Backspace leaves wm) |
 | `make run-bios` | Same, legacy BIOS |
-| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
+| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`); then boots the disk again with cmdline `overflow`, where a kernel stack overflow must panic cleanly (M26a). About 5 minutes (UBSan, M26a, about doubles it); times out after 900 s. The serial output of the last boot is in `build/serial.log` |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
 | `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |
@@ -85,6 +85,13 @@ gdb build/kernel.elf
 The kernel is built with `-O2 -g`; for stepping through confusing code,
 temporarily build that file with `-O0`.
 
+**Checks that panic (M26a).** The kernel is always built with UBSan (`-fsanitize=undefined`) and
+the stack protector (`-fstack-protector-strong`), and spinlocks check the lock order (§5). Each
+finding is a kernel bug and panics: `ubsan: <what> at file:line:col`, `stack smashing detected in
+thread ...`, `lock order: lock <address> (level n) taken from <address> ...` or `schedule() in thread
+... with a spinlock held`. Turn an address into a source line or a lock's name with
+`llvm-addr2line -e build/kernel.elf <address>` (a static lock: `nm build/kernel.elf | grep <address>`).
+
 **Reading a panic.** CPU exceptions in the kernel print the vector, error code,
 RIP and registers, then stop all CPUs. Turn the RIP into a source line with
 `llvm-addr2line -e build/kernel.elf <rip>` (or `addr2line`). A fault in user
@@ -121,7 +128,7 @@ user/                     user programs (init, sh with `>`/`>>` redirection, ls,
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
 user/monocypher/          vendored Monocypher 4.0.2 (ed25519, SHA-512) for vpkg: do not edit
-root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/resolv.conf, etc/services
+root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/services (the build adds etc/localtime and the etc/resolv.conf link)
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
 tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80; also serves build/repo and build/test-repo)
 tools/port.sh             builds a port from its recipe (see "Add a port")
@@ -163,10 +170,22 @@ Every CPU runs kernel code at once, and interrupts can arrive on any CPU.
   off (IRQ handlers, inside `schedule()`).
 - Never sleep, yield or call `schedule()` while holding a lock, except through
   `wait_on`, which releases the lock while asleep.
-- Lock order: subsystem locks (process, pipe, tty) → `vmm_lock` → the scheduler's `waitq_lock` →
-  a CPU's run queue lock (another one only with `spin_trylock`) → heap / `pmm_lock`. `wake_all`
+- Lock order: subsystem locks (process, pipe, tty, drivers; `process_lock` before a tty's lock,
+  AF_UNIX's `unix_lock` on its own) → the scheduler's `waitq_lock` →
+  a CPU's run queue lock (another one only with `spin_trylock`) → `heap_lock` → `vmm_lock` →
+  the TLB shootdown lock → `pmm_lock` → kprintf's lock. `wake_all`
   and `thread_wake` take `waitq_lock` and run queue locks, so they may be
   called with a subsystem lock held, never the other way round.
+- The lock-order checker (M26a) enforces this: every lock has a level (`LOCK_*` in `spinlock.h`;
+  `SPINLOCK_INIT` is `LOCK_ANY`, `SPINLOCK_INIT_LEVEL(l)` another), and `spin_lock` panics when it
+  would spin on a lock while this CPU holds one of a higher level, or with interrupts on;
+  `schedule()` panics if anything but its run queue lock is held. A new lock that is taken
+  under the scheduler's or memory's locks needs a level of its own. Subsystem locks nest freely
+  among themselves: keep their order by hand.
+- Sleeping locks (`struct mutex`) have an order too: a process's `uspace` lock → the filesystem's
+  lock → the page cache's lock (`pcache.c`) → the block cache. The page cache reads a page in with
+  its lock released, and filesystems call `pcache_free` holding theirs, so never call into a
+  filesystem holding the page cache's lock.
 
 ### Sleeping until something happens
 
@@ -281,7 +300,7 @@ on a subsystem: it says what it doesn't handle yet.
 Create `user/<name>.c` with an ordinary `int main(int argc, char **argv)` using
 the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...).
 `make` builds it against mlibc and puts it on the root disk as `/bin/<name>`. Not
-there yet: threads, symlinks, writable shared `mmap` of files. Sockets are AF_INET only (see DESIGN.md, How M18 works).
+there yet: datagram AF_UNIX sockets (stream only, DESIGN.md, How M26e works).
 A program with a window is started by the window server (`wm prog args + prog args`) and uses
 `user/wm.h` (`<velos/wm.h>` for ports); `user/paint.c` is the example. One that takes over the whole
 screen reads `/dev/input` and writes `/dev/fb0` (DESIGN.md, How M23 works). Sound is 48 kHz 16-bit
@@ -370,7 +389,8 @@ thread_create("name", entry, arg, 0);   // cr3 = 0: kernel address space only
 ```
 
 Returning from `entry` (or calling `thread_exit()`) ends the thread. Stacks are
-16 KiB with no guard page, so keep large buffers off the stack.
+16 KiB, so keep large buffers off the stack; running off the bottom hits an unmapped guard page and
+panics with `kernel stack overflow in thread ...` (M26a), but a frame over 4 KiB can jump past it.
 
 ### Ask Limine for something
 
@@ -410,7 +430,7 @@ cflags='-DLUA_USE_C89'                          # extra compiler flags
    Every port is also a package (`tools/pack.sh`, DESIGN.md, How M25 works): raise the `-N`
    revision when what it installs changes but the upstream version doesn't, so `vpkg update` sees it.
 3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
-4. Not there yet for ports: threads, symlinks, `ioctl`, termios, writable shared `mmap` (but `SYS_SHM`), `*at()` calls other
+4. Not there yet for ports: `ioctl` beyond terminals and `/dev/input` (DESIGN.md, How M26d works), shared anonymous `mmap` (but `SYS_SHM`), `*at()` calls other
    than with `AT_FDCWD`, and `O_NONBLOCK` except on pipes (accepted, ignored).
 
 A port with its own build system (configure, make) defines `build()` in its recipe instead of

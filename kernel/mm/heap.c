@@ -16,7 +16,7 @@ struct block {
     bool free;
 } __attribute__((aligned(16))); // keeps every payload 16-byte aligned
 
-static spinlock_t heap_lock = SPINLOCK_INIT;
+static spinlock_t heap_lock = SPINLOCK_INIT_LEVEL(LOCK_HEAP);
 static struct block *head;
 static uint64_t heap_end = HEAP_START;
 

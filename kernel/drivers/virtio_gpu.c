@@ -41,7 +41,7 @@ static struct {
     uint32_t width, height, pitch; // the resource is pitch / 4 pixels wide, so its rows are the framebuffer's
 } gpu = { .lock = SPINLOCK_INIT, .wq = WAITQ_INIT };
 
-static spinlock_t dirty_lock = SPINLOCK_INIT;
+static spinlock_t dirty_lock = SPINLOCK_INIT_LEVEL(LOCK_LEAF); // taken in kprintf (console_write)
 static uint32_t dirty_lo = UINT32_MAX, dirty_hi; // rows [lo, hi) to send
 static bool running;
 

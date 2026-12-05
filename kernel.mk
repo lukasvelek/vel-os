@@ -5,8 +5,9 @@ CC  := clang
 LD  := ld.lld
 
 CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
-          -ffreestanding -fno-stack-protector -fno-stack-check -fno-PIC \
+          -ffreestanding -fno-stack-check -fno-PIC \
           -mno-red-zone -mcmodel=kernel -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
+          -fstack-protector-strong -mstack-protector-guard=global -fsanitize=undefined \
           -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include \
           -Ikernel/lib/lwip/src/include -Ikernel/net/port -MMD -MP
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
@@ -15,6 +16,10 @@ LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T linker.ld
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
 SRCS := $(call rwildcard,kernel,*.c *.S)
 OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
+
+# vendored code (not ours to edit) calls callbacks through pointers of a compatible-in-practice
+# type (lwIP: netif_poll as a tcpip_callback_fn); UBSan's other checks stay on for it
+build/kernel/lib/%.o: CFLAGS += -fno-sanitize=function
 
 build/%.o: %.c
 	@mkdir -p $(dir $@)

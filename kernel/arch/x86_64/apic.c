@@ -41,6 +41,8 @@ struct madt {
 
 #define LVT_MASKED           (1 << 16)
 #define LVT_TIMER_PERIODIC   (1 << 17)
+#define LVT_TIMER_TSC_DEADLINE (2 << 17)
+#define MSR_TSC_DEADLINE     0x6E0
 #define SVR_ENABLE           (1 << 8)
 #define TIMER_DIVIDE_16      0x3
 #define ICR_NMI              (4 << 8)
@@ -239,6 +241,33 @@ void lapic_timer_start(uint32_t hz)
     lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
     lapic_write(LAPIC_LVT_TIMER, LVT_TIMER_PERIODIC | (IRQ_BASE + IRQ_LAPIC_TIMER));
     lapic_write(LAPIC_TIMER_INITIAL, lapic_ticks_per_second / hz);
+}
+
+void lapic_timer_oneshot_start(bool tsc_deadline)
+{
+    if (lapic_ticks_per_second == 0)
+        lapic_ticks_per_second = calibrate_lapic_timer();
+
+    lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
+    lapic_write(LAPIC_LVT_TIMER, (tsc_deadline ? LVT_TIMER_TSC_DEADLINE : 0) | (IRQ_BASE + IRQ_LAPIC_TIMER));
+    __asm__ volatile ("mfence" : : : "memory"); // the SDM: the mode change before any deadline write
+}
+
+void lapic_timer_at_tsc(uint64_t tsc)
+{
+    wrmsr(MSR_TSC_DEADLINE, tsc);
+}
+
+void lapic_timer_in(uint64_t ns)
+{
+    uint64_t count = 0;
+    if (ns != UINT64_MAX)
+    {
+        // too far: fires early and is rearmed. Capped at 10 s, ns * rate fits 64 bits
+        uint64_t c = (ns < 10000000000ULL ? ns : 10000000000ULL) * lapic_ticks_per_second / 1000000000;
+        count = c == 0 ? 1 : c > UINT32_MAX ? UINT32_MAX : c;
+    }
+    lapic_write(LAPIC_TIMER_INITIAL, (uint32_t)count);
 }
 
 static void ioapic_route_gsi(uint32_t gsi, uint32_t low);

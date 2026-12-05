@@ -1,9 +1,9 @@
 # SDL 2, a static library for ports (/usr/lib/libSDL2.a, headers in /usr/include/SDL2), plus
-# /usr/bin/sdltest for make test. Built like SDL's Makefile.minimal (no joysticks or threads), with
+# /usr/bin/sdltest for make test. Built like SDL's Makefile.minimal (no joysticks) with pthreads, with
 # the C library, the unix timer, SDL_velosvideo.c as its video driver (windows through wm) and
 # SDL_velosaudio.c as its audio driver (/dev/dsp). SDL_config.h here replaces SDL's in a copy of
 # its headers.
-version=2.32.10-1
+version=2.32.10-2
 desc="SDL 2, a static library for games, with sdltest"
 url=https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
 sha256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
@@ -17,7 +17,7 @@ build() {
 	# Makefile.minimal's sources, with timer/unix and our drivers for timer/dummy, video/dummy and audio/dummy
 	for d in . atomic audio cpuinfo events file haptic haptic/dummy hidapi joystick joystick/dummy \
 		loadso/dummy power filesystem/dummy locale locale/dummy misc misc/dummy render render/software \
-		sensor sensor/dummy stdlib libm thread thread/generic timer timer/unix video video/yuv2rgb; do
+		sensor sensor/dummy stdlib libm thread thread/pthread timer timer/unix video video/yuv2rgb; do
 		ls $tree/src/$d/*.c
 	done > sources
 	echo $ports/SDL_velosvideo.c >> sources

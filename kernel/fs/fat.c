@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fs/fat.h"
+#include "fs/pcache.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
@@ -412,6 +413,7 @@ static void put_locked(struct fat_node *n)
         *p = n->next; // deleted nodes have left the list already
     if (n->deleted && !fs->readonly)
         free_chain(fs, n->first);
+    pcache_free(&n->vn);
     kfree(n);
 }
 

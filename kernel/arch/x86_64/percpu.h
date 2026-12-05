@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "arch/x86_64/gdt.h"
+#include "core/spinlock.h"
 
 struct thread;
 
@@ -22,6 +23,7 @@ struct cpu {
     struct thread *idle;           // runs when there is nothing else to do
     uint64_t gdt[GDT_ENTRIES];
     struct tss tss;
+    uint16_t locks_held[LOCK_LEVELS]; // spinlocks this cpu holds, per level (the lock-order checker)
     uint8_t double_fault_stack[16384] __attribute__((aligned(16)));
 };
 

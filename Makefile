@@ -56,7 +56,14 @@ build/user/%.o: user/%.c $(wildcard user/*.h) $(MLIBC)
 
 build/root/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
+	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(LINK_EXTRA) $(MLIBC) $(BUILTINS) -o $@
+
+# Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
+CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
+CRYPT_BINS := login sudo test
+$(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA = $(CRYPT_OBJS)
+$(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
+$(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 
 # vpkg (M25) also links Monocypher (vendored in user/monocypher: ed25519 and SHA-512) and the zlib
 # port's libz.a (gzip)
@@ -77,6 +84,13 @@ SHARED_LIBS := $(addprefix build/root/lib/,ld.so libc.so libm.so libdl.so libpth
 $(SHARED_LIBS): build/root/lib/%: $(MLIBC)
 	@mkdir -p $(dir $@)
 	cp $(SYSROOT)/lib/$* $@
+
+# user/dynamic/<name>.c: programs linked against libc.so like the ports (PORT_* below), for make test
+DYN_BINS := $(patsubst user/dynamic/%.c,build/root/bin/%,$(wildcard user/dynamic/*.c))
+$(DYN_BINS): build/root/bin/%: user/dynamic/%.c $(MLIBC)
+	@mkdir -p build/user/dynamic $(dir $@)
+	$(CC) $(PORT_CFLAGS) -c $< -o build/user/dynamic/$*.o
+	$(LD) $(PORT_LDFLAGS) $(SYSROOT)/lib/crt1.o build/user/dynamic/$*.o -lc $(BUILTINS) -o $@
 
 # Ports: existing programs, one recipe each (ports/<name>/recipe, built by tools/port.sh into
 # build/ports/<name>/root, which is copied into the root filesystem; DEVELOPMENT.md, "Add a port").
@@ -142,7 +156,7 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 ROOT_MB := 1024
-IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub $(SHARED_LIBS) \
+IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(DYN_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub $(SHARED_LIBS) \
 	$(ROOT_FILES) $(LIMINE)/limine
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
@@ -162,8 +176,10 @@ define set_perms
 endef
 
 define build_img
-	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user
+	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user build/root/proc
 	cp -r root/. build/root/
+	cp /usr/share/zoneinfo/Europe/Prague build/root/etc/localtime # date's time zone (M26f; tzdata)
+	ln -sfn /proc/net/resolv.conf build/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
 	mkdir -p build/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
 	cp -r kernel kernel.mk linker.ld build/root/usr/src/vel-os/
 	for port in $(PORTS); do cp -r build/ports/$$port/root/. build/root/; \
@@ -260,23 +276,38 @@ run-bios: build/vel-os.img $(DISKS)
 
 # Boots $< headless: the kernel exits QEMU with 1 (pass) or 3 (fail) through isa-debug-exit, and
 # timeout catches hangs (--foreground: run from a terminal, QEMU would be stopped for setting it up
-# from a background process group). $(1): seconds to allow it; $(2): the name to report a failure under.
+# from a background process group). $(1): seconds to allow it; $(2): the name to report a failure under;
+# $(3): the exit status expected instead of 1. The serial output also goes to build/serial.log.
 define run_headless
-	@timeout --foreground $(1) qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -display none \
-		-no-reboot -smp 4 $(QEMU_DEVICES) $(QEMU_SOUND) $(QEMU_SOUND_WAV) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
+	@timeout --foreground $(1) qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -display none \
+		-chardev stdio,id=serial,logfile=build/serial.log -serial chardev:serial \
+		-no-reboot -smp 4 $(QEMU_DEVICES) $(QEMU_SOUND) $(QEMU_SOUND_WAV) -device isa-debug-exit,iobase=0xf4,iosize=0x04 $(4); \
 	status=$$?; \
-	if [ $$status -ne 1 ]; then echo "$(2): FAILED (qemu exit status $$status)"; exit 1; fi
+	if [ $$status -ne $(or $(3),1) ]; then echo "$(2): FAILED (qemu exit status $$status)"; exit 1; fi
 endef
 
 # /bin/test reports to serial. Then Linux's tools check both filesystems and read what VEL OS wrote
 # (tools/check-disk.sh). Each card must have played something (the kernel's audio_selftest):
-# its recording has a sample that isn't silence past the 44-byte wav header.
-test: build/test.img $(DISKS)
+# its recording has a sample that isn't silence past the 44-byte wav header. Then the disk boots again
+# with "cmdline: overflow" (M26a): a kernel thread overflows its stack, which must panic (status 3)
+# with "kernel stack overflow", caught by the guard page below it.
+# tools/test-host.py runs beside the first boot: an SNTP server, and over QMP it plugs in a mouse
+# when /bin/test asks (M26f); it ends when QEMU does.
+# QMP's socket is not under build/: WSL's /mnt/c has no Unix sockets
+QMP_SOCK := /tmp/velos-qmp-$(shell id -u).sock
+TEST_QMP = -qmp unix:$(QMP_SOCK),server=on,wait=off
+test: build/test.img build/overflow-limine.conf $(DISKS)
 	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg
-	$(call run_headless,300,make test)
+	@rm -f build/serial.log $(QMP_SOCK)
+	@python3 tools/test-host.py build/serial.log $(QMP_SOCK) > build/test-host.log 2>&1 &
+	$(call run_headless,900,make test,,$(TEST_QMP)) # UBSan (M26a) about doubles the time
 	@for f in build/virtio-snd.wav build/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
-	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make test: passed"
+	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
+	@mcopy -o -i $<@@1048576 build/overflow-limine.conf ::/boot/limine/limine.conf
+	$(call run_headless,60,make test (the stack overflow),3)
+	@grep -q 'kernel stack overflow' build/serial.log || { echo "make test: a kernel stack overflow did not panic cleanly"; exit 1; }
+	@echo "make test: passed"
 
 # M22, VEL OS rebuilds its own kernel and boots it. The first boot runs /bin/selfhost: VEL OS's
 # clang builds /usr/src/vel-os and the result replaces /boot/kernel. The second boots that kernel
@@ -292,4 +323,4 @@ selfhost-test: build/selfhost.img build/test-limine.conf $(DISKS)
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 
 clean:
-	rm -rf build
+	rm -rf build

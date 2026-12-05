@@ -118,6 +118,8 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
         *err = -EISDIR;
     else if (*err == 0 && v->type != VFS_DIR && (flags & O_DIRECTORY))
         *err = -ENOTDIR;
+    else if (*err == 0 && v->type == VFS_SOCK)
+        *err = -ENXIO; // as on Linux: a socket is reached with connect, not open
     else if (*err == 0 && v->type == VFS_FILE && (flags & O_TRUNC) && mode != O_RDONLY)
         *err = vfs_truncate(v, 0);
 
@@ -147,8 +149,19 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
 
 static int64_t console_read(struct file *f, void *buf, uint64_t len)
 {
+    return tty_read(&console_tty, buf, len, f->flags & O_NONBLOCK);
+}
+
+static int64_t console_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
     (void)f;
-    return tty_read(buf, len);
+    return tty_ioctl(&console_tty, request, arg);
+}
+
+static int16_t console_poll(struct file *f, int16_t events)
+{
+    (void)f;
+    return (int16_t)(tty_poll(&console_tty, events) | (events & SYS_POLLOUT));
 }
 
 static int64_t console_write(struct file *f, const void *buf, uint64_t len)
@@ -171,7 +184,8 @@ static int64_t console_write(struct file *f, const void *buf, uint64_t len)
     return len;
 }
 
-static const struct file_ops console_ops = { .read = console_read, .write = console_write };
+static const struct file_ops console_ops = { .read = console_read, .write = console_write, .poll = console_poll,
+                                             .ioctl = console_ioctl };
 
 struct file *console_open(void)
 {

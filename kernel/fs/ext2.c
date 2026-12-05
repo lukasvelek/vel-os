@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fs/ext2.h"
+#include "fs/pcache.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
@@ -22,9 +23,13 @@
 #define S_IFMT          0xF000
 #define S_IFREG         0x8000
 #define S_IFDIR         0x4000
+#define S_IFLNK         0xA000
+#define S_IFSOCK        0xC000
 #define INDEX_FL        0x1000  // i_flags: htree directory index, which we don't keep up to date
 #define FT_REG          1       // directory entry file types
 #define FT_DIR          2
+#define FT_SOCK         6
+#define FT_SYMLINK      7
 
 #define INCOMPAT_FILETYPE 0x0002   // directory entries carry the file type
 #define RO_COMPAT_KNOWN   0x0003   // sparse superblocks, large files: nothing to do for either
@@ -198,7 +203,14 @@ static void store_attrs(struct ext2_node *n, uint32_t mode, uint32_t uid, uint32
 
 static uint32_t vfs_type(uint16_t mode)
 {
-    return (mode & S_IFMT) == S_IFDIR ? VFS_DIR : (mode & S_IFMT) == S_IFREG ? VFS_FILE : 0;
+    uint16_t t = mode & S_IFMT;
+    return t == S_IFDIR ? VFS_DIR : t == S_IFREG ? VFS_FILE : t == S_IFLNK ? VFS_LINK : t == S_IFSOCK ? VFS_SOCK : 0;
+}
+
+// the directory entry file type for n
+static uint8_t file_type(const struct ext2_node *n)
+{
+    return n->vn.type == VFS_DIR ? FT_DIR : n->vn.type == VFS_LINK ? FT_SYMLINK : n->vn.type == VFS_SOCK ? FT_SOCK : FT_REG;
 }
 
 static void set_size(struct ext2_node *n, uint64_t size)
@@ -484,6 +496,7 @@ static void put_locked(struct ext2_node *n)
         write_inode(n);
         free_inode(fs, n->ino, (n->in.mode & S_IFMT) == S_IFDIR);
     }
+    pcache_free(&n->vn);
     kfree(n);
 }
 
@@ -726,19 +739,14 @@ static int64_t ext2_read(struct vnode *vn, uint64_t off, void *buf, uint64_t len
     return done > 0 ? (int64_t)done : err;
 }
 
-static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, uint64_t len)
+// writes with the lock held
+static int64_t write_locked(struct ext2_node *n, uint64_t off, const void *buf, uint64_t len)
 {
-    struct ext2_node *n = (struct ext2_node *)vn;
+    struct vnode *vn = &n->vn;
     struct ext2_fs *fs = n->fs;
     uint64_t done = 0;
     int64_t err = 0;
 
-    mutex_lock(&fs->lock);
-    if (fs->readonly)
-    {
-        mutex_unlock(&fs->lock);
-        return -EROFS;
-    }
     while (done < len)
     {
         uint64_t at = off + done, in = at % fs->bs;
@@ -756,8 +764,16 @@ static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, uint6
     if (done > 0)
         n->in.mtime = n->in.ctime = now();
     write_inode(n); // also for blocks allocated before a failure
-    mutex_unlock(&fs->lock);
     return done > 0 ? (int64_t)done : err;
+}
+
+static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, uint64_t len)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    mutex_lock(&n->fs->lock);
+    int64_t r = n->fs->readonly ? -EROFS : write_locked(n, off, buf, len);
+    mutex_unlock(&n->fs->lock);
+    return r;
 }
 
 static int ext2_truncate(struct vnode *vn, uint64_t size)
@@ -777,8 +793,8 @@ static struct vnode *ext2_lookup(struct vnode *vn, const char *name, size_t len)
     struct ext2_node *n = ino > 0 ? get_node(dir->fs, (uint32_t)ino) : NULL;
     if (n != NULL && n->vn.type == 0)
     {
-        // shortcut: symlinks, devices, fifos and sockets are listed but can't be opened;
-        // add them when the VFS has symlinks
+        // shortcut: devices and fifos are listed but can't be opened; add them when a program
+        // needs one
         put_locked(n);
         n = NULL;
     }
@@ -813,11 +829,12 @@ static int ext2_readdir(struct vnode *vn, uint64_t index, struct vfs_dirent *out
         memcpy(out->name, a.found.name, a.found.nlen); // still in buf
         out->name[a.found.nlen] = '\0';
         if (fs->filetype)
-            out->type = a.found.type == FT_DIR ? VFS_DIR : VFS_FILE;
+            out->type = a.found.type == FT_DIR ? VFS_DIR : a.found.type == FT_SYMLINK ? VFS_LINK
+                      : a.found.type == FT_SOCK ? VFS_SOCK : VFS_FILE;
         else
         {
             struct ext2_node *n = get_node(fs, a.found.ino);
-            out->type = n != NULL && n->vn.type == VFS_DIR ? VFS_DIR : VFS_FILE;
+            out->type = n != NULL && n->vn.type != 0 ? n->vn.type : VFS_FILE;
             if (n != NULL)
                 put_locked(n);
         }
@@ -827,16 +844,14 @@ static int ext2_readdir(struct vnode *vn, uint64_t index, struct vfs_dirent *out
     return r == 1 ? 0 : -1;
 }
 
-static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t type, uint32_t mode,
-                       uint32_t uid, uint32_t gid, struct vnode **out)
+// a file, a directory, or a symlink holding target[0..tlen)
+static int create(struct vnode *vn, const char *name, size_t len, uint32_t type, uint32_t mode,
+                  uint32_t uid, uint32_t gid, const char *target, size_t tlen, struct vnode **out)
 {
     struct ext2_node *dir = (struct ext2_node *)vn;
     struct ext2_fs *fs = dir->fs;
     bool is_dir = type == VFS_DIR;
     int err = 0;
-
-    if (type != VFS_FILE && type != VFS_DIR)
-        return -EINVAL;
 
     mutex_lock(&fs->lock);
     int64_t found = find(dir, name, len, NULL);
@@ -864,7 +879,7 @@ static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t 
     put_bytes(fs, at, fs->zero, fs->inode_size);
     struct ext2_node *n = kmalloc(sizeof(*n));
     uint32_t t = now();
-    n->in = (struct ext2_inode){ .mode = is_dir ? S_IFDIR : S_IFREG,
+    n->in = (struct ext2_inode){ .mode = is_dir ? S_IFDIR : type == VFS_LINK ? S_IFLNK : type == VFS_SOCK ? S_IFSOCK : S_IFREG,
                                  .links = is_dir ? 2 : 1, .atime = t, .ctime = t, .mtime = t };
     n->vn = (struct vnode){ .type = type, .size = 0, .refs = 1, .ops = &ext2_ops };
     n->fs = fs;
@@ -899,9 +914,21 @@ static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t 
             err = blk < 0 ? (int)blk : -ENOSPC;
     }
     write_inode(n);
+    if (type == VFS_LINK && tlen < sizeof(n->in.block))
+    {
+        // a fast symlink: the target in i_block, no blocks
+        memcpy(n->in.block, target, tlen);
+        set_size(n, tlen);
+        write_inode(n);
+    }
+    else if (type == VFS_LINK)
+    {
+        int64_t w = write_locked(n, 0, target, tlen);
+        err = w == (int64_t)tlen ? 0 : w < 0 ? (int)w : -ENOSPC;
+    }
 
     if (err == 0)
-        err = add_entry(dir, name, len, ino, is_dir ? FT_DIR : FT_REG);
+        err = add_entry(dir, name, len, ino, file_type(n));
     if (err == 0 && is_dir)
     {
         dir->in.links++; // the new ".."
@@ -912,8 +939,70 @@ static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t 
         n->in.links = 0; // put_locked frees it
         put_locked(n);
     }
-    else
+    else if (out != NULL)
         *out = &n->vn;
+    else
+        put_locked(n);
+    mutex_unlock(&fs->lock);
+    return err;
+}
+
+static int ext2_create(struct vnode *vn, const char *name, size_t len, uint32_t type, uint32_t mode,
+                       uint32_t uid, uint32_t gid, struct vnode **out)
+{
+    if (type != VFS_FILE && type != VFS_DIR && type != VFS_SOCK)
+        return -EINVAL;
+    return create(vn, name, len, type, mode, uid, gid, NULL, 0, out);
+}
+
+static int ext2_symlink(struct vnode *vn, const char *name, size_t len, const char *target, size_t tlen,
+                        uint32_t uid, uint32_t gid)
+{
+    return create(vn, name, len, VFS_LINK, 0777, uid, gid, target, tlen, NULL);
+}
+
+// a fast symlink keeps its target in i_block (an extended attribute block may still count in i_blocks)
+static bool fast_symlink(struct ext2_node *n)
+{
+    return n->in.blocks == (n->in.file_acl != 0 ? n->fs->bs / 512 : 0);
+}
+
+static int64_t ext2_readlink(struct vnode *vn, char *buf, uint64_t size)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    uint64_t len = vn->size < size ? vn->size : size;
+    if (!fast_symlink(n))
+        return ext2_read(vn, 0, buf, len);
+    if (len > sizeof(n->in.block))
+        return -EIO;
+    memcpy(buf, n->in.block, len);
+    return (int64_t)len;
+}
+
+static int ext2_link(struct vnode *dir_vn, const char *name, size_t len, struct vnode *vn)
+{
+    struct ext2_node *dir = (struct ext2_node *)dir_vn, *n = (struct ext2_node *)vn;
+    struct ext2_fs *fs = dir->fs;
+    int err = 0;
+
+    mutex_lock(&fs->lock);
+    int64_t found = find(dir, name, len, NULL);
+    if (fs->readonly)
+        err = -EROFS;
+    else if (dir->in.links == 0 || n->in.links == 0)
+        err = -ENOENT; // removed while we held them
+    else if (found != -ENOENT)
+        err = found < 0 ? (int)found : -EEXIST;
+    else if (n->in.links >= 65000) // ext2's limit
+        err = -EMLINK;
+    if (err == 0)
+        err = add_entry(dir, name, len, n->ino, file_type(n));
+    if (err == 0)
+    {
+        n->in.links++;
+        n->in.ctime = now();
+        write_inode(n);
+    }
     mutex_unlock(&fs->lock);
     return err;
 }
@@ -994,7 +1083,7 @@ static int ext2_rename(struct vnode *odir_vn, const char *oname, size_t olen,
     struct ext2_node *n = ino > 0 ? get_node(fs, (uint32_t)ino) : NULL;
     struct ext2_node *t = target > 0 ? get_node(fs, (uint32_t)target) : NULL;
     bool is_dir = n != NULL && n->vn.type == VFS_DIR;
-    uint8_t type = is_dir ? FT_DIR : FT_REG;
+    uint8_t type = n != NULL ? file_type(n) : FT_REG;
 
     if (fs->readonly)
         err = -EROFS;
@@ -1098,6 +1187,9 @@ static const struct vnode_ops ext2_ops = {
     .unmount = ext2_unmount,
     .setattr = ext2_setattr,
     .rename = ext2_rename,
+    .link = ext2_link,
+    .symlink = ext2_symlink,
+    .readlink = ext2_readlink,
 };
 
 struct vnode *ext2_mount(struct block_dev *dev)

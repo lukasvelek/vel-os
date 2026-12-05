@@ -7,6 +7,7 @@
 #include "arch/x86_64/smp.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
+#include "core/process.h"
 
 // defined in linker.ld
 extern char __text_start[], __rodata_start[], __data_start[], __kernel_end[];
@@ -14,8 +15,7 @@ extern char __text_start[], __rodata_start[], __data_start[], __kernel_end[];
 static uint64_t kernel_pml4;    // physical address
 
 // Guards all page tables (the kernel half is shared by every address space).
-// Lock order: heap_lock before vmm_lock before pmm_lock.
-static spinlock_t vmm_lock = SPINLOCK_INIT;
+static spinlock_t vmm_lock = SPINLOCK_INIT_LEVEL(LOCK_VMM);
 
 // return the next-level table, creating it if needed
 static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
@@ -193,6 +193,26 @@ void vmm_free_address_space(uint64_t pml4_phys)
     pmm_free(pml4_phys);
 }
 
+void vmm_ref_address_space(uint64_t pml4_phys)
+{
+    pmm_ref(pml4_phys);
+}
+
+void vmm_put_address_space(uint64_t pml4_phys)
+{
+    // the PML4's page reference count counts the threads using it
+    if (!pmm_put_unless_last(pml4_phys))
+        vmm_free_address_space(pml4_phys);
+}
+
+// true if another thread of the current process may run on another cpu, with this address
+// space's entries in its TLB
+static bool shared_address_space(void)
+{
+    struct process *p = thread_current_process();
+    return p != NULL && __atomic_load_n(&p->nthreads, __ATOMIC_RELAXED) > 1;
+}
+
 // Copies one level of user page tables. Leaf pages are shared, not copied: writable ones
 // become read-only + PTE_COW in both address spaces, and the first write copies them.
 // Returns 0 when out of memory (what it built so far is freed again).
@@ -263,9 +283,12 @@ uint64_t vmm_fork_address_space(void)
         dst[i] = table | (src[i] & ~PTE_ADDR);
     }
 
-    // Our own pages just lost their write bit. Only this cpu can have them cached: a process
-    // has one thread, and every other cpu flushed them when it switched cr3 away from us.
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    // Our own pages just lost their write bit: flush them here, and on every cpu if another
+    // thread of ours may run there (other cpus flushed them when they switched cr3 away from us)
+    if (shared_address_space())
+        smp_tlb_shootdown(SMP_TLB_ALL);
+    else
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
 
     spin_unlock_irqrestore(&vmm_lock, irq);
     return child;
@@ -331,7 +354,10 @@ int vmm_user_cow(uint64_t va)
                 pmm_free(old);
             }
         }
-        invlpg(va); // only this cpu runs this address space, see vmm_fork_address_space
+        if (shared_address_space())
+            smp_tlb_shootdown(va);
+        else
+            invlpg(va);
     }
 
     spin_unlock_irqrestore(&vmm_lock, irq);
@@ -356,50 +382,67 @@ void vmm_user_map(uint64_t va, uint64_t phys, uint64_t flags)
 // calls leaf(pte, va, arg) for each present leaf entry in [start, end) under table (level 3 =
 // PML4), skipping empty tables
 static void walk_level(uint64_t *table, int level, uint64_t base, uint64_t start, uint64_t end,
-                       void (*leaf)(uint64_t *, uint64_t, uint64_t), uint64_t arg)
+                       void (*leaf)(uint64_t *, uint64_t, uint64_t), uint64_t arg, uint64_t want)
 {
     uint64_t span = 1ULL << (12 + 9 * level);
 
     for (int i = 0; i < 512; i++)
     {
         uint64_t lo = base + i * span, hi = lo + span;
-        if (hi <= start || lo >= end || !(table[i] & PTE_PRESENT))
+        if (hi <= start || lo >= end || !(table[i] & (level > 0 ? PTE_PRESENT : want)))
             continue;
 
         if (level > 0)
-            walk_level(PHYS_TO_VIRT(table[i] & PTE_ADDR), level - 1, lo, start, end, leaf, arg);
+            walk_level(PHYS_TO_VIRT(table[i] & PTE_ADDR), level - 1, lo, start, end, leaf, arg, want);
         else
             leaf(&table[i], lo, arg);
     }
 }
 
-// the current address space's user half; only this cpu runs it, so invlpg is enough
-static void walk_user(uint64_t start, uint64_t end, void (*leaf)(uint64_t *, uint64_t, uint64_t), uint64_t arg)
+// calls leaf for each leaf entry with a bit of want in [start, end) of the current address space's
+// user half. Holding vmm_lock.
+static void walk_user_locked(uint64_t start, uint64_t end, void (*leaf)(uint64_t *, uint64_t, uint64_t),
+                             uint64_t arg, uint64_t want)
 {
     if (end > USER_END)
         end = USER_END;
-    uint64_t irq = spin_lock_irqsave(&vmm_lock);
     uint64_t *pml4 = PHYS_TO_VIRT(current_pml4());
     for (int i = 0; i < 256; i++) // shortcut: emptied page tables stay until the process exits
     {
         uint64_t lo = (uint64_t)i << 39, hi = lo + (1ULL << 39);
         if (hi > start && lo < end && (pml4[i] & PTE_PRESENT))
-            walk_level(PHYS_TO_VIRT(pml4[i] & PTE_ADDR), 2, lo, start, end, leaf, arg);
+            walk_level(PHYS_TO_VIRT(pml4[i] & PTE_ADDR), 2, lo, start, end, leaf, arg, want);
     }
-    spin_unlock_irqrestore(&vmm_lock, irq);
 }
 
-static void unmap_leaf(uint64_t *pte, uint64_t va, uint64_t arg)
+static void unmap_leaf(uint64_t *pte, uint64_t va, uint64_t shared)
 {
-    (void)arg;
+    invlpg(va);
+    if (shared) { // another cpu may still use the page: freed after the shootdown
+        *pte = (*pte & ~PTE_PRESENT) | PTE_DOOMED;
+        return;
+    }
     pmm_free(*pte & PTE_ADDR);
     *pte = 0;
-    invlpg(va);
+}
+
+static void free_doomed_leaf(uint64_t *pte, uint64_t va, uint64_t arg)
+{
+    (void)va, (void)arg;
+    pmm_free(*pte & PTE_ADDR);
+    *pte = 0;
 }
 
 void vmm_user_unmap(uint64_t start, uint64_t end)
 {
-    walk_user(start, end, unmap_leaf, 0);
+    bool shared = shared_address_space();
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    walk_user_locked(start, end, unmap_leaf, shared, PTE_PRESENT);
+    if (shared) {
+        smp_tlb_shootdown(SMP_TLB_ALL);
+        walk_user_locked(start, end, free_doomed_leaf, 0, PTE_DOOMED);
+    }
+    spin_unlock_irqrestore(&vmm_lock, irq);
 }
 
 static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)
@@ -415,5 +458,9 @@ static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)
 
 void vmm_user_protect(uint64_t start, uint64_t end, uint64_t flags)
 {
-    walk_user(start, end, protect_leaf, flags);
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    walk_user_locked(start, end, protect_leaf, flags, PTE_PRESENT);
+    if (shared_address_space())
+        smp_tlb_shootdown(SMP_TLB_ALL);
+    spin_unlock_irqrestore(&vmm_lock, irq);
 }

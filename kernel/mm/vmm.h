@@ -8,9 +8,11 @@
 #define PTE_USER    (1ULL << 2)
 #define PTE_PWT     (1ULL << 3)
 #define PTE_PCD     (1ULL << 4)
+#define PTE_DIRTY   (1ULL << 6)  // set by the cpu on a write through the entry
 #define PTE_PAT     (1ULL << 7)
 #define PTE_COW     (1ULL << 9)  // ignored by the cpu: read-only now, copy on the first write
 #define PTE_SHARED  (1ULL << 10) // ignored by the cpu: shared memory (SYS_SHM), never copy-on-write
+#define PTE_DOOMED  (1ULL << 11) // in a not-present entry: unmapped, the page freed once other cpus flushed it
 #define PTE_NX      (1ULL << 63)
 #define PTE_ADDR    0x000FFFFFFFFFF000ULL
 
@@ -25,8 +27,12 @@ uint64_t vmm_kernel_pml4(void);
 void *vmm_map_phys(uint64_t phys, uint64_t len, uint64_t flags); // maps it at its HHDM address
 uint64_t vmm_new_address_space(void); // empty user half, shared kernel half
 void vmm_free_address_space(uint64_t pml4_phys); // frees the user half and the PML4
-// The current address space's user half. Only its own (single) thread changes it, so only
-// this cpu caches its entries.
+// Threads of one process share its address space (M26b): each holds a reference, and the last
+// put frees it. vmm_new_address_space and vmm_fork_address_space return one with one reference.
+void vmm_ref_address_space(uint64_t pml4_phys);
+void vmm_put_address_space(uint64_t pml4_phys);
+// The current address space's user half. When the process has several threads, other cpus may
+// cache its entries: changes are shot down on every cpu then (M26b).
 uint64_t vmm_fork_address_space(void); // copy-on-write clone; 0 if out of memory
 uint64_t vmm_user_entry(uint64_t va);   // the page table entry for va, 0 if none
 int vmm_user_cow(uint64_t va);          // copies the copy-on-write page at va: 1 done, 0 not one, -1 out of memory

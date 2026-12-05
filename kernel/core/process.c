@@ -2,7 +2,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "core/process.h"
+#include "drivers/tty.h"
 #include "core/elf.h"
+#include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/syscall.h"
@@ -42,10 +44,18 @@ static int64_t next_pid = 1;
 static struct process *init_process; // adopts orphans; the last process the kernel started
 
 void enter_user_frame(struct interrupt_frame *f); // usermode.S
+static bool zap_others(struct process *p);
+static void drop_ctty(struct process *p);
+static __attribute__((noreturn)) void thread_leave(struct process *p);
 
 static struct process *current(void)
 {
     return thread_current_process();
+}
+
+static struct thread_user *me(void)
+{
+    return thread_user(thread_current());
 }
 
 static struct interrupt_frame user_frame(uint64_t rip, uint64_t rsp)
@@ -269,7 +279,7 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     }
     uint32_t mode = prog.file->mode, owner = prog.file->uid, group = prog.file->gid;
 
-    *mem = (struct uspace){ 0 };
+    *mem = (struct uspace){ .lock = MUTEX_INIT };
     uint64_t pml4 = vmm_new_address_space();
     struct elf_info info, ld_info = { 0 };
     uint64_t ld_base = 0;
@@ -323,7 +333,7 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
 static struct process *process_alloc(const char *name)
 {
     struct process *p = kmalloc(sizeof(*p));
-    *p = (struct process){ .child_exited = WAITQ_INIT };
+    *p = (struct process){ .child_exited = WAITQ_INIT, .threads_left = WAITQ_INIT, .nthreads = 1 };
     set_name(p, name);
     return p;
 }
@@ -357,15 +367,22 @@ static void unlink_from_list(struct process *p)
     process_count--;
 }
 
-// first code of every process thread: runs in the kernel, then drops to ring 3
+// makes the current thread one of p's, with tid and signal mask blocked: from now on signals can wake it
+static void join_process(struct process *p, int64_t tid, uint64_t blocked)
+{
+    thread_set_process(p);
+    struct thread_user *u = me();
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    *u = (struct thread_user){ .tid = tid, .blocked = blocked, .next = p->threads };
+    p->threads = thread_current();
+    spin_unlock_irqrestore(&process_lock, flags);
+}
+
+// first code of every process's first thread: runs in the kernel, then drops to ring 3
 static void process_start(void *arg)
 {
     struct process *p = arg;
-    thread_set_process(p);
-
-    uint64_t flags = spin_lock_irqsave(&process_lock);
-    p->thread = thread_current(); // from now on signals can wake it
-    spin_unlock_irqrestore(&process_lock, flags);
+    join_process(p, p->pid, p->start_blocked);
 
     struct interrupt_frame f = *p->start_frame;
     kfree(p->start_frame);
@@ -414,6 +431,13 @@ int64_t process_spawn(const char *path, char *const argv[])
     process_link(p, NULL);
     int64_t pid = p->pid;
     init_process = p;
+    // init begins the console's session; everything it starts inherits it (M26d)
+    p->sid = pid;
+    p->ctty = &console_tty;
+    tty_ref(&console_tty);
+    uint64_t flags = spin_lock_irqsave(&console_tty.lock);
+    console_tty.session = pid;
+    spin_unlock_irqrestore(&console_tty.lock, flags);
     thread_create(p->name, process_start, p, pml4);
     return pid;
 }
@@ -461,12 +485,16 @@ int64_t process_fork(struct interrupt_frame *f)
     struct process *child = process_alloc(parent->name);
 
     child->pgid = parent->pgid;
+    child->sid = parent->sid;
+    child->ctty = parent->ctty;
+    if (child->ctty != NULL)
+        tty_ref(child->ctty);
     child->cred = parent->cred;
     child->umask = parent->umask;
     child->cloexec = parent->cloexec;
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     memcpy(child->actions, parent->actions, sizeof(child->actions));
-    child->blocked = parent->blocked;
+    child->start_blocked = me()->blocked;
     uspace_copy(&child->mem, &parent->mem);
     for (int fd = 0; fd < FD_MAX; fd++)
     {
@@ -500,14 +528,26 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     if (err < 0)
         return err; // the old program carries on
 
+    struct process *p = current();
+    if (!zap_others(p))
+    {
+        // another thread is exiting or running execve itself: this one goes
+        vmm_free_address_space(pml4);
+        uspace_free(&mem);
+        thread_leave(p);
+    }
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    p->zapper = NULL; // the new program may start threads again
+    me()->tid = p->pid; // as on Linux, the thread that runs execve takes over the pid
+    spin_unlock_irqrestore(&process_lock, flags);
+
+    uspace_unmap_all(&p->mem); // MAP_SHARED changes reach their files
     uint64_t old;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(old));
     thread_set_cr3(pml4);
-    vmm_free_address_space(old);
+    vmm_put_address_space(old); // threads that just left may not have been reaped yet
 
-    struct process *p = current();
     p->cred = cred;
-    uspace_free(&p->mem);
     p->mem = mem;
     for (int sig = 0; sig < NSIG; sig++) // handlers are gone with the old program; ignoring stays
         if (p->actions[sig].handler != SIG_IGN)
@@ -592,13 +632,165 @@ static void send_signal(struct process *p, int sig)
     if (p->zombie || sig == 0)
         return;
     __atomic_fetch_or(&p->pending, 1ULL << sig, __ATOMIC_RELEASE);
-    if (p->thread != NULL)
-        thread_wake(p->thread); // out of a blocking call, so it can act on it
+    // out of a blocking call, so it can act on it: the first thread that doesn't block it
+    for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
+    {
+        if (!((__atomic_load_n(&thread_user(t)->blocked, __ATOMIC_RELAXED) >> sig) & 1) || sig == SIGKILL)
+        {
+            thread_wake(t);
+            break;
+        }
+    }
+}
+
+// thread_leave with process_lock held (taken with interrupts off, which stay off)
+static __attribute__((noreturn)) void leave_locked(struct process *p)
+{
+    struct thread **link = &p->threads;
+    while (*link != thread_current())
+        link = &thread_user(*link)->next;
+    *link = me()->next;
+    kassert(p->nthreads > 1);
+    __atomic_store_n(&p->nthreads, p->nthreads - 1, __ATOMIC_RELAXED);
+    wake_all(&p->threads_left);
+    spin_unlock(&process_lock);
+    thread_exit(); // the scheduler drops this thread's reference to the address space
+}
+
+// The current thread, one of p's, goes away. The last one must call process_exit instead.
+static __attribute__((noreturn)) void thread_leave(struct process *p)
+{
+    spin_lock_irqsave(&process_lock); // interrupts stay off until this thread is gone
+    leave_locked(p);
+}
+
+// Ends p's other threads, for exit and execve: true once the current thread is the only one,
+// with p->zapper set to it. False if another thread is already doing this: the caller must leave.
+static bool zap_others(struct process *p)
+{
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    if (p->zapper != NULL && p->zapper != thread_current())
+    {
+        spin_unlock_irqrestore(&process_lock, flags);
+        return false;
+    }
+    p->zapper = thread_current();
+    for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
+        if (t != thread_current())
+            thread_wake(t); // signal_pending() is now true for them, see zapped()
+    while (p->nthreads > 1)
+        wait_on(&p->threads_left, &process_lock); // not interruptible: the others go on their own
+    spin_unlock_irqrestore(&process_lock, flags);
+    return true;
+}
+
+// true if another thread is ending this one (zap_others)
+static bool zapped(struct process *p)
+{
+    struct thread *z = __atomic_load_n(&p->zapper, __ATOMIC_ACQUIRE);
+    return z != NULL && z != thread_current();
+}
+
+// what thread_start gets from clone
+struct clone_start {
+    struct process *p;
+    int64_t tid;
+    uint64_t blocked;
+    uint64_t fs_base;
+    struct interrupt_frame frame;
+    struct fpu_state fpu; // kmalloc gives 16-byte alignment
+};
+
+static void thread_start(void *arg)
+{
+    struct clone_start *s = arg;
+    join_process(s->p, s->tid, s->blocked);
+    struct interrupt_frame f = s->frame;
+    fpu_restore(&s->fpu);
+    thread_set_fs_base(s->fs_base);
+    kfree(s);
+    signal_deliver(&f); // the process may have exited or been killed before it ever ran
+    enter_user_frame(&f);
+}
+
+int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
+{
+    struct process *p = current();
+    if (stack == 0 || stack >= USER_LIMIT || tls >= USER_LIMIT)
+        return -EINVAL;
+    if (__atomic_load_n(&process_count, __ATOMIC_RELAXED) >= PROCESS_MAX)
+        return -EAGAIN; // shortcut: threads count against no limit of their own; add one if a program fork-bombs with threads
+
+    struct clone_start *s = kmalloc(sizeof(*s));
+    *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .frame = *f };
+    s->frame.rax = 0;
+    s->frame.rsp = stack;
+    fpu_save(&s->fpu);
+
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    if (p->zapper != NULL) // the process is exiting or replacing its program
+    {
+        spin_unlock_irqrestore(&process_lock, flags);
+        kfree(s);
+        return -EAGAIN;
+    }
+    int64_t tid = s->tid = next_pid++; // tids and pids share one number space, as on Linux
+    __atomic_store_n(&p->nthreads, p->nthreads + 1, __ATOMIC_RELAXED); // before it runs: zap_others waits for it
+    spin_unlock_irqrestore(&process_lock, flags);
+
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    vmm_ref_address_space(cr3); // the new thread's, dropped when it is reaped
+    thread_create(p->name, thread_start, s, cr3);
+    return tid;
+}
+
+void process_thread_exit(void)
+{
+    struct process *p = current();
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    if (p->nthreads > 1)
+        leave_locked(p); // decided and done under one hold: two threads exiting at once can't both leave
+    spin_unlock_irqrestore(&process_lock, flags);
+    process_exit(W_EXITCODE(0));
+}
+
+int64_t process_gettid(void)
+{
+    return me()->tid;
+}
+
+int64_t process_tgkill(int64_t pid, int64_t tid, int sig)
+{
+    if (sig < 0 || sig >= NSIG)
+        return -EINVAL;
+    struct process *p = current();
+    if (pid != p->pid) // shortcut: only the caller's own threads; add others' when a program needs it
+        return -ESRCH;
+    int64_t err = -ESRCH;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
+    {
+        if (thread_user(t)->tid == tid)
+        {
+            if (sig != 0)
+            {
+                __atomic_fetch_or(&thread_user(t)->pending, 1ULL << sig, __ATOMIC_RELEASE);
+                thread_wake(t);
+            }
+            err = 0;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return err;
 }
 
 void process_exit(int status)
 {
     struct process *p = current();
+    if (!zap_others(p))
+        thread_leave(p); // another thread is ending the process
 
     for (int fd = 0; fd < FD_MAX; fd++)
     {
@@ -608,10 +800,11 @@ void process_exit(int status)
             p->fds[fd] = NULL;
         }
     }
+    if (p->ctty != NULL)
+        drop_ctty(p);
     // free the pages now, not when the thread is reaped: the parent may need them as soon as it wakes.
     // The page tables go with the address space.
-    vmm_user_unmap(0, USER_LIMIT);
-    uspace_free(&p->mem);
+    uspace_unmap_all(&p->mem);
 
     spin_lock_irqsave(&process_lock); // interrupts stay off until this thread is gone
 
@@ -759,33 +952,42 @@ int64_t process_sigaction(int sig, const struct sys_sigaction *act, struct sys_s
 
 int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old)
 {
-    struct process *p = current();
+    struct thread_user *u = me();
     if (old != NULL)
-        *old = p->blocked;
+        *old = u->blocked;
     if (set == NULL)
         return 0;
 
-    uint64_t s = *set & SIG_VALID & ~UNBLOCKABLE;
+    uint64_t s = *set & SIG_VALID & ~UNBLOCKABLE, b = u->blocked;
     switch (how)
     {
-        case SIG_BLOCK:   p->blocked |= s; break;
-        case SIG_UNBLOCK: p->blocked &= ~s; break;
-        case SIG_SETMASK: p->blocked = s; break;
+        case SIG_BLOCK:   b |= s; break;
+        case SIG_UNBLOCK: b &= ~s; break;
+        case SIG_SETMASK: b = s; break;
         default:          return -EINVAL;
     }
+    __atomic_store_n(&u->blocked, b, __ATOMIC_RELAXED); // send_signal reads it
     return 0;
 }
 
 static bool ignores(struct process *p, int sig)
 {
     uint64_t h = p->actions[sig].handler;
-    return h == SIG_IGN || (h == SIG_DFL && sig == SIGCHLD);
+    return h == SIG_IGN || (h == SIG_DFL && (sig == SIGCHLD || sig == SIGWINCH));
+}
+
+// the signals sent to the current thread or its process, not blocked by the thread
+static uint64_t unblocked(struct process *p)
+{
+    struct thread_user *u = me();
+    return (__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) | __atomic_load_n(&u->pending, __ATOMIC_ACQUIRE))
+         & ~u->blocked;
 }
 
 // pending signals that are not blocked or ignored
 static uint64_t actionable(struct process *p)
 {
-    uint64_t pending = __atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & ~p->blocked;
+    uint64_t pending = unblocked(p);
     for (uint64_t bits = pending; bits != 0; bits &= bits - 1)
     {
         int sig = __builtin_ctzll(bits);
@@ -798,7 +1000,7 @@ static uint64_t actionable(struct process *p)
 bool signal_pending(void)
 {
     struct process *p = current();
-    return p != NULL && actionable(p) != 0;
+    return p != NULL && (actionable(p) != 0 || zapped(p));
 }
 
 // Points f at the handler for sig, with a signal_frame below the user stack. False if the
@@ -815,7 +1017,7 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
     frame->restorer = a->restorer;
     frame->info = (struct sys_siginfo){ .signo = sig };
     frame->regs = *f;
-    frame->blocked = p->blocked;
+    frame->blocked = me()->blocked;
     fpu_save((struct fpu_state *)frame->fpu);
     user_access_end();
 
@@ -828,9 +1030,10 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
     f->rflags &= ~(1ULL << 10); // the ABI wants the direction flag clear
     fpu_restore(&fpu_default);
 
-    p->blocked |= a->mask;
+    uint64_t b = me()->blocked | a->mask;
     if (!(a->flags & SA_NODEFER))
-        p->blocked |= 1ULL << sig;
+        b |= 1ULL << sig;
+    __atomic_store_n(&me()->blocked, b, __ATOMIC_RELAXED);
     if (a->flags & SA_RESETHAND)
         *a = (struct sys_sigaction){ .handler = SIG_DFL };
     return true;
@@ -841,12 +1044,18 @@ void signal_deliver(struct interrupt_frame *f)
     struct process *p = current();
     if (p == NULL)
         return;
+    if (zapped(p))
+        thread_leave(p);
 
     // ignored signals are dropped; blocked ones wait
-    uint64_t pending = __atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & ~p->blocked;
+    struct thread_user *u = me();
+    uint64_t pending = unblocked(p);
     uint64_t act = actionable(p);
     if (pending & ~act)
+    {
         __atomic_fetch_and(&p->pending, ~(pending & ~act), __ATOMIC_RELAXED);
+        __atomic_fetch_and(&u->pending, ~(pending & ~act), __ATOMIC_RELAXED);
+    }
     if (act == 0)
         return;
 
@@ -854,7 +1063,11 @@ void signal_deliver(struct interrupt_frame *f)
         process_exit(W_SIGNALED(SIGKILL));
 
     int sig = __builtin_ctzll(act);
-    __atomic_fetch_and(&p->pending, ~(1ULL << sig), __ATOMIC_RELAXED);
+    uint64_t bit = 1ULL << sig;
+    // the thread's own first; a process signal goes to whichever thread takes it first
+    if (!(__atomic_fetch_and(&u->pending, ~bit, __ATOMIC_ACQ_REL) & bit)
+        && !(__atomic_fetch_and(&p->pending, ~bit, __ATOMIC_ACQ_REL) & bit))
+        return;
     if (p->actions[sig].handler == SIG_DFL)
         process_exit(W_SIGNALED(sig)); // shortcut: every default action that isn't "ignore" ends the process (no stop/continue)
     if (!push_signal_frame(p, f, sig))
@@ -864,18 +1077,19 @@ void signal_deliver(struct interrupt_frame *f)
 
 void process_sigreturn(struct interrupt_frame *f)
 {
-    struct process *p = current();
     uint64_t addr = f->rsp - 8; // the handler's ret popped the restorer address
     if (!user_readable(addr, sizeof(struct signal_frame)))
         process_exit(W_SIGNALED(SIGSEGV));
 
-    const struct signal_frame *frame = (const struct signal_frame *)addr;
+    // copied out first: the user's rsp (and so the frame) may be misaligned
+    struct signal_frame frame;
     struct fpu_state fpu;
     user_access_begin();
-    struct interrupt_frame regs = frame->regs;
-    uint64_t blocked = frame->blocked;
-    memcpy(&fpu, frame->fpu, sizeof(fpu));
+    memcpy(&frame, (const void *)addr, sizeof(frame));
     user_access_end();
+    struct interrupt_frame regs = frame.regs;
+    uint64_t blocked = frame.blocked;
+    memcpy(&fpu, frame.fpu, sizeof(fpu));
 
     // the frame is user memory: never let it give the process kernel privileges or make iretq fault
     if (regs.rip >= USER_LIMIT || regs.rsp >= USER_LIMIT)
@@ -887,7 +1101,7 @@ void process_sigreturn(struct interrupt_frame *f)
 
     *f = regs;
     fpu_restore(&fpu);
-    p->blocked = blocked & SIG_VALID & ~UNBLOCKABLE;
+    __atomic_store_n(&me()->blocked, blocked & SIG_VALID & ~UNBLOCKABLE, __ATOMIC_RELAXED);
 }
 
 int64_t process_setpgid(int64_t pid, int64_t pgid)
@@ -947,6 +1161,129 @@ int64_t process_setgid(uint64_t gid)
 {
     struct cred *c = &current()->cred;
     return set_id(&c->rgid, &c->egid, &c->sgid, gid);
+}
+
+// ---- sessions and controlling terminals (M26d) ----
+
+// p (the caller) lets go of its controlling terminal; a session leader also ends the session's
+// hold on it, and its foreground group gets SIGHUP, as on Linux
+static void drop_ctty(struct process *p)
+{
+    struct tty *t = p->ctty;
+    p->ctty = NULL;
+    int64_t group = 0;
+    if (p->sid == p->pid)
+    {
+        uint64_t flags = spin_lock_irqsave(&t->lock);
+        if (t->session == p->sid)
+        {
+            group = t->foreground;
+            t->session = 0;
+            t->foreground = 0;
+        }
+        spin_unlock_irqrestore(&t->lock, flags);
+    }
+    tty_put(t);
+    if (group > 0 && group != p->pgid) // shortcut: the leader's own group keeps running; Linux hangs it up too
+        process_kill_group(group, SIGHUP);
+}
+
+int64_t process_setsid(void)
+{
+    struct process *p = current();
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    if (p->pgid == p->pid)
+    {
+        spin_unlock_irqrestore(&process_lock, flags);
+        return -EPERM; // a group leader: its group's other members would be left in the old session
+    }
+    p->sid = p->pgid = p->pid;
+    struct tty *old = p->ctty;
+    p->ctty = NULL;
+    spin_unlock_irqrestore(&process_lock, flags);
+    if (old != NULL)
+        tty_put(old);
+    return p->sid;
+}
+
+int process_snapshot(struct process_info *out, int max)
+{
+    int n = 0;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct process *p = processes; p != NULL && n < max; p = p->next, n++)
+    {
+        struct process_info *i = &out[n];
+        *i = (struct process_info){ .pid = p->pid, .ppid = p->parent != NULL ? p->parent->pid : 0, .pgid = p->pgid,
+                                    .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads,
+                                    .state = p->zombie ? 'Z' : 'R' };
+        memcpy(i->name, p->name, sizeof(i->name));
+        i->name[sizeof(i->name) - 1] = '\0';
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return n;
+}
+
+int64_t process_getsid(int64_t pid)
+{
+    if (pid == 0)
+        return current()->sid;
+    int64_t result = -ESRCH;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct process *p = processes; p != NULL; p = p->next)
+        if (p->pid == pid)
+        {
+            result = p->sid;
+            break;
+        }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return result;
+}
+
+bool process_has_ctty(struct tty *t)
+{
+    struct process *p = current();
+    return p->ctty == t && __atomic_load_n(&t->session, __ATOMIC_RELAXED) == p->sid;
+}
+
+int process_acquire_ctty(struct tty *t, bool steal)
+{
+    struct process *p = current();
+    if (p->sid != p->pid)
+        return -EPERM;
+    if (p->ctty == t)
+        return 0;
+    if (p->ctty != NULL)
+        return -EPERM;
+    uint64_t flags = spin_lock_irqsave(&t->lock);
+    if (t->session != 0 && !(steal && p->cred.euid == 0))
+    {
+        spin_unlock_irqrestore(&t->lock, flags);
+        return -EPERM;
+    }
+    t->session = p->sid;
+    t->foreground = p->pgid;
+    spin_unlock_irqrestore(&t->lock, flags);
+    tty_ref(t);
+    p->ctty = t;
+    return 0;
+}
+
+int process_drop_ctty(struct tty *t)
+{
+    struct process *p = current();
+    if (p->ctty != t)
+        return -ENOTTY;
+    drop_ctty(p);
+    return 0;
+}
+
+struct tty *process_ctty(void)
+{
+    struct process *p = current();
+    struct tty *t = p != NULL ? p->ctty : NULL;
+    if (t != NULL)
+        tty_ref(t);
+    return t;
 }
 
 int64_t process_getpgid(int64_t pid)

@@ -14,6 +14,8 @@ struct file_ops {
     // which of events (SYS_POLLIN, SYS_POLLOUT) would not block now, plus SYS_POLLHUP or
     // SYS_POLLERR; never sleeps. NULL: always ready. Whatever it looks at calls poll_notify on change
     int16_t (*poll)(struct file *f, int16_t events);
+    // ioctl(2) (M26d); NULL: -ENOTTY. arg is a user pointer or value, unchecked
+    int64_t (*ioctl)(struct file *f, uint64_t request, uint64_t arg);
 };
 
 struct file {

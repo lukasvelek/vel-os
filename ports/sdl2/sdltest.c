@@ -1,7 +1,7 @@
 // make test's check of the SDL port, run under wm: opens an 80x60 window, fills it through SDL's
 // renderer and looks for exactly those pixels on the screen; then plays a second of sound through
 // SDL's audio (22050 Hz mono, so SDL converts it for /dev/dsp) and checks the callback was asked
-// for about that much. Prints "sdltest: ok" or what failed.
+// for about that much, on SDL's audio thread (M26b). Prints "sdltest: ok" or what failed.
 #include <SDL.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -14,15 +14,17 @@
 #define RATE 22050
 
 static long frames; // the callback's, so far
+static SDL_threadID callback_thread;
 
 static void tone(void *udata, Uint8 *stream, int len)
 {
+    callback_thread = SDL_ThreadID();
     Sint16 *s = (Sint16 *)stream;
     for (int i = 0; i < len / 2; i++, frames++)
         s[i] = frames / 25 % 2 ? 5000 : -5000; // 441 Hz
 }
 
-// plays for a second, pumping events like a game's frames; 0 if the callback ran at about the card's pace
+// plays for a second without pumping events: 0 if the audio thread ran the callback at about the card's pace
 static int play(void)
 {
     SDL_AudioSpec want = { .freq = RATE, .format = AUDIO_S16SYS, .channels = 1, .samples = 512, .callback = tone }, got;
@@ -32,11 +34,12 @@ static int play(void)
         return 1;
     }
     SDL_PauseAudioDevice(dev, 0);
-    SDL_Event e;
-    for (Uint32 start = SDL_GetTicks(); SDL_GetTicks() - start < 1000; SDL_Delay(10))
-        while (SDL_PollEvent(&e))
-            ;
+    SDL_Delay(1000);
     SDL_CloseAudioDevice(dev);
+    if (callback_thread == 0 || callback_thread == SDL_ThreadID()) {
+        printf("sdltest: the audio callback didn't run on a thread of its own\n");
+        return 1;
+    }
     // a second, plus up to the card's ring and SDL's buffers queued ahead
     if (frames < RATE * 6 / 10 || frames > RATE * 16 / 10) {
         printf("sdltest: the audio callback made %ld frames in a second, expected about %d\n", frames, RATE);

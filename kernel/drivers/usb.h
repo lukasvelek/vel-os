@@ -14,7 +14,8 @@ int usb_endpoint(struct usb_dev *u, const uint8_t *desc);
 // one bulk transfer of at most a page; bytes moved or -EIO. Sleeps; one at a time per endpoint
 int64_t usb_bulk(struct usb_dev *u, int dci, uint64_t phys, uint32_t len);
 // polls an interrupt IN endpoint for good: each report (up to len bytes, into phys) is passed to
-// report() in IRQ context, with how many bytes came
+// report() in IRQ context, with how many bytes came. The page at phys is the controller's from
+// then on: it is freed when the device is unplugged
 void usb_poll(struct usb_dev *u, int dci, uint64_t phys, uint32_t len,
               void (*report)(void *arg, uint32_t len), void *arg);
 

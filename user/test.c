@@ -8,6 +8,8 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,10 +17,15 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/reboot.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <time.h>
+#include <shadow.h>
+#include "crypt.h"
 #include "raw_syscall.h"
 #include "wm.h"
 
@@ -581,7 +588,7 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 7, "readdir /dev lists 7 devices");
+    check(count == 8, "readdir /dev lists 8 devices"); // and the pts directory
     if (dir != NULL)
         closedir(dir);
 
@@ -1178,8 +1185,204 @@ static void test_time(void)
     char out[128];
     char *date[] = { "/bin/date", NULL };
     status = run_capture(date, out, sizeof(out));
-    check(exited_with(status, 0) && strstr(out, " UTC 20") != NULL, "date prints the time");
+    check(exited_with(status, 0) && (strstr(out, " CET 20") != NULL || strstr(out, " CEST 20") != NULL),
+          "date prints the local time (Europe/Prague, /etc/localtime)");
     printf("%s", out);
+}
+
+// ---- threads (M26b) ----
+
+static pthread_mutex_t count_lock = PTHREAD_MUTEX_INITIALIZER;
+static long count;
+
+static void *add_many(void *arg)
+{
+    for (int i = 0; i < 20000; i++)
+    {
+        pthread_mutex_lock(&count_lock);
+        count++;
+        pthread_mutex_unlock(&count_lock);
+    }
+    return arg;
+}
+
+static pthread_cond_t queue_cond = PTHREAD_COND_INITIALIZER;
+static int queue_items, queue_done;
+
+static void *consume(void *arg)
+{
+    (void)arg;
+    long taken = 0;
+    pthread_mutex_lock(&count_lock);
+    while (!queue_done || queue_items > 0)
+    {
+        while (queue_items == 0 && !queue_done)
+            pthread_cond_wait(&queue_cond, &count_lock);
+        taken += queue_items;
+        queue_items = 0;
+    }
+    pthread_mutex_unlock(&count_lock);
+    return (void *)taken;
+}
+
+static void *report_tid(void *arg)
+{
+    *(long *)arg = gettid();
+    return NULL;
+}
+
+static volatile long handler_tid;
+
+static void record_tid(int sig)
+{
+    (void)sig;
+    handler_tid = gettid();
+}
+
+static volatile int go;
+
+static void *wait_for_signal(void *arg)
+{
+    *(long *)arg = gettid();
+    while (handler_tid == 0)
+        ;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &set, NULL); // this thread's mask only
+    go = 1;
+    return NULL;
+}
+
+static void *spin(void *arg)
+{
+    for (;;)
+        __asm__ volatile ("" ::: "memory");
+    return arg;
+}
+
+static void *exit_7(void *arg)
+{
+    usleep(10000);
+    exit(7); // ends the process, with main asleep
+    return arg;
+}
+
+static int exit_from_thread(void)
+{
+    pthread_t t, s;
+    pthread_create(&s, NULL, spin, NULL);
+    pthread_create(&t, NULL, exit_7, NULL);
+    for (;;)
+        sleep(1);
+}
+
+static int exec_from_thread(void)
+{
+    pthread_t t;
+    pthread_create(&t, NULL, spin, NULL);
+    pthread_create(&t, NULL, spin, NULL);
+    char *argv[] = { "/bin/test", "--getenv", "NOTHING", NULL };
+    execv(argv[0], argv); // the spinning threads go; the new program has one
+    return 99;
+}
+
+static void *exit_thread(void *arg)
+{
+    pthread_exit(arg);
+}
+
+static int main_thread_exits(void)
+{
+    pthread_t t;
+    pthread_create(&t, NULL, exit_7, NULL);
+    pthread_exit(NULL); // the process goes on with the other thread, which exits with 7
+}
+
+static void test_threads(void)
+{
+    pthread_t t[4];
+    void *ret = NULL;
+    check(pthread_create(&t[0], NULL, add_many, (void *)42) == 0 && pthread_join(t[0], &ret) == 0 && ret == (void *)42,
+          "pthread_create and pthread_join");
+
+    count = 0;
+    for (int i = 0; i < 4; i++)
+        pthread_create(&t[i], NULL, add_many, NULL);
+    for (int i = 0; i < 4; i++)
+        pthread_join(t[i], NULL);
+    check(count == 80000, "4 threads add to one counter under a mutex (futexes)");
+
+    pthread_create(&t[0], NULL, consume, NULL);
+    for (int i = 0; i < 1000; i++)
+    {
+        pthread_mutex_lock(&count_lock);
+        queue_items++;
+        pthread_cond_signal(&queue_cond);
+        pthread_mutex_unlock(&count_lock);
+    }
+    pthread_mutex_lock(&count_lock);
+    queue_done = 1;
+    pthread_cond_broadcast(&queue_cond);
+    pthread_mutex_unlock(&count_lock);
+    pthread_join(t[0], &ret);
+    check(ret == (void *)1000, "a condition variable hands 1000 items to another thread");
+
+    long tid = 0;
+    pthread_create(&t[0], NULL, report_tid, &tid);
+    pthread_join(t[0], NULL);
+    check(gettid() == getpid() && tid > 0 && tid != getpid(), "gettid: the first thread's is the pid, others differ");
+
+    int ok = 1;
+    for (int i = 0; i < 100 && ok; i++)
+        ok = pthread_create(&t[0], NULL, exit_thread, (void *)(long)i) == 0 && pthread_join(t[0], &ret) == 0
+             && ret == (void *)(long)i;
+    check(ok, "100 threads one after another, each ending with pthread_exit");
+
+    struct sigaction sa = { .sa_handler = record_tid };
+    sigaction(SIGUSR1, &sa, NULL);
+    handler_tid = 0;
+    go = 0;
+    tid = 0;
+    pthread_create(&t[0], NULL, wait_for_signal, &tid);
+    while (__atomic_load_n(&tid, __ATOMIC_RELAXED) == 0)
+        sched_yield();
+    pthread_kill(t[0], SIGUSR1);
+    while (!go)
+        sched_yield();
+    pthread_join(t[0], NULL);
+    sigset_t mine;
+    pthread_sigmask(SIG_BLOCK, NULL, &mine);
+    check(handler_tid == tid && !sigismember(&mine, SIGUSR2), "pthread_kill runs the handler in that thread; masks are per thread");
+    sa.sa_handler = SIG_DFL;
+    sigaction(SIGUSR1, &sa, NULL);
+
+    check(exited_with(in_child(exit_from_thread), 7), "exit in one thread ends the others");
+    check(exited_with(in_child(main_thread_exits), 7), "the first thread may pthread_exit; the process goes on");
+    check(exited_with(in_child(exec_from_thread), 0), "execve with other threads running ends them");
+
+    int pid = fork();
+    if (pid == 0)
+    {
+        pthread_create(&t[0], NULL, spin, NULL);
+        for (;;)
+            sleep(1);
+    }
+    usleep(50000);
+    kill(pid, SIGKILL);
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(killed_by(status, SIGKILL), "SIGKILL ends a process with a thread spinning on another cpu");
+
+    // high-resolution timers: a sleep no longer rounds up to the 10 ms tick
+    struct timespec a, b, ms = { 0, 1000000 };
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < 20; i++)
+        nanosleep(&ms, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    long ns = elapsed_ns(&a, &b);
+    printf("test: 20 sleeps of 1 ms took %ld us\n", ns / 1000);
+    check(ns >= 20000000 && ns < 60000000, "nanosleep of 1 ms takes about 1 ms");
 }
 
 // a socket bound to 127.0.0.1 on a port the kernel picks; *addr gets its address
@@ -1203,9 +1406,309 @@ static int blocked_accept(void)
     return 0;
 }
 
+// starts /bin/dynpage with pipes on its stdin and stdout
+static int start_dynpage(int *in, int *out)
+{
+    int i[2], o[2];
+    if (pipe(i) < 0 || pipe(o) < 0)
+        return -1;
+    int pid = fork();
+    if (pid == 0)
+    {
+        dup2(i[0], STDIN_FILENO);
+        dup2(o[1], STDOUT_FILENO);
+        close(i[0]); close(i[1]); close(o[0]); close(o[1]);
+        execl("/bin/dynpage", "dynpage", (char *)NULL);
+        _exit(127);
+    }
+    close(i[0]);
+    close(o[1]);
+    *in = i[1];
+    *out = o[0];
+    return pid;
+}
+
+static void test_links(void)
+{
+    char buf[256], out[256];
+    struct stat st, st2;
+
+    unlink("/tmp/velos-ln"); unlink("/tmp/velos-hard"); unlink("/tmp/velos-sym"); unlink("/tmp/velos-loop");
+    write_file("/tmp/velos-ln", "linked\n");
+    char *hard[] = { "/bin/ln", "/tmp/velos-ln", "/tmp/velos-hard", NULL };
+    char *sym[] = { "/bin/ln", "-s", "velos-ln", "/tmp/velos-sym", NULL };
+    check(exited_with(run_capture(hard, out, sizeof(out)), 0) && read_file("/tmp/velos-hard", buf, sizeof(buf)) > 0
+          && strcmp(buf, "linked\n") == 0, "ln: a hard link reads the same file");
+    check(stat("/tmp/velos-ln", &st) == 0 && st.st_nlink == 2 && stat("/tmp/velos-hard", &st2) == 0
+          && st.st_ino == st2.st_ino, "a hard link: same inode, 2 links");
+    check(exited_with(run_capture(sym, out, sizeof(out)), 0) && read_file("/tmp/velos-sym", buf, sizeof(buf)) > 0
+          && strcmp(buf, "linked\n") == 0, "ln -s: a relative symlink reads its target");
+    ssize_t n = readlink("/tmp/velos-sym", buf, sizeof(buf));
+    check(n == 8 && memcmp(buf, "velos-ln", 8) == 0, "readlink");
+    check(lstat("/tmp/velos-sym", &st) == 0 && S_ISLNK(st.st_mode) && stat("/tmp/velos-sym", &st2) == 0
+          && S_ISREG(st2.st_mode), "lstat sees the link, stat its target");
+    check(readlink("/tmp/velos-ln", buf, sizeof(buf)) == -1 && errno == EINVAL, "readlink of a file: EINVAL");
+    check(link("/tmp/velos-ln", "/tmp/velos-hard") == -1 && errno == EEXIST, "link over an existing name: EEXIST");
+    check(link("/tmp", "/tmp/velos-dirlink") == -1 && errno == EPERM, "a hard link to a directory: EPERM");
+    check(link("/tmp/velos-ln", "/boot/velos-hard") == -1 && errno == EXDEV, "a hard link across filesystems: EXDEV");
+
+    // a long target (in blocks, not the inode), and a symlink to a directory in the middle of a path
+    static char longpath[200];
+    memset(longpath, 'x', sizeof(longpath) - 1);
+    longpath[0] = '/';
+    check(symlink(longpath, "/tmp/velos-loop") == 0 && readlink("/tmp/velos-loop", buf, sizeof(buf)) == sizeof(longpath) - 1
+          && memcmp(buf, longpath, sizeof(longpath) - 1) == 0, "a long symlink target reads back");
+    unlink("/tmp/velos-loop");
+    check(symlink("/bin", "/tmp/velos-loop") == 0 && stat("/tmp/velos-loop/sh", &st) == 0 && S_ISREG(st.st_mode),
+          "a symlink to a directory inside a path");
+    unlink("/tmp/velos-loop");
+    check(symlink("velos-loop", "/tmp/velos-loop") == 0 && open("/tmp/velos-loop", O_RDONLY) == -1,
+          "a symlink loop doesn't open");
+    unlink("/tmp/velos-loop");
+
+    // the dangling link stays; unlinking a name leaves the other
+    check(unlink("/tmp/velos-ln") == 0 && read_file("/tmp/velos-hard", buf, sizeof(buf)) > 0
+          && stat("/tmp/velos-hard", &st) == 0 && st.st_nlink == 1, "unlink one name: the other still reads");
+    check(stat("/tmp/velos-sym", &st) == -1 && lstat("/tmp/velos-sym", &st) == 0, "a dangling symlink");
+    check(unlink("/tmp/velos-sym") == 0 && unlink("/tmp/velos-hard") == 0, "unlink the links");
+
+    // M26c: ld.so maps libc.so from the page cache: two processes have printf in the same page
+    int in1, out1, in2, out2;
+    int pid1 = start_dynpage(&in1, &out1), pid2 = start_dynpage(&in2, &out2);
+    char a[32] = "", b[32] = "";
+    long la = pid1 > 0 ? read(out1, a, sizeof(a) - 1) : -1, lb = pid2 > 0 ? read(out2, b, sizeof(b) - 1) : -1;
+    if (la > 0) a[la] = '\0';
+    if (lb > 0) b[lb] = '\0';
+    close(in1); close(in2); close(out1); close(out2);
+    int s1 = -1, s2 = -1;
+    waitpid(pid1, &s1, 0);
+    waitpid(pid2, &s2, 0);
+    check(la > 1 && lb > 1 && a[0] != '-' && strcmp(a, b) == 0 && exited_with(s1, 0) && exited_with(s2, 0),
+          "two processes map the same libc.so page");
+}
+
+// /bin/test --pty-child: run by test_pty on a pty's slave, as a session leader
+static volatile sig_atomic_t pty_got_int;
+static void pty_on_int(int sig)
+{
+    (void)sig;
+    pty_got_int = 1;
+}
+
+static int pty_child(void)
+{
+    struct winsize ws;
+    char buf[64];
+    if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) < 0)
+        return 1;
+    int fd = open("/dev/tty", O_RDWR); // the controlling terminal: this pty
+    printf("size %d %d tty %d leader %d\n", ws.ws_row, ws.ws_col, fd >= 0 && isatty(fd), getsid(0) == getpid());
+    fflush(stdout);
+
+    long n = read(STDIN_FILENO, buf, sizeof(buf) - 1); // canonical: one edited line
+    buf[n > 0 ? n : 0] = '\0';
+    printf("line %s", buf);
+    fflush(stdout);
+
+    struct termios t;
+    tcgetattr(STDIN_FILENO, &t);
+    t.c_lflag &= ~(ICANON | ECHO); // raw, but Ctrl-C still signals
+    t.c_cc[VMIN] = 1;
+    tcsetattr(STDIN_FILENO, TCSANOW, &t);
+    printf("raw\n");
+    fflush(stdout);
+    n = read(STDIN_FILENO, buf, 1);
+    printf("got %c\n", n == 1 ? buf[0] : '?');
+
+    struct sigaction sa = { .sa_handler = pty_on_int }; // no SA_RESTART: the read ends
+    sigaction(SIGINT, &sa, NULL);
+    printf("ready\n");
+    fflush(stdout);
+    n = read(STDIN_FILENO, buf, 1);
+    printf("%s\n", n < 0 && errno == EINTR && pty_got_int ? "SIGINT" : "no signal");
+    fflush(stdout);
+    return 0;
+}
+
+static int setsid_leader(void)
+{
+    setpgid(0, 0);
+    return setsid() == -1 && errno == EPERM ? 0 : 1;
+}
+
+// reads the master into acc until want shows up (or 5 s without output)
+static int pty_expect(int m, char *acc, size_t size, size_t *len, const char *want)
+{
+    while (strstr(acc, want) == NULL)
+    {
+        struct pollfd p = { .fd = m, .events = POLLIN };
+        if (poll(&p, 1, 5000) <= 0 || *len >= size - 1)
+            return 0;
+        long n = read(m, acc + *len, size - 1 - *len);
+        if (n <= 0)
+            return 0;
+        *len += n;
+        acc[*len] = '\0';
+    }
+    return 1;
+}
+
+static void test_pty(void)
+{
+    static char acc[4096];
+    size_t len = 0;
+    acc[0] = '\0';
+
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    char *name = m >= 0 && grantpt(m) == 0 && unlockpt(m) == 0 ? ptsname(m) : NULL;
+    check(name != NULL && strncmp(name, "/dev/pts/", 9) == 0, "posix_openpt, unlockpt, ptsname");
+    if (name == NULL)
+        return;
+    struct winsize ws = { .ws_row = 30, .ws_col = 100 };
+    check(ioctl(m, TIOCSWINSZ, &ws) == 0, "TIOCSWINSZ on the master");
+    check(exited_with(in_child(setsid_leader), 0), "setsid in a group leader: EPERM");
+
+    int pid = fork();
+    if (pid == 0)
+    {
+        if (setsid() < 0)
+            _exit(10);
+        int s = open(name, O_RDWR); // a session leader's first terminal: its controlling terminal
+        if (s < 0)
+            _exit(11);
+        dup2(s, 0);
+        dup2(s, 1);
+        dup2(s, 2);
+        close(s);
+        close(m);
+        execl("/bin/test", "test", "--pty-child", (char *)NULL);
+        _exit(12);
+    }
+    check(pty_expect(m, acc, sizeof(acc), &len, "leader 1\r\n") && strstr(acc, "size 30 100 tty 1") != NULL,
+          "a program on a pty sees its window size and controlling terminal");
+    write(m, "ab\x7f" "c\r", 5); // DEL erases; Enter is CR, made a newline (ICRNL)
+    check(pty_expect(m, acc, sizeof(acc), &len, "line ac\r\n") && strstr(acc, "ab\b \bc\r\n") != NULL,
+          "canonical mode: line editing, echo, CR to NL and NL to CR NL");
+    check(pty_expect(m, acc, sizeof(acc), &len, "raw\r\n"), "tcsetattr: raw mode");
+    write(m, "x", 1);
+    check(pty_expect(m, acc, sizeof(acc), &len, "got x\r\n") && strstr(acc, "raw\r\nx") == NULL,
+          "raw mode: a byte at once, without echo");
+    check(pty_expect(m, acc, sizeof(acc), &len, "ready\r\n"), "the child waits for Ctrl-C");
+    write(m, "\x03", 1);
+    check(pty_expect(m, acc, sizeof(acc), &len, "SIGINT\r\n"), "Ctrl-C on a pty: SIGINT to its foreground group");
+    int status = -1;
+    waitpid(pid, &status, 0);
+    char c;
+    check(exited_with(status, 0) && read(m, &c, 1) == -1 && errno == EIO, "the slave closed: the master reads EIO");
+    close(m);
+    if (!exited_with(status, 0))
+        printf("test: pty output: %s\n", acc);
+}
+
+// sends one byte and fd with it (SCM_RIGHTS)
+static int send_fd(int s, int fd)
+{
+    char byte = 'F';
+    struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    memset(&u, 0, sizeof(u));
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+    struct cmsghdr *h = CMSG_FIRSTHDR(&msg);
+    h->cmsg_level = SOL_SOCKET;
+    h->cmsg_type = SCM_RIGHTS;
+    h->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(h), &fd, sizeof(int));
+    return sendmsg(s, &msg, 0) == 1 ? 0 : -1;
+}
+
+// receives one byte and the fd that came with it; -1 if none did
+static int recv_fd(int s)
+{
+    char byte = 0;
+    struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+    if (recvmsg(s, &msg, 0) != 1 || byte != 'F' || (msg.msg_flags & MSG_CTRUNC))
+        return -1;
+    struct cmsghdr *h = CMSG_FIRSTHDR(&msg);
+    if (h == NULL || h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS || h->cmsg_len != CMSG_LEN(sizeof(int)))
+        return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(h), sizeof(int));
+    return fd;
+}
+
+static void test_unix(void)
+{
+    const char *path = "/tmp/velos-sock";
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    strcpy(a.sun_path, path);
+    unlink(path);
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(srv >= 0 && bind(srv, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(srv, 4) == 0,
+          "AF_UNIX: socket, bind, listen");
+    struct stat st;
+    check(lstat(path, &st) == 0 && S_ISSOCK(st.st_mode), "bind makes a socket node in the VFS");
+    int other = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(bind(other, (struct sockaddr *)&a, sizeof(a)) == -1 && errno == EADDRINUSE, "bind to a used path: EADDRINUSE");
+    close(other);
+    check(open(path, O_RDWR) == -1 && errno == ENXIO, "open on a socket node: ENXIO");
+
+    int pid = fork();
+    if (pid == 0) // the server: hands its client shared memory holding a greeting
+    {
+        int c = accept(srv, NULL, NULL);
+        int shm = RAW1(SYS_SHM, 4096);
+        char *p = shm >= 0 ? mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0) : MAP_FAILED;
+        if (c < 0 || p == MAP_FAILED)
+            _exit(2);
+        strcpy(p, "from the server");
+        if (send_fd(c, shm) < 0)
+            _exit(3);
+        close(shm); // the client's copy keeps it
+        char ack;
+        if (read(c, &ack, 1) != 1 || strcmp(p, "from the client") != 0)
+            _exit(4);
+        _exit(0);
+    }
+    close(srv);
+    int cl = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(cl >= 0 && connect(cl, (struct sockaddr *)&a, sizeof(a)) == 0, "connect to a running server");
+    struct sockaddr_un peer;
+    socklen_t plen = sizeof(peer);
+    check(getpeername(cl, (struct sockaddr *)&peer, &plen) == 0 && peer.sun_family == AF_UNIX
+          && strcmp(peer.sun_path, path) == 0, "getpeername: the server's path");
+    int fd = recv_fd(cl);
+    char *p = fd >= 0 ? mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    check(p != MAP_FAILED && strcmp(p, "from the server") == 0, "the client receives an shm fd (SCM_RIGHTS) and maps it");
+    if (p != MAP_FAILED)
+        strcpy(p, "from the client");
+    write(cl, "k", 1);
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "the server sees the client's write in the shared memory");
+    char c;
+    check(read(cl, &c, 1) == 0, "the server exited: the client reads the end");
+    close(cl);
+    close(fd);
+
+    int sv[2];
+    char buf[8] = { 0 };
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && write(sv[0], "ping", 4) == 4 && read(sv[1], buf, sizeof(buf)) == 4
+          && memcmp(buf, "ping", 4) == 0, "socketpair: what one end writes the other reads");
+    check(send_fd(sv[0], sv[1]) == -1 && errno == EINVAL, "SCM_RIGHTS refuses AF_UNIX sockets (no cycles)");
+    close(sv[0]);
+    check(read(sv[1], buf, 1) == 0 && write(sv[1], "x", 1) == -1 && errno == EPIPE, "socketpair: a closed end is EOF and EPIPE");
+    close(sv[1]);
+    unlink(path);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(connect(s, (struct sockaddr *)&a, sizeof(a)) == -1 && errno == ENOENT, "connect to a missing path: ENOENT");
+    close(s);
+}
+
 static void test_net(void)
 {
-    check(socket(AF_UNIX, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT, "socket rejects other families");
+    check(socket(AF_INET6, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT, "socket rejects other families");
     check(socket(AF_INET, 42, 0) == -1 && errno == EINVAL, "socket rejects unknown types");
     check(listen(STDIN_FILENO, 1) == -1 && errno == ENOTSOCK, "listen on a non-socket gives ENOTSOCK");
     int u = socket(AF_INET, SOCK_DGRAM, 0);
@@ -1280,6 +1783,92 @@ static void test_net(void)
     char *fetch[] = { "/bin/fetch", "http://10.0.2.100/", NULL };
     status = run_capture(fetch, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "hello from the host\n") == 0, "fetch gets a page over HTTP");
+}
+
+// ---- system services (M26f) ----
+
+static void test_services(void)
+{
+    // /proc and ps
+    static char out[4096];
+    char *ps[] = { "/bin/ps", NULL };
+    int status = run_capture(ps, out, sizeof(out));
+    char me[64];
+    snprintf(me, sizeof(me), "%5d %5d root     R test\n", getpid(), getppid());
+    check(exited_with(status, 0) && strstr(out, me) != NULL && strstr(out, " R ps\n") != NULL,
+          "ps lists the processes from /proc");
+    printf("%s", out);
+    check(read_file("/proc/meminfo", out, sizeof(out)) > 0 && strncmp(out, "MemTotal: ", 10) == 0
+          && strstr(out, "MemFree: ") != NULL, "/proc/meminfo");
+    check(read_file("/proc/mounts", out, sizeof(out)) > 0 && strstr(out, " / ext2 rw") != NULL
+          && strstr(out, "proc /proc proc rw") != NULL && strstr(out, " /boot vfat rw") != NULL, "/proc/mounts");
+    char path[32], pidline[32];
+    snprintf(path, sizeof(path), "/proc/%d/status", getpid());
+    snprintf(pidline, sizeof(pidline), "\nPid:\t%d\n", getpid());
+    check(read_file(path, out, sizeof(out)) > 0 && strstr(out, "Name:\ttest\n") != NULL && strstr(out, pidline) != NULL
+          && read_file("/proc/self/status", out, sizeof(out)) > 0 && strstr(out, pidline) != NULL,
+          "/proc/<pid>/status and /proc/self");
+    int pfd = open("/proc/meminfo", O_WRONLY); // root may open it, but nothing writes it
+    check(open("/proc/99999/status", O_RDONLY) == -1 && errno == ENOENT && pfd >= 0 && write(pfd, "x", 1) == -1
+          && errno == EROFS, "/proc: a missing pid; read only");
+    close(pfd);
+
+    // the DNS server from DHCP
+    char target[64] = { 0 };
+    check(readlink("/etc/resolv.conf", target, sizeof(target) - 1) > 0 && strcmp(target, "/proc/net/resolv.conf") == 0
+          && read_file("/etc/resolv.conf", out, sizeof(out)) > 0 && strcmp(out, "nameserver 10.0.2.3\n") == 0,
+          "resolv.conf holds the DNS server DHCP gave");
+
+    // hashed passwords
+    char hash[SHA512_CRYPT_MAX];
+    check(sha512_crypt("Hello world!", "$6$saltstring", hash) != NULL
+          && strcmp(hash, "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1") == 0
+          && sha512_crypt("Hello world!", "$6$rounds=10000$saltstringsaltstring", hash) != NULL
+          && strcmp(hash, "$6$rounds=10000$saltstringsaltst$OW1/O6BYHV6BcXZu8QVeXbDWra3Oeqh0sbHbbMCVNSnCM/UrjmM0Dp8vOuZeHBy/YTBmSK6H9qs/y3RnOaw5v.") == 0,
+          "sha512-crypt gives the reference hashes");
+    struct spwd *sp = getspnam("root");
+    check(sp != NULL && strncmp(sp->sp_pwdp, "$6$", 3) == 0 && sha512_crypt("root", sp->sp_pwdp, hash) != NULL && strcmp(hash, sp->sp_pwdp) == 0,
+          "/etc/shadow holds a sha512-crypt hash, not the password");
+
+    // the clock: clock_settime, SNTP (tools/test-host.py serves 2030-07-01 10:00:00 UTC), the time zone
+    struct timespec before, mono0, mono1;
+    clock_gettime(CLOCK_REALTIME, &before);
+    clock_gettime(CLOCK_MONOTONIC, &mono0);
+    capture_uid = 1000;
+    char *settime[] = { "/bin/ntpdate", "10.0.2.2", "12300", NULL };
+    status = run_capture(settime, out, sizeof(out));
+    capture_uid = -1;
+    check(exited_with(status, 1) && time(NULL) < 1909130400, "ntpdate as a user: clock_settime refuses");
+    status = run_capture(settime, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "clock set from 10.0.2.2") != NULL, "ntpdate syncs the clock over SNTP");
+    char *date[] = { "/bin/date", NULL };
+    status = run_capture(date, out, sizeof(out));
+    check(exited_with(status, 0) && strncmp(out, "Mon Jul  1 12:00:0", 18) == 0 && strstr(out, " CEST 2030") != NULL,
+          "date prints the local time after an SNTP sync");
+    printf("test: %s", out);
+    clock_gettime(CLOCK_MONOTONIC, &mono1);
+    struct timespec back = { before.tv_sec + (mono1.tv_sec - mono0.tv_sec), before.tv_nsec };
+    check(clock_settime(CLOCK_REALTIME, &back) == 0 && time(NULL) < 1909130400, "clock_settime sets the clock back");
+
+    // USB hot plug: test-host.py plugs a mouse in and moves it
+    int fd = open("/dev/input", O_RDONLY);
+    struct { int64_t sec, usec; uint16_t type, code; int32_t value; } ev[16]; // struct sys_input_event
+    while (fd >= 0 && read(fd, ev, sizeof(ev)) > 0)
+        ; // what is left from other tests
+    printf("test: plug a mouse in\n");
+    fflush(stdout);
+    int moved = 0;
+    for (int t = 0; t < 300 && !moved && fd >= 0; t++) // up to 30 s
+    {
+        long n = read(fd, ev, sizeof(ev));
+        for (long i = 0; i < n / (long)sizeof(ev[0]); i++)
+            moved |= ev[i].type == 2; // EV_REL
+        if (!moved)
+            usleep(100000);
+    }
+    printf("test: mouse done\n");
+    check(moved, "a mouse plugged in after boot works");
+    close(fd);
 }
 
 static void test_shell(void)
@@ -1564,10 +2153,29 @@ static void test_posix(void)
     check(m != MAP_FAILED && memcmp(m, text + 4096, sizeof(text) - 4096) == 0, "mmap at an offset, MAP_SHARED read-only");
     if (m != MAP_FAILED)
         munmap(m, 4096);
-    check(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == ENODEV,
-          "a writable shared mapping is refused (ENODEV)");
+    // M26c: a shared mapping is the page cache's page: writes reach the file, and write() reaches it
+    m = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(m != MAP_FAILED, "mmap a file MAP_SHARED, writable");
+    if (m != MAP_FAILED)
+    {
+        m[1] = '#';
+        check(pread(fd, buf, 2, 0) == 2 && buf[1] == '#', "a MAP_SHARED write is seen by read()");
+        check(pwrite(fd, "%", 1, 4097) == 1 && m[4097] == '%', "write() is seen by a MAP_SHARED mapping");
+        munmap(m, 8192);
+    }
+    int ro = open("/tmp/pio", O_RDONLY);
+    check(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES,
+          "a writable shared mapping of a read-only fd: EACCES");
+    m = mmap(NULL, 4096, PROT_READ, MAP_SHARED, ro, 0);
+    check(m != MAP_FAILED && mprotect(m, 4096, PROT_READ | PROT_WRITE) == -1 && errno == EACCES,
+          "mprotect can't make it writable either");
+    if (m != MAP_FAILED)
+        munmap(m, 4096);
+    close(ro);
     check(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 100) == MAP_FAILED && errno == EINVAL, "mmap at an unaligned offset: EINVAL");
     close(fd);
+    // what the mapping wrote is in the file, also once nothing has it open
+    check(read_file("/tmp/pio", buf, 8) == 7 && buf[0] == 'a' && buf[1] == '#', "a MAP_SHARED write reaches the file");
     unlink("/tmp/pio");
 
     // long command lines (a linker's)
@@ -1643,6 +2251,8 @@ int main(int argc, char **argv)
         printf("%s\n", fstat(atoi(argv[2]), &st) == 0 ? "open" : "closed");
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--pty-child") == 0)
+        return pty_child();
     if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
         return wm_client(atoi(argv[2]));
     if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
@@ -1672,6 +2282,11 @@ int main(int argc, char **argv)
     test_memory();
     test_mprotect();
     test_time();
+    test_threads();
+    test_links();
+    test_pty();
+    test_unix();
+    test_services();
     test_net();
     test_shell();
     test_ports();

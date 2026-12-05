@@ -31,7 +31,8 @@
 #define RATE_48000       7
 #define DIR_OUTPUT       0
 
-struct pcm_info { uint32_t hda_nid, features; uint64_t formats, rates; uint8_t direction, ch_min, ch_max, pad[5]; };
+// packed: it follows the 4-byte response header, so its 64-bit fields are only 4-byte aligned
+struct __attribute__((packed)) pcm_info { uint32_t hda_nid, features; uint64_t formats, rates; uint8_t direction, ch_min, ch_max, pad[5]; };
 
 static struct {
     spinlock_t lock;        // guards everything below

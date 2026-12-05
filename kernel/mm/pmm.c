@@ -7,11 +7,12 @@
 
 uint64_t hhdm_offset;
 
-static spinlock_t pmm_lock = SPINLOCK_INIT;
+static spinlock_t pmm_lock = SPINLOCK_INIT_LEVEL(LOCK_PMM);
 static uint8_t *bitmap;         // 1 bit per page, 1 = used
 static uint16_t *refs;          // references to each used page (fork shares pages copy-on-write)
 static uint64_t total_pages;    // pages covered by the bitmap
 static uint64_t free_pages;
+static uint64_t usable_pages;   // free at boot, before the bitmap took its share (/proc/meminfo)
 static uint64_t next_hint;      // where the next search starts
 
 static void set_used(uint64_t page) { bitmap[page / 8] |= (uint8_t)(1 << (page % 8)); }
@@ -68,6 +69,7 @@ void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm)
         {
             set_free(p / PAGE_SIZE);
             free_pages++;
+            usable_pages++;
         }
     }
 
@@ -137,6 +139,11 @@ uint64_t pmm_free_pages(void)
 {
     return free_pages;
 }
+
+uint64_t pmm_usable_pages(void)
+{
+    return usable_pages;
+}
 void pmm_ref(uint64_t phys)
 {
     uint64_t page = phys / PAGE_SIZE;
@@ -146,6 +153,20 @@ void pmm_ref(uint64_t phys)
     kassert(is_used(page) && refs[page] > 0 && refs[page] < UINT16_MAX);
     refs[page]++;
     spin_unlock_irqrestore(&pmm_lock, flags);
+}
+
+bool pmm_put_unless_last(uint64_t phys)
+{
+    uint64_t page = phys / PAGE_SIZE;
+
+    kassert(page < total_pages);
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    kassert(is_used(page) && refs[page] > 0);
+    bool dropped = refs[page] > 1;
+    if (dropped)
+        refs[page]--;
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return dropped;
 }
 
 uint32_t pmm_refcount(uint64_t phys)

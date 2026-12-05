@@ -145,6 +145,31 @@ void isr_handler(struct interrupt_frame *f)
         process_exit(W_SIGNALED(sig));
     }
 
+    // a system call touching user memory (AC set: user_access_begin) that another thread unmapped or
+    // protected since user_readable checked it (M26b): fill it in as a user fault would
+    if (f->vector == 14 && (f->rflags & (1ULL << 18)) && thread_current_process() != NULL) {
+        uint64_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        if (cr2 < USER_LIMIT) {
+            if (uspace_fault(&thread_current_process()->mem, cr2, f->error_code & 2, false) == FAULT_OK)
+                return;
+            // shortcut: the access can't fail back to the system call, so it gets a page of its own and
+            // the process is killed; return -EFAULT instead (exception table) when a program needs it
+            vmm_user_map_zero(cr2 & ~0xFFFULL, PTE_USER | PTE_WRITE | PTE_NX);
+            process_kill(thread_current_process()->pid, SIGKILL);
+            return;
+        }
+    }
+
+    // a page fault on a kernel stack's guard page can't push its frame there: it becomes a double
+    // fault, which runs on IST1, and CR2 still says where the stack ran out
+    if (f->vector == 8) {
+        uint64_t cr2;
+        __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+        if (sched_is_stack_guard(cr2))
+            panic("kernel stack overflow in thread %s (address %p)", thread_current_name(), (void *)cr2);
+    }
+
     kprintf("\n*** EXCEPTION %lu: %s (error code 0x%lx) ***\n",
         f->vector, exception_names[f->vector], f->error_code);
 

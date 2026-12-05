@@ -27,7 +27,10 @@ void *lwip_port_calloc(size_t count, size_t size);
 #define LWIP_TCP                    1
 #define LWIP_DHCP                   1
 #define LWIP_DHCP_DOES_ACD_CHECK    0 // no address conflict probe: the address is usable at once
-#define LWIP_DNS                    0 // mlibc resolves names itself (/etc/resolv.conf)
+// only so DHCP asks for and keeps the DNS servers (M26f: /proc/net/resolv.conf, which
+// /etc/resolv.conf links to); mlibc resolves names itself
+#define LWIP_DNS                    1
+#define DNS_MAX_SERVERS             2
 #define LWIP_HAVE_LOOPIF            1 // 127.0.0.1
 #define LWIP_NETIF_LOOPBACK         1
 #define LWIP_NETIF_STATUS_CALLBACK  1

@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 #include <limine.h>
 
 #define PAGE_SIZE 4096ULL
@@ -17,5 +18,7 @@ uint64_t pmm_alloc(void); // zeroed, with a reference count of 1
 uint64_t pmm_alloc_user(void);
 void pmm_free(uint64_t phys); // drops one reference; the page is freed when none are left
 void pmm_ref(uint64_t phys);  // one more reference (a page shared by several address spaces)
+bool pmm_put_unless_last(uint64_t phys); // drops a reference unless it is the last (then false: the caller frees)
 uint32_t pmm_refcount(uint64_t phys);
 uint64_t pmm_free_pages(void);
+uint64_t pmm_usable_pages(void); // the RAM the kernel manages, in pages

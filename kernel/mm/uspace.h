@@ -1,17 +1,25 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include "core/sched.h"
 
 // A process's user memory: the areas it may use (ELF segments, heap, stack, mmap) with
 // their permissions. Pages inside an area are allocated on first touch (demand-zero);
-// touching anything outside one is a segfault. Only the process's own thread uses this.
+// touching anything outside one is a segfault. lock serializes the process's threads (M26b).
+struct vnode;
 struct vm_area {
     uint64_t start, end;   // page aligned, [start, end)
     uint32_t prot;         // PROT_* (syscall.h)
+    // a mapped file (M26c), with a reference: its page cache pages, offset at start; NULL: anonymous
+    struct vnode *file;
+    uint64_t offset;
+    bool shared;           // MAP_SHARED: writes reach the file
+    bool read_only_file;   // shared, from an fd open read-only: mprotect may not add PROT_WRITE
     struct vm_area *next;  // sorted by address, never overlapping
 };
 
 struct uspace {
+    struct mutex lock;       // guards everything here and the user page tables' entries
     struct vm_area *areas;
     uint32_t count;
     uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
@@ -29,7 +37,9 @@ int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot); 
 // ASLR for a new program that ends at program_end: puts the brk heap and the mmap area at random places
 void uspace_layout(struct uspace *us, uint64_t program_end);
 void uspace_free(struct uspace *us); // the area list; the pages go with the address space
-void uspace_copy(struct uspace *dst, const struct uspace *src); // for fork
+// exit and execve: writes MAP_SHARED changes back to their files, then unmaps everything
+void uspace_unmap_all(struct uspace *us);
+void uspace_copy(struct uspace *dst, struct uspace *src); // for fork
 
 // A user-mode access to addr in the current address space failed: maps a zero page or
 // copies a copy-on-write page if the area allows the access.
@@ -40,12 +50,13 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
 bool user_readable(uint64_t addr, uint64_t len);
 bool user_writable(uint64_t addr, uint64_t len);
 
-struct vnode;
-// mmap: anonymous memory (file and shared NULL), a copy of file from offset (page aligned; the caller
-// checked the file may be read), or with MAP_SHARED the physical pages in shared (at least len
-// bytes of them; mapped at once, PTE_SHARED). Returns the address or -errno.
+// mmap: anonymous memory (file and shared NULL), file from offset (page aligned; the caller checked
+// the access mode: its page cache pages, private copy-on-write or MAP_SHARED), or with MAP_SHARED
+// the physical pages in shared (at least len bytes of them; mapped at once, PTE_SHARED). Returns
+// the address or -errno.
+// file_writable: the fd was open for writing (a shared writable mapping needs it)
 int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
-                    struct vnode *file, uint64_t offset, const uint64_t *shared);
+                    struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
 // changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped
 int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot);

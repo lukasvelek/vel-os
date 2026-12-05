@@ -1,14 +1,20 @@
 #pragma once
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 void kprintf(const char *fmt, ...);
 void vkprintf(const char *fmt, va_list args);
+// kprintf's formats into buf (always NUL-terminated); the length the whole text has, as snprintf
+size_t ksnprintf(char *buf, size_t size, const char *fmt, ...);
 __attribute__((noreturn)) void panic(const char *fmt, ...);
 
 // isa-debug-exit: QEMU exits with status 1 (pass) or 3 (fail). Only present under make test.
 __attribute__((noreturn)) void qemu_exit(bool pass);
 extern bool panic_exits_qemu; // set under make test: panic() then calls qemu_exit(false)
+
+extern uint64_t __stack_chk_guard; // the stack canary (-fstack-protector), set once in kmain
 
 #define kassert(cond) \
     do { if (!(cond)) panic("assertion failed: %s (%s:%d)", #cond, __FILE__, __LINE__); } while (0)

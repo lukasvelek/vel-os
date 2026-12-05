@@ -8,8 +8,10 @@ sysdep_supported_options = {
 	'linux-reboot': true, # reboot(RB_POWER_OFF) for /bin/shutdown
 }
 
-# ld.so reserves each library's address range with mmap, so libraries land at random places (ASLR)
+# ld.so reserves each library's address range with mmap, so libraries land at random places (ASLR),
+# and maps the segments from the file (M26c): every process shares the page cache's pages of libc.so
 internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', true)
+internal_conf.set10('MLIBC_MAP_DSO_SEGMENTS', true)
 
 rtld_include_dirs += include_directories('include')
 libc_include_dirs += include_directories('include')
@@ -20,6 +22,8 @@ libc_sources += files(
 	'entry.cpp',
 	'sysdeps.cpp',
 	'signal.S',
+	'thread.cpp', # threads (M26b): the clone stub calls back into libc, so not in ld.so
+	'thread.S',
 )
 
 if not no_headers

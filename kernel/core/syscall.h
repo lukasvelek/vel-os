@@ -3,7 +3,7 @@
 // arguments in rdi, rsi, rdx, r10, r8, r9; result in rax. Errors come back as -errno
 // (Linux numbers). Every pointer argument is checked; a bad one gives -EFAULT.
 
-#define SYS_EXIT        0  // exit(status)
+#define SYS_EXIT        0  // exit(status): ends every thread of the process (exit_group)
 #define SYS_WRITE       1  // write(fd, buf, len) -> bytes written
 #define SYS_NANOSLEEP   2  // nanosleep(ns, uint64_t *left or NULL) -> 0; -EINTR if a signal came first, *left = ns not slept
 #define SYS_READ        3  // read(fd, buf, len) -> bytes read, 0 at end of file
@@ -24,7 +24,7 @@
 #define SYS_TCSETPGRP   18 // tcsetpgrp(pgid): the console's foreground process group (gets Ctrl-C)
 #define SYS_SIGPROCMASK 19 // sigprocmask(how, const uint64_t *set or NULL, uint64_t *old or NULL)
 #define SYS_SIGRETURN   20 // sigreturn(): only from the restorer a handler returns to
-#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous, a file copied in (MAP_PRIVATE, or MAP_SHARED read-only), or SYS_SHM memory (MAP_SHARED)
+#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous, a file's page cache pages (MAP_PRIVATE copy-on-write, or MAP_SHARED: written back at munmap and exit), or SYS_SHM memory (MAP_SHARED)
 #define SYS_MUNMAP      22 // munmap(addr, len)
 #define SYS_BRK         23 // brk(addr) -> the new break; brk(0) reports it
 #define SYS_SET_FS_BASE 24 // set_fs_base(addr): the thread pointer (TLS)
@@ -74,6 +74,30 @@
 #define SYS_PWRITE      63 // pwrite(fd, buf, len, offset)
 #define SYS_GETRANDOM   64 // getrandom(buf, len): len random bytes (RDRAND), returns len
 #define SYS_SHM         65 // shm(size) -> fd of new zeroed shared memory (<= 64 MiB) for mmap(MAP_SHARED); fstat gives its size
+// Threads (M26b). A process's threads share everything but their registers, signal mask and tid.
+#define SYS_CLONE       66 // clone(stack, tls) -> tid of a new thread, which returns 0 with rsp = stack and fs base = tls
+#define SYS_THREAD_EXIT 67 // thread_exit(): ends the calling thread; the last one's ends the process with status 0
+#define SYS_FUTEX       68 // futex(uint32_t *addr, op, val, timeout ns or UINT64_MAX): see SYS_FUTEX_*
+#define SYS_GETTID      69 // gettid() -> the calling thread's id; the first thread's is the pid
+#define SYS_TGKILL      70 // tgkill(pid, tid, sig): sig to one thread of the caller's own process
+#define SYS_FUTEX_WAIT  0  // sleeps while *addr == val, until a wake, the timeout (-ETIMEDOUT) or a signal (-EINTR); -EAGAIN if *addr != val. May return 0 early
+#define SYS_FUTEX_WAKE  1  // wakes the threads sleeping on addr (any process: shared memory works), up to val -> 0
+// Links (M26c). Every lookup follows symlinks (8 at most in one path), except lstat's, readlink's
+// and the last name of unlink, rename, link and symlink.
+#define SYS_SYMLINK     71 // symlink(target, path): path becomes a symlink holding target, as given
+#define SYS_LINK        72 // link(old, new): new names old's file too (not a directory; one filesystem)
+#define SYS_READLINK    73 // readlink(path, buf, size) -> bytes of the target put in buf (no NUL); -EINVAL if path is no symlink
+#define SYS_LSTAT       74 // lstat(path, struct sys_stat *): a symlink itself (SYS_STAT_LINK)
+#define SYS_SYNC        75 // sync(): every write so far is on its disk when this returns (the block cache writes back)
+// Terminals (M26d)
+#define SYS_IOCTL       77 // ioctl(fd, request, arg): terminals (SYS_TC*, SYS_TIOC*, SYS_FIONREAD) and /dev/input (SYS_EVIOCGABS); -ENOTTY otherwise
+#define SYS_SETSID      78 // setsid() -> the new session (the caller's pid), with no controlling terminal; -EPERM for a group leader
+#define SYS_GETSID      79 // getsid(pid) -> its session; 0 means the caller
+#define SYS_SOCKETPAIR  80 // socketpair(SYS_AF_UNIX, type, protocol, int fds[2])
+#define SYS_SENDMSG     81 // sendmsg(fd, struct sys_msghdr *, flags) -> bytes sent; AF_UNIX: files with SYS_SCM_RIGHTS
+#define SYS_RECVMSG     82 // recvmsg(fd, struct sys_msghdr *, flags) -> bytes; msg_controllen and msg_flags back
+#define SYS_CLOCK_SET   83 // clock_set(CLOCK_REALTIME, nanoseconds since 1970): root only
+#define SYS_PAGE_PHYS   76 // page_phys(addr) -> the physical address of the page at addr, read in first (root only: for make test)
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -83,6 +107,50 @@
 #define SYS_STAT_CHR        6 // a device in /dev other than the tty
 #define SYS_STAT_SOCKET     7
 #define SYS_STAT_SHM        8 // from SYS_SHM
+#define SYS_STAT_LINK       9 // a symlink (lstat, readdir)
+
+// ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
+#define SYS_TCGETS      0x5401     // struct sys_termios *
+#define SYS_TCSETS      0x5402
+#define SYS_TCSETSW     0x5403     // the same: output is never queued
+#define SYS_TCSETSF     0x5404     // and drops unread input
+#define SYS_TCFLSH      0x540B     // a value: 0 input, 1 output, 2 both
+#define SYS_TIOCSCTTY   0x540E     // a value: the caller (a session leader) takes it as controlling terminal; 1: from another session (root)
+#define SYS_TIOCGPGRP   0x540F     // int32_t *: the foreground process group (gets Ctrl-C)
+#define SYS_TIOCSPGRP   0x5410     // int32_t *: only on the caller's controlling terminal
+#define SYS_TIOCGWINSZ  0x5413     // struct sys_winsize *
+#define SYS_TIOCSWINSZ  0x5414     // struct sys_winsize *; the foreground group gets SIGWINCH if it changed
+#define SYS_FIONREAD    0x541B     // int32_t *: bytes ready to read
+#define SYS_TIOCNOTTY   0x5422     // give up the controlling terminal (a session leader's ends the session's hold)
+#define SYS_TIOCGPTN    0x80045430 // uint32_t *: a pty's number N (/dev/pts/N); on the master, and the slave too
+#define SYS_TIOCSPTLCK  0x40045431 // int32_t *: 0 unlocks the slave (unlockpt)
+#define SYS_EVIOCGABS(axis) (0x80184540 + (axis)) // struct sys_input_absinfo *: /dev/input's pointer range; axis 0 x, 1 y
+
+// struct sys_termios flags and c_cc indices: Linux's
+#define SYS_ICRNL   0000400
+#define SYS_IXON    0002000
+#define SYS_OPOST   0000001
+#define SYS_ONLCR   0000004
+#define SYS_B38400  0000017
+#define SYS_CS8     0000060
+#define SYS_CREAD   0000200
+#define SYS_ISIG    0000001
+#define SYS_ICANON  0000002
+#define SYS_ECHO    0000010
+#define SYS_ECHOE   0000020
+#define SYS_ECHOK   0000040
+#define SYS_NOFLSH  0000200
+#define SYS_ECHOCTL 0001000
+#define SYS_IEXTEN  0100000
+#define SYS_VINTR   0
+#define SYS_VQUIT   1
+#define SYS_VERASE  2
+#define SYS_VKILL   3
+#define SYS_VEOF    4
+#define SYS_VTIME   5
+#define SYS_VMIN    6
+#define SYS_VSUSP   10
+#define SYS_NCCS    32
 
 // /dev/input's events (struct sys_input_event): Linux's values
 #define SYS_EV_SYN     0
@@ -98,7 +166,12 @@
 #define SYS_BTN_MIDDLE 0x112
 
 // Linux's values, named with SYS_ because lwIP's headers use the plain names for other values
+#define SYS_AF_UNIX       1
 #define SYS_AF_INET       2
+#define SYS_SOL_SOCKET    1
+#define SYS_SCM_RIGHTS    1
+#define SYS_MSG_CTRUNC    0x8
+#define SYS_MSG_CMSG_CLOEXEC 0x40000000
 #define SYS_SOCK_NONBLOCK 0x800
 #define SYS_SOCK_CLOEXEC  0x80000
 #define SYS_MSG_PEEK      0x2
@@ -143,6 +216,7 @@
 #define EFBIG   27
 #define ENOSPC  28
 #define EROFS   30
+#define EMLINK  31
 #define ESPIPE  29
 #define EPIPE   32
 #define ENAMETOOLONG 36
@@ -150,8 +224,19 @@
 #define ERANGE  34
 #define ENOTEMPTY 39
 #define ENOTSOCK 88
+#define EMSGSIZE 90
+#define EPROTONOSUPPORT 93
+#define EOPNOTSUPP 95
 #define EAFNOSUPPORT 97
+#define EADDRINUSE 98
+#define EISCONN 106
+#define ENOTCONN 107
+#define ECONNREFUSED 111
+#define ETIMEDOUT 110
 
+#define SIGHUP  1
+#define SIGQUIT 3
+#define SIGWINCH 28
 #define SIGILL  4
 #define SIGFPE  8
 #define SIGINT  2
@@ -182,6 +267,7 @@
 #define O_TRUNC     0x200
 #define O_APPEND    0x400
 #define O_DIRECTORY 0x10000
+#define O_NOCTTY    0x100
 #define O_NONBLOCK  0x800
 #define O_CLOEXEC   0x80000
 #define F_DUPFD 0
@@ -227,6 +313,21 @@ struct sys_stat {
     int64_t atime, mtime, ctime; // seconds since 1970
 };
 
+// mlibc's struct termios without the speeds (sysdeps.cpp copies the fields)
+struct sys_termios {
+    uint32_t iflag, oflag, cflag, lflag;
+    uint8_t line;
+    uint8_t cc[SYS_NCCS];
+};
+
+struct sys_winsize { // Linux's struct winsize
+    uint16_t rows, cols, xpixel, ypixel;
+};
+
+struct sys_input_absinfo { // Linux's struct input_absinfo
+    int32_t value, minimum, maximum, fuzz, flat, resolution;
+};
+
 struct sys_dirent {
     char name[256];
     uint32_t type;  // SYS_STAT_FILE, SYS_STAT_DIR or SYS_STAT_CHR
@@ -246,6 +347,32 @@ struct sys_sockaddr_in {
     uint16_t port;
     uint32_t addr;
     uint8_t zero[8];
+};
+
+// AF_UNIX's address: Linux's struct sockaddr_un
+struct sys_sockaddr_un {
+    uint16_t family;    // SYS_AF_UNIX
+    char path[108];     // NUL-terminated, unless it fills the whole array
+};
+
+// Linux's struct msghdr and struct cmsghdr (x86-64 layout)
+struct sys_iovec {
+    uint64_t base, len;
+};
+struct sys_msghdr {
+    uint64_t name;          // address (sendto's and recvfrom's), or 0
+    uint32_t namelen, pad0;
+    uint64_t iov;           // struct sys_iovec array
+    uint32_t iovlen, pad1;
+    uint64_t control;       // struct sys_cmsghdr records, each 8-byte aligned
+    uint32_t controllen, pad2; // Linux: a size_t; mlibc's is 32 bits and padding it may leave unset
+    int32_t flags;          // recvmsg: SYS_MSG_CTRUNC if files didn't fit
+    uint32_t pad3;
+};
+struct sys_cmsghdr {
+    uint32_t len, pad;      // the header and its data (as controllen: the low 32 bits)
+    int32_t level;          // SYS_SOL_SOCKET
+    int32_t type;           // SYS_SCM_RIGHTS: data is int fds[]
 };
 
 // Linux's struct pollfd; events are SYS_POLLIN and SYS_POLLOUT

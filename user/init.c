@@ -17,6 +17,18 @@ int main(void)
         close(fd);
     }
 
+    // the clock from the network (M26f), in the background: DHCP may not be done yet, and it
+    // waits for an answer. Quietly: the login prompt is on the console
+    if (fork() == 0)
+    {
+        int null = open("/dev/null", O_WRONLY);
+        dup2(null, STDOUT_FILENO);
+        dup2(null, STDERR_FILENO);
+        sleep(5); // shortcut: a fixed wait for DHCP; ask the kernel whether a card is configured if 5 s is too short
+        execl("/bin/ntpdate", "ntpdate", (char *)NULL);
+        _exit(127);
+    }
+
     for (;;)
     {
         int login = fork();

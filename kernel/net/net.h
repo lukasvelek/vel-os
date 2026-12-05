@@ -21,3 +21,6 @@ void net_register(struct nic *nic); // from a driver's probe, before net_init
 // and asks DHCP for their addresses (they arrive later; the boot log shows them).
 void net_init(void);
 int net_configured(void); // cards that got an address so far
+// "nameserver a.b.c.d" lines for the DNS servers DHCP gave (resolv.conf's format) into buf, NUL
+// terminated; the length they need (/proc/net/resolv.conf, M26f)
+size_t net_format_resolv(char *buf, size_t size);

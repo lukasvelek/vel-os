@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "drivers/block.h"
+#include "drivers/timer.h"
 #include "core/kprintf.h"
 #include "core/syscall.h"
 #include "lib/string.h"
@@ -12,21 +13,63 @@ static spinlock_t list_lock = SPINLOCK_INIT;
 static struct block_dev *devices;
 
 // --- the cache: one sector per entry, keyed by (disk, lba); partitions map onto their disk ---
+//
+// Writeback (M26c): a write only fills entries and marks them dirty; the block-flush thread
+// writes them out a second later (sooner when half the cache is dirty), runs of neighbours in
+// one command, and block_sync() writes everything at once (unmount, fsync). A dirty entry is
+// never evicted: writers wait for the flusher instead.
 
-#define CACHE_SIZE 256 // 1 MiB: a page per sector. shortcut: pages are mostly empty with 512-byte sectors
+#define CACHE_SIZE 2048 // 8 MiB: a page per sector. shortcut: pages are mostly empty with 512-byte sectors
+#define BUCKETS    512  // hash chains for finding (disk, lba)
+#define FLUSH_MS   1000 // how long a write may stay in memory only
 
 struct centry {
     struct block_dev *dev;  // NULL: empty
     uint64_t lba;
-    uint64_t stamp;         // last use, for least-recently-used replacement
-    bool busy;              // someone is reading or filling it; others wait
+    bool used;              // touched since the clock hand last passed: it gets another round
+    bool busy;              // someone is reading, filling or writing it out; others wait
+    bool dirty;             // newer than the disk
     uint8_t *data;          // a page, allocated at the first block_register
+    struct centry *chain;   // in buckets[hash(dev, lba)]
 };
 
 static spinlock_t cache_lock = SPINLOCK_INIT;
 static struct waitq cache_wq = WAITQ_INIT;
+static struct waitq flush_wq = WAITQ_INIT; // the flusher sleeps here
 static struct centry cache[CACHE_SIZE];
-static uint64_t cache_clock;
+static struct centry *buckets[BUCKETS];
+static uint32_t hand;     // the clock: replacement looks for a victim from here on
+static uint32_t dirty_count;
+
+// a clean entry nobody holds, not used since the hand last passed it (the clock algorithm,
+// roughly least recently used); NULL if every entry is busy or dirty. cache_lock held
+static struct centry *victim(void)
+{
+    for (int i = 0; i < 2 * CACHE_SIZE; i++)
+    {
+        struct centry *c = &cache[hand];
+        hand = (hand + 1) % CACHE_SIZE;
+        if (c->busy || c->dirty)
+            continue;
+        if (!c->used)
+            return c;
+        c->used = false;
+    }
+    return NULL;
+}
+
+static struct centry **chain_of(struct block_dev *dev, uint64_t lba)
+{
+    return &buckets[(((uintptr_t)dev >> 4) ^ lba) % BUCKETS];
+}
+
+static void unchain(struct centry *e)
+{
+    struct centry **p = chain_of(e->dev, e->lba);
+    while (*p != e)
+        p = &(*p)->chain;
+    *p = e->chain;
+}
 
 // The entry for (dev, lba), marked busy; *hit says whether it already holds the data. With
 // wait false it returns NULL instead of sleeping, so a caller already holding entries (a run,
@@ -36,50 +79,59 @@ static struct centry *cache_get(struct block_dev *dev, uint64_t lba, bool *hit, 
     uint64_t flags = spin_lock_irqsave(&cache_lock);
     for (;;)
     {
-        struct centry *e = NULL, *victim = NULL;
-        for (int i = 0; i < CACHE_SIZE; i++)
+        struct centry *e = *chain_of(dev, lba), *v = NULL;
+        while (e != NULL && !(e->dev == dev && e->lba == lba))
+            e = e->chain;
+        if (e == NULL)
+            v = victim();
+        if ((e != NULL && e->busy) || (e == NULL && v == NULL))
         {
-            struct centry *c = &cache[i];
-            if (c->dev == dev && c->lba == lba)
-            {
-                e = c;
-                break;
-            }
-            if (!c->busy && (victim == NULL || c->stamp < victim->stamp))
-                victim = c;
-        }
-        if ((e != NULL && e->busy) || (e == NULL && victim == NULL))
-        {
+            if (e == NULL)
+                wake_all(&flush_wq); // every entry dirty: the flusher makes some clean
             if (!wait)
             {
                 spin_unlock_irqrestore(&cache_lock, flags);
                 return NULL;
             }
-            wait_on(&cache_wq, &cache_lock); // in use, or every entry busy
+            wait_on(&cache_wq, &cache_lock); // in use, or every entry busy or dirty
             continue;
         }
 
         *hit = e != NULL;
         if (e == NULL)
         {
-            e = victim;
+            e = v;
+            if (e->dev != NULL)
+                unchain(e);
             e->dev = dev;
             e->lba = lba;
+            e->chain = *chain_of(dev, lba);
+            *chain_of(dev, lba) = e;
         }
         e->busy = true;
-        e->stamp = ++cache_clock;
+        e->used = true;
         spin_unlock_irqrestore(&cache_lock, flags);
 
         return e;
     }
 }
 
-// valid = false drops the entry (its data could not be read or written)
-static void cache_put(struct centry *e, bool valid)
+// valid = false drops the entry (its data could not be read); dirty marks it for the flusher
+static void cache_put(struct centry *e, bool valid, bool dirty)
 {
     uint64_t flags = spin_lock_irqsave(&cache_lock);
     if (!valid)
+    {
+        unchain(e);
         e->dev = NULL;
+    }
+    if (dirty && !e->dirty)
+    {
+        e->dirty = true;
+        dirty_count++;
+        if (dirty_count == 1 || dirty_count == CACHE_SIZE / 2)
+            wake_all(&flush_wq); // the flusher's timer starts; half full: flush now
+    }
     e->busy = false;
     wake_all(&cache_wq);
     spin_unlock_irqrestore(&cache_lock, flags);
@@ -111,7 +163,7 @@ static uint32_t take_run(struct block_dev *d, uint64_t lba, uint32_t max, bool s
             break;
         if (hit && stop_at_hit)
         {
-            cache_put(e, true);
+            cache_put(e, true, false);
             break;
         }
         run[n++] = e;
@@ -137,7 +189,7 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
         if (hit)
         {
             memcpy(out + (uint64_t)i * ss, run[0]->data, ss);
-            cache_put(run[0], true);
+            cache_put(run[0], true, false);
             i++;
             continue;
         }
@@ -151,7 +203,7 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
                 memcpy(run[k]->data, run[0]->data + (uint64_t)k * ss, ss);
             if (ok)
                 memcpy(out + (uint64_t)(i + k) * ss, run[k]->data, ss);
-            cache_put(run[k], ok);
+            cache_put(run[k], ok, false);
         }
         if (!ok)
             return -EIO;
@@ -160,35 +212,107 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
     return 0;
 }
 
-// Write-through: every write is on the disk when this returns, so there is nothing to sync.
-// shortcut: no write-back; add dirty entries and a flush if writes get too slow
 int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf)
 {
     int err = resolve(&d, &lba, count);
     if (err < 0)
         return err;
 
-    uint32_t ss = d->sector_size, max = PAGE_SIZE / ss;
+    uint32_t ss = d->sector_size;
     const uint8_t *in = buf;
-    for (uint32_t i = 0; i < count; )
+    for (uint32_t i = 0; i < count; i++)
     {
-        struct centry *run[RUN_MAX];
         bool hit;
-        run[0] = cache_get(d, lba + i, &hit, true);
-        uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, false, run);
-        const uint8_t *src = in + (uint64_t)i * ss;
-        bool ok = d->write(d, lba + i, n, src) == 0;
-        for (uint32_t k = 0; k < n; k++)
-        {
-            if (ok)
-                memcpy(run[k]->data, src + (uint64_t)k * ss, ss);
-            cache_put(run[k], ok);
-        }
-        if (!ok)
-            return -EIO;
-        i += n;
+        struct centry *e = cache_get(d, lba + i, &hit, true);
+        memcpy(e->data, in + (uint64_t)i * ss, ss); // a whole sector: nothing to read first
+        cache_put(e, true, true);
     }
     return 0;
+}
+
+// Writes out the dirty entry e (busy, taken by the caller) and the dirty ones after it on its
+// disk, in one command; puts them all back. Each entry is clean again unless the write failed.
+// shortcut: a failed write keeps the entries dirty and is retried at the next flush forever;
+// report it to the filesystem if a disk ever fails that way
+static void write_out(struct centry *e)
+{
+    struct block_dev *d = e->dev;
+    uint32_t ss = d->sector_size, max = PAGE_SIZE / ss, n = 1;
+    struct centry *run[RUN_MAX] = { e };
+    uint64_t flags = spin_lock_irqsave(&cache_lock);
+    e->dirty = false; // a write while ours is in flight marks it again
+    dirty_count--;
+    while (n < max)
+    {
+        struct centry *c = *chain_of(d, e->lba + n);
+        while (c != NULL && !(c->dev == d && c->lba == e->lba + n))
+            c = c->chain;
+        if (c == NULL || c->busy || !c->dirty)
+            break;
+        c->busy = true;
+        c->dirty = false;
+        dirty_count--;
+        run[n++] = c;
+    }
+    spin_unlock_irqrestore(&cache_lock, flags);
+
+    uint64_t phys = n > 1 ? pmm_alloc() : 0; // shortcut: a run that finds no page goes one sector at a time
+    for (; phys == 0 && n > 1; n--)
+        cache_put(run[n - 1], true, true); // dirty again, for the next flush
+    uint8_t *page = n > 1 ? PHYS_TO_VIRT(phys) : e->data;
+    for (uint32_t k = 0; k < n && n > 1; k++)
+        memcpy(page + (uint64_t)k * ss, run[k]->data, ss);
+    bool ok = d->write(d, e->lba, n, page) == 0;
+    if (phys != 0)
+        pmm_free(phys);
+    if (!ok)
+        kprintf("block: %s: writing sector %lu failed\n", d->name, e->lba);
+    for (uint32_t k = 0; k < n; k++)
+        cache_put(run[k], true, !ok);
+}
+
+// Writes out every entry that is dirty when it starts.
+static void flush(void)
+{
+    for (int i = 0; i < CACHE_SIZE; i++)
+    {
+        struct centry *e = &cache[i];
+        uint64_t flags = spin_lock_irqsave(&cache_lock);
+        while (e->dirty && e->busy)
+            wait_on(&cache_wq, &cache_lock); // being filled, or another flush writes it
+        bool take = e->dirty;
+        if (take)
+            e->busy = true;
+        spin_unlock_irqrestore(&cache_lock, flags);
+        if (take)
+            write_out(e);
+    }
+}
+
+static struct mutex sync_lock = MUTEX_INIT; // one flush at a time, so block_sync waits for a running one
+
+void block_sync(void)
+{
+    mutex_lock(&sync_lock);
+    flush();
+    mutex_unlock(&sync_lock);
+}
+
+static void flush_thread(void *arg)
+{
+    (void)arg;
+    for (;;)
+    {
+        uint64_t flags = spin_lock_irqsave(&cache_lock);
+        while (dirty_count == 0)
+            wait_on(&flush_wq, &cache_lock);
+        // a second after the first write, or at once when half the cache is dirty
+        uint64_t deadline = timer_ns() + FLUSH_MS * 1000000ULL;
+        while (dirty_count < CACHE_SIZE / 2 && timer_ns() < deadline)
+            wait_on_until(&flush_wq, &cache_lock, deadline);
+        spin_unlock_irqrestore(&cache_lock, flags);
+        block_sync();
+    }
 }
 
 // --- one command at a time per disk ---
@@ -335,8 +459,11 @@ out:
 void block_register(struct block_dev *d)
 {
     if (cache[0].data == NULL) // all at once, so the cache never looks like a leak to make test
+    {
         for (int i = 0; i < CACHE_SIZE; i++)
             cache[i].data = PHYS_TO_VIRT(pmm_alloc());
+        thread_create("block-flush", flush_thread, NULL, 0);
+    }
     kassert(d->sector_size > 0 && d->sector_size <= PAGE_SIZE && d->read != NULL && d->write != NULL);
     add(d);
     kprintf("%s: %lu sectors of %u bytes\n", d->name, d->sectors, d->sector_size);

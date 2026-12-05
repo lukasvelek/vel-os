@@ -1,30 +1,49 @@
 #include "fs/vfs.h"
+#include "fs/pcache.h"
+#include "mm/heap.h"
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/syscall.h"
 #include "lib/string.h"
+#include "drivers/block.h"
 
 // Set once at boot, before other cpus look up paths, so they need no lock.
 // Each filesystem locks its own state.
 static struct vnode *root;
 
 #define MOUNTS_MAX 8
-static struct { struct vnode *on, *root; } mounts[MOUNTS_MAX];
+static struct { struct vnode *on, *root; const char *path, *source, *type; } mounts[MOUNTS_MAX];
 static int mount_count;
+static const char *root_source, *root_type;
 
-void vfs_mount_root(struct vnode *node)
+void vfs_mount_root(struct vnode *node, const char *source, const char *type)
 {
     root = node;
+    root_source = source;
+    root_type = type;
 }
 
-void vfs_mount(const char *path, struct vnode *fs_root)
+void vfs_mount(const char *path, struct vnode *fs_root, const char *source, const char *type)
 {
     struct vnode *on = vfs_lookup(path); // its reference keeps it (and so the mount) in place
     if (on == NULL || on->type != VFS_DIR || mount_count == MOUNTS_MAX)
         panic("vfs: cannot mount on %s", path);
     mounts[mount_count].on = on;
     mounts[mount_count].root = fs_root;
+    mounts[mount_count].path = path;
+    mounts[mount_count].source = source;
+    mounts[mount_count].type = type;
     mount_count++;
+}
+
+size_t vfs_format_mounts(char *buf, size_t size)
+{
+    // as Linux's: source, mount point, type, options, and two fields fstab has (dump, fsck pass)
+    size_t n = ksnprintf(buf, size, "%s / %s rw 0 0\n", root_source, root_type);
+    for (int i = 0; i < mount_count; i++)
+        n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s %s rw 0 0\n",
+                       mounts[i].source, mounts[i].path, mounts[i].type);
+    return n;
 }
 
 void vfs_unmount_all(void)
@@ -34,6 +53,7 @@ void vfs_unmount_all(void)
             mounts[i].root->ops->unmount(mounts[i].root);
     if (root != NULL && root->ops->unmount != NULL)
         root->ops->unmount(root);
+    block_sync(); // the block cache writes back (M26c): what the unmounts wrote, and all before
 }
 
 void vfs_ref(struct vnode *node)
@@ -130,12 +150,20 @@ int vfs_abspath(const char *cwd, const char *path, char out[VFS_PATH_MAX])
     return 0;
 }
 
-// Paths are canonical (vfs_abspath), so ".." never reaches a filesystem.
-struct vnode *vfs_lookup(const char *path)
+#define LINKS_MAX 8 // symlinks followed in one lookup (ELOOP beyond, as missing)
+
+// Paths are canonical (vfs_abspath), so ".." never reaches a filesystem. A symlink on the way
+// (and at the end, with follow) makes a new path, the link's directory + its target + what was
+// left, and the walk starts again from the root.
+static struct vnode *lookup(const char *path, bool follow)
 {
     if (root == NULL || path[0] != '/')
         return NULL;
 
+    char *buf = NULL; // for following links: the new path, the link's directory, its target + the rest
+    int links = 0;
+restart:;
+    const char *start = path;
     struct vnode *node = root;
     vfs_ref(node);
 
@@ -158,19 +186,57 @@ struct vnode *vfs_lookup(const char *path)
         if (node->type != VFS_DIR || node->ops->lookup == NULL || !vfs_permitted(node, VFS_X))
         {
             vfs_put(node);
+            kfree(buf);
             return NULL;
         }
 
         struct vnode *next = node->ops->lookup(node, path, len);
         vfs_put(node);
         if (next == NULL)
-            return NULL;
+            break;
         node = covering(next);
-
+        const char *name = path;
         path += len;
-    }
 
+        while (*path == '/')
+            path++;
+        if (node->type == VFS_LINK && (follow || *path))
+        {
+            if (buf == NULL)
+                buf = kmalloc(3 * VFS_PATH_MAX);
+            char *next_path = buf, *dir = buf + VFS_PATH_MAX, *rest = buf + 2 * VFS_PATH_MAX;
+            int64_t n = links < LINKS_MAX && node->ops->readlink != NULL
+                      ? node->ops->readlink(node, rest, VFS_PATH_MAX - 1) : -1;
+            vfs_put(node);
+            node = NULL;
+            size_t dlen = (size_t)(name - start), rlen = strlen(path);
+            if (n <= 0 || (uint64_t)n + 1 + rlen + 1 > VFS_PATH_MAX)
+                break;
+            memmove(dir, start, dlen); // start may point into next_path, which is about to change
+            dir[dlen] = '\0';
+            rest[n] = '/';
+            memmove(rest + n + 1, path, rlen + 1);
+            if (vfs_abspath(dir, rest, next_path) < 0)
+                break;
+            path = next_path;
+            links++;
+            goto restart;
+        }
+    }
+    if (*path != '\0')
+        node = NULL; // the walk broke off: nothing found
+    kfree(buf);
     return node;
+}
+
+struct vnode *vfs_lookup(const char *path)
+{
+    return lookup(path, true);
+}
+
+struct vnode *vfs_lookup_link(const char *path)
+{
+    return lookup(path, false);
 }
 
 // The directory that holds path's last component, with a reference, and that component in
@@ -275,6 +341,77 @@ int vfs_unlink(const char *path, bool dir_wanted)
     return err;
 }
 
+int vfs_link(const char *old_path, const char *new_path)
+{
+    struct vnode *node = vfs_lookup_link(old_path), *dir;
+    const char *name;
+    size_t len;
+    if (node == NULL)
+        return -ENOENT;
+    int err = lookup_parent(new_path, &dir, &name, &len);
+    if (err < 0)
+    {
+        vfs_put(node);
+        return err == -EINVAL ? -EEXIST : err;
+    }
+
+    struct vnode *there = dir->ops->lookup(dir, name, len);
+    if (there != NULL)
+    {
+        err = -EEXIST;
+        vfs_put(there);
+    }
+    else if (node->type == VFS_DIR)
+        err = -EPERM; // a directory has one name (and its "..")
+    else if (!vfs_permitted(dir, VFS_W | VFS_X))
+        err = -EACCES;
+    else if (dir->dev != node->dev)
+        err = -EXDEV;
+    else
+        err = dir->ops->link != NULL ? dir->ops->link(dir, name, len, node) : -EPERM;
+    vfs_put(dir);
+    vfs_put(node);
+    return err;
+}
+
+int vfs_symlink(const char *target, const char *path)
+{
+    struct vnode *dir;
+    const char *name;
+    size_t len, tlen = strlen(target);
+    if (tlen == 0)
+        return -ENOENT;
+    if (tlen >= VFS_PATH_MAX)
+        return -ENAMETOOLONG;
+    int err = lookup_parent(path, &dir, &name, &len);
+    if (err < 0)
+        return err == -EINVAL ? -EEXIST : err;
+
+    struct vnode *there = dir->ops->lookup(dir, name, len);
+    const struct cred *c = current_cred();
+    if (there != NULL)
+    {
+        err = -EEXIST;
+        vfs_put(there);
+    }
+    else if (!vfs_permitted(dir, VFS_W | VFS_X))
+        err = -EACCES;
+    else
+        err = dir->ops->symlink != NULL ? dir->ops->symlink(dir, name, len, target, tlen, c->euid, c->egid) : -EPERM;
+    vfs_put(dir);
+    return err;
+}
+
+int64_t vfs_readlink(const char *path, char *buf, uint64_t size)
+{
+    struct vnode *node = vfs_lookup_link(path);
+    if (node == NULL)
+        return -ENOENT;
+    int64_t n = node->type != VFS_LINK || node->ops->readlink == NULL ? -EINVAL : node->ops->readlink(node, buf, size);
+    vfs_put(node);
+    return n;
+}
+
 int vfs_rename(const char *old_path, const char *new_path)
 {
     struct vnode *odir, *ndir, *node = NULL, *target = NULL;
@@ -358,7 +495,10 @@ int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len)
     if (node->type != VFS_FILE || node->ops->read == NULL)
         return -EINVAL;
 
-    return node->ops->read(node, offset, buf, len);
+    int64_t n = node->ops->read(node, offset, buf, len);
+    if (n > 0)
+        pcache_overlay(node, offset, buf, (uint64_t)n); // what mappings changed (M26c)
+    return n;
 }
 
 int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t len)
@@ -372,7 +512,10 @@ int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t
     if (offset + len < offset)
         return -EFBIG;
 
-    return node->ops->write(node, offset, buf, len);
+    int64_t n = node->ops->write(node, offset, buf, len);
+    if (n > 0)
+        pcache_update(node, offset, buf, (uint64_t)n); // so mappings see it (M26c)
+    return n;
 }
 
 int vfs_truncate(struct vnode *node, uint64_t size)
@@ -381,7 +524,10 @@ int vfs_truncate(struct vnode *node, uint64_t size)
         return -EISDIR;
     if (node->type != VFS_FILE)
         return -EINVAL;
-    return node->ops->truncate != NULL ? node->ops->truncate(node, size) : -EROFS;
+    int err = node->ops->truncate != NULL ? node->ops->truncate(node, size) : -EROFS;
+    if (err == 0)
+        pcache_truncate(node, size);
+    return err;
 }
 
 int vfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)

@@ -32,7 +32,8 @@ struct block_dev *block_devices(void);    // the first one; follow ->next
 struct block_dev *block_find(const char *name);
 // through the cache; lba is relative to d (partition or disk). 0, -EINVAL (out of range) or -EIO
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf);
-int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // write-through
+int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // writeback: on the disk within a second
+void block_sync(void); // every write so far is on its disk when this returns (unmount, fsync)
 // Any byte range at off bytes into d, through the cache: whole sectors go straight to buf,
 // parts of sectors are read (and for a write patched and written back). 0, -EINVAL or -EIO
 int block_access(struct block_dev *d, uint64_t off, void *buf, uint64_t len, bool write);

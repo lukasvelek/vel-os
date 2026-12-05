@@ -42,9 +42,7 @@ static void ap_main(struct limine_mp_info *info)
     kprintf("cpu %u online (LAPIC id %u)\n", cpu->id, info->lapic_id);
     set_online(cpu->id);
 
-    sti();
-    for (;;)
-        wait_for_interrupt(); // this is now the cpu's idle thread
+    sched_idle(); // this is now the cpu's idle thread
 }
 
 uint32_t smp_init(struct limine_mp_response *mp)
@@ -91,9 +89,19 @@ void smp_reschedule(uint32_t cpu_id)
 
 // ---- TLB shootdown ----
 
-static spinlock_t tlb_lock = SPINLOCK_INIT;  // one shootdown at a time
+static spinlock_t tlb_lock = SPINLOCK_INIT_LEVEL(LOCK_TLB);  // one shootdown at a time
 static volatile uint64_t tlb_addr;
 static volatile uint64_t tlb_waiting;        // cpus that still have to flush tlb_addr
+
+static void flush(uint64_t virt)
+{
+    if (virt != SMP_TLB_ALL) {
+        invlpg(virt);
+        return;
+    }
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) : : "memory"); // every non-global entry
+}
 
 void smp_tlb_flush_pending(void)
 {
@@ -101,14 +109,14 @@ void smp_tlb_flush_pending(void)
 
     if (__atomic_load_n(&tlb_waiting, __ATOMIC_ACQUIRE) & me)
     {
-        invlpg(tlb_addr);
+        flush(tlb_addr);
         __atomic_fetch_and(&tlb_waiting, ~me, __ATOMIC_RELEASE);
     }
 }
 
 void smp_tlb_shootdown(uint64_t virt)
 {
-    invlpg(virt);
+    flush(virt);
 
     uint64_t flags = spin_lock_irqsave(&tlb_lock);
     uint64_t others = online & ~(1ULL << this_cpu()->id);

@@ -18,10 +18,12 @@
 #include "drivers/keyboard.h"
 #include "drivers/pci.h"
 #include "drivers/block.h"
+#include "drivers/tty.h"
 #include "drivers/usb.h"
 #include "drivers/audio.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
+#include "fs/procfs.h"
 #include "fs/ext2.h"
 #include "fs/fat.h"
 #include "net/net.h"
@@ -209,6 +211,7 @@ static void mount_filesystems(struct limine_framebuffer *fb)
 
     struct block_dev *esp = NULL;
     struct vnode *root = NULL;
+    struct block_dev *root_dev = NULL;
     for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
     {
         if (d->parent == NULL || memcmp(d->parent->guid, disk, 16) != 0)
@@ -216,17 +219,21 @@ static void mount_filesystems(struct limine_framebuffer *fb)
         if (memcmp(d->guid, part, 16) == 0)
             esp = d;
         else if (root == NULL && (root = ext2_mount(d)) != NULL)
+        {
+            root_dev = d;
             kprintf("%s mounted as /\n", d->name);
+        }
     }
     if (root == NULL)
         panic("no ext2 root partition on the boot disk (a GPT disk with the kernel on its ESP)");
 
-    vfs_mount_root(root);
-    vfs_mount("/dev", devfs_init(fb->address, fb->width, fb->height, fb->pitch, fb->bpp));
+    vfs_mount_root(root, root_dev->name, "ext2");
+    vfs_mount("/dev", devfs_init(fb->address, fb->width, fb->height, fb->pitch, fb->bpp), "devfs", "devfs");
+    vfs_mount("/proc", procfs_init(), "proc", "proc");
     struct vnode *boot = esp != NULL ? fat_mount(esp) : NULL;
     if (boot != NULL)
     {
-        vfs_mount("/boot", boot);
+        vfs_mount("/boot", boot, esp->name, "vfat");
         kprintf("%s mounted on /boot\n", esp->name);
     }
     else
@@ -246,7 +253,7 @@ static void vfs_list(struct vnode *dir, const char *path, int depth)
         child[plen] = '/';
         memcpy(child + plen + 1, d.name, nlen + 1);
 
-        struct vnode *n = vfs_lookup(child);
+        struct vnode *n = vfs_lookup_link(child); // a symlink as itself (/etc/resolv.conf, M26f)
         kassert(n != NULL && n->type == d.type);
         kprintf("  %s%s (%lu bytes)\n", child, d.type == VFS_DIR ? "/" : "", n->size);
 
@@ -315,8 +322,9 @@ static bool cmdline_has(const char *word)
 }
 
 // make test: the test machine has one disk per driver, each with a GPT partition (Makefile).
-// Writes a pattern to each partition's first sector and reads it back with the driver's own
-// read, past the cache, so it really went to the disk; then puts the old sector back.
+// Writes a pattern to each partition's first sector, syncs (the cache writes back, M26c) and reads
+// it back with the driver's own read, past the cache, so it really went to the disk; then puts the
+// old sector back.
 static bool block_selftest(void)
 {
     static const char *const names[] = { "vda1", "sda1", "nvme0n1p1", "usb0p1" };
@@ -339,10 +347,10 @@ static bool block_selftest(void)
             pattern[k] = (uint8_t)(k * 7 + i + 1);
 
         bool good = block_read(p, 0, 1, saved) == 0
-            && block_write(p, 0, 1, pattern) == 0
+            && block_write(p, 0, 1, pattern) == 0 && (block_sync(), true)
             && disk->read(disk, p->start, 1, back) == 0 && memcmp(back, pattern, ss) == 0
             && block_read(p, 0, 1, back) == 0 && memcmp(back, pattern, ss) == 0
-            && block_write(p, 0, 1, saved) == 0
+            && block_write(p, 0, 1, saved) == 0 && (block_sync(), true)
             && disk->read(disk, p->start, 1, back) == 0 && memcmp(back, saved, ss) == 0
             && block_read(p, p->sectors, 1, back) == -EINVAL; // one past the end
         kprintf("make test: %s (%s) %s\n", names[i], disk->name, good ? "writes and reads back" : "FAILED");
@@ -389,8 +397,9 @@ static bool audio_selftest(void)
             while ((played = __atomic_load_n(&d->played, __ATOMIC_RELAXED) - before) < 13 && timer_ns() - start < 2000000000)
                 timer_sleep_ms(10);
             uint64_t ms = (timer_ns() - start) / 1000000;
-            // 13 periods are 277 ms of sound; QEMU's audio buffers take up to about 100 ms at once
-            bool good = played == 13 && ms >= 150;
+            // 13 periods are 277 ms of sound; QEMU's audio buffers take up to about 150 ms at once
+            // (virtio-snd, second burst), so this only shows it plays in about real time, not at once
+            bool good = played == 13 && ms >= 100;
             kprintf("make test: %s played %lu of 13 periods in %lu ms%s\n", names[i], played, ms, good ? "" : ": FAILED");
             ok = ok && good;
             timer_sleep_ms(100); // the card stops
@@ -459,9 +468,9 @@ static void run_tests(bool aml)
         }
 
         timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
-        // pages the kernel heap took count as free: it keeps them, and how far it grows
-        // depends on how many threads happened to overlap
-        free_after[run] = pmm_free_pages() + heap_pages();
+        // pages the kernel heap and kernel stacks took count as free: they keep them, and how
+        // many depends on how many threads happened to overlap
+        free_after[run] = pmm_free_pages() + heap_pages() + sched_stack_pages();
     }
 
     if (free_after[0] != free_after[1])
@@ -487,9 +496,28 @@ static void run_selfhost(void)
     qemu_exit(status == 0);
 }
 
-void kmain(void)
+// make test's second boot (M26a): a kernel thread runs off the bottom of its stack, which must
+// end in the "kernel stack overflow" panic
+static void overflow(volatile char *caller)
+{
+    volatile char frame[512];
+    frame[0] = caller != NULL ? caller[0] + 1 : 0;
+    if (frame[0] != -1) // never: keeps clang from calling this endless recursion out
+        overflow(frame);
+    frame[1] = 0; // not a tail call
+}
+
+static void overflow_thread(void *arg)
+{
+    (void)arg;
+    overflow(NULL);
+}
+
+// no_stack_protector: it changes the stack canary, and never returns to check its own
+__attribute__((no_stack_protector)) void kmain(void)
 {
     cpu_init_bsp(); // before anything else: locks (and so kprintf/panic) need this_cpu()
+    __stack_chk_guard = random_u64() & ~0xFFULL; // a zero byte stops string functions running past it
 
     serial_init(); // first, so we can report problems even without a screen
 
@@ -502,10 +530,11 @@ void kmain(void)
 
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
     console_init(fb);
+    tty_console_init(); // before anything is typed
 
     kprintf("velOS booting\n");
     kprintf("cpu protection: NX, write protection%s%s\n", smep_enabled ? ", SMEP" : "", smap_enabled ? ", SMAP" : "");
-    if (cmdline_has("test") || cmdline_has("selfhost"))
+    if (cmdline_has("test") || cmdline_has("selfhost") || cmdline_has("overflow"))
         panic_exits_qemu = true; // a test run: a panic fails it at once instead of hanging
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
             fb->width, fb->height, (unsigned)fb->bpp, fb->address);
@@ -543,6 +572,12 @@ void kmain(void)
     kprintf("interrupts on, sleeping 1 second...");
     timer_sleep_ms(1000);
     kprintf("done (%lu ticks)\n", timer_ticks());
+
+    if (cmdline_has("overflow")) {
+        thread_create("overflow", overflow_thread, NULL, 0);
+        timer_sleep_ms(1000);
+        panic("the overflow thread did not overflow its stack");
+    }
 
     syscall_init();
     pci_init(); // before smp_init: device interrupts go to the BSP, and drivers may wait for them

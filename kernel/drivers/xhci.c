@@ -11,10 +11,11 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 
-// xHCI: the devices plugged in at boot, on root ports or behind hubs, get an address and their
-// configuration, and the first interface a class driver wants is handed to it.
-// shortcut: no hot plug (port change events and hubs' status endpoints are ignored), no stall
-// recovery (a halted endpoint stays halted); M26f adds them.
+// xHCI: devices on root ports or behind hubs get an address and their configuration, and the
+// first interface a class driver wants is handed to it. At boot every port is looked at; after
+// that (M26f) the usb-hotplug thread does it for the ports that changed: root ports report
+// through Port Status Change events, hubs through their status change endpoint. A halted
+// (stalled) endpoint is reset and its transfer fails, so the next one works.
 
 // capability registers
 #define CAP_LENGTH   0x00
@@ -41,6 +42,7 @@
 #define PORT_PED     (1u << 1)
 #define PORT_PR      (1u << 4)
 #define PORT_PP      (1u << 9)
+#define PORT_CSC     (1u << 17)
 #define PORT_PRC     (1u << 21)
 #define PORT_CHANGES (0x7Fu << 17) // write-1-to-clear change bits
 // interrupter 0, in the runtime registers
@@ -59,11 +61,15 @@
 #define TRB_STATUS   4
 #define TRB_LINK     6
 #define TRB_ENABLE_SLOT 9
+#define TRB_DISABLE_SLOT 10
 #define TRB_ADDRESS  11
 #define TRB_CONFIG_EP 12
 #define TRB_EVALUATE 13
+#define TRB_RESET_EP 14
+#define TRB_SET_DEQ  16
 #define TRB_TRANSFER_EVENT 32
 #define TRB_COMMAND_EVENT  33
+#define TRB_PORT_STATUS_EVENT 34
 #define TRB_TYPE(t)  ((uint32_t)(t) << 10)
 #define TRB_TC       (1u << 1)  // link: toggle cycle
 #define TRB_ISP      (1u << 2)  // event on a short packet
@@ -71,6 +77,7 @@
 #define TRB_IDT      (1u << 6)  // setup: the 8 bytes are in the TRB
 #define TRB_DIR_IN   (1u << 16)
 #define CC_SUCCESS   1
+#define CC_STALL     6
 #define CC_SHORT     13
 
 #define RING_TRBS    256        // a page; the last one links back to the first
@@ -108,6 +115,14 @@ struct usb_dev {
     uint64_t in_phys;           // input context
     uint8_t *in;
     struct ring *ep[32];        // by DCI; 1 is endpoint 0
+    bool gone;                  // unplugged: transfers fail at once (and ones waiting end)
+    // hubs: the status change endpoint's descriptor, the ports that reported a change (bit n:
+    // port n; set in IRQ context), and the device on each port
+    uint8_t hub_ep[7];
+    uint8_t nports;
+    uint16_t changed;
+    uint64_t status_phys;
+    struct usb_dev *child[16];
 };
 
 struct xhci {
@@ -123,12 +138,32 @@ struct xhci {
     uint32_t ev_deq, ev_cycle;
     spinlock_t lock;            // rings, completions, the event ring
     struct waitq wq;            // woken on every completion
+    struct mutex cmd_lock;      // one command at a time (the command ring's TD bookkeeping)
+    struct usb_dev **root;      // the device on each root port, by port number
+    bool ready;                 // boot enumeration done: the hotplug thread may look at it
 };
 
 #define MAX_CTRLS 4
 static struct xhci *ctrls[MAX_CTRLS];
 static int nctrls;
 int usb_hubs;
+
+// the usb-hotplug thread sleeps until a port changes (any controller, any hub)
+#define HUBS_MAX 32
+static struct usb_dev *hubs[HUBS_MAX];
+static int nhubs;
+static spinlock_t hotplug_lock = SPINLOCK_INIT;
+static struct waitq hotplug_wq = WAITQ_INIT;
+static bool hotplug_pending;
+static bool hotplug_started;
+
+static void hotplug_notify(void) // any context
+{
+    uint64_t flags = spin_lock_irqsave(&hotplug_lock);
+    hotplug_pending = true;
+    wake_all(&hotplug_wq);
+    spin_unlock_irqrestore(&hotplug_lock, flags);
+}
 
 static uint32_t rd32(volatile uint8_t *base, uint32_t off) { return *(volatile uint32_t *)(base + off); }
 static void wr32(volatile uint8_t *base, uint32_t off, uint32_t v) { *(volatile uint32_t *)(base + off) = v; }
@@ -181,15 +216,16 @@ static uint8_t ring_wait(struct xhci *x, struct ring *r, uint32_t db, uint32_t t
     return cc;
 }
 
-// shortcut: one command at a time, which holds while only boot-time enumeration issues them
 static int command(struct xhci *x, uint64_t param, uint32_t control, uint8_t *slot)
 {
+    mutex_lock(&x->cmd_lock); // the hotplug thread and stall recovery in drivers' threads both issue them
     uint64_t flags = spin_lock_irqsave(&x->lock);
     x->cmd.done = false;
     ring_push(&x->cmd, param, 0, control);
     uint8_t cc = ring_wait(x, &x->cmd, 0, 0, flags);
     if (slot != NULL)
         *slot = x->cmd.slot;
+    mutex_unlock(&x->cmd_lock);
     return cc == CC_SUCCESS ? 0 : -EIO;
 }
 
@@ -210,7 +246,8 @@ static void handle_events(struct xhci *x)
             r = &x->cmd;
         else if (type == TRB_TRANSFER_EVENT && slot <= x->max_slots && x->devs[slot] != NULL)
             r = x->devs[slot]->ep[(control >> 16) & 0x1F];
-        // anything else (port status changes) is ignored
+        else if (type == TRB_PORT_STATUS_EVENT)
+            hotplug_notify(); // the thread looks at every root port's change bits
 
         if (r != NULL && r->report != NULL)
         {
@@ -253,6 +290,8 @@ static void xhci_irq(void)
 
 // --- transfers, for the class drivers (usb.h) ---
 
+static void recover(struct usb_dev *u, int dci);
+
 int usb_control(struct usb_dev *u, uint8_t type, uint8_t request, uint16_t value, uint16_t index,
                 uint16_t len, uint64_t phys)
 {
@@ -262,13 +301,21 @@ int usb_control(struct usb_dev *u, uint8_t type, uint8_t request, uint16_t value
     uint64_t setup = type | request << 8 | (uint32_t)value << 16 | (uint64_t)index << 32 | (uint64_t)len << 48;
 
     uint64_t flags = spin_lock_irqsave(&x->lock);
+    if (u->gone) // under the lock: detach frees the ring pages after it has set gone
+    {
+        spin_unlock_irqrestore(&x->lock, flags);
+        return -EIO;
+    }
     r->done = false;
     ring_push(r, setup, 8, TRB_TYPE(TRB_SETUP) | TRB_IDT | (len == 0 ? 0 : in ? 3u << 16 : 2u << 16));
     if (len > 0)
         ring_push(r, phys, len, TRB_TYPE(TRB_DATA) | (in ? TRB_DIR_IN : 0));
     ring_push(r, 0, 0, TRB_TYPE(TRB_STATUS) | TRB_IOC | (len > 0 && in ? 0 : TRB_DIR_IN));
     // a stage that fails reports at once, so done can also mean an error before the status stage
-    return ring_wait(x, r, u->slot, 1, flags) == CC_SUCCESS ? 0 : -EIO;
+    uint8_t cc = ring_wait(x, r, u->slot, 1, flags);
+    if (cc != CC_SUCCESS && cc != 0 && !u->gone)
+        recover(u, 1); // a refused request (STALL) or a transaction error halts endpoint 0 too
+    return cc == CC_SUCCESS ? 0 : -EIO;
 }
 
 int64_t usb_bulk(struct usb_dev *u, int dci, uint64_t phys, uint32_t len)
@@ -276,10 +323,34 @@ int64_t usb_bulk(struct usb_dev *u, int dci, uint64_t phys, uint32_t len)
     struct xhci *x = u->x;
     struct ring *r = u->ep[dci];
     uint64_t flags = spin_lock_irqsave(&x->lock);
+    if (u->gone)
+    {
+        spin_unlock_irqrestore(&x->lock, flags);
+        return -EIO;
+    }
     r->done = false;
     ring_push(r, phys, len, TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_ISP);
     uint8_t cc = ring_wait(x, r, u->slot, dci, flags);
+    if (cc != CC_SUCCESS && cc != CC_SHORT && cc != 0 && !u->gone)
+        recover(u, dci); // STALL, transaction errors and babble halt the endpoint
     return cc == CC_SUCCESS || cc == CC_SHORT ? (int64_t)(len - r->residual) : -EIO;
+}
+
+// a halted endpoint (it answered STALL): Reset Endpoint, then its dequeue pointer past what was
+// queued (the rest of the failed TD), and for all but endpoint 0 the device's halt cleared too
+// (xHCI 4.6.8, USB 2.0 9.4.5), so the next transfer works
+static void recover(struct usb_dev *u, int dci)
+{
+    struct xhci *x = u->x;
+    struct ring *r = u->ep[dci];
+    uint32_t target = (uint32_t)u->slot << 24 | (uint32_t)dci << 16;
+    command(x, 0, TRB_TYPE(TRB_RESET_EP) | target, NULL);
+    uint64_t flags = spin_lock_irqsave(&x->lock);
+    uint64_t deq = (r->phys + r->enq * sizeof(struct trb)) | r->cycle;
+    spin_unlock_irqrestore(&x->lock, flags);
+    command(x, deq, TRB_TYPE(TRB_SET_DEQ) | target, NULL);
+    if (dci != 1) // CLEAR_FEATURE(ENDPOINT_HALT) to the endpoint's address
+        usb_control(u, 0x02, 1, 0, (uint16_t)(dci / 2 | (dci & 1 ? 0x80 : 0)), 0, 0);
 }
 
 void usb_poll(struct usb_dev *u, int dci, uint64_t phys, uint32_t len,
@@ -288,6 +359,11 @@ void usb_poll(struct usb_dev *u, int dci, uint64_t phys, uint32_t len,
     struct xhci *x = u->x;
     struct ring *r = u->ep[dci];
     uint64_t flags = spin_lock_irqsave(&x->lock);
+    if (u->gone)
+    {
+        spin_unlock_irqrestore(&x->lock, flags);
+        return; // detach has freed, or will not free, nothing of this
+    }
     r->report = report;
     r->arg = arg;
     r->buf = phys;
@@ -362,8 +438,8 @@ static void path_add(char *path, uint8_t n)
     path[i] = 0;
 }
 
-// a device on root port `port` (parent NULL) or on port `port` of hub parent
-static void enumerate(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed)
+// a device on root port `port` (parent NULL) or on port `port` of hub parent; NULL if it failed
+static struct usb_dev *enumerate(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed)
 {
     struct usb_dev *u = kmalloc(sizeof(*u));
     *u = (struct usb_dev){ .x = x, .port = port, .speed = speed };
@@ -388,7 +464,7 @@ static void enumerate(struct xhci *x, struct usb_dev *parent, uint8_t port, uint
     {
         kprintf("xhci: port %s: no free device slot\n", u->path);
         kfree(u);
-        return;
+        return NULL;
     }
     u->slot = slot;
     u->in_phys = pmm_alloc();
@@ -450,7 +526,16 @@ static void enumerate(struct xhci *x, struct usb_dev *parent, uint8_t port, uint
         if (p[1] == 4 && p[0] >= 9)
         {
             if (p[5] == 9)
+            {
                 hub = true, driver = "hub";
+                // its status change endpoint: the interface's interrupt IN endpoint
+                for (const uint8_t *e = p + p[0]; e + 7 <= end && e[0] >= 2 && e[1] != 4; e += e[0])
+                    if (e[1] == 5 && e[0] >= 7 && (e[2] & 0x80) && (e[3] & 3) == 3)
+                    {
+                        memcpy(u->hub_ep, e, 7);
+                        break;
+                    }
+            }
             else if (usb_hid_probe(u, p, end) == 0)
                 driver = "hid";
             else if (usb_storage_probe(u, p, end) == 0)
@@ -464,11 +549,48 @@ static void enumerate(struct xhci *x, struct usb_dev *parent, uint8_t port, uint
     pmm_free(buf_phys);
     if (hub)
         hub_enumerate(u);
-    return; // shortcut: an unclaimed device keeps its slot and pages
+    return u; // shortcut: an unclaimed device keeps its slot and pages
 
 fail:
     kprintf("xhci: port %s: %s failed\n", u->path, step);
     pmm_free(buf_phys); // shortcut: the slot stays enabled, with its rings and contexts
+    return NULL;
+}
+
+// u was unplugged (and what was behind it, for a hub): its transfers fail from now on and its
+// slot and pages are given back. shortcut: the class driver isn't told (a disk stays in the block
+// device list, failing every request; the structs it holds are kept); tell the drivers when one needs it
+static void detach(struct usb_dev *u)
+{
+    for (int p = 1; p < 16; p++)
+        if (u->child[p] != NULL)
+            detach(u->child[p]);
+    struct xhci *x = u->x;
+    uint64_t flags = spin_lock_irqsave(&x->lock);
+    u->gone = true; // under the lock: transfers check it there before they touch a ring
+    x->devs[u->slot] = NULL; // its events, if any still come, are dropped
+    for (int i = 1; i < 32; i++) // a transfer waiting on it ends with an error (cc 0)
+        if (u->ep[i] != NULL && u->ep[i]->report == NULL && !u->ep[i]->done)
+        {
+            u->ep[i]->cc = 0;
+            u->ep[i]->done = true;
+        }
+    wake_all(&x->wq);
+    spin_unlock_irqrestore(&x->lock, flags);
+    command(x, 0, TRB_TYPE(TRB_DISABLE_SLOT) | (uint32_t)u->slot << 24, NULL);
+    // the controller is done with the slot: its pages go back. The structs stay, since the class
+    // driver may still hold u (and its transfers fail on gone)
+    pmm_free(x->dcbaa[u->slot]);
+    x->dcbaa[u->slot] = 0;
+    pmm_free(u->in_phys);
+    for (int i = 1; i < 32; i++)
+        if (u->ep[i] != NULL)
+        {
+            pmm_free(u->ep[i]->phys);
+            if (u->ep[i]->report != NULL)
+                pmm_free(u->ep[i]->buf); // usb_poll's buffer is the controller's from then on
+        }
+    kprintf("usb: port %s: unplugged\n", u->path);
 }
 
 // hub class requests (USB 2.0 11.24, USB 3.2 10.16)
@@ -489,7 +611,8 @@ fail:
 #define PS_ENABLE     (1u << 1)
 #define PS_LOW_SPEED  (1u << 9)  // USB 2 hubs only
 #define PS_HIGH_SPEED (1u << 10)
-#define PC_RESET      (1u << 4)  // in the change half
+#define PC_CONNECTION (1u << 0)  // in the change half
+#define PC_RESET      (1u << 4)
 
 // a hub's port status (low 16 bits) and change bits (high 16), or 0 on failure
 static uint32_t hub_port_status(struct usb_dev *h, uint8_t port, uint64_t phys)
@@ -497,6 +620,42 @@ static uint32_t hub_port_status(struct usb_dev *h, uint8_t port, uint64_t phys)
     if (usb_control(h, HUB_FROM_PORT, REQ_GET_STATUS, 0, port, 4, phys) < 0)
         return 0;
     return *(volatile uint32_t *)PHYS_TO_VIRT(phys);
+}
+
+// resets port p of hub h, which has something plugged in, and enumerates it; NULL if that failed
+static struct usb_dev *hub_port_attach(struct usb_dev *h, uint8_t p, uint64_t phys)
+{
+    if (h->depth >= 5 || p > 15) // the route string has 5 tiers of 4 bits
+    {
+        kprintf("xhci: port %s.%u: too deep in hubs, ignored\n", h->path, p);
+        return NULL;
+    }
+    usb_control(h, HUB_TO_PORT, REQ_SET_FEATURE, F_PORT_RESET, p, 0, 0);
+    uint32_t st = 0;
+    for (int t = 0; t < 50 && !((st = hub_port_status(h, p, phys)) & PC_RESET << 16); t++)
+        timer_sleep_ms(10);
+    usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_RESET, p, 0, 0);
+    usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_CONNECTION, p, 0, 0);
+    if (!(st & PS_ENABLE))
+    {
+        kprintf("xhci: port %s.%u: reset failed\n", h->path, p);
+        return NULL;
+    }
+    timer_sleep_ms(10); // reset recovery
+    uint8_t speed = h->speed >= 4 ? 4 : st & PS_LOW_SPEED ? 2 : st & PS_HIGH_SPEED ? 3 : 1;
+    return enumerate(h->x, h, p, speed);
+}
+
+// a hub's status change endpoint reported (IRQ context): bit n of the bitmap is port n
+static void hub_report(void *arg, uint32_t len)
+{
+    struct usb_dev *h = arg;
+    const volatile uint8_t *b = PHYS_TO_VIRT(h->status_phys);
+    uint16_t bits = len > 0 ? b[0] : 0;
+    if (len > 1)
+        bits |= (uint16_t)(b[1] << 8);
+    __atomic_fetch_or(&h->changed, bits & ~1u, __ATOMIC_RELAXED); // bit 0, the hub itself, isn't watched
+    hotplug_notify();
 }
 
 // tells the controller h is a hub, powers its ports and enumerates what is plugged into them
@@ -513,6 +672,7 @@ static void hub_enumerate(struct usb_dev *h)
         goto fail;
     uint8_t nports = b[2];
     uint32_t think = (b[3] >> 5) & 3, power_ms = b[5] * 2u;
+    h->nports = nports > 15 ? 15 : nports;
 
     // the slot context's hub fields; a Configure Endpoint with only the slot added sets them
     memset(h->in, 0, 33 * x->csz);
@@ -526,36 +686,31 @@ static void hub_enumerate(struct usb_dev *h)
     if (command(x, h->in_phys, TRB_TYPE(TRB_CONFIG_EP) | (uint32_t)h->slot << 24, NULL) < 0)
         goto fail;
 
-    for (uint8_t p = 1; p <= nports; p++)
+    for (uint8_t p = 1; p <= h->nports; p++)
         usb_control(h, HUB_TO_PORT, REQ_SET_FEATURE, F_PORT_POWER, p, 0, 0);
     timer_sleep_ms(power_ms + 100); // power good, then connects debounced
 
-    for (uint8_t p = 1; p <= nports; p++)
+    for (uint8_t p = 1; p <= h->nports; p++)
     {
-        if (!(hub_port_status(h, p, phys) & PS_CONNECTION))
-            continue;
-        if (h->depth >= 5 || p > 15) // the route string has 5 tiers of 4 bits
-        {
-            kprintf("xhci: port %s.%u: too deep in hubs, ignored\n", h->path, p);
-            continue;
-        }
-        usb_control(h, HUB_TO_PORT, REQ_SET_FEATURE, F_PORT_RESET, p, 0, 0);
-        uint32_t st = 0;
-        for (int t = 0; t < 50 && !((st = hub_port_status(h, p, phys)) & PC_RESET << 16); t++)
-            timer_sleep_ms(10);
-        usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_RESET, p, 0, 0);
-        usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_CONNECTION, p, 0, 0);
-        if (!(st & PS_ENABLE))
-        {
-            kprintf("xhci: port %s.%u: reset failed\n", h->path, p);
-            continue;
-        }
-        timer_sleep_ms(10); // reset recovery
-        uint8_t speed = usb3 ? 4 : st & PS_LOW_SPEED ? 2 : st & PS_HIGH_SPEED ? 3 : 1;
-        enumerate(x, h, p, speed);
+        uint32_t st = hub_port_status(h, p, phys);
+        usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_CONNECTION, p, 0, 0); // so a later change reports
+        if (st & PS_CONNECTION)
+            h->child[p < 16 ? p : 0] = hub_port_attach(h, p, phys);
     }
     usb_hubs++;
     pmm_free(phys);
+
+    // from now on its status change endpoint reports which ports change (hot plug)
+    int dci = h->hub_ep[0] != 0 ? usb_endpoint(h, h->hub_ep) : -EIO;
+    int n = __atomic_fetch_add(&nhubs, 1, __ATOMIC_RELAXED);
+    if (dci < 0 || n >= HUBS_MAX)
+    {
+        kprintf("xhci: port %s: hub without a status change endpoint: no hot plug behind it\n", h->path);
+        return;
+    }
+    h->status_phys = pmm_alloc();
+    __atomic_store_n(&hubs[n], h, __ATOMIC_RELEASE);
+    usb_poll(h, dci, h->status_phys, (uint32_t)(h->nports + 8) / 8, hub_report, h);
     return;
 
 fail:
@@ -567,17 +722,100 @@ fail:
 static uint8_t port_reset(struct xhci *x, uint8_t port)
 {
     uint32_t sc = rd32(x->op, OP_PORTSC(port));
+    // the change bits are written back to clear them: a change bit already set makes no event
+    wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
     if (!(sc & PORT_CCS))
         return 0;
     wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | PORT_PR);
     for (int t = 0; t < 50 && !(rd32(x->op, OP_PORTSC(port)) & PORT_PRC); t++)
         timer_sleep_ms(10);
     sc = rd32(x->op, OP_PORTSC(port));
-    wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | PORT_PRC);
+    wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
     if (!(sc & PORT_PED))
         return 0;
     timer_sleep_ms(10); // reset recovery
     return (sc >> 10) & 0xF;
+}
+
+// the root ports whose connection changed: a new device is enumerated, a gone one detached
+static void hotplug_root(struct xhci *x)
+{
+    for (uint8_t p = 1; p <= x->max_ports; p++)
+    {
+        uint32_t sc = rd32(x->op, OP_PORTSC(p));
+        if (!(sc & PORT_CSC))
+            continue;
+        wr32(x->op, OP_PORTSC(p), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
+        if (x->root[p] != NULL) // gone, or unplugged and plugged in again since we looked
+        {
+            detach(x->root[p]);
+            x->root[p] = NULL;
+        }
+        if ((sc & PORT_CCS) && x->root[p] == NULL)
+        {
+            timer_sleep_ms(100); // connect debounce (USB 2.0 7.1.7.3)
+            uint8_t speed = port_reset(x, p);
+            if (speed != 0)
+                x->root[p] = enumerate(x, NULL, p, speed);
+        }
+    }
+}
+
+// the ports of hub h that reported a change
+static void hotplug_hub(struct usb_dev *h)
+{
+    uint16_t changed = __atomic_exchange_n(&h->changed, 0, __ATOMIC_RELAXED);
+    if (changed == 0 || h->gone)
+        return;
+    uint64_t phys = pmm_alloc();
+    for (uint8_t p = 1; p <= h->nports; p++)
+    {
+        if (!(changed & (1u << p)))
+            continue;
+        uint32_t st = hub_port_status(h, p, phys);
+        if (st == 0)
+            continue; // the hub didn't answer: not the same as "nothing plugged in"
+        // every change bit, or the endpoint reports the port again: connection, enable, suspend,
+        // over-current, reset (USB 3 hubs refuse those they lack, which is harmless)
+        for (uint16_t f = F_C_PORT_CONNECTION; f <= F_C_PORT_RESET; f++)
+            if (st & 1u << (f - F_C_PORT_CONNECTION + 16))
+                usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, f, p, 0, 0);
+        if (h->child[p] != NULL && (!(st & PS_CONNECTION) || (st & PC_CONNECTION << 16)))
+        {
+            detach(h->child[p]);
+            h->child[p] = NULL;
+        }
+        if ((st & PS_CONNECTION) && h->child[p] == NULL)
+        {
+            timer_sleep_ms(100); // connect debounce
+            h->child[p] = hub_port_attach(h, p, phys);
+        }
+    }
+    pmm_free(phys);
+}
+
+static void hotplug_thread(void *arg)
+{
+    (void)arg;
+    for (;;)
+    {
+        uint64_t flags = spin_lock_irqsave(&hotplug_lock);
+        while (!hotplug_pending)
+            wait_on(&hotplug_wq, &hotplug_lock);
+        hotplug_pending = false;
+        spin_unlock_irqrestore(&hotplug_lock, flags);
+
+        for (int i = 0; i < nctrls; i++)
+            if (__atomic_load_n(&ctrls[i]->ready, __ATOMIC_ACQUIRE))
+                hotplug_root(ctrls[i]);
+        int n = __atomic_load_n(&nhubs, __ATOMIC_RELAXED);
+        for (int i = 0; i < n && i < HUBS_MAX; i++)
+        {
+            struct usb_dev *h = __atomic_load_n(&hubs[i], __ATOMIC_ACQUIRE);
+            if (h != NULL)
+                hotplug_hub(h);
+        }
+    }
 }
 
 // takes the controller from the firmware (USB legacy support capability), if it has it
@@ -627,7 +865,8 @@ static int xhci_probe(struct pci_device *pd)
 
     struct xhci *x = kmalloc(sizeof(*x));
     *x = (struct xhci){ .cap = cap, .op = cap + *(volatile uint8_t *)(cap + CAP_LENGTH),
-                        .rt = cap + (rd32(cap, CAP_RTSOFF) & ~0x1Fu), .lock = SPINLOCK_INIT };
+                        .rt = cap + (rd32(cap, CAP_RTSOFF) & ~0x1Fu), .lock = SPINLOCK_INIT,
+                        .cmd_lock = MUTEX_INIT };
     x->db = (volatile uint32_t *)(cap + (rd32(cap, CAP_DBOFF) & ~0x3u));
     x->csz = hcc1 & (1u << 2) ? 64 : 32;
     uint32_t hcs1 = rd32(cap, CAP_HCS1), hcs2 = rd32(cap, CAP_HCS2);
@@ -656,6 +895,8 @@ static int xhci_probe(struct pci_device *pd)
     }
     x->devs = kmalloc((x->max_slots + 1) * sizeof(*x->devs));
     memset(x->devs, 0, (x->max_slots + 1) * sizeof(*x->devs));
+    x->root = kmalloc((x->max_ports + 1) * sizeof(*x->root));
+    memset(x->root, 0, (x->max_ports + 1) * sizeof(*x->root));
     wr64(x->op, OP_DCBAAP, dcbaa_phys);
 
     ring_init(&x->cmd);
@@ -700,8 +941,15 @@ static int xhci_probe(struct pci_device *pd)
     {
         uint8_t speed = port_reset(x, p);
         if (speed != 0)
-            enumerate(x, NULL, p, speed);
+            x->root[p] = enumerate(x, NULL, p, speed);
     }
+    __atomic_store_n(&x->ready, true, __ATOMIC_RELEASE);
+    if (!hotplug_started) // probes run one at a time, at boot
+    {
+        hotplug_started = true;
+        thread_create("usb-hotplug", hotplug_thread, NULL, 0);
+    }
+    hotplug_notify(); // anything plugged in while we enumerated
     return 0;
 
 fail:

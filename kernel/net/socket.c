@@ -238,7 +238,7 @@ int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t
     int64_t ready = 0;
 
     for (uint64_t i = 0; i < n; i++)
-        if (fds[i].fd >= 0 && files[i] != NULL && files[i]->type == SYS_STAT_SOCKET)
+        if (fds[i].fd >= 0 && files[i] != NULL && files[i]->ops == &socket_ops) // lwIP's, not AF_UNIX
         {
             short events = (fds[i].events & SYS_POLLIN ? POLLIN : 0) | (fds[i].events & SYS_POLLOUT ? POLLOUT : 0);
             socks[nsocks] = (struct pollfd){ .fd = sock(files[i]), .events = events };
@@ -254,7 +254,7 @@ int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t
         for (uint64_t i = 0; i < n; i++)
         {
             struct file *f = files[i];
-            fds[i].revents = fds[i].fd < 0 || (f != NULL && f->type == SYS_STAT_SOCKET) ? 0
+            fds[i].revents = fds[i].fd < 0 || (f != NULL && f->ops == &socket_ops) ? 0
                            : f == NULL ? SYS_POLLNVAL
                            : f->ops->poll != NULL ? f->ops->poll(f, fds[i].events)
                            : fds[i].events & (SYS_POLLIN | SYS_POLLOUT); // regular files and most devices never block

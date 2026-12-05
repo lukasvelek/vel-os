@@ -7,6 +7,10 @@
 #include "drivers/input.h"
 #include "drivers/console.h"
 #include "drivers/audio.h"
+#include "drivers/pty.h"
+#include "drivers/tty.h"
+#include "core/process.h"
+#include "mm/uspace.h"
 
 struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
@@ -107,8 +111,22 @@ static int16_t input_dev_poll(struct file *f, int16_t events)
     return (input_pending() ? events & SYS_POLLIN : 0) | (events & SYS_POLLOUT);
 }
 
+// the pointer's range: positions are already scaled to the screen (usb_hid.c)
+static int64_t input_dev_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    (void)f;
+    if (request != SYS_EVIOCGABS(0) && request != SYS_EVIOCGABS(1))
+        return -ENOTTY;
+    if (!user_writable(arg, sizeof(struct sys_input_absinfo)))
+        return -EFAULT;
+    uint32_t size = request == SYS_EVIOCGABS(0) ? fb_info.width : fb_info.height;
+    struct sys_input_absinfo a = { .maximum = (int32_t)size - 1 };
+    memcpy((void *)arg, &a, sizeof(a));
+    return 0;
+}
+
 static const struct file_ops input_ops = { .read = input_dev_read, .write = sink_write, .close = input_dev_close,
-                                           .poll = input_dev_poll };
+                                           .poll = input_dev_poll, .ioctl = input_dev_ioctl };
 
 // /dev/dsp: the first sound card (audio.h); writes wait for room unless O_NONBLOCK
 static int64_t dsp_write(struct file *f, const void *buf, uint64_t len)
@@ -124,10 +142,13 @@ static void dsp_close(struct file *f)
 
 static const struct file_ops dsp_ops = { .read = null_read, .write = dsp_write, .close = dsp_close };
 
+static const struct file_ops ptmx_ops; // a marker: /dev/ptmx makes a pty (pty.h)
+
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
     { .name = "zero", .ops = &zero_ops, .mode = 0666 },
-    { .name = "tty",  .ops = NULL, .mode = 0666 },
+    { .name = "tty",  .ops = NULL, .mode = 0666 },          // the caller's controlling terminal
+    { .name = "ptmx", .ops = &ptmx_ops, .mode = 0666 },     // a new pty's master
     { .name = "fb0",  .ops = &fb_ops, .mode = 0600 },       // the screen: only its owner reads it
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
     { .name = "input", .ops = &input_ops, .mode = 0600 },   // every key typed: no keyloggers
@@ -141,13 +162,21 @@ static struct vnode *devfs_lookup(struct vnode *dir, const char *name, size_t le
     for (size_t i = 0; i < NODE_COUNT; i++)
         if (strlen(nodes[i].name) == len && memcmp(nodes[i].name, name, len) == 0)
             return &nodes[i].vn;
+    if (len == 3 && memcmp(name, "pts", 3) == 0)
+        return pty_dir();
     return NULL;
 }
 
 static int devfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
 {
     (void)dir;
-    if (index >= NODE_COUNT)
+    if (index == NODE_COUNT)
+    {
+        memcpy(out->name, "pts", 4);
+        out->type = VFS_DIR;
+        return 0;
+    }
+    if (index > NODE_COUNT)
         return -1;
     memcpy(out->name, nodes[index].name, strlen(nodes[index].name) + 1);
     out->type = VFS_DEV;
@@ -177,15 +206,26 @@ struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pit
     for (size_t i = 0; i < NODE_COUNT; i++)
         nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode, .dev = devno,
                                       .ino = i + 2, .nlink = 1 };
-    nodes[3].vn.size = (uint64_t)pitch * height;
+    nodes[4].vn.size = (uint64_t)pitch * height; // fb0
+    pty_init(devno);
     return &dir;
 }
 
 struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 {
+    if (pty_is_slave(dev))
+        return pty_open_slave(dev, flags, err);
     struct dev_node *n = (struct dev_node *)dev;
-    if (n->ops == NULL)
-        return console_open();
+    if (n->ops == NULL) // /dev/tty: the controlling terminal; the console without one
+    {
+        struct tty *t = process_ctty();
+        struct file *f = t == NULL || t == &console_tty ? console_open() : pty_open_tty(t, flags, err);
+        if (t != NULL)
+            tty_put(t);
+        return f;
+    }
+    if (n->ops == &ptmx_ops)
+        return pty_open_master(err);
     if (n->ops == &dsp_ops && audio_devices() == NULL)
     {
         *err = -ENXIO; // no sound card
@@ -204,5 +244,5 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 
 uint32_t devfs_stat_type(struct vnode *dev)
 {
-    return ((struct dev_node *)dev)->ops == NULL ? SYS_STAT_TTY : SYS_STAT_CHR;
+    return pty_is_slave(dev) || ((struct dev_node *)dev)->ops == NULL ? SYS_STAT_TTY : SYS_STAT_CHR;
 }

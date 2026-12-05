@@ -71,12 +71,19 @@ void rtc_init(void)
 
     int64_t year = (a.century ? a.century : 20) * 100 + a.year;
     int64_t secs = days_from_civil(year, a.mon, a.day) * 86400 + a.hour * 3600 + a.min * 60 + a.sec;
-    boot_realtime_ns = (uint64_t)secs * 1000000000ULL - now;
+    __atomic_store_n(&boot_realtime_ns, (uint64_t)secs * 1000000000ULL - now, __ATOMIC_RELAXED);
 
     kprintf("rtc: %04ld-%02u-%02u %02u:%02u:%02u UTC\n", year, a.mon, a.day, a.hour, a.min, a.sec);
 }
 
 uint64_t rtc_realtime_ns(void)
 {
-    return boot_realtime_ns + timer_ns();
+    return __atomic_load_n(&boot_realtime_ns, __ATOMIC_RELAXED) + timer_ns();
+}
+
+void rtc_set_realtime_ns(uint64_t ns)
+{
+    // shortcut: the CMOS clock itself isn't written, so the next boot starts from its old time
+    // again; write it back when machines without network time need it
+    __atomic_store_n(&boot_realtime_ns, ns - timer_ns(), __ATOMIC_RELAXED);
 }

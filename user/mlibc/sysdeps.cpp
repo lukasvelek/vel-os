@@ -69,6 +69,7 @@ void fill_stat(const struct sys_stat &st, struct stat *out) {
 		case SYS_STAT_CHR:  out->st_mode = S_IFCHR; break;
 		case SYS_STAT_FILE: out->st_mode = S_IFREG; break;
 		case SYS_STAT_SOCKET: out->st_mode = S_IFSOCK; break;
+		case SYS_STAT_LINK: out->st_mode = S_IFLNK; break;
 		default:            out->st_mode = S_IFIFO; break;
 	}
 	out->st_mode |= st.mode;
@@ -111,17 +112,32 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
 	return err(sc(SYS_SET_FS_BASE, pointer));
 }
 
-// shortcut: processes have one thread, so nobody else can change *pointer or wake us; wait
-// briefly and report a spurious wakeup. Add a real futex call with threads.
-int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *) {
-	if (__atomic_load_n(pointer, __ATOMIC_ACQUIRE) != expected)
-		return EAGAIN;
-	sc(SYS_NANOSLEEP, 1000000, 0);
-	return 0;
+int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
+	unsigned long ns = ~0UL; // no timeout
+	if (time != nullptr)
+		ns = time->tv_sec < 0 ? 0 : time->tv_sec >= 18000000000L ? ~0UL - 1 : (unsigned long)time->tv_sec * 1000000000 + time->tv_nsec;
+	return err(sc(SYS_FUTEX, pointer, SYS_FUTEX_WAIT, expected, ns));
 }
 
-int Sysdeps<FutexWake>::operator()(int *, bool) {
-	return 0;
+int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
+	return err(sc(SYS_FUTEX, pointer, SYS_FUTEX_WAKE, all ? 0x7fffffff : 1));
+}
+
+pid_t Sysdeps<GetTid>::operator()() {
+	return (pid_t)sc(SYS_GETTID);
+}
+
+pid_t Sysdeps<FutexTid>::operator()() {
+	return (pid_t)sc(SYS_GETTID);
+}
+
+int Sysdeps<Tgkill>::operator()(int pid, int tid, int sig) {
+	return err(sc(SYS_TGKILL, pid, tid, sig));
+}
+
+// signal masks are per thread (M26b): sigprocmask is pthread_sigmask
+int Sysdeps<ThreadSigmask>::operator()(int how, const sigset_t *__restrict set, sigset_t *__restrict retrieve) {
+	return sysdep<Sigprocmask>(how, set, retrieve);
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
@@ -164,7 +180,7 @@ int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
 	return err(sc(SYS_CHMOD, path, mode));
 }
 
-// shortcut: no symlinks yet, so AT_SYMLINK_NOFOLLOW changes nothing
+// shortcut: AT_SYMLINK_NOFOLLOW is ignored, so a symlink's target changes owner (there is no lchown); add one when a program needs it
 int Sysdeps<Fchownat>::operator()(int dirfd, const char *path, uid_t uid, gid_t gid, int) {
 	if (path[0] != '/' && dirfd != AT_FDCWD)
 		return ENOSYS; // relative to a directory fd
@@ -190,10 +206,11 @@ int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
 	return err(sc(SYS_FTRUNCATE, fd, size));
 }
 
-// every write goes to the disk before it returns: nothing to flush
+// shortcut: the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow
 int Sysdeps<Fsync>::operator()(int fd) {
 	struct sys_stat st;
-	return err(sc(SYS_FSTAT, fd, &st));
+	long r = sc(SYS_FSTAT, fd, &st);
+	return err(r < 0 ? r : sc(SYS_SYNC));
 }
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
@@ -225,7 +242,8 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 		ent->d_ino = (ino_t)index;
 		ent->d_off = index;
 		ent->d_reclen = sizeof(struct dirent);
-		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : d.type == SYS_STAT_CHR ? DT_CHR : DT_REG;
+		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : d.type == SYS_STAT_CHR ? DT_CHR
+			: d.type == SYS_STAT_LINK ? DT_LNK : d.type == SYS_STAT_SOCKET ? DT_SOCK : DT_REG;
 		memcpy(ent->d_name, d.name, sizeof(d.name));
 		used += sizeof(struct dirent);
 	}
@@ -261,13 +279,13 @@ int Sysdeps<Close>::operator()(int fd) {
 	return err(sc(SYS_CLOSE, fd));
 }
 
-int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int, struct stat *out) {
+int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int flags, struct stat *out) {
 	struct sys_stat st;
 	long r;
 	if (target == fsfd_target::fd || (target == fsfd_target::fd_path && path[0] == '\0'))
 		r = sc(SYS_FSTAT, fd, &st);
 	else if (path[0] == '/' || target == fsfd_target::path || fd == AT_FDCWD)
-		r = sc(SYS_STAT, path, &st); // relative paths are the working directory's
+		r = sc(flags & AT_SYMLINK_NOFOLLOW ? SYS_LSTAT : SYS_STAT, path, &st); // relative paths are the working directory's
 	else
 		return ENOSYS; // relative to a directory fd
 	if (r < 0)
@@ -284,49 +302,117 @@ int Sysdeps<Isatty>::operator()(int fd) {
 	return st.type == SYS_STAT_TTY ? 0 : ENOTTY;
 }
 
-// the console is VEL OS's only terminal (GNU make asks, for MAKE_TERMOUT)
+// "/dev/pts/" and n, or ERANGE
+static int pts_name(unsigned n, char *buf, size_t size) {
+	char digits[12];
+	int k = 0;
+	do
+		digits[k++] = (char)('0' + n % 10);
+	while ((n /= 10) != 0);
+	if (size < sizeof("/dev/pts/") + k)
+		return ERANGE;
+	memcpy(buf, "/dev/pts/", sizeof("/dev/pts/") - 1);
+	char *p = buf + sizeof("/dev/pts/") - 1;
+	while (k > 0)
+		*p++ = digits[--k];
+	*p = '\0';
+	return 0;
+}
+
+// a pty's /dev/pts/N, else the console (GNU make asks, for MAKE_TERMOUT)
 int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
 	if (int e = sysdep<Isatty>(fd))
 		return e;
+	unsigned n;
+	if (sc(SYS_IOCTL, fd, SYS_TIOCGPTN, &n) == 0)
+		return pts_name(n, buf, size);
 	if (size < sizeof("/dev/tty"))
 		return ERANGE;
 	memcpy(buf, "/dev/tty", sizeof("/dev/tty"));
 	return 0;
 }
 
-// shortcut: only the console's foreground process group, which job control needs; no termios
+int Sysdeps<Ptsname>::operator()(int fd, char *buf, size_t size) {
+	unsigned n;
+	long r = sc(SYS_IOCTL, fd, SYS_TIOCGPTN, &n);
+	if (r < 0)
+		return (int)-r;
+	return pts_name(n, buf, size);
+}
+
+int Sysdeps<Unlockpt>::operator()(int fd) {
+	int unlock = 0;
+	return err(sc(SYS_IOCTL, fd, SYS_TIOCSPTLCK, &unlock));
+}
+
+int Sysdeps<SetSid>::operator()(pid_t *sid) {
+	long r = sc(SYS_SETSID);
+	if (r < 0)
+		return (int)-r;
+	*sid = (pid_t)r;
+	return 0;
+}
+
+int Sysdeps<GetSid>::operator()(pid_t pid, pid_t *sid) {
+	long r = sc(SYS_GETSID, pid);
+	if (r < 0)
+		return (int)-r;
+	*sid = (pid_t)r;
+	return 0;
+}
+
+int Sysdeps<Tcgetwinsize>::operator()(int fd, struct winsize *ws) {
+	return err(sc(SYS_IOCTL, fd, SYS_TIOCGWINSZ, ws));
+}
+
+int Sysdeps<Tcsetwinsize>::operator()(int fd, const struct winsize *ws) {
+	return err(sc(SYS_IOCTL, fd, SYS_TIOCSWINSZ, ws));
+}
+
+int Sysdeps<Tcflush>::operator()(int fd, int queue) {
+	return err(sc(SYS_IOCTL, fd, SYS_TCFLSH, queue));
+}
+
+int Sysdeps<Tcdrain>::operator()(int fd) {
+	return sysdep<Isatty>(fd); // output is never queued
+}
+
+// the kernel takes Linux's requests and structures (terminals, /dev/input's ranges)
 int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *result) {
-	if (int e = sysdep<Isatty>(fd))
-		return e;
-	switch (request) {
-		case TIOCGPGRP:
-			*(pid_t *)arg = (pid_t)sc(SYS_TCGETPGRP);
-			break;
-		case TIOCSPGRP:
-			sc(SYS_TCSETPGRP, *(const pid_t *)arg);
-			break;
-		default:
-			return EINVAL;
-	}
-	*result = 0;
+	long r = sc(SYS_IOCTL, fd, request, arg);
+	if (r < 0)
+		return (int)-r;
+	*result = (int)r;
 	return 0;
 }
 
-// shortcut: echo is the only terminal setting (login turns it off for the password); the rest
-// reads back as a canonical, signal-generating line discipline and can't be changed
 int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
-	if (int e = sysdep<Isatty>(fd))
-		return e;
+	struct sys_termios t;
+	long r = sc(SYS_IOCTL, fd, SYS_TCGETS, &t);
+	if (r < 0)
+		return (int)-r;
 	memset(attr, 0, sizeof(*attr));
-	attr->c_lflag = ICANON | ISIG | (sc(SYS_TTY_ECHO, -1) ? ECHO : 0);
+	attr->c_iflag = t.iflag;
+	attr->c_oflag = t.oflag;
+	attr->c_cflag = t.cflag;
+	attr->c_lflag = t.lflag;
+	attr->c_line = t.line;
+	memcpy(attr->c_cc, t.cc, sizeof(t.cc) < sizeof(attr->c_cc) ? sizeof(t.cc) : sizeof(attr->c_cc));
+	attr->c_ibaud = attr->c_obaud = B38400;
 	return 0;
 }
 
-int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
-	if (int e = sysdep<Isatty>(fd))
-		return e;
-	sc(SYS_TTY_ECHO, (attr->c_lflag & ECHO) ? 1 : 0);
-	return 0;
+int Sysdeps<Tcsetattr>::operator()(int fd, int how, const struct termios *attr) {
+	struct sys_termios t;
+	memset(&t, 0, sizeof(t));
+	t.iflag = attr->c_iflag;
+	t.oflag = attr->c_oflag;
+	t.cflag = attr->c_cflag;
+	t.lflag = attr->c_lflag;
+	t.line = attr->c_line;
+	memcpy(t.cc, attr->c_cc, sizeof(t.cc) < sizeof(attr->c_cc) ? sizeof(t.cc) : sizeof(attr->c_cc));
+	unsigned long request = how == TCSAFLUSH ? SYS_TCSETSF : how == TCSADRAIN ? SYS_TCSETSW : SYS_TCSETS;
+	return err(sc(SYS_IOCTL, fd, request, &t));
 }
 
 int Sysdeps<Pipe>::operator()(int *fds, int flags) {
@@ -449,6 +535,14 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 	return 0;
 }
 
+int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
+	if (clock != CLOCK_REALTIME)
+		return EINVAL; // the monotonic clocks can't be set
+	if (secs < 0 || nanos < 0 || nanos >= 1000000000)
+		return EINVAL;
+	return err(sc(SYS_CLOCK_SET, CLOCK_REALTIME, secs * 1000000000L + nanos));
+}
+
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 	if (*secs < 0 || *nanos < 0 || *nanos >= 1000000000)
 		return EINVAL;
@@ -500,10 +594,38 @@ int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t m
 }
 
 // there are no symlinks: an existing file is not one
-int Sysdeps<Readlink>::operator()(const char *path, void *, size_t, ssize_t *) {
-	struct sys_stat st;
-	long r = sc(SYS_STAT, path, &st);
-	return r < 0 ? (int)-r : EINVAL;
+int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t max_size, ssize_t *length) {
+	long r = sc(SYS_READLINK, path, buffer, max_size);
+	if (r < 0)
+		return (int)-r;
+	*length = r;
+	return 0;
+}
+
+int Sysdeps<Readlinkat>::operator()(int dirfd, const char *path, void *buffer, size_t max_size, ssize_t *length) {
+	if (path[0] != '/' && dirfd != AT_FDCWD)
+		return ENOSYS; // relative to a directory fd
+	return sysdep<Readlink>(path, buffer, max_size, length);
+}
+
+int Sysdeps<Link>::operator()(const char *old_path, const char *new_path) {
+	return err(sc(SYS_LINK, old_path, new_path));
+}
+
+int Sysdeps<Linkat>::operator()(int olddirfd, const char *old_path, int newdirfd, const char *new_path, int) {
+	if ((old_path[0] != '/' && olddirfd != AT_FDCWD) || (new_path[0] != '/' && newdirfd != AT_FDCWD))
+		return ENOSYS; // relative to a directory fd
+	return err(sc(SYS_LINK, old_path, new_path)); // shortcut: AT_SYMLINK_FOLLOW is ignored: a link to a symlink links the symlink
+}
+
+int Sysdeps<Symlink>::operator()(const char *target, const char *link_path) {
+	return err(sc(SYS_SYMLINK, target, link_path));
+}
+
+int Sysdeps<Symlinkat>::operator()(const char *target, int dirfd, const char *link_path) {
+	if (link_path[0] != '/' && dirfd != AT_FDCWD)
+		return ENOSYS; // relative to a directory fd
+	return err(sc(SYS_SYMLINK, target, link_path));
 }
 
 int Sysdeps<Uname>::operator()(struct utsname *buf) {
@@ -648,6 +770,27 @@ int Sysdeps<Sockname>::operator()(int fd, struct sockaddr *addr, socklen_t max_l
 int Sysdeps<Peername>::operator()(int fd, struct sockaddr *addr, socklen_t max_len, socklen_t *len) {
 	*len = max_len;
 	return err(sc(SYS_GETPEERNAME, fd, addr, len));
+}
+
+// msghdr and cmsghdr have Linux's layout too; the kernel reads the 32-bit lengths mlibc has
+int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *hdr, int flags, ssize_t *length) {
+	long r = sc(SYS_SENDMSG, fd, hdr, flags);
+	if (r < 0)
+		return (int)-r;
+	*length = r;
+	return 0;
+}
+
+int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *hdr, int flags, ssize_t *length) {
+	long r = sc(SYS_RECVMSG, fd, hdr, flags);
+	if (r < 0)
+		return (int)-r;
+	*length = r;
+	return 0;
+}
+
+int Sysdeps<Socketpair>::operator()(int domain, int type_and_flags, int proto, int *fds) {
+	return err(sc(SYS_SOCKETPAIR, domain, type_and_flags, proto, fds));
 }
 
 int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *num_events) {

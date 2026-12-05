@@ -114,7 +114,7 @@ static void keyboard_report(void *arg, uint32_t len)
             continue;
         if (ctrl && c >= 'a' && c <= 'z')
             c &= 0x1F; // Ctrl-C is 3, as on PS/2
-        tty_input(c);
+        tty_input(&console_tty, &c, 1);
     }
     memcpy(h->last, r, 8);
 }

@@ -79,7 +79,7 @@ static void keyboard_irq(void)
     if (ctrl && c >= 'a' && c <= 'z')
         c &= 0x1F; // Ctrl-C is 3, Ctrl-D is 4, ...
 
-    tty_input(c);
+    tty_input(&console_tty, &c, 1);
 }
 
 void keyboard_init(void)

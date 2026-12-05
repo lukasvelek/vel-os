@@ -7,6 +7,7 @@
 #include "core/process.h"
 #include "core/syscall.h"
 #include "arch/x86_64/cpu.h"
+#include "fs/pcache.h"
 #include "fs/vfs.h"
 
 #define AREAS_MAX   1024                          // per process, so mmap can't eat the kernel heap
@@ -31,14 +32,16 @@ static struct vm_area *find(struct uspace *us, uint64_t addr)
     return NULL;
 }
 
-// [start, end) must not overlap an existing area. Extends the area just below if it has the same prot.
-int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot)
+// [start, end) must not overlap an existing area. An anonymous one extends the anonymous area just
+// below if it has the same prot. A file area takes a new reference to file.
+static int add_area(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot,
+                    struct vnode *file, uint64_t offset, bool shared)
 {
     struct vm_area **link = &us->areas;
     while (*link != NULL && (*link)->end <= start)
     {
         struct vm_area *a = *link;
-        if (a->end == start && a->prot == prot)
+        if (a->end == start && a->prot == prot && a->file == NULL && file == NULL)
         {
             a->end = end;
             return 0;
@@ -49,8 +52,44 @@ int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot)
     if (us->count >= AREAS_MAX)
         return -ENOMEM;
     struct vm_area *a = kmalloc(sizeof(*a));
-    *a = (struct vm_area){ .start = start, .end = end, .prot = prot, .next = *link };
+    *a = (struct vm_area){ .start = start, .end = end, .prot = prot, .file = file, .offset = offset,
+                           .shared = shared, .next = *link };
+    if (file != NULL)
+        vfs_ref(file);
     *link = a;
+    us->count++;
+    return 0;
+}
+
+int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot)
+{
+    return add_area(us, start, end, prot, NULL, 0, false);
+}
+
+static void free_area(struct uspace *us, struct vm_area *a)
+{
+    if (a->file != NULL)
+        vfs_put(a->file);
+    kfree(a);
+    us->count--;
+}
+
+// splits the area holding addr in two at addr, if addr is inside one; -ENOMEM if no room
+static int split_at(struct uspace *us, uint64_t addr)
+{
+    struct vm_area *a = find(us, addr);
+    if (a == NULL || a->start == addr)
+        return 0;
+    if (us->count >= AREAS_MAX)
+        return -ENOMEM;
+    struct vm_area *tail = kmalloc(sizeof(*tail));
+    *tail = *a;
+    tail->start = addr;
+    tail->offset += addr - a->start;
+    if (tail->file != NULL)
+        vfs_ref(tail->file);
+    a->end = addr;
+    a->next = tail;
     us->count++;
     return 0;
 }
@@ -58,42 +97,41 @@ int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot)
 // takes [start, end) out of the area list, splitting areas; the caller unmaps the pages
 static int remove_range(struct uspace *us, uint64_t start, uint64_t end)
 {
+    int err = split_at(us, start);
+    if (err == 0)
+        err = split_at(us, end);
+    if (err < 0)
+        return err;
     for (struct vm_area **link = &us->areas; *link != NULL;)
     {
         struct vm_area *a = *link;
-        if (a->end <= start || a->start >= end)
-        {
-            link = &a->next;
-        }
-        else if (a->start < start && a->end > end) // a hole in the middle: split in two
-        {
-            if (us->count >= AREAS_MAX)
-                return -ENOMEM;
-            struct vm_area *tail = kmalloc(sizeof(*tail));
-            *tail = (struct vm_area){ .start = end, .end = a->end, .prot = a->prot, .next = a->next };
-            a->end = start;
-            a->next = tail;
-            us->count++;
-            return 0;
-        }
-        else if (a->start < start)
-        {
-            a->end = start;
-            link = &a->next;
-        }
-        else if (a->end > end)
-        {
-            a->start = end;
-            link = &a->next;
-        }
-        else
+        if (a->start >= start && a->end <= end)
         {
             *link = a->next;
-            kfree(a);
-            us->count--;
+            free_area(us, a);
         }
+        else
+            link = &a->next;
     }
     return 0;
+}
+
+// a MAP_SHARED area's pages in [start, end) that were written go back to the file
+static void write_back(struct uspace *us, uint64_t start, uint64_t end)
+{
+    for (struct vm_area *a = us->areas; a != NULL && a->start < end; a = a->next)
+    {
+        if (a->file == NULL || !a->shared || a->end <= start)
+            continue;
+        uint64_t lo = a->start > start ? a->start : start, hi = a->end < end ? a->end : end;
+        for (uint64_t va = lo; va < hi; va += PAGE_SIZE)
+        {
+            uint64_t e = vmm_user_entry(va), off = a->offset + (va - a->start), size = a->file->size;
+            if ((e & PTE_PRESENT) && (e & PTE_DIRTY) && off < size)
+                // shortcut: the error is lost (munmap can't report it); msync would
+                a->file->ops->write(a->file, off, PHYS_TO_VIRT(e & PTE_ADDR), size - off < PAGE_SIZE ? size - off : PAGE_SIZE);
+        }
+    }
 }
 
 void uspace_layout(struct uspace *us, uint64_t program_end)
@@ -110,30 +148,36 @@ void uspace_free(struct uspace *us)
     {
         struct vm_area *a = us->areas;
         us->areas = a->next;
-        kfree(a);
+        free_area(us, a);
     }
-    us->count = 0;
 }
 
-void uspace_copy(struct uspace *dst, const struct uspace *src)
+void uspace_copy(struct uspace *dst, struct uspace *src)
 {
-    *dst = (struct uspace){ .brk_start = src->brk_start, .brk = src->brk, .mmap_top = src->mmap_top, .count = src->count };
+    mutex_lock(&src->lock);
+    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_top = src->mmap_top, .count = src->count };
     struct vm_area **link = &dst->areas;
-    for (const struct vm_area *a = src->areas; a != NULL; a = a->next)
+    for (struct vm_area *a = src->areas; a != NULL; a = a->next)
     {
         *link = kmalloc(sizeof(**link));
         **link = *a;
+        if (a->file != NULL)
+            vfs_ref(a->file);
         link = &(*link)->next;
     }
     *link = NULL;
+    mutex_unlock(&src->lock);
 }
 
-enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, bool exec)
+static enum fault_result fault_locked(struct uspace *us, uint64_t addr, bool write, bool exec)
 {
-    if (addr >= USER_LIMIT)
-        return FAULT_SEGV;
-
     uint64_t e = vmm_user_entry(addr);
+    // another thread got here first, or this cpu's TLB had the entry from before a change
+    if ((e & PTE_PRESENT) && (e & PTE_USER) && (!write || (e & PTE_WRITE)) && (!exec || !(e & PTE_NX)))
+    {
+        invlpg(ALIGN_DOWN(addr, PAGE_SIZE));
+        return FAULT_OK;
+    }
     if (e & PTE_PRESENT)
     {
         if (!write || exec)
@@ -146,7 +190,32 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
     if (a == NULL || !(a->prot & PROT_READ) || (write && !(a->prot & PROT_WRITE))
         || (exec && !(a->prot & PROT_EXEC)))
         return FAULT_SEGV;
-    return vmm_user_map_zero(addr, pte_flags(a->prot)) ? FAULT_OK : FAULT_OOM;
+    if (a->file == NULL)
+        return vmm_user_map_zero(addr, pte_flags(a->prot)) ? FAULT_OK : FAULT_OOM;
+
+    // the file's page from the page cache: shared, or copy-on-write for a private mapping (a
+    // write faults again and copies it). Past the end of the file there is none (SIGBUS on Linux)
+    uint64_t va = ALIGN_DOWN(addr, PAGE_SIZE), off = a->offset + (va - a->start);
+    if (off >= ALIGN_UP(a->file->size, PAGE_SIZE))
+        return FAULT_SEGV;
+    int64_t phys = pcache_get(a->file, off / PAGE_SIZE);
+    if (phys < 0)
+        return phys == -ENOMEM ? FAULT_OOM : FAULT_SEGV;
+    uint64_t flags = pte_flags(a->prot);
+    flags = a->shared ? flags | PTE_SHARED : (flags & PTE_WRITE ? (flags & ~PTE_WRITE) | PTE_COW : flags);
+    vmm_user_map(va, (uint64_t)phys, flags);
+    pmm_free((uint64_t)phys); // the mapping holds its own reference now
+    return FAULT_OK;
+}
+
+enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, bool exec)
+{
+    if (addr >= USER_LIMIT)
+        return FAULT_SEGV;
+    mutex_lock(&us->lock);
+    enum fault_result r = fault_locked(us, addr, write, exec);
+    mutex_unlock(&us->lock);
+    return r;
 }
 
 static bool user_access(uint64_t addr, uint64_t len, bool write)
@@ -196,14 +265,24 @@ uint64_t uspace_find_gap(struct uspace *us, uint64_t len)
 
 static int64_t unmap(struct uspace *us, uint64_t start, uint64_t end)
 {
+    write_back(us, start, end);
     int64_t err = remove_range(us, start, end);
     if (err == 0)
         vmm_user_unmap(start, end);
     return err;
 }
 
-int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
-                    struct vnode *file, uint64_t offset, const uint64_t *shared)
+void uspace_unmap_all(struct uspace *us)
+{
+    mutex_lock(&us->lock);
+    write_back(us, 0, USER_LIMIT);
+    uspace_free(us);
+    vmm_user_unmap(0, USER_LIMIT);
+    mutex_unlock(&us->lock);
+}
+
+static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
+                           struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared)
 {
     // flags that change nothing here: memory is never reserved up front anyway
     flags &= ~(uint64_t)(MAP_NORESERVE | MAP_POPULATE | MAP_STACK);
@@ -215,6 +294,8 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
         return -EINVAL; // shortcut: no shared anonymous memory (it needs a page cache); SYS_SHM instead
     len = ALIGN_UP(len, PAGE_SIZE);
 
+    if (file != NULL && kind == MAP_SHARED && (prot & PROT_WRITE) && !file_writable)
+        return -EACCES;
     if (flags & MAP_FIXED)
     {
         if (addr % PAGE_SIZE != 0 || addr < PAGE_SIZE || addr > USER_LIMIT - len)
@@ -230,45 +311,39 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
             return -ENOMEM;
     }
 
-    int err = uspace_add(us, addr, addr + len, prot);
+    int err = add_area(us, addr, addr + len, prot, file, offset, kind == MAP_SHARED && file != NULL);
     if (err < 0)
         return err;
+    if (file != NULL && kind == MAP_SHARED && !file_writable)
+        find(us, addr)->read_only_file = true;
     if (shared != NULL) // all at once: the area doesn't remember them
     {
         for (uint64_t off = 0; off < len; off += PAGE_SIZE)
             vmm_user_map(addr + off, shared[off / PAGE_SIZE], pte_flags(prot) | PTE_SHARED);
         return (int64_t)addr;
     }
-    if (file == NULL)
-        return (int64_t)addr;
-
-    // shortcut: the file is read in now, page by page (a copy, so later writes to the file don't
-    // show); map pages from a page cache on first touch once there is one
-    for (uint64_t off = 0; off < len && offset + off < file->size; off += PAGE_SIZE)
-    {
-        uint64_t n = file->size - (offset + off) < PAGE_SIZE ? file->size - (offset + off) : PAGE_SIZE;
-        if (!vmm_user_map_zero(addr + off, pte_flags(prot)))
-        {
-            unmap(us, addr, addr + len);
-            return -ENOMEM;
-        }
-        void *page = PHYS_TO_VIRT(vmm_user_entry(addr + off) & PTE_ADDR);
-        if (vfs_read(file, offset + off, page, n) < 0)
-        {
-            unmap(us, addr, addr + len);
-            return -EIO;
-        }
-    }
-    return (int64_t)addr;
+    return (int64_t)addr; // a file's pages come from the page cache on first touch
 }
+int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
+                    struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared)
+{
+    mutex_lock(&us->lock);
+    int64_t r = mmap_locked(us, addr, len, prot, flags, file, offset, file_writable, shared);
+    mutex_unlock(&us->lock);
+    return r;
+}
+
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len)
 {
     if (addr % PAGE_SIZE != 0 || len == 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr)
         return -EINVAL;
-    return unmap(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
+    mutex_lock(&us->lock);
+    int64_t r = unmap(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
+    mutex_unlock(&us->lock);
+    return r;
 }
 
-int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot)
+static int64_t mprotect_locked(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot)
 {
     if (addr % PAGE_SIZE != 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr
         || (prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC)))
@@ -284,18 +359,28 @@ int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t
             covered = a->end;
     if (covered < end)
         return -ENOMEM;
-    // a split and a new area at most: check first, so the range is never left out of the list
-    if (us->count + 2 > AREAS_MAX)
+    for (struct vm_area *a = us->areas; a != NULL && a->start < end; a = a->next)
+        if (a->end > addr && a->read_only_file && (prot & PROT_WRITE))
+            return -EACCES;
+    if (split_at(us, addr) < 0 || split_at(us, end) < 0)
         return -ENOMEM;
-
-    remove_range(us, addr, end);
-    uspace_add(us, addr, end, prot);
+    for (struct vm_area *a = us->areas; a != NULL && a->start < end; a = a->next)
+        if (a->start >= addr)
+            a->prot = (uint32_t)prot;
     uint64_t flags = pte_flags(prot);
     vmm_user_protect(addr, end, prot & (PROT_READ | PROT_WRITE | PROT_EXEC) ? flags : flags & ~PTE_USER);
     return 0;
 }
 
-uint64_t uspace_brk(struct uspace *us, uint64_t addr)
+int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot)
+{
+    mutex_lock(&us->lock);
+    int64_t r = mprotect_locked(us, addr, len, prot);
+    mutex_unlock(&us->lock);
+    return r;
+}
+
+static uint64_t brk_locked(struct uspace *us, uint64_t addr)
 {
     if (addr < us->brk_start || addr > MMAP_BOTTOM)
         return us->brk; // like Linux: an impossible request just reports the break
@@ -316,4 +401,12 @@ uint64_t uspace_brk(struct uspace *us, uint64_t addr)
 
     us->brk = addr;
     return addr;
+}
+
+uint64_t uspace_brk(struct uspace *us, uint64_t addr)
+{
+    mutex_lock(&us->lock);
+    uint64_t r = brk_locked(us, addr);
+    mutex_unlock(&us->lock);
+    return r;
 }

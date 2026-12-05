@@ -6,6 +6,7 @@
 #include "lwip/netif.h"
 #include "lwip/dhcp.h"
 #include "lwip/etharp.h"
+#include "lwip/dns.h"
 #include "net/net.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
@@ -41,6 +42,25 @@ void net_register(struct nic *nic)
 int net_configured(void)
 {
     return __atomic_load_n(&configured, __ATOMIC_RELAXED);
+}
+
+size_t net_format_resolv(char *buf, size_t size)
+{
+    size_t n = 0;
+    if (size > 0)
+        buf[0] = '\0';
+    LOCK_TCPIP_CORE();
+    for (u8_t i = 0; i < DNS_MAX_SERVERS; i++)
+    {
+        const ip_addr_t *a = dns_getserver(i);
+        if (ip_addr_isany(a))
+            continue;
+        char addr[16];
+        ip4addr_ntoa_r(ip_2_ip4(a), addr, sizeof(addr));
+        n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "nameserver %s\n", addr);
+    }
+    UNLOCK_TCPIP_CORE();
+    return n;
 }
 
 static err_t card_output(struct netif *n, struct pbuf *p)

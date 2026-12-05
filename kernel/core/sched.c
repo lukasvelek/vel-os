@@ -9,10 +9,17 @@
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
+#include "drivers/timer.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
+#include "mm/pmm.h"
 
-#define STACK_SIZE 16384 // shortcut: no guard page, an overflow silently corrupts the heap; add one with per-thread mappings
+#define STACK_SIZE 16384
+// Kernel stacks live in slots of their own, each an unmapped guard page and then the stack, in an
+// unused part of the address space between the heap and the kernel image. Running off the bottom
+// of a stack faults on the guard page and the double fault handler panics (sched_is_stack_guard).
+#define STACKS_START 0xffffe00000000000ULL
+#define STACK_SLOT (PAGE_SIZE + STACK_SIZE)
 #define MSR_FS_BASE 0xC0000100
 
 struct thread {
@@ -34,8 +41,14 @@ struct thread {
     uint32_t cpu;           // the run queue it is in or will go to; changed under that queue's lock
     bool queued;            // in rq[cpu]'s queue (guarded by its lock)
     bool running;           // current on cpu (guarded by rq[cpu]'s lock)
+    struct thread_user user; // process.c's
     struct fpu_state fpu;  // user x87/SSE registers while the thread is switched out
 };
+
+struct thread_user *thread_user(struct thread *t)
+{
+    return &t->user;
+}
 
 void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
 void thread_trampoline(void);                             // switch.S
@@ -56,12 +69,63 @@ struct runq {
     struct thread *zombies;       // exited on this cpu, waiting to be freed
 };
 static struct runq rqs[MAX_CPUS];
-static spinlock_t waitq_lock = SPINLOCK_INIT;
+static spinlock_t waitq_lock = SPINLOCK_INIT_LEVEL(LOCK_WAITQ);
 static struct thread *timed;      // in wait_on_until, linked through timed_next
+// no thread in timed wakes before this (atomic; it may be earlier than any, which costs one early
+// interrupt): every cpu arms its timer for it, so it fires whichever cpus sleep (M26b)
+static uint64_t timed_earliest = UINT64_MAX;
 static uint64_t idle_cpus;        // bit n: cpu n runs its idle thread (atomic; a hint for others)
 static uint64_t online_cpus;      // bit n: cpu n schedules
 
-static struct thread boot_thread;   // kmain
+// kmain. shortcut: it and the APs' idle threads keep the stacks Limine gave them, with no guard
+// page; move them onto stack_alloc() stacks if one of them ever overflows
+static struct thread boot_thread;
+
+// Freed stacks stay mapped and are reused: freeing one happens in schedule(), with a run queue
+// lock held, where vmm_unmap (a TLB shootdown) can't be. shortcut: the pages of the most stacks
+// ever in use at once are never given back; unmap free stacks from a thread if that matters.
+static spinlock_t stacks_lock = SPINLOCK_INIT_LEVEL(LOCK_HEAP);
+static void *free_stacks;           // linked through their first word
+static uint64_t stack_slots;        // slots handed out so far
+
+static void *stack_alloc(void)
+{
+    uint64_t flags = spin_lock_irqsave(&stacks_lock);
+    void *stack = free_stacks;
+    uint64_t slot = stack_slots;
+    if (stack != NULL)
+        free_stacks = *(void **)stack;
+    else
+        stack_slots++;
+    spin_unlock_irqrestore(&stacks_lock, flags);
+
+    if (stack == NULL) {
+        stack = (void *)(STACKS_START + slot * STACK_SLOT + PAGE_SIZE);
+        for (uint64_t off = 0; off < STACK_SIZE; off += PAGE_SIZE)
+            vmm_map((uint64_t)stack + off, pmm_alloc(), PTE_WRITE | PTE_NX);
+    }
+    return stack;
+}
+
+static void stack_free(void *stack)
+{
+    uint64_t flags = spin_lock_irqsave(&stacks_lock);
+    *(void **)stack = free_stacks;
+    free_stacks = stack;
+    spin_unlock_irqrestore(&stacks_lock, flags);
+}
+
+bool sched_is_stack_guard(uint64_t addr)
+{
+    uint64_t slots = __atomic_load_n(&stack_slots, __ATOMIC_RELAXED);
+    return addr >= STACKS_START && addr < STACKS_START + slots * STACK_SLOT
+        && (addr - STACKS_START) % STACK_SLOT < PAGE_SIZE;
+}
+
+uint64_t sched_stack_pages(void)
+{
+    return __atomic_load_n(&stack_slots, __ATOMIC_RELAXED) * (STACK_SIZE / PAGE_SIZE);
+}
 
 static struct runq *this_rq(void)
 {
@@ -105,7 +169,7 @@ static struct thread *steal(uint32_t me)
             continue;
         struct thread *t = dequeue(rq); // a queued thread is off its cpu (whose lock we now hold)
         if (t != NULL)
-            t->cpu = me;
+            __atomic_store_n(&t->cpu, me, __ATOMIC_RELEASE); // make_runnable may be reading it
         spin_unlock(&rq->lock);
         if (t != NULL)
             return t;
@@ -116,7 +180,7 @@ static struct thread *steal(uint32_t me)
 static struct thread *thread_alloc(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
 {
     struct thread *t = kmalloc(sizeof(*t));
-    *t = (struct thread){ .name = name, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = kmalloc(STACK_SIZE) };
+    *t = (struct thread){ .name = name, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = stack_alloc() };
     t->fpu = fpu_default;
 
     // Build the stack switch_context expects: RFLAGS, 6 saved registers, then the return address.
@@ -133,11 +197,21 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
     return t;
 }
 
+void sched_idle(void)
+{
+    for (;;) {
+        // a thread that an interrupt woke on this cpu, which may not get a reschedule IPI (before
+        // smp_init) nor, tickless, a timer interrupt (M26b). sti; hlt: no interrupt slips in between
+        cli();
+        schedule();
+        __asm__ volatile ("sti; hlt");
+    }
+}
+
 static void idle_loop(void *arg)
 {
     (void)arg;
-    for (;;)
-        wait_for_interrupt();
+    sched_idle();
 }
 
 void sched_init(void)
@@ -149,7 +223,7 @@ void sched_init(void)
     boot_thread.cpu = cpu->id;
     boot_thread.running = true;
     for (uint32_t i = 0; i < MAX_CPUS; i++)
-        rqs[i].lock = (spinlock_t)SPINLOCK_INIT;
+        rqs[i].lock = (spinlock_t)SPINLOCK_INIT_LEVEL(LOCK_RUNQ);
     cpu->current = &boot_thread;
     cpu->idle = thread_alloc("idle", idle_loop, NULL, 0);   // never in the queue
     cpu->idle->cpu = cpu->id;
@@ -178,9 +252,19 @@ void sched_init_ap(void)
 // Only one caller at a time per thread: wakers hold waitq_lock, a new thread is the creator's.
 static void make_runnable(struct thread *t, uint32_t prefer)
 {
-    // t may still be switching out on t->cpu; once we hold its queue lock it is off that cpu
-    struct runq *rq = &rqs[t->cpu];
-    spin_lock(&rq->lock);
+    // t may still be switching out on t->cpu; once we hold its queue lock it is off that cpu.
+    // If t saw it wasn't blocked any more, it queued itself, and another cpu may have stolen it
+    // (changing t->cpu) before we got the lock: look again on its new cpu.
+    struct runq *rq;
+    for (;;)
+    {
+        uint32_t c = __atomic_load_n(&t->cpu, __ATOMIC_ACQUIRE);
+        rq = &rqs[c];
+        spin_lock(&rq->lock);
+        if (t->cpu == c)
+            break;
+        spin_unlock(&rq->lock);
+    }
     if (t->queued || t->running) // it saw it wasn't blocked before it slept: still on its cpu
     {
         spin_unlock(&rq->lock);
@@ -195,6 +279,8 @@ static void make_runnable(struct thread *t, uint32_t prefer)
         spin_lock(&rq->lock);
         t->cpu = target;
     }
+    if (t->queued || t->running || t->dead)
+        panic("make_runnable: thread %s is already queued, running or dead", t->name);
     enqueue(rq, t);
     spin_unlock(&rq->lock);
     // this cpu too: an interrupt that wakes a thread on an idle cpu returns to the idle loop,
@@ -221,8 +307,8 @@ static void reap_zombies(struct runq *rq)
         struct thread *t = rq->zombies;
         rq->zombies = t->next;
         if (t->cr3 != vmm_kernel_pml4())
-            vmm_free_address_space(t->cr3);
-        kfree(t->stack);
+            vmm_put_address_space(t->cr3); // the process's other threads may still use it
+        stack_free(t->stack);
         kfree(t);
     }
 }
@@ -234,6 +320,10 @@ static void schedule_locked(void)
     struct runq *rq = &rqs[cpu->id];
     struct thread *old = cpu->current;
 
+    // never sleep or switch holding a lock (DEVELOPMENT.md §5): the switched-to thread can't release it
+    if (!locks_held_only_runq())
+        panic("schedule() in thread %s with a spinlock held", old->name);
+
     reap_zombies(rq);
 
     if (old->dead) {
@@ -244,6 +334,15 @@ static void schedule_locked(void)
     }
 
     struct thread *next = dequeue(rq);
+    if (next == old) {
+        // only the thread that yielded is runnable here: run another cpu's waiting thread if
+        // there is one, or a cpu with one busy thread never shares the others' work
+        struct thread *t = steal(cpu->id);
+        if (t != NULL) {
+            enqueue(rq, old);
+            next = t;
+        }
+    }
     if (next == NULL)
         next = steal(cpu->id);
     if (next == NULL)
@@ -252,10 +351,21 @@ static void schedule_locked(void)
         __atomic_fetch_or(&idle_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
     else
         __atomic_fetch_and(&idle_cpus, ~(1ULL << cpu->id), __ATOMIC_SEQ_CST);
+
+    // tickless: an idle cpu sleeps until the earliest timed waiter (or an IPI); a busy one also
+    // gets a timer interrupt after a slice, to give the next thread its turn
+    uint64_t at = __atomic_load_n(&timed_earliest, __ATOMIC_ACQUIRE);
+    if (next != cpu->idle) {
+        uint64_t slice_end = timer_ns() + timer_slice_ns();
+        at = slice_end < at ? slice_end : at;
+    }
+    timer_arm(at);
     if (next == old) {
         spin_unlock(&rq->lock);
         return;
     }
+    if (next->running || next->dead)
+        panic("schedule: thread %s is running on another cpu or dead", next->name);
     old->running = false;
     next->running = true;
 
@@ -407,6 +517,8 @@ void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline)
     t->wake_at = deadline;
     t->timed_next = timed;
     timed = t;
+    if (deadline < timed_earliest) // wait_on's schedule() arms this cpu's timer for it
+        __atomic_store_n(&timed_earliest, deadline, __ATOMIC_RELEASE);
     spin_unlock(&waitq_lock);
 
     wait_on(wq, lock);
@@ -422,10 +534,16 @@ void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline)
 void sched_wake_expired(uint64_t now)
 {
     spin_lock(&waitq_lock);
-    // one not asleep yet is skipped: it falls asleep, and the next tick wakes it
-    for (struct thread *t = timed; t != NULL; t = t->timed_next)
+    // one not asleep yet is skipped, but its deadline stays in timed_earliest: when it falls
+    // asleep, its schedule() arms the timer for a deadline already past, which wakes it at once
+    uint64_t earliest = UINT64_MAX;
+    for (struct thread *t = timed; t != NULL; t = t->timed_next) {
         if (t->blocked && t->wake_at <= now)
             unblock(t);
+        else if (t->wake_at < earliest)
+            earliest = t->wake_at;
+    }
+    __atomic_store_n(&timed_earliest, earliest, __ATOMIC_RELEASE);
     spin_unlock(&waitq_lock);
 }
 

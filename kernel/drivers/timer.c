@@ -10,17 +10,18 @@
 #include "core/sched.h"
 #include "drivers/timer.h"
 
-static volatile uint64_t ticks;
+static volatile uint64_t ticks; // without one-shot timers only
 static uint32_t tick_hz;
+static bool oneshot;      // the timer fires when timer_arm says; else it ticks tick_hz times a second
+static bool tsc_deadline; // one-shot in the LAPIC's TSC-deadline mode
 
 static void timer_irq(void)
 {
-    if(this_cpu()->id == 0) // every cpu has its own timer, but only one may count time
-    {
+    // ticking, every cpu has its own timer but only one may count time
+    if (!oneshot && this_cpu()->id == 0)
         ticks++;
-        sched_wake_expired(timer_ns());
-    }
-    schedule(); // every tick (10 ms at 100 hz) the next thread gets the cpu
+    sched_wake_expired(timer_ns()); // one-shot: the cpu whose timer fired, which armed it for a sleeper or a slice
+    schedule(); // the next thread gets the cpu after a slice (10 ms at 100 hz); schedule() arms the timer again
 }
 
 // ---- the clock: the TSC, calibrated against the HPET ----
@@ -38,6 +39,7 @@ struct hpet_table {
 
 static uint64_t tsc_boot; // the TSC when calibrated
 static uint64_t tsc_mult; // ns = ((tsc - tsc_boot) * tsc_mult) >> 32; 0 until calibrated
+static uint64_t tsc_per_ns; // tsc = tsc_boot + ((ns * tsc_per_ns) >> 32), for timer_arm
 
 static void cpuid(uint32_t leaf, uint32_t r[4])
 {
@@ -70,6 +72,7 @@ static void tsc_calibrate(void)
 
     uint64_t elapsed_ns = (h1 - h0) * period_fs / 1000000;
     tsc_mult = (elapsed_ns << 32) / (c1 - c0);
+    tsc_per_ns = ((c1 - c0) << 32) / elapsed_ns;
     tsc_boot = c0; // before this, timer_ns() was 0: no tick has happened yet
 
     uint32_t r[4];
@@ -85,31 +88,81 @@ static void tsc_calibrate(void)
             ((c1 - c0) * 1000 / elapsed_ns), invariant ? "" : "not ");
 }
 
+static void start_this_cpu(void)
+{
+    if (!oneshot)
+    {
+        lapic_timer_start(tick_hz);
+        return;
+    }
+    lapic_timer_oneshot_start(tsc_deadline);
+    timer_arm(timer_ns() + timer_slice_ns()); // until the scheduler first arms it
+}
+
 void timer_init(uint32_t hz)
 {
     tick_hz = hz;
     tsc_calibrate();
     irq_register(IRQ_LAPIC_TIMER, timer_irq);
-    lapic_timer_start(hz);
+    // shortcut: one-shot needs the TSC clock (an HPET); without one every cpu ticks and sleeps round up to a tick
+    oneshot = tsc_mult != 0;
+    uint32_t r[4];
+    cpuid(1, r);
+    tsc_deadline = r[2] & (1 << 24);
+    if (oneshot)
+        kprintf("timer: one-shot, %s\n", tsc_deadline ? "TSC-deadline mode" : "LAPIC counter");
+    start_this_cpu();
 }
 
 void timer_init_ap(void)
 {
-    lapic_timer_start(tick_hz);
+    start_this_cpu();
+}
+
+uint64_t timer_slice_ns(void)
+{
+    return 1000000000ULL / tick_hz;
 }
 
 uint64_t timer_ticks(void)
 {
-    return ticks;
+    return oneshot ? timer_ns() / timer_slice_ns() : ticks;
 }
+
+void timer_arm(uint64_t deadline)
+{
+    if (!oneshot)
+        return;
+    if (tsc_deadline)
+    {
+        uint64_t tsc = 0; // disarmed
+        if (deadline != UINT64_MAX)
+        {
+            tsc = tsc_boot + (uint64_t)(((unsigned __int128)deadline * tsc_per_ns) >> 32);
+            tsc = tsc == 0 ? 1 : tsc;
+        }
+        lapic_timer_at_tsc(tsc);
+        return;
+    }
+    uint64_t now = timer_ns();
+    lapic_timer_in(deadline == UINT64_MAX ? UINT64_MAX : deadline > now ? deadline - now : 0);
+}
+
+// Sleeps in a wait queue nobody wakes but the timer (and signals, which only end one round early).
+// It used to wait with hlt, so the cpu never looked idle: new threads went elsewhere, and a thread
+// that slept forever (virtio-gpu's) kept a cpu to itself, which hung the smp stress test.
+static spinlock_t sleep_lock = SPINLOCK_INIT;
+static struct waitq sleepers = WAITQ_INIT;
 
 void timer_sleep_ms(uint64_t ms)
 {
-    uint64_t end = ticks + (ms * tick_hz + 999) / 1000;
-    
-    while (ticks < end)
-        wait_for_interrupt();
+    uint64_t deadline = timer_ns() + ms * 1000000;
+    uint64_t flags = spin_lock_irqsave(&sleep_lock);
+    while (timer_ns() < deadline)
+        wait_on_until(&sleepers, &sleep_lock, deadline);
+    spin_unlock_irqrestore(&sleep_lock, flags);
 }
+
 uint64_t timer_ns(void)
 {
     if (tsc_mult == 0)

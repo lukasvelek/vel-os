@@ -24,21 +24,27 @@ struct cred {
 struct process {
     int64_t pid;
     int64_t pgid;               // process group, for Ctrl-C and kill(-pgid)
+    int64_t sid;                // session (M26d): the pid of the setsid() caller that began it
+    struct tty *ctty;           // controlling terminal (a reference), or NULL; changed by its own threads
     char name[64];              // the thread's name points here
     // guarded by process_lock:
     struct process *parent;     // NULL for processes the kernel started (init)
     struct process *children;   // linked through sibling
     struct process *sibling;
     struct process *next;       // in the list of all processes
-    struct thread *thread;      // NULL until it first runs
+    struct thread *threads;     // its running threads, linked through thread_user.next (M26b)
+    uint32_t nthreads;          // threads created and not gone yet (also read with __atomic, vmm.c)
+    struct thread *zapper;      // the thread ending the others (exit or execve), or NULL
+    struct waitq threads_left;  // the zapper sleeps here until it is the only thread
     bool zombie;                // exited, waiting for its parent to collect status
     int status;                 // wait status (W_EXITCODE / W_SIGNALED), once a zombie
     struct waitq child_exited;  // the process sleeps here in waitpid
     // written by any cpu with __atomic:
-    uint64_t pending;           // bit n: signal n was sent and not dealt with yet
-    // only touched by the process's own thread:
+    uint64_t pending;           // bit n: signal n was sent to the process and no thread took it yet
+    // shortcut: only touched by the process's threads, which don't lock them against each other
+    // (actions, fds, cwd, cred); give them a lock when programs share fds across threads heavily
     struct sys_sigaction actions[NSIG];
-    uint64_t blocked;           // bit n: signal n waits in pending until unblocked
+    uint64_t start_blocked;     // the signal mask its first thread starts with (fork)
     struct uspace mem;
     struct file *fds[FD_MAX];
     uint64_t cloexec;           // bit n: fd n closes at execve
@@ -61,13 +67,36 @@ int process_wait(int64_t pid);
 int64_t process_fork(struct interrupt_frame *f);
 int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[], char *const envp[]);
 int64_t process_waitpid(int64_t pid, int *status, int options);
-__attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE or W_SIGNALED
+__attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE or W_SIGNALED; ends all threads
+// clone (M26b): a new thread of the current process, starting in user mode with f's registers but
+// rax 0, rsp stack and fs base tls. Returns its tid or -errno.
+int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls);
+__attribute__((noreturn)) void process_thread_exit(void); // the last thread's exit ends the process with 0
+int64_t process_gettid(void);
+int64_t process_tgkill(int64_t pid, int64_t tid, int sig);
 int64_t process_kill(int64_t pid, int sig); // only processes the caller may signal (same user, or root)
 int64_t process_kill_group(int64_t pgid, int sig); // for the kernel (Ctrl-C): no permission check
 int64_t process_sigaction(int sig, const struct sys_sigaction *act, struct sys_sigaction *old);
 int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old);
 void process_sigreturn(struct interrupt_frame *f);
 int64_t process_getppid(void);
+int64_t process_setsid(void);
+// /proc (M26f): what ps shows of a process, copied out from under the process lock
+struct process_info {
+    int64_t pid, ppid, pgid, sid;
+    uint32_t uid, nthreads;
+    char state;   // 'R' alive (running or sleeping: not told apart), 'Z' a zombie
+    char name[64];
+};
+#define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
+int process_snapshot(struct process_info *out, int max); // how many it filled
+int64_t process_getsid(int64_t pid);
+// controlling terminals (M26d), for tty.c: the caller's
+struct tty;
+bool process_has_ctty(struct tty *t);                 // t is the caller's session's terminal
+int process_acquire_ctty(struct tty *t, bool steal);  // TIOCSCTTY; steal: from another session (root)
+int process_drop_ctty(struct tty *t);                 // TIOCNOTTY
+struct tty *process_ctty(void);                       // with a reference, or NULL (/dev/tty)
 int64_t process_setpgid(int64_t pid, int64_t pgid);
 int64_t process_getpgid(int64_t pid);
 int64_t process_setuid(uint64_t uid);
