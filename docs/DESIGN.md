@@ -96,6 +96,9 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M24 | Audio | Intel HDA and virtio-sound; simple PCM device; SDL audio backend | A ported game plays sound |
 | M25 | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling | Installs to and boots from a real laptop's disk and survives suspend/resume |
 | Later | | IPv6 (lwIP has it), TLS (mbedTLS), SSH port, page cache and SMP scalability (lock contention, load balancing), tickless timer | |
+| M26 | Desktop groundwork | ptys (`/dev/ptmx`, `/dev/pts/N`) with the tty line discipline moved onto them; `setsid` and controlling terminals; `ioctl` (`TIOCGWINSZ`, termios, `/dev/input` ranges); AF_UNIX sockets with `SCM_RIGHTS`; threads (`clone`, real futexes); USB hubs and hot plug | A program on a pty sees its window size and gets Ctrl-C; a client connects to a running server over AF_UNIX and receives an shm fd; `pthread_create` works and SDL audio plays from its own thread; a mouse plugged in after boot works |
+| M27 | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
+| M28 | Complete window manager & apps | Several windows per program, titles, resize, maximize/minimize, Alt+Tab, clipboard, cursor shapes; scroll wheel, USB key repeat, double-click, keyboard layouts (Czech first); fonts (libschrift or stb_truetype) and a small UI library (microui or Nuklear); virtio-gpu with its own resources (resolution change, hardware cursor); file manager, text editor, settings (resolution, layout, volume), image viewer, task manager (process list via `/proc` or a syscall) | Everyday use (files, editing, settings) works from the desktop alone |
 
 ## 6. SMP plan
 
@@ -152,6 +155,12 @@ memory map/unmap runs without crashes or corruption.
   GUI software expect shared libraries; static ports of them are painful.
 - **Self-hosting (M22) before graphics (M23).** Once VEL OS builds itself, most
   later work can happen inside it. The two can swap without breaking anything.
+
+- **After Later: the desktop (M26–M28).** The goal is that a user never needs the
+  text console. Kernel features first (M26), since a terminal needs ptys and late
+  clients need AF_UNIX; then the smallest session that replaces the console (M27:
+  terminal, greeter, panel); then everything that makes the WM complete (M28).
+  The text console stays as the recovery path. No X11/Wayland compatibility for now.
 
 ### Rules
 
