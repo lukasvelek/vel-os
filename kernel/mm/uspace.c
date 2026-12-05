@@ -203,15 +203,16 @@ static int64_t unmap(struct uspace *us, uint64_t start, uint64_t end)
 }
 
 int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
-                    struct vnode *file, uint64_t offset)
+                    struct vnode *file, uint64_t offset, const uint64_t *shared)
 {
     // flags that change nothing here: memory is never reserved up front anyway
     flags &= ~(uint64_t)(MAP_NORESERVE | MAP_POPULATE | MAP_STACK);
     uint64_t kind = flags & (MAP_SHARED | MAP_PRIVATE);
     if (len == 0 || len > USER_LIMIT || (prot & ~(uint64_t)(PROT_READ | PROT_WRITE | PROT_EXEC))
         || (flags & ~(uint64_t)(MAP_FIXED | MAP_ANONYMOUS | MAP_SHARED | MAP_PRIVATE)) != 0
-        || (file == NULL ? kind != MAP_PRIVATE : kind == 0 || kind == (MAP_SHARED | MAP_PRIVATE)))
-        return -EINVAL; // shortcut: no shared anonymous memory (it needs a page cache)
+        || (shared != NULL ? kind != MAP_SHARED
+            : file == NULL ? kind != MAP_PRIVATE : kind == 0 || kind == (MAP_SHARED | MAP_PRIVATE)))
+        return -EINVAL; // shortcut: no shared anonymous memory (it needs a page cache); SYS_SHM instead
     len = ALIGN_UP(len, PAGE_SIZE);
 
     if (flags & MAP_FIXED)
@@ -232,6 +233,12 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
     int err = uspace_add(us, addr, addr + len, prot);
     if (err < 0)
         return err;
+    if (shared != NULL) // all at once: the area doesn't remember them
+    {
+        for (uint64_t off = 0; off < len; off += PAGE_SIZE)
+            vmm_user_map(addr + off, shared[off / PAGE_SIZE], pte_flags(prot) | PTE_SHARED);
+        return (int64_t)addr;
+    }
     if (file == NULL)
         return (int64_t)addr;
 

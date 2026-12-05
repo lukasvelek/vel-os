@@ -24,7 +24,7 @@
 #define SYS_TCSETPGRP   18 // tcsetpgrp(pgid): the console's foreground process group (gets Ctrl-C)
 #define SYS_SIGPROCMASK 19 // sigprocmask(how, const uint64_t *set or NULL, uint64_t *old or NULL)
 #define SYS_SIGRETURN   20 // sigreturn(): only from the restorer a handler returns to
-#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous, or a file copied in (MAP_PRIVATE, or MAP_SHARED read-only)
+#define SYS_MMAP        21 // mmap(addr, len, prot, flags, fd, offset) -> address; anonymous, a file copied in (MAP_PRIVATE, or MAP_SHARED read-only), or SYS_SHM memory (MAP_SHARED)
 #define SYS_MUNMAP      22 // munmap(addr, len)
 #define SYS_BRK         23 // brk(addr) -> the new break; brk(0) reports it
 #define SYS_SET_FS_BASE 24 // set_fs_base(addr): the thread pointer (TLS)
@@ -73,6 +73,7 @@
 #define SYS_PREAD       62 // pread(fd, buf, len, offset): a file; the fd's offset stays
 #define SYS_PWRITE      63 // pwrite(fd, buf, len, offset)
 #define SYS_GETRANDOM   64 // getrandom(buf, len): len random bytes (RDRAND), returns len
+#define SYS_SHM         65 // shm(size) -> fd of new zeroed shared memory (<= 64 MiB) for mmap(MAP_SHARED); fstat gives its size
 
 #define SYS_STAT_FILE       1
 #define SYS_STAT_DIR        2
@@ -81,6 +82,17 @@
 #define SYS_STAT_PIPE_WRITE 5
 #define SYS_STAT_CHR        6 // a device in /dev other than the tty
 #define SYS_STAT_SOCKET     7
+#define SYS_STAT_SHM        8 // from SYS_SHM
+
+// /dev/input's events (struct sys_input_event): Linux's values
+#define SYS_EV_SYN     0
+#define SYS_EV_KEY     1 // code: a Linux key code (KEY_*) or button; value 1 pressed, 0 released
+#define SYS_EV_REL     2 // code: SYS_REL_*; value: how far
+#define SYS_REL_X      0
+#define SYS_REL_Y      1
+#define SYS_BTN_LEFT   0x110
+#define SYS_BTN_RIGHT  0x111
+#define SYS_BTN_MIDDLE 0x112
 
 // Linux's values, named with SYS_ because lwIP's headers use the plain names for other values
 #define SYS_AF_INET       2
@@ -236,6 +248,13 @@ struct sys_sockaddr_in {
 struct sys_pollfd {
     int32_t fd;         // < 0: skipped
     int16_t events, revents;
+};
+
+// Linux's struct input_event (time since boot)
+struct sys_input_event {
+    int64_t sec, usec;
+    uint16_t type, code; // SYS_EV_*
+    int32_t value;
 };
 
 // what the second handler argument points at (the start of Linux's siginfo_t)

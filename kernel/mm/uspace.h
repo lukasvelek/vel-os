@@ -41,10 +41,11 @@ bool user_readable(uint64_t addr, uint64_t len);
 bool user_writable(uint64_t addr, uint64_t len);
 
 struct vnode;
-// mmap: anonymous memory (file NULL) or a copy of file from offset (page aligned; the caller checked
-// the file may be read). Returns the address or -errno.
+// mmap: anonymous memory (file and shared NULL), a copy of file from offset (page aligned; the caller
+// checked the file may be read), or with MAP_SHARED the physical pages in shared (at least len
+// bytes of them; mapped at once, PTE_SHARED). Returns the address or -errno.
 int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
-                    struct vnode *file, uint64_t offset);
+                    struct vnode *file, uint64_t offset, const uint64_t *shared);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
 // changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped
 int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot);

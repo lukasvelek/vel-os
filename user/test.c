@@ -20,6 +20,7 @@
 #include <sys/reboot.h>
 #include <time.h>
 #include "raw_syscall.h"
+#include "wm.h"
 
 static int failures;
 static int capture_uid = -1; // >= 0: run_capture's program runs as this user (and group)
@@ -462,7 +463,7 @@ static int as_user(void)
     check(open("/etc/shadow", O_RDONLY) == -1 && errno == EACCES, "user: can't read /etc/shadow");
     check(open("/tmp/private/f", O_RDONLY) == -1, "user: can't open a file in root's 0700 directory");
     check(open("/bin/new", O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES, "user: can't create files in /bin");
-    check(open("/dev/kbd", O_RDONLY) == -1 && errno == EACCES, "user: can't read root's keyboard");
+    check(open("/dev/input", O_RDONLY) == -1 && errno == EACCES, "user: can't read root's keyboard and mouse");
     check(unlink("/tmp/secret") == -1 && errno == EPERM, "user: can't remove root's file from sticky /tmp");
     check(chmod("/tmp/secret", 0666) == -1 && errno == EPERM, "user: can't chmod root's file");
     check(chown("/tmp/secret", 1000, 1000) == -1 && errno == EPERM, "user: can't chown");
@@ -554,13 +555,13 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 7, "readdir /dev lists 7 devices");
+    check(count == 6, "readdir /dev lists 6 devices");
     if (dir != NULL)
         closedir(dir);
 
-    // nobody moves the test machine's USB mouse, so nothing is queued; reads are whole reports
-    fd = open("/dev/mouse", O_RDONLY);
-    check(fd >= 0 && read(fd, buf, sizeof(buf)) == 0 && read(fd, buf, 2) == 0, "/dev/mouse is empty and doesn't block");
+    // nobody types or moves the test machine's mouse, so nothing is queued; reads are whole events
+    fd = open("/dev/input", O_RDONLY);
+    check(fd >= 0 && read(fd, buf, sizeof(buf)) == 0 && read(fd, buf, 2) == 0, "/dev/input is empty and doesn't block");
     close(fd);
 
     struct { uint32_t width, height, pitch, bpp; } fb;
@@ -568,9 +569,103 @@ static void test_devices(void)
     check(fd >= 0 && read(fd, &fb, sizeof(fb)) == sizeof(fb) && fb.bpp == 32 && fb.height > 0
         && fb.pitch >= fb.width * 4 && read(fd, &fb, sizeof(fb)) == 0, "/dev/fbinfo describes the framebuffer once");
     close(fd);
-    fd = open("/dev/kbd", O_RDONLY);
-    check(fd >= 0 && read(fd, buf, sizeof(buf)) == 0, "/dev/kbd is empty and doesn't block");
+}
+
+// ---- M23: graphics ----
+
+#define WM_TEST_COLOUR 0x123456
+
+// pixels of colour (0x00RRGGBB) on the screen
+static long count_on_screen(uint32_t colour)
+{
+    struct { uint32_t width, height, pitch, bpp; } fb;
+    static uint32_t row[4096];
+    int info = open("/dev/fbinfo", O_RDONLY), screen = open("/dev/fb0", O_RDONLY);
+    long found = 0;
+    if (info >= 0 && screen >= 0 && read(info, &fb, sizeof(fb)) == sizeof(fb) && fb.width <= 4096)
+        for (uint32_t y = 0; y < fb.height; y++)
+        {
+            if (lseek(screen, (off_t)y * fb.pitch, SEEK_SET) < 0 || read(screen, row, fb.width * 4) != (long)fb.width * 4)
+                break;
+            for (uint32_t x = 0; x < fb.width; x++)
+                found += (row[x] & 0xFFFFFF) == colour;
+        }
+    close(info);
+    close(screen);
+    return found;
+}
+
+// test --wm-client, run by wm: a 64x48 window of one colour, which must show up whole
+static int wm_client(void)
+{
+    size_t size;
+    uint32_t *pixels = wm_pixels(&size);
+    if (pixels == NULL || size < 64 * 48 * 4)
+        return printf("wm-client: no window buffer\n"), 1;
+    for (int i = 0; i < 64 * 48; i++)
+        pixels[i] = WM_TEST_COLOUR;
+    struct wm_event e;
+    if (wm_present(64, 48) < 0 || wm_event(&e) != 0) // nothing happened yet, and reading doesn't block
+        return printf("wm-client: present or events failed\n"), 1;
+    usleep(300000); // wm draws it
+    long found = count_on_screen(WM_TEST_COLOUR);
+    printf(found == 64 * 48 ? "wm-client: ok\n" : "wm-client: %ld pixels, expected 3072\n", found);
+    return found != 64 * 48;
+}
+
+static void test_graphics(void)
+{
+    // shared memory: one buffer, the same pages in parent and child
+    check(RAW1(SYS_SHM, 0) == -EINVAL && RAW1(SYS_SHM, (64ULL << 20) + 1) == -EINVAL, "shm: size 0 or over 64 MiB is EINVAL");
+    int fd = RAW1(SYS_SHM, 8192);
+    struct stat st;
+    check(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == 8192, "shm: fstat gives the size");
+    check(mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0) == MAP_FAILED && errno == EINVAL
+          && mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 8192) == MAP_FAILED, "shm: only MAP_SHARED, only inside");
+    volatile uint32_t *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(p != MAP_FAILED && p[0] == 0 && p[2047] == 0, "shm: mmap MAP_SHARED, zeroed");
+    if (p != MAP_FAILED)
+    {
+        int pid = fork();
+        if (pid == 0)
+        {
+            p[0] = 0xC0FFEE; // not copy-on-write: the parent sees it
+            p[2047] = 7;
+            _exit(0);
+        }
+        waitpid(pid, NULL, 0);
+        p[1] = 1;
+        check(p[0] == 0xC0FFEE && p[2047] == 7 && mprotect((void *)p, 8192, PROT_READ | PROT_WRITE) == 0 && p[1] == 1,
+              "shm: a forked child's writes reach the parent");
+        munmap((void *)p, 8192);
+    }
     close(fd);
+
+    // nonblocking pipes (how wm talks to its clients)
+    int fds[2];
+    char buf[512] = { 0 };
+    check(pipe2(fds, O_NONBLOCK) == 0 && read(fds[0], buf, 1) == -1 && errno == EAGAIN, "pipe2 O_NONBLOCK: empty read is EAGAIN");
+    long total = 0, n;
+    while ((n = write(fds[1], buf, sizeof(buf))) > 0)
+        total += n;
+    check(n == -1 && errno == EAGAIN && total > 0 && total % sizeof(buf) == 0, "O_NONBLOCK: a full pipe's write is EAGAIN, small writes whole");
+    close(fds[0]);
+    close(fds[1]);
+    check(pipe(fds) == 0 && fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0 && (fcntl(fds[0], F_GETFL) & O_NONBLOCK)
+          && read(fds[0], buf, 1) == -1 && errno == EAGAIN, "fcntl F_SETFL O_NONBLOCK on a pipe");
+    close(fds[0]);
+    close(fds[1]);
+
+    // the window server, with a client of ours and with an SDL program
+    char out[256];
+    char *wm[] = { "/bin/wm", "/bin/test", "--wm-client", NULL };
+    int status = run_capture(wm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-client: ok\n") == 0, "wm: a client's window shows on the screen");
+    printf("%s", out);
+    char *sdl[] = { "/bin/wm", "sdltest", NULL };
+    status = run_capture(sdl, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "sdltest: ok\n") == 0, "SDL: a window through the SDL port's renderer");
+    printf("%s", out);
 }
 
 // a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go
@@ -1364,6 +1459,8 @@ int main(int argc, char **argv)
         printf("%s\n", fstat(atoi(argv[2]), &st) == 0 ? "open" : "closed");
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--wm-client") == 0)
+        return wm_client();
     if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
     {
         printf("%d %s\n", argc, argv[argc - 1]);
@@ -1384,6 +1481,7 @@ int main(int argc, char **argv)
     test_users();
     test_disk();
     test_devices();
+    test_graphics();
     test_signals();
     test_signal_handlers();
     test_memory();

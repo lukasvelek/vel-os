@@ -368,9 +368,9 @@ static void run_tests(bool aml)
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 8)
+    if (bound != 9)
     {
-        kprintf("make test: %d PCI drivers bound, expected 8\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 9\n", bound);
         ok = false;
     }
     // both cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up

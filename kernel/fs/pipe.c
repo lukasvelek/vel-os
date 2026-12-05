@@ -34,6 +34,11 @@ static int64_t pipe_read(struct file *f, void *buf, uint64_t len)
             spin_unlock_irqrestore(&p->lock, flags);
             return 0; // end of file: nobody can write any more
         }
+        if (f->flags & O_NONBLOCK)
+        {
+            spin_unlock_irqrestore(&p->lock, flags);
+            return -EAGAIN;
+        }
         if (signal_pending())
         {
             spin_unlock_irqrestore(&p->lock, flags);
@@ -51,8 +56,9 @@ static int64_t pipe_read(struct file *f, void *buf, uint64_t len)
     return n;
 }
 
-// Writes everything, waiting for room as needed. Returns early only on a signal or when the
-// last reader is gone (then the writer also gets SIGPIPE).
+// Writes everything, waiting for room as needed. Returns early only on a signal, when the
+// last reader is gone (then the writer also gets SIGPIPE), or with O_NONBLOCK when it is full
+// (what fitted, or -EAGAIN). Reads with O_NONBLOCK give -EAGAIN instead of waiting.
 static int64_t pipe_write(struct file *f, const void *buf, uint64_t len)
 {
     struct pipe *p = f->priv;
@@ -69,8 +75,15 @@ static int64_t pipe_write(struct file *f, const void *buf, uint64_t len)
             err = -EPIPE;
             break;
         }
-        if (p->head - p->tail == PIPE_SIZE)
+        // like Linux's PIPE_BUF: a short non-blocking write goes in whole or not at all
+        bool whole = n == 0 && len <= PIPE_SIZE && PIPE_SIZE - (p->head - p->tail) < len;
+        if (p->head - p->tail == PIPE_SIZE || ((f->flags & O_NONBLOCK) && whole))
         {
+            if (f->flags & O_NONBLOCK)
+            {
+                err = -EAGAIN;
+                break;
+            }
             if (signal_pending())
             {
                 err = -EINTR;

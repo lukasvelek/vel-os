@@ -24,7 +24,3 @@ int usb_hid_probe(struct usb_dev *u, const uint8_t *desc, const uint8_t *end);
 int usb_storage_probe(struct usb_dev *u, const uint8_t *desc, const uint8_t *end);
 
 extern int usb_keyboards, usb_mice; // bound so far (make test checks them)
-
-// /dev/mouse: boot-protocol reports, 3 bytes each (buttons, dx, dy as int8); whole reports
-// only, 0 if none are waiting (it doesn't block)
-int64_t usb_mouse_read(void *buf, uint64_t len);

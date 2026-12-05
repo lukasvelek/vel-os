@@ -2,10 +2,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "fs/devfs.h"
-#include "drivers/usb.h"
 #include "core/syscall.h"
 #include "lib/string.h"
-#include "drivers/kbd_raw.h"
+#include "drivers/input.h"
+#include "drivers/console.h"
 
 struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
@@ -50,30 +50,29 @@ static int64_t fb_read(struct file *f, void *buf, uint64_t len)
     return len;
 }
 
-// shortcut: the kernel console draws on the same pixels; give the framebuffer to one owner with the window server (M23)
+static struct { uint32_t width, height, pitch, bpp; } fb_info; // /dev/fbinfo, for programs that draw on fb0
+
 static int64_t fb_write(struct file *f, const void *buf, uint64_t len)
 {
     uint64_t n = fb_span(f, len);
     if (n == 0 && len > 0)
         return -ENOSPC;
     memcpy(fb_bytes + f->offset, buf, n);
+    screen_changed(f->offset / fb_info.pitch, (f->offset + n - 1) / fb_info.pitch + 1);
     f->offset += n;
     return n;
 }
 
-static const struct file_ops null_ops = { .read = null_read, .write = sink_write };
-static const struct file_ops zero_ops = { .read = zero_read, .write = sink_write };
-static const struct file_ops fb_ops = { .read = fb_read, .write = fb_write };
-
-static int64_t mouse_read(struct file *f, void *buf, uint64_t len)
+// while fb0 is open, its owner has the screen: the kernel console stops drawing on it
+static void fb_close(struct file *f)
 {
     (void)f;
-    return usb_mouse_read(buf, len);
+    console_pause(false);
 }
 
-static const struct file_ops mouse_ops = { .read = mouse_read, .write = sink_write };
-
-static struct { uint32_t width, height, pitch, bpp; } fb_info; // /dev/fbinfo, for programs that draw on fb0
+static const struct file_ops null_ops = { .read = null_read, .write = sink_write };
+static const struct file_ops zero_ops = { .read = zero_read, .write = sink_write };
+static const struct file_ops fb_ops = { .read = fb_read, .write = fb_write, .close = fb_close };
 
 static int64_t fbinfo_read(struct file *f, void *buf, uint64_t len)
 {
@@ -88,29 +87,28 @@ static int64_t fbinfo_read(struct file *f, void *buf, uint64_t len)
     return sizeof(fb_info);
 }
 
-static int64_t kbd_read(struct file *f, void *buf, uint64_t len)
+static int64_t input_dev_read(struct file *f, void *buf, uint64_t len)
 {
     (void)f;
-    return kbd_raw_read(buf, len);
+    return input_read(buf, len);
 }
 
-static void kbd_close(struct file *f)
+static void input_dev_close(struct file *f)
 {
     (void)f;
-    kbd_raw_close();
+    input_close();
 }
 
 static const struct file_ops fbinfo_ops = { .read = fbinfo_read, .write = sink_write };
-static const struct file_ops kbd_ops = { .read = kbd_read, .write = sink_write, .close = kbd_close };
+static const struct file_ops input_ops = { .read = input_dev_read, .write = sink_write, .close = input_dev_close };
 
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
     { .name = "zero", .ops = &zero_ops, .mode = 0666 },
     { .name = "tty",  .ops = NULL, .mode = 0666 },
     { .name = "fb0",  .ops = &fb_ops, .mode = 0600 },       // the screen: only its owner reads it
-    { .name = "mouse", .ops = &mouse_ops, .mode = 0600 },
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
-    { .name = "kbd", .ops = &kbd_ops, .mode = 0600 },       // every key typed: no keyloggers
+    { .name = "input", .ops = &input_ops, .mode = 0600 },   // every key typed: no keyloggers
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
@@ -168,8 +166,10 @@ struct file *devfs_open(struct vnode *dev)
 
     struct file *f = file_alloc(n->ops, SYS_STAT_CHR);
     f->vnode = dev;
-    if (n->ops == &kbd_ops)
-        kbd_raw_open();
+    if (n->ops == &input_ops)
+        input_open();
+    if (n->ops == &fb_ops)
+        console_pause(true);
     return f;
 }
 

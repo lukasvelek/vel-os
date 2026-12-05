@@ -5,7 +5,7 @@
 # (plus VELOS_CXX_ROOT once libc++ is built) for tools/velos-cc, which ports with a build() use.
 set -eu
 name=$1
-url= sha256= commit= src=. skip= cflags=
+url= sha256= commit= src=. skip= cflags= libs=
 . ports/$name/recipe
 # sources and build directories: PORTS_DIR, if set, puts them somewhere faster than build/ (on WSL,
 # the Linux side rather than /mnt/c: big ports like llvm build many times faster there)
@@ -65,4 +65,4 @@ done
 for f in ports/$name/*.c; do
 	if [ -e "$f" ]; then compile $f; fi
 done
-$PORT_LD $PORT_CRT $dir/obj/*.o $PORT_LIBS -o $out/bin/$name
+$PORT_LD $PORT_CRT $dir/obj/*.o $libs $PORT_LIBS -o $out/bin/$name

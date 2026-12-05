@@ -32,7 +32,7 @@ static void ask(const char *prompt, char *buf, size_t size, int echo)
 int main(void)
 {
     // the console's user gets the screen and the raw input devices (root's, 0600, at boot)
-    static const char *const devices[] = { "/dev/fb0", "/dev/kbd", "/dev/mouse" };
+    static const char *const devices[] = { "/dev/fb0", "/dev/input" };
     char name[64], password[128];
     struct passwd *pw;
 

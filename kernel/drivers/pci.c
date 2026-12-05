@@ -24,9 +24,9 @@
 
 // every driver; pci_init offers each device to them in this order
 extern const struct pci_driver edu_driver, e1000e_driver, virtio_net_driver, virtio_blk_driver, ahci_driver, nvme_driver,
-    xhci_driver;
+    xhci_driver, virtio_gpu_driver;
 static const struct pci_driver *const drivers[] = {
-    &edu_driver, &e1000e_driver, &virtio_net_driver, &virtio_blk_driver, &ahci_driver, &nvme_driver, &xhci_driver
+    &edu_driver, &e1000e_driver, &virtio_net_driver, &virtio_blk_driver, &ahci_driver, &nvme_driver, &xhci_driver, &virtio_gpu_driver
 };
 
 struct mcfg_entry {

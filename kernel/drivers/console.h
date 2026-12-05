@@ -1,6 +1,16 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include <limine.h>
 
 void console_init(struct limine_framebuffer *fb);
-void console_write(const char *buf, size_t len);
+void console_write(const char *buf, size_t len); // kprintf's; text written while paused shows at the end of the pause
+struct limine_framebuffer *console_framebuffer(void); // the screen it draws on
+// Starts (true) or ends one pause: while any is on, a program owns the screen (/dev/fb0 is open)
+// and the console doesn't draw.
+void console_pause(bool pause);
+
+// Rows [y0, y1) of the screen changed (virtio_gpu.c sends them to the host; nothing without one).
+// Any context.
+void screen_changed(uint32_t y0, uint32_t y1);

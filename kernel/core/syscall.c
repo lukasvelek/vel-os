@@ -13,6 +13,7 @@
 #include "fs/devfs.h"
 #include "fs/file.h"
 #include "fs/pipe.h"
+#include "fs/shm.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "net/socket.h"
@@ -240,7 +241,6 @@ static int64_t sys_close(int64_t fd)
 
 static int64_t sys_pipe(uint64_t user_fds, uint64_t flags)
 {
-    // shortcut: O_NONBLOCK is accepted and ignored: reads and writes still block
     if (flags & ~(uint64_t)(O_CLOEXEC | O_NONBLOCK))
         return -EINVAL;
     if (!user_writable(user_fds, 2 * sizeof(int)))
@@ -248,6 +248,8 @@ static int64_t sys_pipe(uint64_t user_fds, uint64_t flags)
 
     struct file *r, *w;
     pipe_create(&r, &w);
+    r->flags |= flags & O_NONBLOCK;
+    w->flags |= flags & O_NONBLOCK;
 
     int64_t rfd = fd_install(r, flags & O_CLOEXEC);
     if (rfd < 0)
@@ -316,9 +318,9 @@ static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
         case F_GETFL:
             return f->flags;
         case F_SETFL:
-            // shortcut: O_NONBLOCK is accepted and ignored; reads and writes still block
+            // shortcut: only pipes honour O_NONBLOCK; other files still block
             mutex_lock(&f->lock);
-            f->flags = (f->flags & ~(uint32_t)O_APPEND) | (arg & O_APPEND);
+            f->flags = (f->flags & ~(uint32_t)(O_APPEND | O_NONBLOCK)) | (arg & (O_APPEND | O_NONBLOCK));
             mutex_unlock(&f->lock);
             return 0;
         default:
@@ -348,6 +350,12 @@ static int64_t sys_fstat(int64_t fd, uint64_t out)
         const struct cred *c = current_cred();
         st = (struct sys_stat){ .type = f->type, .mode = 0600, .uid = c->euid, .gid = c->egid, .nlink = 1,
                                 .ino = (uint64_t)f }; // unique while it is open
+        if (f->type == SYS_STAT_SHM)
+        {
+            uint64_t npages;
+            shm_pages(f, &npages);
+            st.size = npages * PAGE_SIZE;
+        }
     }
     return copy_to_user(out, &st, sizeof(st));
 }
@@ -427,6 +435,13 @@ static int64_t sys_getrandom(uint64_t buf, uint64_t len)
     return (int64_t)len;
 }
 
+static int64_t sys_shm(uint64_t size)
+{
+    int64_t err;
+    struct file *f = shm_create(size, &err);
+    return f != NULL ? fd_install(f, false) : err;
+}
+
 static int64_t sys_rename(uint64_t user_old, uint64_t user_new)
 {
     char old_path[PATH_MAX], new_path[PATH_MAX];
@@ -488,11 +503,21 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
 {
     struct uspace *mem = &thread_current_process()->mem;
     if (flags & MAP_ANONYMOUS)
-        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0);
+        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, NULL);
 
     struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
+    if (f->type == SYS_STAT_SHM)
+    {
+        uint64_t npages;
+        const uint64_t *pages = shm_pages(f, &npages);
+        // PROT_NONE would need the pages mapped without PTE_USER: not worth it
+        if (offset < 0 || offset % PAGE_SIZE != 0 || !(prot & PROT_READ) || len == 0
+            || (uint64_t)offset / PAGE_SIZE > npages || len > (npages - offset / PAGE_SIZE) * PAGE_SIZE)
+            return -EINVAL;
+        return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, pages + offset / PAGE_SIZE);
+    }
     if (f->type != SYS_STAT_FILE || (f->flags & O_ACCMODE) == O_WRONLY)
         return f->type == SYS_STAT_FILE ? -EACCES : -ENODEV;
     // shortcut: the file is copied in, so a shared mapping would not write back: refused if writable
@@ -500,7 +525,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
         return -ENODEV;
     if (offset < 0 || offset % PAGE_SIZE != 0)
         return -EINVAL;
-    return uspace_mmap(mem, addr, len, prot, flags, f->vnode, (uint64_t)offset);
+    return uspace_mmap(mem, addr, len, prot, flags, f->vnode, (uint64_t)offset, NULL);
 }
 
 static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
@@ -902,6 +927,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_PREAD:       result = sys_pread_pwrite(a1, a2, a3, (int64_t)a4, false); break;
         case SYS_PWRITE:      result = sys_pread_pwrite(a1, a2, a3, (int64_t)a4, true); break;
         case SYS_GETRANDOM:   result = sys_getrandom(a1, a2); break;
+        case SYS_SHM:         result = sys_shm(a1); break;
         default:              result = -ENOSYS; break;
     }
 

@@ -222,7 +222,7 @@ static uint64_t fork_table(uint64_t *src, int level)
             continue;
         }
 
-        if (e & PTE_WRITE)
+        if ((e & PTE_WRITE) && !(e & PTE_SHARED))
             e = (e & ~PTE_WRITE) | PTE_COW;
         src[i] = e;
         dst[i] = e;
@@ -347,6 +347,12 @@ bool vmm_user_map_zero(uint64_t va, uint64_t flags)
     return true;
 }
 
+void vmm_user_map(uint64_t va, uint64_t phys, uint64_t flags)
+{
+    pmm_ref(phys);
+    vmm_map_in(current_pml4(), ALIGN_DOWN(va, PAGE_SIZE), phys, flags | PTE_USER);
+}
+
 // calls leaf(pte, va, arg) for each present leaf entry in [start, end) under table (level 3 =
 // PML4), skipping empty tables
 static void walk_level(uint64_t *table, int level, uint64_t base, uint64_t start, uint64_t end,
@@ -402,7 +408,7 @@ static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)
     uint64_t e = *pte & ~(PTE_USER | PTE_WRITE | PTE_COW | PTE_NX);
     // writable again: the page may be shared since a fork, so the first write goes through vmm_user_cow
     if (flags & PTE_WRITE)
-        e |= keep != 0 ? keep : PTE_COW;
+        e |= *pte & PTE_SHARED ? PTE_WRITE : keep != 0 ? keep : PTE_COW;
     *pte = e | (flags & (PTE_USER | PTE_NX));
     invlpg(va);
 }

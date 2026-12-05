@@ -10,6 +10,7 @@
 #define PTE_PCD     (1ULL << 4)
 #define PTE_PAT     (1ULL << 7)
 #define PTE_COW     (1ULL << 9)  // ignored by the cpu: read-only now, copy on the first write
+#define PTE_SHARED  (1ULL << 10) // ignored by the cpu: shared memory (SYS_SHM), never copy-on-write
 #define PTE_NX      (1ULL << 63)
 #define PTE_ADDR    0x000FFFFFFFFFF000ULL
 
@@ -30,6 +31,7 @@ uint64_t vmm_fork_address_space(void); // copy-on-write clone; 0 if out of memor
 uint64_t vmm_user_entry(uint64_t va);   // the page table entry for va, 0 if none
 int vmm_user_cow(uint64_t va);          // copies the copy-on-write page at va: 1 done, 0 not one, -1 out of memory
 bool vmm_user_map_zero(uint64_t va, uint64_t flags); // maps a new zeroed page; false if out of memory
+void vmm_user_map(uint64_t va, uint64_t phys, uint64_t flags); // maps phys at va, taking a reference to it
 void vmm_user_unmap(uint64_t start, uint64_t end);   // unmaps and frees the pages in [start, end)
 // Gives the present pages in [start, end) these of flags: PTE_WRITE, PTE_NX and PTE_USER (without
 // it user code can't touch them: PROT_NONE). Writable pages stay read-only until the first write

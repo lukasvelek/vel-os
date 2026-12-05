@@ -82,6 +82,12 @@ $(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh 
 	touch $@
 
 build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
+build/ports/doom/installed: build/ports/sdl2/installed # doom links the sdl2 port's libSDL2.a
+
+# the window server's protocol (user/wm.h), for ports that open windows (SDL) as <velos/wm.h>
+$(SYSROOT)/include/velos/wm.h: user/wm.h $(MLIBC)
+	cp $< $@
+$(PORT_STAMPS): $(SYSROOT)/include/velos/wm.h
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -168,14 +174,15 @@ build/%.img:
 	truncate -s 64M $@
 	sgdisk -n 1:2048:+32M -c 1:velos-test $@ > /dev/null
 
-# the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot.
+# the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot. The
+# screen is virtio-vga: the firmware sets a mode through its VGA side, VEL OS shows it through virtio-gpu.
 # The AHCI disk goes on port 1 of the q35 controller. The boot disk ($<) comes after the
 # scratch virtio disk, so it is vdb. Both network cards sit on one hub with QEMU's user network
 # (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test.
 # SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
 QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand
 
-QEMU_DEVICES = -device edu \
+QEMU_DEVICES = -device edu -vga none -device virtio-vga \
 	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh' \
 	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
 	-netdev hubport,id=hub-vnet,hubid=0 -device virtio-net-pci,netdev=hub-vnet,disable-legacy=on \

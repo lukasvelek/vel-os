@@ -1,7 +1,8 @@
-# DOOM through doomgeneric, plus doomgeneric_velos.c: draws on /dev/fb0, reads keys from /dev/kbd.
-# Skips the other platforms' files (doomgeneric_<os>.c, SDL, Allegro).
+# DOOM through doomgeneric with its SDL platform layer (doomgeneric_sdl.c): a window in wm, keys
+# from SDL. Skips the other platforms' files and SDL's sound (VEL OS has no audio yet).
 url=https://github.com/ozkl/doomgeneric.git
 commit=e257a09527062bfb986b6e5e0780839b6cbd5b71 # master, 2026-12-03
 src=doomgeneric
-skip='doomgeneric_*.c i_sdl*.c i_allegro*.c'
-cflags='-DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE'
+skip='doomgeneric_[aelwx]*.c doomgeneric_soso*.c i_sdl*.c i_allegro*.c'
+cflags='-DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -Ibuild/ports/sdl2/root/usr/include/SDL2'
+libs=build/ports/sdl2/root/usr/lib/libSDL2.a

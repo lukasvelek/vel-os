@@ -494,6 +494,53 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   VEL OS builds its kernel, the image's `/boot/kernel` is then not the host's build, and that kernel
   boots and passes the whole test suite.
 
+### How M23 works
+
+- **`/dev/input`** (`drivers/input.c`, replaces M19's `/dev/kbd` and USB `/dev/mouse`): Linux's
+  `struct input_event` (`struct sys_input_event`): `EV_KEY` with Linux key codes (set-1 scancodes
+  for plain keys, a table for `0xE0` ones) and `BTN_LEFT/RIGHT/MIDDLE`, `EV_REL` `REL_X/Y`, then
+  `EV_SYN`. PS/2 keys and USB boot keyboards and mice feed it. Reads are whole events and never
+  block; while it is open, keys skip the tty (as `/dev/kbd` did). login gives it to the console's user.
+- **Shared memory** (`fs/shm.c`): `SYS_SHM(size)` gives an fd of zeroed pages (at most 64 MiB),
+  allocated up front; `mmap(MAP_SHARED)` maps them all at once with `PTE_SHARED`, which fork doesn't
+  turn copy-on-write and `mprotect` keeps writable. `fstat` gives its size. It is the only shared
+  writable memory there is (no shared file or anonymous mappings).
+- **Nonblocking pipes:** `pipe2(O_NONBLOCK)` and `F_SETFL` make reads and writes `EAGAIN` instead
+  of waiting; a nonblocking write of up to a pipe's size goes in whole or not at all, so messages
+  never tear. Other files still ignore `O_NONBLOCK`.
+- **The console steps aside:** while `/dev/fb0` is open the kernel console only updates its text
+  grid (flanterm doesn't draw); closing it redraws the whole console.
+- **virtio-gpu** (`drivers/virtio_gpu.c`, QEMU's `-vga none -device virtio-vga`, the default now):
+  one 2D resource backed by the framebuffer Limine set up (its own physical memory), shown on
+  scanout 0. Everything still draws into that memory; a kernel thread sends the changed rows to the
+  host every 16 ms (`screen_changed`, called by `/dev/fb0` writes and the console). Without it (std
+  VGA, real PCs) the framebuffer is shown directly, as before.
+- **The window server** (`user/wm.c`, protocol in `user/wm.h`, `<velos/wm.h>` for ports): `wm prog
+  args + prog args ...` starts each program with fd 3 its window's pixels (screen-sized shm), 4 events
+  from wm, 5 requests to it (nonblocking pipes). A client draws into its buffer and writes
+  `{width, height}` to present it; the first present opens the window. wm composites into a back
+  buffer and writes only the changed rows to `/dev/fb0`: background, windows bottom to top, each
+  with a title bar (blue when on top) and a close box, then the pointer. Clicking raises a window,
+  dragging its bar moves it, the close box sends `WM_CLOSE`; keys go to the top window and pointer
+  events (window coordinates, buttons) too. Ctrl+Alt+Backspace quits; wm ends when its last client
+  does. `user/paint.c` is the example client.
+- **SDL2** (`ports/sdl2`, 2.32.10, a static `libSDL2.a`): our `SDL_config.h` and one file,
+  `SDL_velosvideo.c`, a video driver that takes the dummy driver's bootstrap slot, so SDL's sources
+  are untouched. The window surface is the shm buffer itself (one window per program), updating it
+  presents, `/dev/input` codes map through SDL's Linux scancode table. Only the software renderer;
+  it is made the default so programs asking for an accelerated one get it. Audio is SDL's dummy
+  driver, joysticks, threads and `dlopen` are off. Ports link it with the recipe's `libs=`.
+- **DOOM** now uses doomgeneric's own SDL backend (`doomgeneric_velos.c` is gone): `wm doom -iwad
+  /doom/doom.wad`, a window beside the others. It loads slowly in QEMU without KVM (the WAD is read in
+  4 KiB `fread`s).
+- **Shortcuts:** wm polls every 10 ms (no `poll` on pipes yet); clients draw into the buffer wm
+  reads, so a frame can tear; a panic while wm runs isn't drawn (the console is paused); no PS/2
+  mouse; one window per program.
+- **Testing.** `make test` checks `/dev/input` (empty, non-blocking, root's), shm (bad sizes,
+  `MAP_SHARED` only, a forked child's writes), nonblocking pipes, `wm /bin/test --wm-client` (a
+  64x48 window whose pixels must all reach the screen) and `wm sdltest` (the same through SDL's
+  renderer). Several windows (paint beside DOOM) were checked by hand.
+
 ### Automated testing (from M11)
 
 `make test` boots the test disk image headless in QEMU with a test `init`. The test init

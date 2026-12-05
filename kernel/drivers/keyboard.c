@@ -4,7 +4,7 @@
 #include "arch/x86_64/idt.h"
 #include "drivers/keyboard.h"
 #include "drivers/tty.h"
-#include "drivers/kbd_raw.h"
+#include "drivers/input.h"
 
 #define KBD_DATA   0x60
 #define KBD_STATUS 0x64
@@ -39,9 +39,9 @@ static void keyboard_irq(void)
 {
     uint8_t sc = inb(KBD_DATA);
 
-    if (kbd_raw_active())
+    if (input_active())
     {
-        kbd_raw_push(sc);
+        input_key_set1(sc);
         return;
     }
 
