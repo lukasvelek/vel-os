@@ -489,7 +489,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   setuid and setgid bits.
 - **setuid programs.** `execve` of a file with the setuid (setgid) bit sets the effective uid (gid)
   to the file's owner (group); the saved ids follow.
-- **Root only:** `reboot`, raw sockets (so `ping`), signalling other users' processes (Linux's
+- **Root only:** `reboot`, raw sockets (`ping` is setuid root for that), signalling other users' processes (Linux's
   rule: the sender's real or effective uid must match the target's real or saved uid).
   `kill(-1)` signals every process the caller may signal but init and itself.
 - **sudo.** `/bin/sudo` (setuid root, 4755) runs a command fully as root for members of group
