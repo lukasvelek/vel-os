@@ -284,6 +284,16 @@ int Sysdeps<Isatty>::operator()(int fd) {
 	return st.type == SYS_STAT_TTY ? 0 : ENOTTY;
 }
 
+// the console is VEL OS's only terminal (GNU make asks, for MAKE_TERMOUT)
+int Sysdeps<Ttyname>::operator()(int fd, char *buf, size_t size) {
+	if (int e = sysdep<Isatty>(fd))
+		return e;
+	if (size < sizeof("/dev/tty"))
+		return ERANGE;
+	memcpy(buf, "/dev/tty", sizeof("/dev/tty"));
+	return 0;
+}
+
 // shortcut: only the console's foreground process group, which job control needs; no termios
 int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *arg, int *result) {
 	if (int e = sysdep<Isatty>(fd))

@@ -5,6 +5,7 @@
 set -e
 export PATH=/usr/bin:/bin
 cd /usr/src/vel-os
+mkdir -p build 2>/dev/null || { echo "selfhost: /usr/src/vel-os is root's: run sudo selfhost" >&2; exit 1; }
 make -f kernel.mk -j4 --jobserver-style=pipe SHELL=/bin/dash # no named pipes in VEL OS
 cat build/kernel.elf > /boot/boot/kernel # the ESP is mounted on /boot: Limine loads its /boot/kernel
 echo "selfhost: installed the new kernel as /boot/boot/kernel"

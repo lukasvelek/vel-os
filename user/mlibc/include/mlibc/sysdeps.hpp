@@ -31,6 +31,7 @@ struct VelosSysdepTags :
 	Close,
 	Stat,
 	Isatty,
+	Ttyname,
 	Ioctl,
 	Pipe,
 	Dup,
