@@ -474,6 +474,7 @@ static int as_user(void)
     check(open("/tmp/private/f", O_RDONLY) == -1, "user: can't open a file in root's 0700 directory");
     check(open("/bin/new", O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES, "user: can't create files in /bin");
     check(open("/dev/input", O_RDONLY) == -1 && errno == EACCES, "user: can't read root's keyboard and mouse");
+    check(open("/dev/dsp", O_WRONLY) == -1 && errno == EACCES, "user: can't play on root's sound card");
     check(unlink("/tmp/secret") == -1 && errno == EPERM, "user: can't remove root's file from sticky /tmp");
     check(chmod("/tmp/secret", 0666) == -1 && errno == EPERM, "user: can't chmod root's file");
     check(chown("/tmp/secret", 1000, 1000) == -1 && errno == EPERM, "user: can't chown");
@@ -580,7 +581,7 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 6, "readdir /dev lists 6 devices");
+    check(count == 7, "readdir /dev lists 7 devices");
     if (dir != NULL)
         closedir(dir);
 
@@ -724,8 +725,66 @@ static void test_graphics(void)
     printf("%s", out);
     char *sdl[] = { "/bin/wm", "sdltest", NULL };
     status = run_capture(sdl, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "sdltest: ok\n") == 0, "SDL: a window through the SDL port's renderer");
+    check(exited_with(status, 0) && strcmp(out, "sdltest: ok\n") == 0, "SDL: a window through the SDL port's renderer, and sound");
     printf("%s", out);
+}
+
+// ---- M24: audio ----
+
+// ms since t0, by CLOCK_MONOTONIC
+static long ms_since(const struct timespec *t0)
+{
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return (t1.tv_sec - t0->tv_sec) * 1000 + (t1.tv_nsec - t0->tv_nsec) / 1000000;
+}
+
+// /dev/dsp: the first sound card, 48 kHz 16-bit stereo. QEMU records it to a wav file (Makefile)
+static void test_audio(void)
+{
+    static int16_t tone[24000]; // 6000 frames, 125 ms of a 375 Hz square wave
+    for (int i = 0; i < 24000; i++)
+        tone[i] = i / 2 % 128 < 64 ? 6000 : -6000;
+    struct stat st;
+    check(stat("/dev/dsp", &st) == 0 && S_ISCHR(st.st_mode) && (st.st_mode & 07777) == 0600 && st.st_uid == 0,
+          "/dev/dsp is root's, 0600");
+
+    // nonblocking: fills the ring (8 periods of 4 KiB), then EAGAIN; first the last program's sound plays out
+    usleep(250000);
+    int fd = open("/dev/dsp", O_WRONLY | O_NONBLOCK);
+    long total = 0, n;
+    while (fd >= 0 && (n = write(fd, tone, 4096)) > 0)
+        total += n;
+    check(fd >= 0 && n == -1 && errno == EAGAIN && total >= 7 * 4096 && total < 16 * 4096,
+          "/dev/dsp O_NONBLOCK: writes until the ring is full, then EAGAIN");
+    check(write(fd, (void *)8, 4096) == -1 && errno == EFAULT, "/dev/dsp: a bad buffer is EFAULT");
+    close(fd);
+
+    // blocking: a second of sound takes about a second, less the ring's 171 ms played ahead
+    fd = open("/dev/dsp", O_WRONLY);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    total = 0;
+    for (int i = 0; i < 8 && fd >= 0; i++)
+        total += write(fd, tone, sizeof(tone));
+    long ms = ms_since(&t0);
+    check(total == 8 * (long)sizeof(tone) && ms >= 600 && ms < 5000, "/dev/dsp: writes wait for the card to play");
+    close(fd);
+
+    // a signal ends a write that waits (Ctrl-C stops a player)
+    int pid = fork();
+    if (pid == 0)
+    {
+        fd = open("/dev/dsp", O_WRONLY);
+        for (;;)
+            write(fd, tone, sizeof(tone));
+    }
+    usleep(200000);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    kill(pid, SIGINT);
+    int status;
+    waitpid(pid, &status, 0);
+    check(killed_by(status, SIGINT) && ms_since(&t0) < 1000, "/dev/dsp: a signal ends a waiting write");
 }
 
 // a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go
@@ -1542,6 +1601,7 @@ int main(int argc, char **argv)
     test_disk();
     test_devices();
     test_graphics();
+    test_audio();
     test_signals();
     test_signal_handlers();
     test_memory();

@@ -1,8 +1,9 @@
 # DOOM through doomgeneric with its SDL platform layer (doomgeneric_sdl.c): a window in wm, keys
-# from SDL. Skips the other platforms' files and SDL's sound (VEL OS has no audio yet).
+# from SDL, sound effects through SDL_mixer (i_sdlsound.c). No music: i_sdlmusic.c hands SDL_mixer
+# MIDI, which it can't play here ("Error loading midi" per song). Skips the other platforms' files.
 url=https://github.com/ozkl/doomgeneric.git
 commit=e257a09527062bfb986b6e5e0780839b6cbd5b71 # master, 2026-12-03
 src=doomgeneric
-skip='doomgeneric_[aelwx]*.c doomgeneric_soso*.c i_sdl*.c i_allegro*.c'
-cflags='-DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -Ibuild/ports/sdl2/root/usr/include/SDL2'
-libs=build/ports/sdl2/root/usr/lib/libSDL2.a
+skip='doomgeneric_[aelwx]*.c doomgeneric_soso*.c i_allegro*.c'
+cflags='-DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -DFEATURE_SOUND -Ibuild/ports/sdl2/root/usr/include/SDL2 -Ibuild/ports/sdl_mixer/root/usr/include/SDL2'
+libs='build/ports/sdl_mixer/root/usr/lib/libSDL2_mixer.a build/ports/sdl2/root/usr/lib/libSDL2.a'

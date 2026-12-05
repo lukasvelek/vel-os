@@ -1,0 +1,17 @@
+# SDL_mixer 2 for SDL ports (DOOM's sound effects): a static library, /usr/lib/libSDL2_mixer.a, and
+# its header in /usr/include/SDL2. Its mixer, effects and loaders for WAV, AIFF and VOC sounds; of the
+# music formats only WAV (MIDI needs instrument patches, the others their own libraries). Each codec
+# file builds to nothing unless its MUSIC_ macro is set. SDL is the sdl2 port's.
+url=https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz
+sha256=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
+
+build() {
+	rm -rf obj
+	mkdir -p obj $DESTDIR/usr/lib $DESTDIR/usr/include/SDL2
+	sdl=$DESTDIR/../../sdl2/root/usr/include/SDL2
+	flags="-O2 -w -fPIE -I$sdl -I$tree/include -I$tree/src -I$tree/src/codecs -DMUSIC_WAV"
+	ls $tree/src/*.c $tree/src/codecs/*.c | xargs -P$JOBS -n1 sh -c 'velos-cc $0 -c "$1" -o obj/$(basename "$1" .c).o' "$flags"
+	rm -f $DESTDIR/usr/lib/libSDL2_mixer.a
+	ar rcs $DESTDIR/usr/lib/libSDL2_mixer.a obj/*.o
+	cp $tree/include/SDL_mixer.h $DESTDIR/usr/include/SDL2/
+}

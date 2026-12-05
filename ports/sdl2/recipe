@@ -1,7 +1,8 @@
 # SDL 2, a static library for ports (/usr/lib/libSDL2.a, headers in /usr/include/SDL2), plus
-# /usr/bin/sdltest for make test. Built like SDL's Makefile.minimal (dummy audio, no joysticks or
-# threads), with the C library, the unix timer, and SDL_velosvideo.c as its video driver: windows
-# through wm. SDL_config.h here replaces SDL's in a copy of its headers.
+# /usr/bin/sdltest for make test. Built like SDL's Makefile.minimal (no joysticks or threads), with
+# the C library, the unix timer, SDL_velosvideo.c as its video driver (windows through wm) and
+# SDL_velosaudio.c as its audio driver (/dev/dsp). SDL_config.h here replaces SDL's in a copy of
+# its headers.
 url=https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
 sha256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 
@@ -11,17 +12,20 @@ build() {
 	cp $tree/include/*.h include/
 	cp $ports/SDL_config.h include/
 
-	# Makefile.minimal's sources, with timer/unix and our video driver for timer/dummy and video/dummy
-	for d in . atomic audio audio/dummy cpuinfo events file haptic haptic/dummy hidapi joystick joystick/dummy \
+	# Makefile.minimal's sources, with timer/unix and our drivers for timer/dummy, video/dummy and audio/dummy
+	for d in . atomic audio cpuinfo events file haptic haptic/dummy hidapi joystick joystick/dummy \
 		loadso/dummy power filesystem/dummy locale locale/dummy misc misc/dummy render render/software \
 		sensor sensor/dummy stdlib libm thread thread/generic timer timer/unix video video/yuv2rgb; do
 		ls $tree/src/$d/*.c
 	done > sources
 	echo $ports/SDL_velosvideo.c >> sources
-	# SDL_velosvideo.c includes SDL's internals as if it sat in src/video/dummy; no dynamic API (it needs dlopen)
-	flags="-O2 -w -fPIE -Iinclude -I$tree/src/video/dummy -DDYNAPI_NEEDS_DLOPEN"
+	echo $ports/SDL_velosaudio.c >> sources
+	# our drivers include SDL's internals as if they sat in src/video/dummy and src/audio/dummy; no
+	# dynamic API (it needs dlopen)
+	flags="-O2 -w -fPIE -Iinclude -I$tree/src/video/dummy -I$tree/src/audio/dummy -DDYNAPI_NEEDS_DLOPEN"
 	xargs -P$JOBS -n1 sh -c 'velos-cc $0 -c "$1" -o obj/$(echo "$1" | tr / _).o' "$flags" < sources
 
+	rm -f $DESTDIR/usr/lib/libSDL2.a # ar adds to an archive: a stale one would keep removed files
 	ar rcs $DESTDIR/usr/lib/libSDL2.a obj/*.o
 	cp include/*.h $DESTDIR/usr/include/SDL2/
 	velos-cc -O2 -Iinclude $ports/sdltest.c $DESTDIR/usr/lib/libSDL2.a -o sdltest

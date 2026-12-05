@@ -81,10 +81,13 @@ static void VELOS_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
     }
 }
 
+void VELOS_PumpAudio(void); // SDL_velosaudio.c: SDL has no audio thread, so the event loop feeds the card
+
 static void VELOS_PumpEvents(_THIS)
 {
     static const Uint8 sdl_buttons[] = { SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE };
     struct wm_event e;
+    VELOS_PumpAudio();
     while (wm_event(&e)) {
         switch (e.type) {
         case WM_KEY:

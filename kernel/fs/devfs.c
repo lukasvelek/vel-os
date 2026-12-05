@@ -6,6 +6,7 @@
 #include "lib/string.h"
 #include "drivers/input.h"
 #include "drivers/console.h"
+#include "drivers/audio.h"
 
 struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
@@ -109,6 +110,20 @@ static int16_t input_dev_poll(struct file *f, int16_t events)
 static const struct file_ops input_ops = { .read = input_dev_read, .write = sink_write, .close = input_dev_close,
                                            .poll = input_dev_poll };
 
+// /dev/dsp: the first sound card (audio.h); writes wait for room unless O_NONBLOCK
+static int64_t dsp_write(struct file *f, const void *buf, uint64_t len)
+{
+    return audio_write(audio_devices(), buf, len, f->flags & O_NONBLOCK);
+}
+
+static void dsp_close(struct file *f)
+{
+    (void)f;
+    audio_flush(audio_devices()); // the end of the sound plays too
+}
+
+static const struct file_ops dsp_ops = { .read = null_read, .write = dsp_write, .close = dsp_close };
+
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
     { .name = "zero", .ops = &zero_ops, .mode = 0666 },
@@ -116,6 +131,7 @@ static struct dev_node nodes[] = {
     { .name = "fb0",  .ops = &fb_ops, .mode = 0600 },       // the screen: only its owner reads it
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
     { .name = "input", .ops = &input_ops, .mode = 0600 },   // every key typed: no keyloggers
+    { .name = "dsp", .ops = &dsp_ops, .mode = 0600 },       // the sound: the console's user's
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
@@ -165,14 +181,20 @@ struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pit
     return &dir;
 }
 
-struct file *devfs_open(struct vnode *dev)
+struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 {
     struct dev_node *n = (struct dev_node *)dev;
     if (n->ops == NULL)
         return console_open();
+    if (n->ops == &dsp_ops && audio_devices() == NULL)
+    {
+        *err = -ENXIO; // no sound card
+        return NULL;
+    }
 
     struct file *f = file_alloc(n->ops, SYS_STAT_CHR);
     f->vnode = dev;
+    f->flags = flags & O_NONBLOCK; // shortcut: only /dev/dsp looks at it
     if (n->ops == &input_ops)
         input_open();
     if (n->ops == &fb_ops)

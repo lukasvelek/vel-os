@@ -4,9 +4,10 @@
 #include "fs/file.h"
 
 // /dev: null, zero, tty (the console), fb0 (the boot framebuffer's bytes; while it is open the
-// console doesn't draw), fbinfo (its width, height, pitch and bpp) and input (key and mouse
-// events, input.h).
+// console doesn't draw), fbinfo (its width, height, pitch and bpp), input (key and mouse
+// events, input.h) and dsp (sound, audio.h; ENXIO without a sound card).
 
 struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp); // the /dev directory, to mount
-struct file *devfs_open(struct vnode *dev);           // dev: a VFS_DEV node from devfs
+// dev: a VFS_DEV node from devfs; flags: open(2)'s. NULL and -errno in *err if it can't be opened
+struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err);
 uint32_t devfs_stat_type(struct vnode *dev);          // SYS_STAT_TTY or SYS_STAT_CHR

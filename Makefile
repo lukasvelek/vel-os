@@ -82,7 +82,8 @@ $(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh 
 	touch $@
 
 build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
-build/ports/doom/installed: build/ports/sdl2/installed # doom links the sdl2 port's libSDL2.a
+build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
+build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 
 # the window server's protocol (user/wm.h), for ports that open windows (SDL) as <velos/wm.h>
 $(SYSROOT)/include/velos/wm.h: user/wm.h $(MLIBC)
@@ -195,26 +196,39 @@ QEMU_DEVICES = -device edu -vga none -device virtio-vga \
 	-drive file=build/usb.img,if=none,id=usb,format=raw -device usb-storage,bus=xhci.0,drive=usb \
 	-drive file=$<,if=none,id=boot,format=raw -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0
 
+# Both sound cards: virtio-sound (its output stream only) and an HDA controller with an output codec,
+# each on its own QEMU audio backend. make run plays them through $(AUDIO): PulseAudio, which WSLg
+# provides (make run AUDIO=none for silence). Headless runs record each to a wav file instead, which
+# make test checks.
+AUDIO ?= pa
+QEMU_SOUND = -device virtio-sound-pci,audiodev=snd0,streams=1 -device intel-hda -device hda-output,audiodev=snd1
+QEMU_SOUND_OUT = -audiodev $(AUDIO),id=snd0 -audiodev $(AUDIO),id=snd1
+QEMU_SOUND_WAV = -audiodev wav,id=snd0,path=build/virtio-snd.wav,out.frequency=48000 \
+	-audiodev wav,id=snd1,path=build/hda.wav,out.frequency=48000
+
 run: build/vel-os.img $(DISKS)
-	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES) $(QEMU_SOUND) $(QEMU_SOUND_OUT)
 
 run-bios: build/vel-os.img $(DISKS)
-	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES)
+	qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -serial stdio -no-reboot -smp 4 $(QEMU_DEVICES) $(QEMU_SOUND) $(QEMU_SOUND_OUT)
 
 # Boots $< headless: the kernel exits QEMU with 1 (pass) or 3 (fail) through isa-debug-exit, and
 # timeout catches hangs (--foreground: run from a terminal, QEMU would be stopped for setting it up
 # from a background process group). $(1): seconds to allow it; $(2): the name to report a failure under.
 define run_headless
 	@timeout --foreground $(1) qemu-system-x86_64 -M q35 $(QEMU_CPU) -m 2G -bios $(OVMF) -serial stdio -display none \
-		-no-reboot -smp 4 $(QEMU_DEVICES) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
+		-no-reboot -smp 4 $(QEMU_DEVICES) $(QEMU_SOUND) $(QEMU_SOUND_WAV) -device isa-debug-exit,iobase=0xf4,iosize=0x04; \
 	status=$$?; \
 	if [ $$status -ne 1 ]; then echo "$(2): FAILED (qemu exit status $$status)"; exit 1; fi
 endef
 
 # /bin/test reports to serial. Then Linux's tools check both filesystems and read what VEL OS wrote
-# (tools/check-disk.sh).
+# (tools/check-disk.sh). Each card must have played something (the kernel's audio_selftest):
+# its recording has a sample that isn't silence past the 44-byte wav header.
 test: build/test.img $(DISKS)
 	$(call run_headless,300,make test)
+	@for f in build/virtio-snd.wav build/hda.wav; do \
+		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make test: passed"
 
 # M22, VEL OS rebuilds its own kernel and boots it. The first boot runs /bin/selfhost: VEL OS's

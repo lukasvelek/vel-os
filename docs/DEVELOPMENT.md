@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M23 · Last updated: 2026-12-05
+Status: covers M0–M24 · Last updated: 2026-12-05
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -28,9 +28,9 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | Command | What it does |
 |---|---|
 | `make` | Builds `build/kernel.elf` and the boot disk `build/vel-os.img` (GPT: FAT32 ESP + ext2 root) |
-| `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, virtio-gpu, a USB tablet (the mouse works without grabbing it), serial on the terminal. Try `wm paint + doom -iwad /doom/doom.wad` (Ctrl+Alt+Backspace leaves wm) |
+| `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, virtio-gpu, a USB tablet (the mouse works without grabbing it), virtio-sound and HDA played through PulseAudio (`make run AUDIO=none` for silence), serial on the terminal. Try `wm paint + doom -iwad /doom/doom.wad` (Ctrl+Alt+Backspace leaves wm) |
 | `make run-bios` | Same, legacy BIOS |
-| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
+| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build) |
 
@@ -42,7 +42,7 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the ro
 `paging: ...`, `mm self-test passed`, `timer: TSC at ... MHz`,
 `rtc: <date> UTC`, the 1-second sleep,
 one `pci ...` line per device (with `edu` bound after its test
-interrupt arrived, `e1000e`, `virtio-net` and `virtio-gpu` bound, then `virtio-gpu: showing the WxH framebuffer`; before the line of each disk controller, its disks and partitions:
+interrupt arrived, `e1000e`, `virtio-net` and `virtio-gpu` bound, then `virtio-gpu: showing the WxH framebuffer`; `audio: virtio-snd plays 48 kHz 16-bit stereo (/dev/dsp)` before the `virtio-snd` line, and `hda: codec 0, 1 output pin routed` and `audio: hda plays ...` before the `hda` one; before the line of each disk controller, its disks and partitions:
 `vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device: storage and three `hid`: keyboard, mouse, tablet), uACPI's `acpi info:` lines ending in
 `acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look),
 `net: en1 is virtio-net, MAC ...` and `net: en2 is e1000e, ...`, `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`,
@@ -106,9 +106,10 @@ kernel/
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c), virtio.c
                           (shared virtio-pci setup), network cards (virtio_net.c, e1000e.c),
-                          input events for /dev/input (input.c), virtio_gpu.c
+                          input events for /dev/input (input.c), virtio_gpu.c, sound: the
+                          ring behind /dev/dsp (audio.c) and its drivers (virtio_snd.c, hda.c)
   fs/                     VFS, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev: null, zero,
-                          tty, fb0, fbinfo, input),
+                          tty, fb0, fbinfo, input, dsp),
                           open files (file.c), pipes, shared memory (shm.c)
   net/                    lwIP's port (port/, sys_arch.c), cards as netifs + DHCP (net.c),
                           sockets (socket.c)
@@ -278,7 +279,8 @@ the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...
 there yet: threads, `rename`, symlinks, `mmap` of files. Sockets are AF_INET only (see DESIGN.md, How M18 works).
 A program with a window is started by the window server (`wm prog args + prog args`) and uses
 `user/wm.h` (`<velos/wm.h>` for ports); `user/paint.c` is the example. One that takes over the whole
-screen reads `/dev/input` and writes `/dev/fb0` (DESIGN.md, How M23 works).
+screen reads `/dev/input` and writes `/dev/fb0` (DESIGN.md, How M23 works). Sound is 48 kHz 16-bit
+stereo samples written to `/dev/dsp` (How M24 works); SDL programs get it through SDL's audio.
 Raw syscalls for tests go through `user/raw_syscall.h`.
 
 ### Add a test
@@ -339,6 +341,16 @@ driver's struct. `send` copies one frame out and may sleep; `recv` sleeps until 
 (the IRQ handler only wakes it, holding the driver's lock) and copies it in. `net.c` calls `send`
 from lwIP and `recv` from a thread per card. `virtio_net.c` is the smallest example. Add the card
 to the hub in `QEMU_DEVICES` and raise the expected counts in `run_tests` (`kernel.c`).
+
+### Write a sound driver
+
+A sound card driver is a PCI driver whose probe sets the card up for the one format (48 kHz, 16-bit
+stereo, `drivers/audio.h`), allocates the `AUDIO_PERIODS` pages of `ring` (its DMA buffers), fills
+in `name` and `play`, and calls `audio_register`. `play(d, i)` gets the periods in ring order, each
+full, from the writer's thread; it hands period `i` to the card and must not sleep. The IRQ handler
+calls `audio_done(d)` once per period the card has played, in the same order. `virtio_snd.c` is the
+smallest example. Add the card to `QEMU_SOUND` in the Makefile (with its own wav file in
+`QEMU_SOUND_WAV`, checked by `make test`) and to `audio_selftest` and the expected driver count in `kernel.c`.
 
 ### Add a device to /dev
 

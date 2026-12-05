@@ -1,6 +1,6 @@
 # VEL OS – Design Document
 
-Status: draft · Last updated: 2026-12-03
+Status: draft · Last updated: 2026-12-05
 
 ## 1. Key decisions
 
@@ -541,8 +541,8 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   `SDL_velosvideo.c`, a video driver that takes the dummy driver's bootstrap slot, so SDL's sources
   are untouched. The window surface is the shm buffer itself (one window per program), updating it
   presents, `/dev/input` codes map through SDL's Linux scancode table. Only the software renderer;
-  it is made the default so programs asking for an accelerated one get it. Audio is SDL's dummy
-  driver, joysticks, threads and `dlopen` are off. Ports link it with the recipe's `libs=`.
+  it is made the default so programs asking for an accelerated one get it. Audio was SDL's dummy
+  driver until M24; joysticks, threads and `dlopen` are off. Ports link it with the recipe's `libs=`.
 - **DOOM** now uses doomgeneric's own SDL backend (`doomgeneric_velos.c` is gone): `wm doom -iwad
   /doom/doom.wad`, a window beside the others. Keys only: doomgeneric's SDL backend ignores the
   mouse. It takes minutes to start in QEMU without KVM: its texture setup is slow on an emulated
@@ -555,6 +555,60 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   `poll` on pipes and `/dev/input`, `wm /bin/test --wm-client N` (a 32x24 window whose pixels must
   all reach the screen; twice side by side) and `wm sdltest` (the same through SDL's renderer).
   DOOM beside paint and dragging windows with the tablet were checked by hand.
+
+### How M24 works
+
+- **One format.** Every card plays 48 kHz, 16-bit signed little-endian stereo, the format virtio-sound,
+  HDA codecs and SDL all handle; programs that want another rate get SDL's converter. No mixing in the
+  kernel: `/dev/dsp` has one stream (two writers interleave their periods).
+- **The audio layer** (`drivers/audio.c`): each card plays from a ring of 8 one-page periods (21 ms
+  each, 171 ms in all). Writers fill the periods in ring order; a full one goes to the driver's `play`,
+  and the driver's IRQ calls `audio_done` when it has been played, which zeroes it (so a card that runs
+  past the last full period plays silence) and wakes writers. A driver sees only `play(period)` and
+  reports `audio_done` in the same order; the ring's pages are its DMA buffers.
+- **`/dev/dsp`** (devfs) is the first card registered; it is root's 0600 at boot and login gives it to
+  the console's user, like the screen. `write` waits for a free period (a signal ends the wait), or
+  with `O_NONBLOCK` (at open or by `fcntl`) takes what fits and is `EAGAIN` when the ring is full. The
+  last close pads the period being filled with silence and plays it. Opening it without a card is
+  `ENXIO`. No `ioctl`, so no format or ring size to set and no position to read.
+- **virtio-sound** (`drivers/virtio_snd.c`): output stream 0 is set up once at boot (checked to take
+  the format, `SET_PARAMS`, `PREPARE`, `START`) and stays running. Each period goes to the tx queue as a
+  header, the page and a status; QEMU hands it back once played. Three descriptors a period and the
+  16-entry queues of `virtio.c` allow 5 in flight; later periods wait in the driver.
+- **HDA** (`drivers/hda.c`, any class 04/03 controller): the probe resets the controller, sends codec
+  verbs over CORB/RIRB (polled; the RIRB response flag must be set and cleared for QEMU to keep
+  going), and in the first codec with an audio function group routes every connected output pin (line
+  out, speaker, headphones) to a DAC: a depth-limited search through the connection lists, selecting
+  inputs on selectors and pins and unmuting the amps on the way at 0 dB, with EAPD on where a pin has
+  it. The DACs take stream tag 1, the first output stream descriptor, whose buffer descriptor list is
+  the ring itself (one entry per period, each interrupting). An interrupt means the entry was read,
+  which can be before the codec played it, so the stream stops one silent period after the last
+  queued one, and the next `play` resets it and restarts it there with the list rotated so that
+  period is entry 0. Periods done are counted from the position register, and at least one per
+  interrupt (on some chips the position lags).
+- **SDL** (`ports/sdl2/SDL_velosaudio.c`, in the dummy audio driver's slot like the video driver):
+  SDL has no threads here, so there is no audio thread. The driver opens `/dev/dsp` non-blocking, and
+  the video driver's `PumpEvents` (every `SDL_PollEvent`, so every frame of a game) calls
+  `VELOS_PumpAudio`, which runs the program's callback, converted by SDL if need be, for as long as the
+  card takes more (the pattern of SDL's emscripten driver). A paused device writes nothing.
+- **SDL_mixer** (`ports/sdl_mixer`, 2.8.1, a static `libSDL2_mixer.a`): its mixer and effects, WAV,
+  AIFF and VOC sounds; the only music format is WAV (MIDI needs instrument patches, the others their
+  libraries). DOOM is built with `FEATURE_SOUND` and doomgeneric's SDL sound code: its sound effects
+  play through it. No music: DOOM gives SDL_mixer MIDI, which it refuses ("Error loading midi").
+- **Make.** Every QEMU run gets both cards: `virtio-sound-pci` (output stream only) and `intel-hda`
+  with `hda-output`, each on its own audio backend. `make run` plays through PulseAudio (WSLg has it;
+  `AUDIO=none` for silence); headless runs record each card to `build/virtio-snd.wav` and `build/hda.wav`.
+- **Not done:** recording (virtio-sound's input stream, HDA inputs), other formats and rates, volume
+  control, jack sensing (HDA plays on every output pin at once), several cards at once (only the
+  first is `/dev/dsp`), HDA's real-hardware quirks (Intel's TCSEL and snoop bits, widget power states,
+  connection-list ranges), and SDL audio for programs that never pump events.
+- **Testing.** In test mode the kernel plays two bursts of a 750 Hz tone on each card and checks every
+  period is played at about the real rate (the second burst starts HDA mid-ring); `make test` then
+  checks that neither recording is silent. `user/test.c` checks `/dev/dsp` (root's 0600, kept from
+  other users, `O_NONBLOCK` filling the ring then `EAGAIN`, `EFAULT`, a blocking second of sound taking
+  about a second, a signal ending a waiting write) and `wm sdltest` now also plays a second at
+  22050 Hz mono through SDL, whose callback must run at the card's pace. DOOM's sound effects were
+  checked in a recording.
 
 ### Automated testing (from M11)
 

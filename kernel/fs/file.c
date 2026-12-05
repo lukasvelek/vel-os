@@ -130,7 +130,12 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
 
     // shortcut: devices ignore the access mode (a read-only /dev/null can be written)
     if (v->type == VFS_DEV)
-        return devfs_open(v);
+    {
+        struct file *f = devfs_open(v, flags, err);
+        if (f == NULL)
+            vfs_put(v);
+        return f;
+    }
 
     struct file *f = file_alloc(&vnode_ops, v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE);
     f->vnode = v;

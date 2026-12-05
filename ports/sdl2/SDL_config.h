@@ -1,6 +1,6 @@
 // SDL's configuration for VEL OS (replaces include/SDL_config.h in the build's copy of the headers):
-// SDL_config_minimal.h's set (dummy audio, no joysticks, threads or shared objects) plus the C
-// library, the unix timer and SDL_velosvideo.c as the video driver.
+// SDL_config_minimal.h's set (no joysticks, threads or shared objects) plus the C library, the unix
+// timer, SDL_velosvideo.c as the video driver and SDL_velosaudio.c as the audio one.
 #ifndef SDL_config_h_
 #define SDL_config_h_
 #include "SDL_platform.h"
@@ -37,7 +37,7 @@
 #define HAVE_CLOCK_GETTIME 1
 #define HAVE_GCC_ATOMICS 1
 
-#define SDL_AUDIO_DRIVER_DUMMY 1 // shortcut: no sound until VEL OS has audio (M24)
+#define SDL_AUDIO_DRIVER_DUMMY 1 // the slot SDL_velosaudio.c fills
 #define SDL_JOYSTICK_DISABLED 1
 #define SDL_HAPTIC_DISABLED 1
 #define SDL_HIDAPI_DISABLED 1

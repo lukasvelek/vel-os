@@ -1,5 +1,7 @@
 // make test's check of the SDL port, run under wm: opens an 80x60 window, fills it through SDL's
-// renderer and looks for exactly those pixels on the screen. Prints "sdltest: ok" or what failed.
+// renderer and looks for exactly those pixels on the screen; then plays a second of sound through
+// SDL's audio (22050 Hz mono, so SDL converts it for /dev/dsp) and checks the callback was asked
+// for about that much. Prints "sdltest: ok" or what failed.
 #include <SDL.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -9,10 +11,43 @@
 #define W 80
 #define H 60
 #define COLOUR 0x654321
+#define RATE 22050
+
+static long frames; // the callback's, so far
+
+static void tone(void *udata, Uint8 *stream, int len)
+{
+    Sint16 *s = (Sint16 *)stream;
+    for (int i = 0; i < len / 2; i++, frames++)
+        s[i] = frames / 25 % 2 ? 5000 : -5000; // 441 Hz
+}
+
+// plays for a second, pumping events like a game's frames; 0 if the callback ran at about the card's pace
+static int play(void)
+{
+    SDL_AudioSpec want = { .freq = RATE, .format = AUDIO_S16SYS, .channels = 1, .samples = 512, .callback = tone }, got;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+    if (dev == 0) {
+        printf("sdltest: SDL_OpenAudioDevice: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_PauseAudioDevice(dev, 0);
+    SDL_Event e;
+    for (Uint32 start = SDL_GetTicks(); SDL_GetTicks() - start < 1000; SDL_Delay(10))
+        while (SDL_PollEvent(&e))
+            ;
+    SDL_CloseAudioDevice(dev);
+    // a second, plus up to the card's ring and SDL's buffers queued ahead
+    if (frames < RATE * 6 / 10 || frames > RATE * 16 / 10) {
+        printf("sdltest: the audio callback made %ld frames in a second, expected about %d\n", frames, RATE);
+        return 1;
+    }
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) < 0) {
         printf("sdltest: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
@@ -42,11 +77,13 @@ int main(int argc, char **argv)
         for (uint32_t x = 0; x < fb.width; x++)
             found += (row[x] & 0xFFFFFF) == COLOUR;
     }
-    SDL_Quit();
     if (found != W * H) {
         printf("sdltest: %ld pixels of the window's colour on the screen, expected %d\n", found, W * H);
         return 1;
     }
-    printf("sdltest: ok\n");
-    return 0;
+    int failed = play();
+    SDL_Quit();
+    if (!failed)
+        printf("sdltest: ok\n");
+    return failed;
 }

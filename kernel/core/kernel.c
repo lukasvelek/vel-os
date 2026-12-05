@@ -19,6 +19,7 @@
 #include "drivers/pci.h"
 #include "drivers/block.h"
 #include "drivers/usb.h"
+#include "drivers/audio.h"
 #include "fs/vfs.h"
 #include "fs/devfs.h"
 #include "fs/ext2.h"
@@ -353,6 +354,53 @@ static bool block_selftest(void)
     return ok;
 }
 
+// make test: the test machine has a virtio-snd and an HDA card, each recorded by QEMU to a wav file
+// (Makefile). Plays 12.5 periods of a 750 Hz square wave on each, the last half padded by
+// audio_flush, and checks all 13 are played at about the real rate (filling the ring makes the
+// writes wait); twice, so the second starts mid-ring after the card stopped. make test then
+// checks that neither recording is silent.
+static bool audio_selftest(void)
+{
+    static const char *const names[] = { "virtio-snd", "hda" };
+    uint64_t page = pmm_alloc();
+    int16_t *tone = PHYS_TO_VIRT(page);
+    for (int k = 0; k < AUDIO_PERIOD / 2; k++)
+        tone[k] = k / 2 % 64 < 32 ? 8000 : -8000; // 64 frames a cycle: 750 Hz
+    bool ok = true;
+
+    for (int i = 0; i < 2; i++)
+    {
+        struct audio_dev *d = audio_devices();
+        while (d != NULL && strcmp(d->name, names[i]) != 0)
+            d = d->next;
+        if (d == NULL)
+        {
+            kprintf("make test: no sound card %s\n", names[i]);
+            ok = false;
+            continue;
+        }
+        for (int burst = 0; burst < 2; burst++)
+        {
+            uint64_t before = __atomic_load_n(&d->played, __ATOMIC_RELAXED), start = timer_ns(), played = 0;
+            for (int p = 0; p < 12; p++)
+                audio_write(d, tone, AUDIO_PERIOD, false);
+            audio_write(d, tone, AUDIO_PERIOD / 2, false);
+            audio_flush(d);
+            while ((played = __atomic_load_n(&d->played, __ATOMIC_RELAXED) - before) < 13 && timer_ns() - start < 2000000000)
+                timer_sleep_ms(10);
+            uint64_t ms = (timer_ns() - start) / 1000000;
+            // 13 periods are 277 ms of sound; QEMU's audio buffers take up to about 100 ms at once
+            bool good = played == 13 && ms >= 150;
+            kprintf("make test: %s played %lu of 13 periods in %lu ms%s\n", names[i], played, ms, good ? "" : ": FAILED");
+            ok = ok && good;
+            timer_sleep_ms(100); // the card stops
+        }
+    }
+
+    pmm_free(page);
+    return ok;
+}
+
 // make test: runs the user-space test suite (/bin/test) twice, then exits QEMU with the
 // result through its isa-debug-exit device. If exited processes give back all their memory,
 // the free page count after both runs is the same.
@@ -364,13 +412,13 @@ static void run_tests(bool aml)
 
     // the test machine has an edu, an e1000e and a virtio-net, two virtio-blks (scratch and
     // boot disk), the q35 AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a
-    // stick (usb0); edu binds only if MSI works
+    // stick (usb0), a virtio-snd and an HDA controller; edu binds only if MSI works
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 9)
+    if (bound != 11)
     {
-        kprintf("make test: %d PCI drivers bound, expected 9\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 11\n", bound);
         ok = false;
     }
     // both cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up
@@ -387,6 +435,7 @@ static void run_tests(bool aml)
         ok = false;
     }
     ok = block_selftest() && ok;
+    ok = audio_selftest() && ok;
     if (!smep_enabled || !smap_enabled)
     {
         kprintf("make test: SMEP and SMAP are not both on (QEMU needs -cpu ...,+smep,+smap)\n");

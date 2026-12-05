@@ -318,7 +318,7 @@ static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
         case F_GETFL:
             return f->flags;
         case F_SETFL:
-            // shortcut: only pipes honour O_NONBLOCK; other files still block
+            // shortcut: only pipes and /dev/dsp honour O_NONBLOCK; other files still block
             mutex_lock(&f->lock);
             f->flags = (f->flags & ~(uint32_t)(O_APPEND | O_NONBLOCK)) | (arg & (O_APPEND | O_NONBLOCK));
             mutex_unlock(&f->lock);
