@@ -1210,6 +1210,17 @@ timers, symlinks, hashed passwords, `/proc`, kernel hardening and checks and the
 fixes moved into M26; filesystem recovery and getting laptops online into M29; packages (`vpkg`) into M25; USB hubs into M19,
 where they are done. The roadmap now has a status column.
 
+### Known bugs
+
+- **A file can be freed under a blocked system call.** `fd_get` (`kernel/core/syscall.c`) returns
+  the process's `fds[fd]` without taking a reference. Since M26b a process can have more than one
+  thread, and another thread's `close`, `dup2` or `exec` (close-on-exec) drops the last reference
+  and frees the file while the first thread still uses it, for example asleep in a pipe, tty or
+  socket `read`. That is a use-after-free in the kernel. The fds table isn't locked either
+  (shortcut `process.h:44`). To fix it: `fd_get` takes the process's fd lock and a reference
+  (`file_ref`), and each caller drops it (`file_unref`) when done. Then a blocked `read` keeps the
+  file alive until it returns, as on Linux. Found in M26f's review; not fixed.
+
 ### Not on any milestone yet
 
 - **A crash screen with a symbolized backtrace.** Real machines often have no COM1, and reading a
