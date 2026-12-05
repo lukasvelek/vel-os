@@ -88,15 +88,15 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M16 | ACPI & time | AML interpreter (vendored uACPI, like Flanterm) for shutdown, reboot and the power button; HPET/invariant TSC calibration; RTC wall clock; `clock_gettime`, `nanosleep` | `shutdown` powers QEMU off cleanly; `date` prints the correct time |
 | M17 | USB | xHCI, device enumeration, HID boot-protocol keyboard and mouse, mass storage as a block device | Keyboard works with PS/2 removed (`-device qemu-xhci -device usb-kbd`) |
 | M18 | Networking | Vendored lwIP: `sys_arch` port (threads, semaphores, mailboxes, timers on kernel primitives); virtio-net, then e1000, as lwIP netifs; DHCP; BSD sockets syscalls mapped onto lwIP inside the kernel | Gets an address over DHCP, answers ping, and a user program fetches a page over HTTP |
-| M19 | Real hardware & ports | Boot from a USB stick on a real UEFI PC; port existing software (e.g. Lua, DOOM) | Boots on at least one physical machine and runs a ported program |
+| M19 | Real hardware & ports | Boot from a USB stick on a real UEFI PC; port existing software (e.g. Lua, DOOM); USB hubs (on many real PCs and laptops the keyboard and ports sit behind an internal hub) | Boots on at least one physical machine and runs a ported program, typed into with its own keyboard |
 | M20 | Security | Users and groups, ext2 permissions, `setuid`, `login`; NX, SMEP/SMAP, user-space ASLR; W^X in the kernel | An unprivileged user cannot read another user's files or crash the system |
 | M21 | Dynamic linking & ports | mlibc's dynamic linker (`ld.so`), shared libraries; a ports tree of build recipes (or a simple package format) | Ported programs link against a shared `libc.so`; a port builds from one recipe |
 | M22 | Self-hosting | Port clang and lld (one LLVM build, rather than GCC and binutils), make, git | VEL OS rebuilds its own kernel and boots the result |
 | M23 | Graphics | Input events (`/dev/input`); user-space window server/compositor on `/dev/fb0`, then virtio-gpu; SDL2 port | Several windowed apps run side by side; an SDL game runs |
 | M24 | Audio | Intel HDA and virtio-sound; simple PCM device; SDL audio backend | A ported game plays sound |
-| M25 | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling | Installs to and boots from a real laptop's disk and survives suspend/resume |
-| Later | | IPv6 (lwIP has it), TLS (mbedTLS), SSH port, page cache and SMP scalability (lock contention, load balancing), tickless timer | |
-| M26 | Desktop groundwork | ptys (`/dev/ptmx`, `/dev/pts/N`) with the tty line discipline moved onto them; `setsid` and controlling terminals; `ioctl` (`TIOCGWINSZ`, termios, `/dev/input` ranges); AF_UNIX sockets with `SCM_RIGHTS`; threads (`clone`, real futexes); USB hubs and hot plug | A program on a pty sees its window size and gets Ctrl-C; a client connects to a running server over AF_UNIX and receives an shm fd; `pthread_create` works and SDL audio plays from its own thread; a mouse plugged in after boot works |
+| M25 | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
+| Later | | IPv6 (lwIP has it), TLS (mbedTLS), SSH port (needs the M26 hashed passwords), SMP scalability (lock contention, load balancing) | |
+| M26 | Desktop groundwork | ptys (`/dev/ptmx`, `/dev/pts/N`) with the tty line discipline moved onto them; `setsid` and controlling terminals; `ioctl` (`TIOCGWINSZ`, termios, `/dev/input` ranges); AF_UNIX sockets with `SCM_RIGHTS`; threads (`clone`, real futexes); USB hot plug; shared page cache (file pages shared between processes, a bigger block cache with writeback instead of write-through), `mmap` of files mapping cache pages and `ld.so` mapping libraries instead of reading them; high-resolution timers (LAPIC one-shot TSC-deadline, tickless; sleeps no longer round up to the 10 ms tick); symlinks and hard links; hashed passwords (sha512-crypt or yescrypt behind `auth.h`, before the M27 greeter); a small `/proc` (process list, `meminfo`, `mounts`); kernel hardening after M20 (guard pages under kernel stacks, `-fstack-protector`); debug checks (UBSan handlers, a lock-order checker for DEVELOPMENT.md §5); DNS server from DHCP written to `resolv.conf`, clock sync with lwIP's SNTP, `clock_settime`, a time zone for `date` | A program on a pty sees its window size and gets Ctrl-C; a client connects to a running server over AF_UNIX and receives an shm fd; `pthread_create` works and SDL audio plays from its own thread; a mouse plugged in after boot works; every process maps the same `libc.so` pages; `nanosleep` of 1 ms takes about 1 ms; `ln` and `ln -s` work; `/etc/shadow` holds no plain-text password; `ps` reads `/proc`; a kernel stack overflow panics cleanly |
 | M27 | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
 | M28 | Complete window manager & apps | Several windows per program, titles, resize, maximize/minimize, Alt+Tab, clipboard, cursor shapes; scroll wheel, USB key repeat, double-click, keyboard layouts (Czech first); fonts (libschrift or stb_truetype) and a small UI library (microui or Nuklear); virtio-gpu with its own resources (resolution change, hardware cursor); file manager, text editor, settings (resolution, layout, volume), image viewer, task manager (process list via `/proc` or a syscall) | Everyday use (files, editing, settings) works from the desktop alone |
 
@@ -161,6 +161,14 @@ memory map/unmap runs without crashes or corruption.
   clients need AF_UNIX; then the smallest session that replaces the console (M27:
   terminal, greeter, panel); then everything that makes the WM complete (M28).
   The text console stays as the recovery path. No X11/Wayland compatibility for now.
+- **Gaps closed before the desktop.** USB hubs move into M19, because a real
+  machine's keyboard often sits behind an internal hub. Getting online without a
+  wired port and `e2fsck` at boot go into M25 (laptops, power loss). M26 also gets
+  what the desktop and the ports depend on: the page cache and file mappings (a
+  session of wm, panel, terminal and SDL apps would otherwise hold one copy of
+  `libc.so` each, and the emulated kernel build takes about 37 minutes),
+  high-resolution timers (smooth dragging and audio threads), symlinks, hashed
+  passwords before the greeter, `/proc`, and kernel stack guards and debug checks.
 
 ### Rules
 
@@ -643,6 +651,217 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 - `-s -S` + `gdb kernel.elf` → `target remote :1234`.
 - `-smp 4` to test SMP; in gdb, `info threads` shows one thread per CPU.
 
-## 10. Open questions
+## 10. Known shortcuts
+
+Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
+collected on 2026-12-05: 98 in all. Each says what is missing and when to fix it. The code is the
+source of truth: when a shortcut is fixed or added, update this list in the same commit.
+
+### CPU, interrupts and ACPI
+
+| Where | Shortcut |
+|---|---|
+| `kernel/arch/x86_64/apic.c:172` | xAPIC (MMIO) only; firmware that leaves x2APIC on needs the MSR interface |
+| `kernel/arch/x86_64/apic.c:267` | every IRQ goes to the BSP; spread them over CPUs once there are busy devices |
+| `kernel/arch/x86_64/idt.c:124` | the signal always kills, even if the process has a handler for it; deliver it as a signal when a program needs to catch SIGSEGV. |
+| `kernel/arch/x86_64/idt.h:23` | handlers get no argument, so a driver with several devices looks them up by irq; add a void * when one needs it |
+| `kernel/arch/x86_64/percpu.c:57` | without RDRAND this is the timestamp counter through splitmix64, which an attacker can guess; seed a real generator (RTC, interrupt timing) if that matters |
+| `kernel/arch/x86_64/uacpi_port.c:178` | one ACPI interrupt (the SCI, an ISA IRQ) is all uACPI asks for on PCs; a table when there are more |
+| `kernel/arch/x86_64/uacpi_port.c:198` | the IOAPIC uses ISA defaults (edge, active high) unless the MADT overrides the IRQ; the SCI is level/active low, and firmware (QEMU too) gives it an override |
+| `kernel/arch/x86_64/uacpi_port.c:257` | GPE work should run on CPU 0 (firmware SMI bugs); the worker runs wherever it is scheduled |
+| `kernel/arch/x86_64/usermode.S:21` | no protection against an NMI or machine check right here, before swapgs. |
+
+### Processes, scheduler and syscalls
+
+| Where | Shortcut |
+|---|---|
+| `kernel/core/elf.c:72` | every page is read in at execve, so a big program is slow to start and uses its whole size in memory; map pages from a page cache on first touch once there is one |
+| `kernel/core/process.c:447` | polls each tick; only kmain waits this way, for init |
+| `kernel/core/process.c:826` | no ucontext_t for SA_SIGINFO handlers; add one when a program needs it |
+| `kernel/core/process.c:859` | every default action that isn't "ignore" ends the process (no stop/continue) |
+| `kernel/core/sched.c:15` | no guard page, an overflow silently corrupts the heap; add one with per-thread mappings |
+| `kernel/core/sched.c:40` | one run queue shared by all CPUs behind one lock; split it per CPU (with work stealing) when lock contention shows up. Lock order: sched_lock before heap_lock/pmm_lock, never the other way round. Every other lock (pipes, tty, processes) comes before sched_lock: wait_on and wake_all take it inside them. sched_lock also guards all wait queues and the blocked/wake_pending fields. |
+| `kernel/core/syscall.c:321` | only pipes and /dev/dsp honour O_NONBLOCK; other files still block |
+| `kernel/core/syscall.c:523` | the file is copied in, so a shared mapping would not write back: refused if writable |
+| `kernel/core/syscall.c:552` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
+| `kernel/core/syscall.c:779` | sleeps end on a timer tick, so they last at least ns rounded up to 10 ms; a timer queue would wake on time |
+
+### Memory
+
+| Where | Shortcut |
+|---|---|
+| `kernel/mm/heap.c:12` | first-fit linked list, O(n) per call; replace with a slab allocator when it shows up in profiles |
+| `kernel/mm/pmm.c:56` | bootloader-reclaimable memory stays used (it holds our stack and limine's responses) reclaim it once we have our own stack and copied what we need |
+| `kernel/mm/pmm.c:165` | two cpus can both pass the check; the reserve absorbs that |
+| `kernel/mm/uspace.c:215` | no shared anonymous memory (it needs a page cache); SYS_SHM instead |
+| `kernel/mm/uspace.c:228` | ignores the address hint |
+| `kernel/mm/uspace.c:245` | the file is read in now, page by page (a copy, so later writes to the file don't show); map pages from a page cache on first touch once there is one |
+| `kernel/mm/vmm.c:110` | 4 KiB pages only; use 2 MiB pages if boot gets slow with lots of RAM |
+| `kernel/mm/vmm.c:383` | emptied page tables stay until the process exits |
+
+### Storage and block layer
+
+| Where | Shortcut |
+|---|---|
+| `kernel/drivers/ahci.c:194` | a 32-bit-only HBA panics if the pages land above 4 GiB; add a low-memory allocator then |
+| `kernel/drivers/ahci.c:217` | the port stays in ports[] and its pages allocated |
+| `kernel/drivers/ahci.c:249` | no BIOS/OS handoff (BOHC); firmware that keeps the HBA needs it on real hardware |
+| `kernel/drivers/block.c:16` | pages are mostly empty with 512-byte sectors |
+| `kernel/drivers/block.c:164` | no write-back; add dirty entries and a flush if writes get too slow |
+| `kernel/drivers/block.c:196` | no timeout; a device that never answers hangs its caller (make test's timeout catches it) |
+| `kernel/drivers/block.c:267` | the backup header at the end of the disk is never read |
+| `kernel/drivers/nvme.c:238` | stays in ctrls[] with its pages and irq; the controller is left idle |
+| `kernel/drivers/nvme.c:252` | any queue pages already allocated stay allocated |
+| `kernel/drivers/usb_storage.c:14` | no reset recovery; a stalled endpoint ends the device's use until reboot |
+| `kernel/drivers/usb_storage.c:126` | names stop making sense past usb9 |
+| `kernel/drivers/usb_storage.c:134` | endpoints already configured stay configured |
+| `kernel/drivers/virtio_blk.c:120` | the pages and irq stay allocated |
+
+### USB and input
+
+| Where | Shortcut |
+|---|---|
+| `kernel/drivers/keyboard.c:66` | arrows, alt etc. ignored; handle when the shell needs them |
+| `kernel/drivers/usb_hid.c:16` | no key repeat (USB keyboards leave it to the host), no caps lock or keypad; add them when the shell needs them |
+| `kernel/drivers/usb_hid.c:148` | scaled to screen pixels: Linux says the range by ioctl, which we lack |
+| `kernel/drivers/usb_hid.c:158` | devices with report IDs (several reports) are refused; parse them when one needs it |
+| `kernel/drivers/xhci.c:16` | no hubs, no hot plug (port change events are ignored), no stall recovery (a halted endpoint stays halted); add them when real hardware needs them (M19). |
+| `kernel/drivers/xhci.c:179` | one command at a time, which holds while only boot-time enumeration issues them |
+| `kernel/drivers/xhci.c:421` | an unclaimed device keeps its slot and pages |
+| `kernel/drivers/xhci.c:425` | the slot stays enabled, with its rings and contexts |
+| `kernel/drivers/xhci.c:485` | our pages may be above 4 GiB |
+| `kernel/drivers/xhci.c:549` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
+| `kernel/drivers/xhci.c:571` | pages already allocated stay allocated |
+
+### PCI, timers, display, sound and network cards
+
+| Where | Shortcut |
+|---|---|
+| `kernel/drivers/console.c:72` | flanterm doesn't say which rows it drew |
+| `kernel/drivers/e1000e.c:221` | the pages and the struct stay allocated |
+| `kernel/drivers/hda.c:18` | no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M25 laptops (the comment in the code ends here) |
+| `kernel/drivers/hda.c:165` | an entry marking a range of nodes is taken as the single node it names |
+| `kernel/drivers/hda.c:297` | stays claimed if the probe fails |
+| `kernel/drivers/pci.c:106` | scans only from the first bus of each segment, so a second host bridge's root bus is missed; fine on QEMU and PCs with one |
+| `kernel/drivers/pci.c:158` | no legacy port 0xCF8 access; every PCIe machine (and QEMU q35) has an MCFG |
+| `kernel/drivers/pci.c:277` | no legacy INTx (it needs the ACPI _PRT, M16); every PCIe device has MSI |
+| `kernel/drivers/pci.c:288` | the irq stays allocated; nothing gives irqs back yet |
+| `kernel/drivers/timer.c:53` | without an HPET the clock stays at tick resolution; calibrate against the PIT when a machine needs it |
+| `kernel/drivers/timer.c:65` | a 32-bit HPET counter wraps after ~40 s at QEMU's 100 MHz, far longer than this loop |
+| `kernel/drivers/timer.c:83` | a TSC that is not invariant changes speed with CPU power states, and TSCs are assumed in sync across CPUs; both hold on QEMU and modern PCs |
+| `kernel/drivers/virtio_gpu.c:134` | the page and irq stay allocated |
+| `kernel/drivers/virtio_net.c:79` | assumes the device finishes sends in order (QEMU does, at once), so a slot is free once fewer than QSIZE are outstanding; track free descriptors if a device reorders |
+| `kernel/drivers/virtio_net.c:134` | the pages, the struct and the irq stay allocated |
+| `kernel/drivers/virtio_snd.c:140` | the pages and irq stay allocated, and a second card can't bind |
+
+### Filesystems and files
+
+| Where | Shortcut |
+|---|---|
+| `kernel/fs/devfs.c:197` | only /dev/dsp looks at it |
+| `kernel/fs/ext2.c:125` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
+| `kernel/fs/ext2.c:780` | symlinks, devices, fifos and sockets are listed but can't be opened; add them when the VFS has symlinks |
+| `kernel/fs/ext2.c:800` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
+| `kernel/fs/ext2.c:1157` | leaks the half-made fs; only a broken disk gets here |
+| `kernel/fs/fat.c:369` | no times for stat |
+| `kernel/fs/fat.c:555` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
+| `kernel/fs/fat.c:775` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
+| `kernel/fs/file.c:81` | O_APPEND reads the size, then writes; two writers appending to one file at once can land on the same offset. Move the append into the filesystem's lock if that matters |
+| `kernel/fs/file.c:131` | devices ignore the access mode (a read-only /dev/null can be written) |
+| `kernel/fs/file.c:166` | stops at a NUL byte in the data; fine for text |
+| `kernel/fs/file.h:32` | one wait queue for everything, so every change wakes every poll; fine for a few pollers |
+| `kernel/fs/vfs.c:85` | no supplementary groups, a user is only in their own group; add setgroups when /etc/group needs it |
+| `kernel/fs/vfs.c:157` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
+
+### Networking
+
+| Where | Shortcut |
+|---|---|
+| `kernel/net/net.c:121` | link state is not watched; a card is assumed plugged in |
+| `kernel/net/socket.c:83` | SOCK_CLOEXEC is accepted and ignored, there is no close-on-exec yet |
+| `kernel/net/socket.c:163` | no SIGPIPE on a closed connection, as if MSG_NOSIGNAL was always set |
+| `kernel/net/socket.c:268` | with sockets among them, other files are only looked at between slices |
+| `kernel/net/sys_arch.c:38` | TSC-seeded xorshift, guessable; DHCP ids, ports and TCP sequence numbers need no more until TLS (later) |
+
+### User space, mlibc and ports
+
+| Where | Shortcut |
+|---|---|
+| `user/auth.h:37` | /etc/shadow holds plain-text passwords, protected only by its mode (0600, root); store crypt() hashes once mlibc has crypt |
+| `user/mlibc/sysdeps.cpp:114` | processes have one thread, so nobody else can change *pointer or wake us; wait briefly and report a spurious wakeup. Add a real futex call with threads. |
+| `user/mlibc/sysdeps.cpp:167` | no symlinks yet, so AT_SYMLINK_NOFOLLOW changes nothing |
+| `user/mlibc/sysdeps.cpp:287` | only the console's foreground process group, which job control needs; no termios |
+| `user/mlibc/sysdeps.cpp:305` | echo is the only terminal setting (login turns it off for the password); the rest reads back as a canonical, signal-generating line discipline and can't be changed |
+| `user/mlibc/sysdeps.cpp:358` | no record locks; every lock is granted (one process at a time uses a file so far) |
+| `user/mlibc/sysdeps.cpp:479` | AT_EACCESS is ignored (the real ids are checked) |
+| `user/mlibc/sysdeps.cpp:535` | no resource accounting; wait4 callers get the struct unchanged |
+| `user/mlibc/sysdeps.cpp:603` | accept4 can't make a non-blocking socket; close-on-exec doesn't exist yet |
+| `user/wm.c:185` | what failed halfway stays open; wm starts few programs, once |
+| `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
+| `ports/sdl2/SDL_velosaudio.c:6` | a program that never pumps events (no window) plays nothing; threads would fix it |
+
+## 11. Suggested additions
+
+Proposals from a review of this document and the shortcuts in §10 (2026-12-05). None is decided yet:
+when one is taken up, move it into the roadmap (§5) and delete it here.
+
+### Move earlier: they block planned milestones
+
+- **Page cache and shared file mappings, before M27** (now in "Later"). `mmap` copies the file in,
+  `ld.so` reads each library instead of mapping it (so every process has its own `libc.so`),
+  `execve` reads the whole program in, and the block cache is 256 write-through sectors. A desktop
+  with wm, panel, terminal and SDL apps multiplies that memory; the emulated self-host build
+  (about 37 minutes) pays for it too. Shortcuts: `elf.c:72`, `uspace.c:215`, `uspace.c:245`,
+  `syscall.c:523`, `block.c:16`, `block.c:164`.
+- **USB hubs, before M19 is closed** (now in M26). Many real PCs and laptops put the keyboard and
+  other ports behind an internal hub; QEMU's 8 root ports never need one. Hot plug and stall
+  recovery come with it. Shortcuts: `xhci.c:16`, `usb_storage.c:14`.
+- **High-resolution timers, before M28.** Sleeps end on the 100 Hz tick (at least 10 ms), which
+  makes window dragging and audio from M26's threads jerky. A timer queue on the LAPIC's one-shot
+  (TSC-deadline) mode also covers "tickless timer" from "Later". Shortcut: `syscall.c:779`.
+
+### Not on any milestone yet
+
+- **Symlinks and hard links.** Listed as missing in M19, M22 and the port rules (LLVM ships real
+  files), but no milestone owns them. Most further ports expect them. Shortcuts: `ext2.c:780`,
+  `sysdeps.cpp:167`.
+- **Hashed passwords, before the M27 greeter and the SSH port.** `/etc/shadow` holds plain text;
+  store sha512-crypt or yescrypt hashes behind the same `auth.h`. Shortcut: `auth.h:37`.
+- **Filesystem recovery.** ext2 has no journal and M25 brings laptops that lose power. Port
+  `e2fsck` with the ports tree and run it at boot when `s_state` is not clean (make test already
+  runs it on the host). Shortcuts: `ext2.c:125`, `fat.c:775`.
+- **A crash screen with a symbolized backtrace.** Real machines often have no COM1, and reading a
+  panic now needs serial plus `addr2line`. Embed a symbol table (second link pass) and have
+  `panic` draw the backtrace on the framebuffer; this fits M27's "a panic redraws the console".
+- **A way online for laptops.** Wi-Fi and laptop network cards are not in the plan, and most
+  laptops have no Ethernet port. USB CDC-ECM/RNDIS Ethernet (also phone tethering) is the
+  cheapest path: bulk transfers exist, it only needs a `struct nic`. Realtek r8169 is the other
+  common wired card. Shortcut: `net.c:121` (link state).
+- **`/proc`.** M28's task manager mentions it; a small procfs (processes, `meminfo`, `mounts`) also
+  lets `ps`/`top` be ported and helps debugging.
+- **Kernel hardening after M20.** Guard pages for the 16 KiB kernel stacks and the stack protector
+  in the kernel (now `-fno-stack-protector`) turn silent corruption into a clean panic.
+  Shortcuts: `sched.c:15`, `usermode.S:21`.
+- **Small network and time fixes.** Take the DNS server from DHCP into `resolv.conf` (a fixed file
+  now); set the clock with lwIP's SNTP app plus `clock_settime`; time zones for `date`.
+- **Sound mixing, in M28.** `/dev/dsp` has one stream and two writers interleave. A desktop needs a
+  mixer, in a small user-space sound server or in the kernel. Shortcut: `SDL_velosaudio.c:6`.
+
+### Process and docs
+
+- **Kernel checks.** clang's `-fsanitize=undefined` needs only a few handlers in a freestanding
+  kernel; a small lock-order checker would enforce the order in DEVELOPMENT.md §5 instead of
+  relying on discipline.
+- **CI.** Run `make test` headless on every push (about 2 minutes), with the ports' build
+  directory cached (LLVM alone takes about an hour).
+- **License (§12).** Everything vendored (Limine, lwIP, uACPI, mlibc, flanterm) is BSD or MIT, so
+  BSD-2 or MIT fits. The image also ships GPL programs (git, make, DOOM): add a third-party license
+  notice and treat the pinned recipe sources as the source offer.
+- **Roadmap table.** Add a status column (that M19 is still open is only said in "How M19 works")
+  and move the "Later" row below M28.
+- **Updates after M25.** An installed system has no way to update itself (recipes build only at
+  image build time); a minimal package format, or `port.sh` running inside VEL OS, would close that.
+
+## 12. Open questions
 
 - License?
