@@ -109,7 +109,7 @@ IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(PORT_STAMPS) $(SHARED_LIBS
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' \
+PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /bin/sudo mode 0104755' \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms

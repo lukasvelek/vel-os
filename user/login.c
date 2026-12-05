@@ -1,33 +1,7 @@
 // Asks for a user name and password on the console, then starts that user's shell as them.
 // init runs it as root, so it can read /etc/shadow and change to any user.
 #include <pwd.h>
-#include <shadow.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <termios.h>
-#include <unistd.h>
-
-// reads one line into buf, without the newline; echo off for passwords
-static void ask(const char *prompt, char *buf, size_t size, int echo)
-{
-    struct termios saved, t;
-    tcgetattr(STDIN_FILENO, &saved);
-    t = saved;
-    if (!echo)
-        t.c_lflag &= ~ECHO;
-    tcsetattr(STDIN_FILENO, TCSANOW, &t);
-
-    printf("%s", prompt);
-    fflush(stdout);
-    char *line = fgets(buf, size, stdin);
-    tcsetattr(STDIN_FILENO, TCSANOW, &saved);
-    if (!echo)
-        printf("\n"); // the Enter the user typed wasn't shown either
-    if (line == NULL)
-        exit(1); // Ctrl-D: init starts a new login
-    buf[strcspn(buf, "\n")] = '\0';
-}
+#include "auth.h"
 
 int main(void)
 {
@@ -41,11 +15,8 @@ int main(void)
         ask("login: ", name, sizeof(name), 1);
         ask("password: ", password, sizeof(password), 0);
 
-        // shortcut: /etc/shadow holds plain-text passwords, protected only by its mode (0600, root);
-        // store crypt() hashes once mlibc has crypt
         pw = getpwnam(name);
-        struct spwd *sp = pw != NULL ? getspnam(name) : NULL;
-        int ok = sp != NULL && strcmp(sp->sp_pwdp, password) == 0;
+        int ok = pw != NULL && password_ok(name, password);
         memset(password, 0, sizeof(password));
         if (ok)
             break;

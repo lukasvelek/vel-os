@@ -406,6 +406,8 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
 - **Root only:** `reboot`, raw sockets (so `ping`), signalling other users' processes (Linux's
   rule: the sender's real or effective uid must match the target's real or saved uid).
   `kill(-1)` signals every process the caller may signal but init and itself.
+- **sudo.** `/bin/sudo` (setuid root, 4755) runs a command fully as root for members of group
+  `wheel` (`/etc/group`; `user` is one) who type their own password; so `sudo shutdown`.
 - **Login.** init (root) runs `/bin/login`, which checks `/etc/passwd` and `/etc/shadow` (0600,
   plain-text passwords for now), hands `/dev/fb0`, `/dev/kbd` and `/dev/mouse` (root's, 0600, at
   boot) to the user, drops to their ids and starts their shell. Accounts: `root`/`root`,

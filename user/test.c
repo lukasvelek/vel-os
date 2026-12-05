@@ -24,6 +24,7 @@
 
 static int failures;
 static int capture_uid = -1; // >= 0: run_capture's program runs as this user (and group)
+static const char *capture_input; // non-NULL: run_capture's program reads this on stdin
 
 static void check(int ok, const char *what)
 {
@@ -45,6 +46,15 @@ static int run_capture(char *const argv[], char *out, size_t size)
         dup2(fds[1], STDOUT_FILENO);
         close(fds[0]);
         close(fds[1]);
+        int in[2];
+        if (capture_input != NULL) // short: fits the pipe before anyone reads it
+        {
+            if (pipe(in) < 0 || write(in[1], capture_input, strlen(capture_input)) < 0)
+                _exit(125);
+            dup2(in[0], STDIN_FILENO);
+            close(in[0]);
+            close(in[1]);
+        }
         if (capture_uid >= 0 && (setgid(capture_uid) < 0 || setuid(capture_uid) < 0))
             _exit(126);
         execv(argv[0], argv);
@@ -510,6 +520,21 @@ static void test_users(void)
     check(exited_with(status, 0) && strcmp(out, "uid=1000 euid=0 gid=1000 egid=1000\n") == 0, "setuid: runs as root");
     status = run_capture(plain, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "uid=1000 euid=1000 gid=1000 egid=1000\n") == 0, "and plain /bin/id as the user");
+
+    // sudo: a wheel member with their password gets root; a wrong password or a non-member doesn't
+    char *sudo_id[] = { "/bin/sudo", "id", NULL };
+    check(stat("/bin/sudo", &st) == 0 && (st.st_mode & 07777) == 04755 && st.st_uid == 0, "/bin/sudo is setuid root");
+    capture_input = "user\n";
+    status = run_capture(sudo_id, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "uid=0 euid=0 gid=0 egid=0\n") == 0, "sudo: user's password gives root");
+    capture_input = "wrong\n";
+    status = run_capture(sudo_id, out, sizeof(out));
+    check(exited_with(status, 1) && out[0] == '\0', "sudo: a wrong password doesn't");
+    capture_uid = 1001; // in no group
+    capture_input = "user\n";
+    status = run_capture(sudo_id, out, sizeof(out));
+    check(exited_with(status, 1) && out[0] == '\0', "sudo: nor does a user outside wheel");
+    capture_input = NULL;
     capture_uid = -1;
     check(chown("/tmp/suid-id", 1000, 1000) == 0 && stat("/tmp/suid-id", &st) == 0 && st.st_uid == 1000
           && (st.st_mode & 07777) == 0755, "chown clears setuid");

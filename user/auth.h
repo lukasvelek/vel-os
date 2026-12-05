@@ -1,0 +1,43 @@
+// Asking for and checking passwords: shared by login and sudo, which run as root to read /etc/shadow.
+#include <shadow.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+
+// prints prompt to stderr and reads one line into buf, without the newline; echo off for
+// passwords when stdin is a terminal. Ctrl-D (end of input) exits with 1.
+static void ask(const char *prompt, char *buf, size_t size, int echo)
+{
+    struct termios saved, t;
+    int tty = tcgetattr(STDIN_FILENO, &saved) == 0;
+    t = saved;
+    if (tty && !echo)
+    {
+        t.c_lflag &= ~ECHO;
+        tcsetattr(STDIN_FILENO, TCSANOW, &t);
+    }
+
+    fprintf(stderr, "%s", prompt);
+    char *line = fgets(buf, size, stdin);
+    if (tty && !echo)
+    {
+        tcsetattr(STDIN_FILENO, TCSANOW, &saved);
+        fprintf(stderr, "\n"); // the Enter the user typed wasn't shown either
+    }
+    if (line == NULL)
+        exit(1);
+    buf[strcspn(buf, "\n")] = '\0';
+}
+
+// whether password is name's; wipes password
+static int password_ok(const char *name, char *password)
+{
+    // shortcut: /etc/shadow holds plain-text passwords, protected only by its mode (0600, root);
+    // store crypt() hashes once mlibc has crypt
+    struct spwd *sp = getspnam(name);
+    int ok = sp != NULL && strcmp(sp->sp_pwdp, password) == 0;
+    memset(password, 0, strlen(password));
+    return ok;
+}
