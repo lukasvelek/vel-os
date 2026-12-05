@@ -2,6 +2,9 @@
 # its header in /usr/include/SDL2. Its mixer, effects and loaders for WAV, AIFF and VOC sounds; of the
 # music formats only WAV (MIDI needs instrument patches, the others their own libraries). Each codec
 # file builds to nothing unless its MUSIC_ macro is set. SDL is the sdl2 port's.
+version=2.8.1-1
+depends=sdl2
+desc="SDL_mixer 2, a static library for game sound"
 url=https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz
 sha256=cb760211b056bfe44f4a1e180cc7cb201137e4d1572f2002cc1be728efd22660
 

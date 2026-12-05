@@ -34,12 +34,12 @@ kernel/
   net/                    lwIP's port, the network cards as netifs, sockets
 ports/<name>/             one build recipe per ported program plus its VEL OS glue (sources are fetched into build/ports)
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
-                          mlibc/ holds the VEL OS sysdeps
+                          mlibc/ holds the VEL OS sysdeps, monocypher/ vendored Monocypher (for vpkg)
 root/                     files copied as is into the ext2 root filesystem
 linker.ld                 kernel memory layout
 kernel.mk                 the kernel build (the Makefile includes it; VEL OS runs it on itself)
 Makefile                  build kernel ELF, build the boot disk image, run QEMU
-tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test; port.sh builds a port from its recipe; velos-cc, velos-c++: the compilers for ports with their own build system)
+tools/                    helper scripts (check-disk.sh: Linux's fsck and tools check a disk after make test; port.sh builds a port from its recipe; pack.sh, repo.sh: packages and the signed repository; test-repo.sh, http-test.sh: make test's repositories and web server; velos-cc, velos-c++: the compilers for ports with their own build system)
 docs/                     this file, DEVELOPMENT.md (build, debug, coding rules)
 ```
 
@@ -94,7 +94,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M22 | Done | Self-hosting | Port clang and lld (one LLVM build, rather than GCC and binutils), make, git | VEL OS rebuilds its own kernel and boots the result |
 | M23 | Done | Graphics | Input events (`/dev/input`); user-space window server/compositor on `/dev/fb0`, then virtio-gpu; SDL2 port | Several windowed apps run side by side; an SDL game runs |
 | M24 | Done | Audio | Intel HDA and virtio-sound; simple PCM device; SDL audio backend | A ported game plays sound |
-| M25 | Planned | Packages (`vpkg`) | Binary packages (`.vpkg`: tar.gz with a `.PKGINFO`), the `vpkg` tool (`install`, `remove`, `list`, `update`), a static repository signed with ed25519 (vendored Monocypher) and built by CI from the ports tree; the graphical store comes in M28 (see §7, "M25 plan") | `vpkg install lua` on a running VEL OS downloads, verifies and installs Lua, `lua` runs, and `vpkg remove lua` deletes every file it installed; a package or index changed on the server is refused |
+| M25 | Done | Packages (`vpkg`) | Binary packages (`.vpkg`: tar.gz with a `.PKGINFO`), the `vpkg` tool (`install`, `remove`, `list`, `update`), a static repository signed with ed25519 (vendored Monocypher), built by `make repo` from the ports tree (CI to run it); the graphical store comes in M28 (see §7, "How M25 works") | `vpkg install lua` on a running VEL OS downloads, verifies and installs Lua, `lua` runs, and `vpkg remove lua` deletes every file it installed; a package or index changed on the server is refused |
 | M26a | Planned | Kernel checks & hardening | Debug checks first, so they catch bugs in the rest of M26: UBSan handlers (`-fsanitize=undefined`), a lock-order checker for DEVELOPMENT.md §5; kernel hardening after M20: guard pages under kernel stacks, `-fstack-protector` | A kernel stack overflow panics cleanly; `make test` runs with UBSan and the lock-order checker on and neither reports anything |
 | M26b | Planned | Threads & timers | Threads (`clone`, real futexes, per-thread signal masks); high-resolution timers (LAPIC one-shot TSC-deadline, tickless; sleeps no longer round up to the 10 ms tick) | `pthread_create` works and SDL audio plays from its own thread; `nanosleep` of 1 ms takes about 1 ms |
 | M26c | Planned | Page cache & links | Shared page cache (file pages shared between processes, a bigger block cache with writeback instead of write-through), `mmap` of files mapping cache pages (writable shared mappings too) and `ld.so` mapping libraries instead of reading them; symlinks and hard links | Every process maps the same `libc.so` pages; a `MAP_SHARED` write reaches the file; `ln` and `ln -s` work |
@@ -534,7 +534,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   the recipe as PIE, and links against `libc.so` into `/bin/<name>`. The Makefile finds the recipes.
 - **Not done:** `dlopen` from ports (`ld.so` supports it, nothing uses it yet), file mappings (the
   libraries are read, not shared, so each process has its own copy), symbol versioning, a package
-  format (the recipes build from source at image build time; M25 adds one).
+  format (the recipes build from source at image build time; M25 added one).
 - **Testing.** `make test` checks `mprotect` (read-only and `PROT_NONE` faults from user space and
   the kernel, copy-on-write after a fork, making code executable, bad arguments) and that two runs
   of `lua` put both lua's own code and `libc.so`'s data at different addresses, besides the
@@ -693,37 +693,66 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   22050 Hz mono through SDL, whose callback must run at the card's pace. DOOM's sound effects were
   checked in a recording.
 
-### M25 plan: vpkg
+### How M25 works
 
-- **Format.** `name-version.vpkg` is a gzipped USTAR tar (zlib is a port; the initrd already reads
-  USTAR). It starts with `.PKGINFO`, `key = value` lines: `name`, `version` (upstream version plus
-  a `-N` package revision), `depends` (one line per package, names only, no version ranges), and
-  `desc`; the rest are the files, relative to `/`. No install scripts: a port that needs setup
-  ships the result.
-- **Building.** `tools/port.sh` already installs into `$DESTDIR`; with `PKG=1` it writes
-  `.PKGINFO` from the recipe (`version=`, optional `depends=`) and packs `$DESTDIR` into a `.vpkg`.
-- **Repository.** Static files, no server code: the packages and an `index` with one entry per
-  package (name, version, depends, size, sha256), plus `index.sig`, an ed25519 signature of the
-  `index`. CI builds every recipe on Linux, packs it, rebuilds the index and signs it; the private
-  key lives only in CI's secrets. The repository URL is in `/etc/vpkg.conf`.
-- **Trust.** The public key ships in `/etc/vpkg.pub`. `vpkg update` fetches `index` and
-  `index.sig` and keeps the new index only if the signature checks; `install` refuses a package
-  whose sha256 differs from the index. So plain HTTP (`fetch`) is enough against tampering;
-  TLS would only add privacy. Monocypher (one C file, BSD/CC0) is vendored for ed25519.
-- **Installing.** `vpkg install` resolves `depends` from the index, refuses a file that already
-  exists and belongs to another package (or to the base image), unpacks into `/`, and records the
-  file list in `/var/lib/vpkg/<name>/files` next to its `.PKGINFO`. `remove` deletes those files and
-  refuses if an installed package depends on it. Writes go to a temporary name and are renamed in
-  place, so a power cut never leaves a half-written binary. Needs root (`sudo vpkg ...`).
-- **Base image.** Ports built into the image are recorded as installed packages too, so
-  `vpkg update` can upgrade them.
+- **Format.** `name-version.vpkg` is a gzipped USTAR tar. It starts with `.PKGINFO`, `key = value`
+  lines: `name`, `version` (upstream version plus a `-N` package revision), `depends` (one line per
+  package, names only, no version ranges) and `desc`; the rest are the files, relative to `/`, owned
+  by root, 0755 under `bin`, `lib`, `usr/bin` and `usr/libexec` and 0644 elsewhere, as in the image.
+  No directories (vpkg makes them) and no install scripts: a port that needs setup ships the result.
+- **Building.** Each recipe has `version=`, `desc=` and optionally `depends=` (`sdl_mixer` needs
+  `sdl2`). After `tools/port.sh` builds a port, `tools/pack.sh` packs its `build/ports/<name>/root`
+  into `build/ports/<name>/pkg` (the `.vpkg`, its `.PKGINFO` and its file list), as part of every
+  `make`. Packing is a separate step rather than `PKG=1` in `port.sh` (the plan), whose `build()`
+  ports end inside the recipe.
+- **Repository.** Static files, no server code: the packages, an `index` with one entry per package
+  (its `.PKGINFO` plus `size` and `sha512`, entries separated by empty lines) and `index.sig`, the
+  index's raw 64-byte ed25519 signature. `make repo` (`tools/repo.sh`) makes it in `build/repo` and
+  signs with OpenSSL (`openssl pkeyutl -sign -rawin`) using `VPKG_KEY`: `build/vpkg.key`, made on the
+  first build, unless the builder passes its own. Every image trusts the public half of the key it
+  was built with (`/etc/vpkg.pub`, 64 hex digits) and gets `VPKG_REPO` in `/etc/vpkg.conf` (`repo =
+  URL`). The default is `http://10.0.2.100/repo`, which QEMU's guestfwd sends to
+  `tools/http-test.sh`, which serves `build/repo`: `make repo` then `make run` and `vpkg install`
+  works against the host's own packages. The public repository is CI's job, still to be set up:
+  build every recipe, `make repo VPKG_KEY=<its secret key> VPKG_REPO=<its URL>`, upload `build/repo`.
+- **Trust.** `vpkg install` and `vpkg update` fetch `index` and `index.sig` (through `/bin/fetch`,
+  plain HTTP) into `/var/cache/vpkg` and keep the index only if the signature checks against
+  `/etc/vpkg.pub`; there is no fallback to an older index. A downloaded package must have the size
+  and SHA-512 the index gives (SHA-512 rather than the plan's SHA-256: Monocypher's ed25519 needs it
+  anyway, so there is nothing more to vendor), and its `.PKGINFO` must name the same package and
+  version. Monocypher 4.0.2 (BSD/CC0, `monocypher.c` plus the optional `monocypher-ed25519.c` for
+  RFC 8032 signatures) is vendored in `user/monocypher`; gzip is the zlib port's `libz.a`, linked
+  into the static `/bin/vpkg`.
+- **Installing.** `install` resolves `depends` from the index (depth first, a cycle is an error) and
+  installs whatever isn't installed in the index's version, dependencies first; an installed one in
+  another version is upgraded. A first pass over the tar checks every name (relative, no `.` or `..`
+  parts, files and directories only, setuid and group or other write bits dropped) and refuses a
+  file that already exists and isn't this package's own (the base system's or another package's). The
+  second writes each file to `<path>.vpkg-new` and renames it into place, so a power cut never leaves a
+  half-written binary, then deletes the files an old version had and the new one doesn't. The record
+  is `/var/lib/vpkg/<name>/PKGINFO` and `files` (one absolute path per line), written the same way.
+  `remove` refuses a package an installed one depends on, deletes its files and every directory that
+  leaves empty. `update` upgrades every installed package whose version differs from the index's (no
+  version ordering: the repository is the truth). `list` needs no root; the rest do (`sudo vpkg ...`).
+- **Base image.** The Makefile copies each port's `.PKGINFO` and file list into the image's
+  `/var/lib/vpkg/<name>`, so the image's ports are installed packages that `update` can upgrade and
+  `remove` can delete.
 - **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
   Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
   installed apps appear there without extra steps.
-- **Not in M25:** version ranges and conflicts, install scripts, several repositories, third-party
-  uploads (the repository holds only packages CI built from this tree), delta updates.
-- **Testing.** `make test` serves a small repository from the host over QEMU's network and checks
-  install, remove, a dependency pulled in, a tampered package and a tampered index refused.
+- **Not done:** version ranges and conflicts, install scripts, several repositories, third-party
+  uploads (the repository holds only packages built from this tree), delta updates, HTTPS, key
+  rotation (a new key needs a new image), the CI that builds and hosts the public repository, and a
+  journal (the record is written after the files: a power cut mid-install leaves files no package
+  owns).
+- **Testing.** `make test` first runs `tools/test-repo.sh`, which signs three repositories in
+  `build/test-repo` with the build's key: `good` (the lua package plus made-up `deptest`, which
+  depends on `deplib`, and `clash`, which holds `/etc/motd`), `bad-pkg` (a package changed after
+  signing) and `bad-index` (the index changed). `user/test.c` checks that `vpkg list` shows the
+  image's ports, that a user can't remove one, that `vpkg remove lua` deletes `/bin/lua` and `vpkg
+  install lua` brings it back from the repository and it runs, a dependency pulled in, a package
+  others need kept, removal leaving no directories behind, `/etc/motd` not overwritten, and the
+  changed package and index refused.
 
 ### Automated testing (from M11)
 
@@ -752,7 +781,7 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-05: 98 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-05: 99 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -894,6 +923,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/mlibc/sysdeps.cpp:479` | AT_EACCESS is ignored (the real ids are checked) |
 | `user/mlibc/sysdeps.cpp:535` | no resource accounting; wait4 callers get the struct unchanged |
 | `user/mlibc/sysdeps.cpp:603` | accept4 can't make a non-blocking socket; close-on-exec doesn't exist yet |
+| `user/vpkg.c:514` | the record is written after the files, so a power cut mid-install leaves files no package owns (installing again then refuses them); write a journal first once that matters |
 | `user/wm.c:185` | what failed halfway stays open; wm starts few programs, once |
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
 | `ports/sdl2/SDL_velosaudio.c:6` | a program that never pumps events (no window) plays nothing; threads would fix it |

@@ -1,5 +1,7 @@
 # GNU make, for building in VEL OS. Its own build system (configure, cross-compiling for a plain ELF
 # unix): no load average, no Guile, no translations. Installs /usr/bin/make only.
+version=4.4.1-1
+desc="GNU make"
 url=https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz
 sha256=dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
 

@@ -1,4 +1,6 @@
 # zlib, for git (which the Makefile builds after it): a static library and its headers in /usr
+version=1.3.1-1
+desc="zlib, a static compression library"
 url=https://zlib.net/fossils/zlib-1.3.1.tar.gz
 sha256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
 

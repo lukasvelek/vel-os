@@ -1,6 +1,8 @@
 # DOOM through doomgeneric with its SDL platform layer (doomgeneric_sdl.c): a window in wm, keys
 # from SDL, sound effects through SDL_mixer (i_sdlsound.c). No music: i_sdlmusic.c hands SDL_mixer
 # MIDI, which it can't play here ("Error loading midi" per song). Skips the other platforms' files.
+version=0+git20261203-1
+desc="DOOM (doomgeneric), in a window with sound"
 url=https://github.com/ozkl/doomgeneric.git
 commit=e257a09527062bfb986b6e5e0780839b6cbd5b71 # master, 2026-12-03
 src=doomgeneric

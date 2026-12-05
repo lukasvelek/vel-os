@@ -1366,6 +1366,71 @@ static void test_ports(void)
     unlink("/tmp/cc");
 }
 
+// ---- packages (M25) ----
+
+// vpkg cmd [name]; returns its wait status, its stdout in out
+static int vpkg(const char *cmd, const char *name, char *out, size_t size)
+{
+    char *argv[] = { "/bin/vpkg", (char *)cmd, (char *)name, NULL };
+    return run_capture(argv, out, size);
+}
+
+// points /etc/vpkg.conf at one of make test's repositories (tools/test-repo.sh)
+static void use_repo(const char *name)
+{
+    char conf[128];
+    snprintf(conf, sizeof(conf), "repo = http://10.0.2.100/test-repo/%s\n", name);
+    write_file("/etc/vpkg.conf", conf);
+}
+
+static void test_vpkg(void)
+{
+    char out[1024], conf[256], motd[512], motd_after[512];
+    struct stat st;
+    read_file("/etc/vpkg.conf", conf, sizeof(conf));
+
+    check(exited_with(vpkg("list", NULL, out, sizeof(out)), 0) && strstr(out, "lua 5.4.7-1\n") != NULL
+          && strstr(out, "zlib 1.3.1-1\n") != NULL, "vpkg list: the image's ports are installed packages");
+    capture_uid = 1000;
+    check(exited_with(vpkg("remove", "lua", out, sizeof(out)), 1) && stat("/bin/lua", &st) == 0,
+          "vpkg remove needs root");
+    capture_uid = -1;
+
+    use_repo("good");
+    check(exited_with(vpkg("remove", "lua", out, sizeof(out)), 0) && stat("/bin/lua", &st) == -1
+          && exited_with(vpkg("list", NULL, out, sizeof(out)), 0) && strstr(out, "lua ") == NULL,
+          "vpkg remove lua deletes its files");
+    char *lua[] = { "/bin/lua", "-e", "print(6 * 7)", NULL };
+    check(exited_with(vpkg("install", "lua", out, sizeof(out)), 0) && strstr(out, "installed lua 5.4.7-1\n") != NULL
+          && exited_with(run_capture(lua, out, sizeof(out)), 0) && strcmp(out, "42\n") == 0
+          && stat("/bin/lua", &st) == 0 && (st.st_mode & 07777) == 0755,
+          "vpkg install lua downloads, verifies and installs it, and lua runs");
+    check(exited_with(vpkg("install", "lua", out, sizeof(out)), 0) && strstr(out, "already installed") != NULL,
+          "vpkg install leaves an installed package alone");
+
+    check(exited_with(vpkg("install", "deptest", out, sizeof(out)), 0) && stat("/usr/share/deptest/data", &st) == 0
+          && stat("/usr/share/deplib/data", &st) == 0 && (st.st_mode & 07777) == 0644,
+          "vpkg install pulls in a dependency");
+    check(exited_with(vpkg("remove", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib/data", &st) == 0,
+          "vpkg remove refuses a package another one needs");
+    check(exited_with(vpkg("remove", "deptest", out, sizeof(out)), 0)
+          && exited_with(vpkg("remove", "deplib", out, sizeof(out)), 0)
+          && stat("/usr/share/deptest", &st) == -1 && stat("/usr/share/deplib", &st) == -1,
+          "vpkg remove deletes the files and the directories it emptied");
+
+    read_file("/etc/motd", motd, sizeof(motd));
+    check(exited_with(vpkg("install", "clash", out, sizeof(out)), 1) && read_file("/etc/motd", motd_after, sizeof(motd_after)) > 0
+          && strcmp(motd, motd_after) == 0, "vpkg install refuses to overwrite a file of the system");
+
+    use_repo("bad-pkg");
+    check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib", &st) == -1,
+          "vpkg refuses a package changed on the server");
+    use_repo("bad-index");
+    check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib", &st) == -1,
+          "vpkg refuses an index changed on the server");
+    write_file("/etc/vpkg.conf", conf);
+}
+
 // ---- M22: what compilers and make need ----
 
 // prints "open" if fd is open in a freshly exec'd program, else "closed" (test --fd FD)
@@ -1610,6 +1675,7 @@ int main(int argc, char **argv)
     test_net();
     test_shell();
     test_ports();
+    test_vpkg();
     test_posix();
     test_fuzz();
 

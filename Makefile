@@ -58,6 +58,18 @@ build/root/bin/%: build/user/%.o $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(MLIBC) $(BUILTINS) -o $@
 
+# vpkg (M25) also links Monocypher (vendored in user/monocypher: ed25519 and SHA-512) and the zlib
+# port's libz.a (gzip)
+ZLIB := build/ports/zlib/root/usr
+VPKG_LIBS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o $(ZLIB)/lib/libz.a
+build/user/monocypher/%.o: USER_CFLAGS += -w # vendored: its warnings are not ours to fix
+build/user/vpkg.o: USER_CFLAGS += -Iuser/monocypher -I$(ZLIB)/include
+build/user/vpkg.o: build/ports/zlib/installed
+$(ZLIB)/lib/libz.a: build/ports/zlib/installed
+build/root/bin/vpkg: build/user/vpkg.o $(VPKG_LIBS) $(MLIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(VPKG_LIBS) $(MLIBC) $(BUILTINS) -o $@
+
 # The shared C library and the dynamic linker every port starts with (its PT_INTERP), and the
 # libraries mlibc keeps empty for programs linked with -lm, -ldl, -lpthread or -lrt (llvm)
 SHARED_LIBS := $(addprefix build/root/lib/,ld.so libc.so libm.so libdl.so libpthread.so librt.so)
@@ -90,6 +102,31 @@ $(SYSROOT)/include/velos/wm.h: user/wm.h $(MLIBC)
 	cp $< $@
 $(PORT_STAMPS): $(SYSROOT)/include/velos/wm.h
 
+# M25: each port packed (tools/pack.sh) into build/ports/<name>/pkg: its .vpkg, and its .PKGINFO
+# and file list, which the image keeps in /var/lib/vpkg/<name> (the base image's ports are
+# installed packages). make repo puts the packages in a signed repository, build/repo, which make
+# run's VEL OS reaches at http://10.0.2.100/repo (tools/http-test.sh). VPKG_KEY signs it: made on
+# first use, or CI's own; every image trusts its public half (/etc/vpkg.pub) and gets VPKG_REPO
+# in /etc/vpkg.conf.
+VPKG_KEY ?= build/vpkg.key
+VPKG_REPO ?= http://10.0.2.100/repo
+PACKAGES := $(PORTS:%=build/ports/%/pkg/.PKGINFO)
+
+$(PACKAGES): build/ports/%/pkg/.PKGINFO: build/ports/%/installed tools/pack.sh
+	sh tools/pack.sh ports/$*/recipe build/ports/$*/root build/ports/$*/pkg
+
+$(VPKG_KEY):
+	@mkdir -p $(dir $@)
+	openssl genpkey -algorithm ed25519 -out $@
+
+# the raw 32-byte public key, in hex: the last 32 bytes of its DER form
+build/vpkg.pub: $(VPKG_KEY)
+	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
+
+.PHONY: repo
+repo: $(PACKAGES) $(VPKG_KEY)
+	sh tools/repo.sh $(VPKG_KEY) build/repo $(PORTS:%=build/ports/%/pkg)
+
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
 
@@ -105,7 +142,8 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 ROOT_MB := 1024
-IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(PORT_STAMPS) $(SHARED_LIBS) $(ROOT_FILES) $(LIMINE)/limine
+IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub $(SHARED_LIBS) \
+	$(ROOT_FILES) $(LIMINE)/limine
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
@@ -128,7 +166,12 @@ define build_img
 	cp -r root/. build/root/
 	mkdir -p build/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
 	cp -r kernel kernel.mk linker.ld build/root/usr/src/vel-os/
-	for port in $(PORTS); do cp -r build/ports/$$port/root/. build/root/; done
+	for port in $(PORTS); do cp -r build/ports/$$port/root/. build/root/; \
+		mkdir -p build/root/var/lib/vpkg/$$port; \
+		cp build/ports/$$port/pkg/.PKGINFO build/root/var/lib/vpkg/$$port/PKGINFO; \
+		cp build/ports/$$port/pkg/files build/root/var/lib/vpkg/$$port/files; done
+	cp build/vpkg.pub build/root/etc/vpkg.pub
+	echo "repo = $(VPKG_REPO)" > build/root/etc/vpkg.conf
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
 	mkfs.fat -F 32 -n VELOS-ESP $@.esp > /dev/null
@@ -229,6 +272,7 @@ endef
 # (tools/check-disk.sh). Each card must have played something (the kernel's audio_selftest):
 # its recording has a sample that isn't silence past the 44-byte wav header.
 test: build/test.img $(DISKS)
+	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg
 	$(call run_headless,300,make test)
 	@for f in build/virtio-snd.wav build/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
@@ -243,6 +287,7 @@ selfhost-test: build/selfhost.img build/test-limine.conf $(DISKS)
 	mcopy -n -i $<@@1048576 ::/boot/kernel build/selfhost-kernel.elf
 	! cmp -s build/selfhost-kernel.elf build/kernel.elf # VEL OS's build, not the one make put there
 	mcopy -o -i $<@@1048576 build/test-limine.conf ::/boot/limine/limine.conf
+	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg
 	$(call run_headless,600,make selfhost-test (the tests))
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 

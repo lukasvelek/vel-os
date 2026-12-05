@@ -1,5 +1,7 @@
 # dash, a POSIX shell: make runs its recipe lines with it (VEL OS's own /bin/sh is no POSIX shell).
 # Its own build system (configure); its helper programs build with the host's cc. Installs /bin/dash.
+version=0.5.12-1
+desc="dash, a POSIX shell for scripts and make"
 url=http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.12.tar.gz
 sha256=6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a
 

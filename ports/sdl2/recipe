@@ -3,6 +3,8 @@
 # the C library, the unix timer, SDL_velosvideo.c as its video driver (windows through wm) and
 # SDL_velosaudio.c as its audio driver (/dev/dsp). SDL_config.h here replaces SDL's in a copy of
 # its headers.
+version=2.32.10-1
+desc="SDL 2, a static library for games, with sdltest"
 url=https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
 sha256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
 

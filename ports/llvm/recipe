@@ -1,6 +1,8 @@
 # clang and lld, so VEL OS can build its own kernel (M22). Two cmake builds: first libc++, libc++abi
 # and libunwind for VEL OS (static, into build/cxx: clang and lld are C++), then clang and lld with
 # them. Big: build it with PORTS_DIR off /mnt/c (DEVELOPMENT.md, "Add a port").
+version=21.1.8-1
+desc="clang and lld, the C compiler and linker"
 url=https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/llvm-project-21.1.8.src.tar.xz
 sha256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
 

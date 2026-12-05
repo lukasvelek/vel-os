@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M24 · Last updated: 2026-12-05
+Status: covers M0–M25 · Last updated: 2026-12-05
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs
+sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -32,7 +32,8 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make run-bios` | Same, legacy BIOS |
 | `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
-| `make clean` | Deletes `build/` (Limine is downloaded again on the next build) |
+| `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
 no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the root disk.
@@ -116,13 +117,16 @@ kernel/
   lib/                    string functions; flanterm (vendored terminal), uacpi (vendored
                           AML interpreter, uACPI 7.0.0) and lwip (vendored TCP/IP, lwIP 2.2.1): don't edit them
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir (-p), rm, rmdir, date, shutdown, reboot, ping, fetch; hello, evil, fuzz and test
+user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir (-p), rm, rmdir, date, shutdown, reboot, ping, fetch, vpkg; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
+user/monocypher/          vendored Monocypher 4.0.2 (ed25519, SHA-512) for vpkg: do not edit
 root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/resolv.conf, etc/services
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
-tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80)
+tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80; also serves build/repo and build/test-repo)
 tools/port.sh             builds a port from its recipe (see "Add a port")
+tools/pack.sh, repo.sh    pack a built port into a .vpkg; make a signed repository of packages (M25)
+tools/test-repo.sh        make test's package repositories (build/test-repo)
 tools/velos-cc, velos-c++ the C and C++ compilers for ports with their own build system
 kernel.mk                 the kernel's build (the Makefile includes it; VEL OS runs it on itself)
 linker.ld                 kernel memory layout
@@ -387,6 +391,9 @@ A port is one recipe, `ports/<name>/recipe`, which `tools/port.sh` builds into `
 Makefile picks up every recipe. `ports/lua/recipe` is the simplest:
 
 ```sh
+version=5.4.7-1                                 # upstream version plus a package revision (M25)
+desc="Lua, the scripting language"              # one line for vpkg's index
+#depends=sdl2                                   # packages it needs installed, names only
 url=https://www.lua.org/ftp/lua-5.4.7.tar.gz   # a tarball, or a git repository ending in .git
 sha256=9fbf5e28...                              # required for a tarball
 #commit=e257a095...                            # required for git instead
@@ -400,6 +407,8 @@ cflags='-DLUA_USE_C89'                          # extra compiler flags
    links `build/ports/sdl2/root/usr/lib/libSDL2.a`; say so in the Makefile, see its doom line).
 2. Ports are PIE, linked against `/lib/libc.so` and started by `/lib/ld.so` (DESIGN.md, How M21 works).
    Changing the recipe's version fetches again; changing anything in `ports/<name>/` rebuilds it.
+   Every port is also a package (`tools/pack.sh`, DESIGN.md, How M25 works): raise the `-N`
+   revision when what it installs changes but the upstream version doesn't, so `vpkg update` sees it.
 3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
 4. Not there yet for ports: threads, symlinks, `ioctl`, termios, writable shared `mmap` (but `SYS_SHM`), `*at()` calls other
    than with `AT_FDCWD`, and `O_NONBLOCK` except on pipes (accepted, ignored).
