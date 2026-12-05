@@ -6,6 +6,8 @@
 #include <uacpi/uacpi.h>
 #include <uacpi/event.h>
 #include <uacpi/sleep.h>
+#include <uacpi/utilities.h>
+#include <uacpi/resources.h>
 #include "arch/x86_64/acpi.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/idt.h"
@@ -317,11 +319,77 @@ bool acpi_aml_init(void)
     if (!aml_ready)
         return false;
 
+    // _PIC(1): the _PRT then names IOAPIC inputs rather than 8259 lines
+    check(uacpi_set_interrupt_model(UACPI_INTERRUPT_MODEL_IOAPIC), "setting the IOAPIC interrupt model");
     // without it the machine still works; only the button does nothing
     check(uacpi_install_fixed_event_handler(UACPI_FIXED_EVENT_POWER_BUTTON, power_button, NULL),
           "installing the power button handler");
     kprintf("acpi: AML namespace loaded (uACPI)\n");
     return true;
+}
+
+// ---- PCI legacy interrupts (INTx) through the _PRT ----
+
+static uacpi_iteration_decision found_node(void *user, uacpi_namespace_node *node, uacpi_u32 depth)
+{
+    (void)depth;
+    *(uacpi_namespace_node **)user = node;
+    return UACPI_ITERATION_DECISION_BREAK;
+}
+
+// the GSI of a link device (an interrupt source in the _PRT), from its current resources
+static int link_gsi(uacpi_namespace_node *link, bool *level, bool *active_low)
+{
+    uacpi_resources *res;
+    if (uacpi_get_current_resources(link, &res) != UACPI_STATUS_OK)
+        return -1;
+    int gsi = -1;
+    for (uacpi_resource *r = res->entries; r->type != UACPI_RESOURCE_TYPE_END_TAG; r = UACPI_NEXT_RESOURCE(r))
+        if (r->type == UACPI_RESOURCE_TYPE_IRQ && r->irq.num_irqs > 0)
+        {
+            gsi = r->irq.irqs[0];
+            *level = r->irq.triggering == UACPI_TRIGGERING_LEVEL;
+            *active_low = r->irq.polarity == UACPI_POLARITY_ACTIVE_LOW;
+            break;
+        }
+        else if (r->type == UACPI_RESOURCE_TYPE_EXTENDED_IRQ && r->extended_irq.num_irqs > 0)
+        {
+            gsi = (int)r->extended_irq.irqs[0];
+            *level = r->extended_irq.triggering == UACPI_TRIGGERING_LEVEL;
+            *active_low = r->extended_irq.polarity == UACPI_POLARITY_ACTIVE_LOW;
+            break;
+        }
+    uacpi_free_resources(res);
+    return gsi;
+}
+
+// shortcut: only the first root bridge's _PRT, so only bus 0 (pci.c swizzles devices behind
+// bridges onto it); a second host bridge needs its own, like pci.c's scan
+int acpi_pci_gsi(uint8_t bus, uint8_t dev, uint8_t pin, bool *level, bool *active_low)
+{
+    if (!aml_ready || bus != 0)
+        return -1;
+    uacpi_namespace_node *root = NULL;
+    uacpi_find_devices("PNP0A08", found_node, &root); // PCI Express root bridge
+    if (root == NULL)
+        uacpi_find_devices("PNP0A03", found_node, &root); // PCI
+    uacpi_pci_routing_table *prt;
+    if (root == NULL || uacpi_get_pci_routing_table(root, &prt) != UACPI_STATUS_OK)
+        return -1;
+
+    int gsi = -1;
+    for (uacpi_size i = 0; i < prt->num_entries; i++)
+    {
+        uacpi_pci_routing_table_entry *e = &prt->entries[i];
+        if ((e->address >> 16) != dev || e->pin != pin)
+            continue;
+        *level = true; // a GSI named directly: PCI's level triggered, active low
+        *active_low = true;
+        gsi = e->source == NULL ? (int)e->index : link_gsi(e->source, level, active_low);
+        break;
+    }
+    uacpi_free_pci_routing_table(prt);
+    return gsi;
 }
 
 void acpi_poweroff(void)

@@ -27,7 +27,7 @@ int *thread_errno(void); // the current thread's errno, for vendored code that s
 
 // Wait queues. A thread sleeps in one until it is woken; it then re-checks what it waits for.
 struct waitq {
-    struct thread *head; // guarded by sched_lock
+    struct thread *head; // guarded by waitq_lock (sched.c)
 };
 
 #define WAITQ_INIT { NULL }

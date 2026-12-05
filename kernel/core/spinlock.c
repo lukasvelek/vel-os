@@ -49,3 +49,11 @@ void spin_unlock_irqrestore(spinlock_t *lock, uint64_t flags)
     spin_unlock(lock);
     irq_restore(flags);
 }
+
+bool spin_trylock(spinlock_t *lock)
+{
+    if (__atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE))
+        return false;
+    lock->owner = this_cpu()->id;
+    return true;
+}

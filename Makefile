@@ -178,7 +178,8 @@ build/%.img:
 # the devices every run gets; edu is a QEMU test device that checks MSI interrupts at boot. The
 # screen is virtio-vga: the firmware sets a mode through its VGA side, VEL OS shows it through virtio-gpu.
 # The AHCI disk goes on port 1 of the q35 controller. The boot disk ($<) comes after the
-# scratch virtio disk, so it is vdb. Both network cards sit on one hub with QEMU's user network
+# scratch virtio disk, so it is vdb. The three network cards (virtio-net, e1000e and e1000, the
+# one without MSI) sit on one hub with QEMU's user network
 # (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test.
 # SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
 QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand
@@ -188,12 +189,14 @@ QEMU_DEVICES = -device edu -vga none -device virtio-vga \
 	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
 	-netdev hubport,id=hub-vnet,hubid=0 -device virtio-net-pci,netdev=hub-vnet,disable-legacy=on \
 	-netdev hubport,id=hub-e1000e,hubid=0 -device e1000e,netdev=hub-e1000e \
+	-netdev hubport,id=hub-e1000,hubid=0 -device e1000,netdev=hub-e1000 \
 	-drive file=build/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
 	-drive file=build/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
 	-drive file=build/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0 \
-	-device qemu-xhci,id=xhci,p2=8 -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
-	-device usb-tablet,bus=xhci.0 \
-	-drive file=build/usb.img,if=none,id=usb,format=raw -device usb-storage,bus=xhci.0,drive=usb \
+	-device qemu-xhci,id=xhci,p2=8 -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 \
+	-device usb-hub,bus=xhci.0,port=1.3 -device usb-mouse,bus=xhci.0,port=1.3.2 \
+	-device usb-tablet,bus=xhci.0,port=2 \
+	-drive file=build/usb.img,if=none,id=usb,format=raw -device usb-storage,bus=xhci.0,port=3,drive=usb \
 	-drive file=$<,if=none,id=boot,format=raw -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0
 
 # Both sound cards: virtio-sound (its output stream only) and an HDA controller with an output codec,
@@ -244,4 +247,4 @@ selfhost-test: build/selfhost.img build/test-limine.conf $(DISKS)
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 
 clean:
-	rm -rf build
+	rm -rf build

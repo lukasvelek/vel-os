@@ -18,15 +18,16 @@
 #define PCI_BAR0          0x10
 #define PCI_SECONDARY_BUS 0x19 // on a PCI-to-PCI bridge
 #define PCI_CAPS          0x34
+#define PCI_INT_PIN       0x3D // 1-4: INTA-INTD, 0: none
 
 #define CAP_MSI           0x05
 #define CAP_MSIX          0x11
 
 // every driver; pci_init offers each device to them in this order
-extern const struct pci_driver edu_driver, e1000e_driver, virtio_net_driver, virtio_blk_driver, ahci_driver, nvme_driver,
+extern const struct pci_driver edu_driver, e1000e_driver, e1000_driver, virtio_net_driver, virtio_blk_driver, ahci_driver, nvme_driver,
     xhci_driver, virtio_gpu_driver, virtio_snd_driver, hda_driver;
 static const struct pci_driver *const drivers[] = {
-    &edu_driver, &e1000e_driver, &virtio_net_driver, &virtio_blk_driver, &ahci_driver, &nvme_driver, &xhci_driver, &virtio_gpu_driver,
+    &edu_driver, &e1000e_driver, &e1000_driver, &virtio_net_driver, &virtio_blk_driver, &ahci_driver, &nvme_driver, &xhci_driver, &virtio_gpu_driver,
     &virtio_snd_driver, &hda_driver
 };
 
@@ -76,10 +77,11 @@ volatile uint8_t *pci_config(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t
     return NULL;
 }
 
-static void scan_bus(const struct mcfg_entry *e, uint8_t bus, int depth);
+static void scan_bus(const struct mcfg_entry *e, uint8_t bus, int depth, struct pci_device *bridge);
 
 // adds the function if it exists; NULL if it doesn't
-static struct pci_device *scan_function(const struct mcfg_entry *e, uint8_t bus, uint8_t dev, uint8_t fn, int depth)
+static struct pci_device *scan_function(const struct mcfg_entry *e, uint8_t bus, uint8_t dev, uint8_t fn, int depth,
+                                        struct pci_device *bridge)
 {
     uint64_t phys = e->base + ((uint64_t)bus << 20 | (uint64_t)dev << 15 | (uint64_t)fn << 12);
     volatile uint8_t *cfg = vmm_map_phys(phys, PAGE_SIZE, PTE_WRITE | PTE_PCD | PTE_PWT);
@@ -87,7 +89,7 @@ static struct pci_device *scan_function(const struct mcfg_entry *e, uint8_t bus,
         return NULL;
 
     struct pci_device *d = kmalloc(sizeof(*d));
-    *d = (struct pci_device){ .segment = e->segment, .bus = bus, .dev = dev, .fn = fn, .cfg = cfg };
+    *d = (struct pci_device){ .segment = e->segment, .bus = bus, .dev = dev, .fn = fn, .cfg = cfg, .parent = bridge };
     d->vendor = pci_read16(d, 0x00);
     d->device = pci_read16(d, 0x02);
     d->prog_if = pci_read8(d, 0x09);
@@ -99,22 +101,22 @@ static struct pci_device *scan_function(const struct mcfg_entry *e, uint8_t bus,
     // a PCI-to-PCI bridge (PCIe root and switch ports too): its devices are on another bus
     uint8_t secondary = pci_read8(d, PCI_SECONDARY_BUS);
     if (d->class == 0x06 && d->subclass == 0x04 && secondary > bus && depth < 16)
-        scan_bus(e, secondary, depth + 1);
+        scan_bus(e, secondary, depth + 1, d);
     return d;
 }
 
 // shortcut: scans only from the first bus of each segment, so a second host bridge's root bus is missed; fine on QEMU and PCs with one
-static void scan_bus(const struct mcfg_entry *e, uint8_t bus, int depth)
+static void scan_bus(const struct mcfg_entry *e, uint8_t bus, int depth, struct pci_device *bridge)
 {
     if (bus < e->start_bus || bus > e->end_bus)
         return;
 
     for (uint8_t dev = 0; dev < 32; dev++)
     {
-        struct pci_device *d = scan_function(e, bus, dev, 0, depth);
+        struct pci_device *d = scan_function(e, bus, dev, 0, depth, bridge);
         if (d != NULL && (pci_read8(d, PCI_HEADER_TYPE) & 0x80)) // multi-function
             for (uint8_t fn = 1; fn < 8; fn++)
-                scan_function(e, bus, dev, fn, depth);
+                scan_function(e, bus, dev, fn, depth, bridge);
     }
 }
 
@@ -162,7 +164,7 @@ void pci_init(void)
 
     uint32_t count = (mcfg->header.length - sizeof(*mcfg)) / sizeof(struct mcfg_entry);
     for (uint32_t i = 0; i < count; i++)
-        scan_bus(&mcfg->entries[i], mcfg->entries[i].start_bus, 0);
+        scan_bus(&mcfg->entries[i], mcfg->entries[i].start_bus, 0, NULL);
 
     for (struct pci_device *d = devices; d != NULL; d = d->next)
     {
@@ -270,11 +272,58 @@ static void enable_msi(struct pci_device *d, uint8_t cap, int irq)
     pci_write16(d, cap + 2, (ctrl & ~(7 << 4)) | 1); // one vector, enabled
 }
 
+// devices on legacy INTx, routed by pci_route_intx once the AML is loaded
+#define MAX_INTX 8
+static struct { struct pci_device *d; int irq; } intx[MAX_INTX];
+static int nintx;
+
+static int enable_intx(struct pci_device *d, irq_handler_t handler)
+{
+    uint8_t pin = pci_read8(d, PCI_INT_PIN);
+    if (pin == 0 || pin > 4 || nintx == MAX_INTX)
+        return -1;
+    int irq = irq_alloc(handler);
+    if (irq < 0)
+        return -1;
+    pci_write16(d, PCI_COMMAND, (pci_read16(d, PCI_COMMAND) | CMD_BUS_MASTER) & ~CMD_INTX_DISABLE);
+    intx[nintx].d = d;
+    intx[nintx++].irq = irq;
+    return irq;
+}
+
+void pci_route_intx(void)
+{
+    uint32_t routed[MAX_INTX];
+    for (int i = 0; i < nintx; i++)
+    {
+        struct pci_device *d = intx[i].d, *up = d;
+        uint8_t pin = pci_read8(d, PCI_INT_PIN) - 1; // 0 = INTA
+        for (; up->parent != NULL; up = up->parent) // each bridge rotates the pins of the slots below it
+            pin = (pin + up->dev) % 4;
+        bool level, active_low;
+        int gsi = acpi_pci_gsi(up->bus, up->dev, pin, &level, &active_low);
+        // shortcut: a line shared by two devices would need a list of handlers per irq; refused
+        for (int k = 0; gsi >= 0 && k < i; k++)
+            if (routed[k] == (uint32_t)gsi)
+                gsi = -1;
+        if (gsi < 0 || !ioapic_route_pci(gsi, intx[i].irq, level, active_low))
+        {
+            kprintf("pci %02x:%02x.%x: no route for its INT%c; it gets no interrupts\n",
+                    d->bus, d->dev, d->fn, 'A' + pin);
+            routed[i] = UINT32_MAX;
+            continue;
+        }
+        routed[i] = gsi;
+        kprintf("pci %02x:%02x.%x: INT%c is GSI %d (%s, active %s)\n", d->bus, d->dev, d->fn, 'A' + pin,
+                gsi, level ? "level" : "edge", active_low ? "low" : "high");
+    }
+}
+
 int pci_enable_irq(struct pci_device *d, irq_handler_t handler)
 {
     uint8_t msix = pci_find_cap(d, CAP_MSIX, 0), msi = pci_find_cap(d, CAP_MSI, 0);
     if (msix == 0 && msi == 0)
-        return -1; // shortcut: no legacy INTx (it needs the ACPI _PRT, M16); every PCIe device has MSI
+        return enable_intx(d, handler);
 
     int irq = irq_alloc(handler);
     if (irq < 0)

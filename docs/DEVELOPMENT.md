@@ -42,11 +42,11 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the ro
 `paging: ...`, `mm self-test passed`, `timer: TSC at ... MHz`,
 `rtc: <date> UTC`, the 1-second sleep,
 one `pci ...` line per device (with `edu` bound after its test
-interrupt arrived, `e1000e`, `virtio-net` and `virtio-gpu` bound, then `virtio-gpu: showing the WxH framebuffer`; `audio: virtio-snd plays 48 kHz 16-bit stereo (/dev/dsp)` before the `virtio-snd` line, and `hda: codec 0, 1 output pin routed` and `audio: hda plays ...` before the `hda` one; before the line of each disk controller, its disks and partitions:
-`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device: storage and three `hid`: keyboard, mouse, tablet), uACPI's `acpi info:` lines ending in
-`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look),
-`net: en1 is virtio-net, MAC ...` and `net: en2 is e1000e, ...`, `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`,
-two `net: enN (...) is 10.0.2.1x/24, gateway 10.0.2.2` lines (DHCP; they may come at any point from here on),
+interrupt arrived, `e1000e`, `e1000`, `virtio-net` and `virtio-gpu` bound, then `virtio-gpu: showing the WxH framebuffer`; `audio: virtio-snd plays 48 kHz 16-bit stereo (/dev/dsp)` before the `virtio-snd` line, and `hda: codec 0, 1 output pin routed` and `audio: hda plays ...` before the `hda` one; before the line of each disk controller, its disks and partitions:
+`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device, named by its path through hubs (`5.3.2`): storage, two `hub`s and three `hid`: keyboard, mouse, tablet), uACPI's `acpi info:` lines ending in
+`acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look), `pci 00:05.0: INTA is GSI 21 ...` (the e1000's legacy interrupt),
+`net: en1 is virtio-net, MAC ...`, `net: en2 is e1000e, ...` and `net: en3 is e1000, ...`, `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`,
+three `net: enN (...) is 10.0.2.1x/24, gateway 10.0.2.2` lines (DHCP; they may come at any point from here on),
 `smp test passed`, `smp stress test passed`, the motd, then the shell prompt `$ `.
 Anything else, or a `*** KERNEL PANIC`, is a regression.
 
@@ -105,7 +105,7 @@ kernel/
                           PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c), virtio.c
-                          (shared virtio-pci setup), network cards (virtio_net.c, e1000e.c),
+                          (shared virtio-pci setup), network cards (virtio_net.c; e1000e.c for e1000e and e1000),
                           input events for /dev/input (input.c), virtio_gpu.c, sound: the
                           ring behind /dev/dsp (audio.c) and its drivers (virtio_snd.c, hda.c)
   fs/                     VFS, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev: null, zero,
@@ -159,8 +159,9 @@ Every CPU runs kernel code at once, and interrupts can arrive on any CPU.
   off (IRQ handlers, inside `schedule()`).
 - Never sleep, yield or call `schedule()` while holding a lock, except through
   `wait_on`, which releases the lock while asleep.
-- Lock order: subsystem locks (process, pipe, tty) → `vmm_lock` → `sched_lock` →
-  heap / `pmm_lock`. `wake_all` and `thread_wake` take `sched_lock`, so they may be
+- Lock order: subsystem locks (process, pipe, tty) → `vmm_lock` → the scheduler's `waitq_lock` →
+  a CPU's run queue lock (another one only with `spin_trylock`) → heap / `pmm_lock`. `wake_all`
+  and `thread_wake` take `waitq_lock` and run queue locks, so they may be
   called with a subsystem lock held, never the other way round.
 
 ### Sleeping until something happens
@@ -276,7 +277,7 @@ on a subsystem: it says what it doesn't handle yet.
 Create `user/<name>.c` with an ordinary `int main(int argc, char **argv)` using
 the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...).
 `make` builds it against mlibc and puts it on the root disk as `/bin/<name>`. Not
-there yet: threads, `rename`, symlinks, `mmap` of files. Sockets are AF_INET only (see DESIGN.md, How M18 works).
+there yet: threads, symlinks, writable shared `mmap` of files. Sockets are AF_INET only (see DESIGN.md, How M18 works).
 A program with a window is started by the window server (`wm prog args + prog args`) and uses
 `user/wm.h` (`<velos/wm.h>` for ports); `user/paint.c` is the example. One that takes over the whole
 screen reads `/dev/input` and writes `/dev/fb0` (DESIGN.md, How M23 works). Sound is 48 kHz 16-bit

@@ -416,22 +416,23 @@ static void run_tests(bool aml)
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 11)
+    if (bound != 12)
     {
-        kprintf("make test: %d PCI drivers bound, expected 11\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 12\n", bound);
         ok = false;
     }
-    // both cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up
-    for (int i = 0; i < 100 && net_configured() < 2; i++)
+    // all three cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up
+    for (int i = 0; i < 100 && net_configured() < 3; i++)
         timer_sleep_ms(100);
-    if (net_configured() != 2)
+    if (net_configured() != 3)
     {
-        kprintf("make test: %d network cards got an address over DHCP, expected 2\n", net_configured());
+        kprintf("make test: %d network cards got an address over DHCP, expected 3\n", net_configured());
         ok = false;
     }
-    if (usb_keyboards != 1 || usb_mice != 2)
+    if (usb_keyboards != 1 || usb_mice != 2 || usb_hubs != 2)
     {
-        kprintf("make test: %d USB keyboards and %d mice, expected one and two (mouse, tablet)\n", usb_keyboards, usb_mice);
+        kprintf("make test: %d USB keyboards, %d mice and %d hubs, expected one, two (mouse, tablet) and two\n",
+                usb_keyboards, usb_mice, usb_hubs);
         ok = false;
     }
     ok = block_selftest() && ok;
@@ -457,7 +458,7 @@ static void run_tests(bool aml)
             ok = false;
         }
 
-        timer_sleep_ms(100); // exited threads are freed by the next schedule() on any cpu
+        timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
         // pages the kernel heap took count as free: it keeps them, and how far it grows
         // depends on how many threads happened to overlap
         free_after[run] = pmm_free_pages() + heap_pages();
@@ -546,6 +547,7 @@ void kmain(void)
     syscall_init();
     pci_init(); // before smp_init: device interrupts go to the BSP, and drivers may wait for them
     bool aml = acpi_aml_init(); // after pci_init: AML may touch PCI config space
+    pci_route_intx();           // the _PRT says where the devices without MSI raise their interrupts
     net_init();                 // after pci_init: the network card drivers registered their cards
     mount_filesystems(fb);      // after pci_init: needs the disk drivers
     vfs_selftest();

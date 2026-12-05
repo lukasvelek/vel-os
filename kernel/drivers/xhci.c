@@ -11,10 +11,10 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 
-// xHCI: the devices plugged into root ports at boot get an address and their configuration,
-// and the first interface a class driver wants is handed to it.
-// shortcut: no hubs, no hot plug (port change events are ignored), no stall recovery (a
-// halted endpoint stays halted); add them when real hardware needs them (M19).
+// xHCI: the devices plugged in at boot, on root ports or behind hubs, get an address and their
+// configuration, and the first interface a class driver wants is handed to it.
+// shortcut: no hot plug (port change events and hubs' status endpoints are ignored), no stall
+// recovery (a halted endpoint stays halted); M26f adds them.
 
 // capability registers
 #define CAP_LENGTH   0x00
@@ -100,7 +100,11 @@ struct xhci;
 
 struct usb_dev {
     struct xhci *x;
-    uint8_t slot, port, speed;
+    uint8_t slot, port, speed;  // port: the root port it is reached through
+    uint8_t depth;              // hubs between it and the root port
+    uint32_t route;             // route string: the hub port of each tier, 4 bits each
+    uint8_t tt_slot, tt_port;   // a low/full-speed device's nearest high-speed hub and its port
+    char path[16];              // root port and hub ports for the log: "1.3.2"
     uint64_t in_phys;           // input context
     uint8_t *in;
     struct ring *ep[32];        // by DCI; 1 is endpoint 0
@@ -124,6 +128,7 @@ struct xhci {
 #define MAX_CTRLS 4
 static struct xhci *ctrls[MAX_CTRLS];
 static int nctrls;
+int usb_hubs;
 
 static uint32_t rd32(volatile uint8_t *base, uint32_t off) { return *(volatile uint32_t *)(base + off); }
 static void wr32(volatile uint8_t *base, uint32_t off, uint32_t v) { *(volatile uint32_t *)(base + off) = v; }
@@ -341,17 +346,52 @@ int usb_endpoint(struct usb_dev *u, const uint8_t *desc)
 
 // --- enumeration ---
 
-static void enumerate(struct xhci *x, uint8_t port, uint8_t speed)
+static void hub_enumerate(struct usb_dev *h);
+
+// appends "." (unless empty) and n to path, which has room for 5 tiers of hub ports
+static void path_add(char *path, uint8_t n)
 {
+    size_t i = strlen(path);
+    if (i > 0)
+        path[i++] = '.';
+    if (n >= 100)
+        path[i++] = '0' + n / 100;
+    if (n >= 10)
+        path[i++] = '0' + n / 10 % 10;
+    path[i++] = '0' + n % 10;
+    path[i] = 0;
+}
+
+// a device on root port `port` (parent NULL) or on port `port` of hub parent
+static void enumerate(struct xhci *x, struct usb_dev *parent, uint8_t port, uint8_t speed)
+{
+    struct usb_dev *u = kmalloc(sizeof(*u));
+    *u = (struct usb_dev){ .x = x, .port = port, .speed = speed };
+    if (parent != NULL)
+    {
+        memcpy(u->path, parent->path, sizeof(u->path));
+        u->port = parent->port;
+        u->depth = parent->depth + 1;
+        u->route = parent->route | (uint32_t)port << (4 * parent->depth);
+        u->tt_slot = parent->tt_slot;
+        u->tt_port = parent->tt_port;
+        if (parent->speed == 3 && speed < 3) // full or low speed behind a high-speed hub: its TT
+        {
+            u->tt_slot = parent->slot;
+            u->tt_port = port;
+        }
+    }
+    path_add(u->path, port);
+
     uint8_t slot;
     if (command(x, 0, TRB_TYPE(TRB_ENABLE_SLOT), &slot) < 0 || slot == 0 || slot > x->max_slots)
     {
-        kprintf("xhci: port %u: no free device slot\n", port);
+        kprintf("xhci: port %s: no free device slot\n", u->path);
+        kfree(u);
         return;
     }
-
-    struct usb_dev *u = kmalloc(sizeof(*u));
-    *u = (struct usb_dev){ .x = x, .slot = slot, .port = port, .speed = speed, .in_phys = pmm_alloc() };
+    u->slot = slot;
+    u->in_phys = pmm_alloc();
     u->in = PHYS_TO_VIRT(u->in_phys);
     u->ep[1] = ring_new();
     uint64_t out_phys = pmm_alloc(), buf_phys = pmm_alloc();
@@ -364,8 +404,9 @@ static void enumerate(struct xhci *x, uint8_t port, uint8_t speed)
     // endpoint 0's packet size, until the device descriptor says: full speed may be 8 to 64
     uint32_t mps = speed >= 4 ? 512 : speed == 3 ? 64 : 8;
     in_ctx(u, 0)[1] = 1u << 0 | 1u << 1;
-    in_ctx(u, 1)[0] = (uint32_t)speed << 20 | 1u << 27;
-    in_ctx(u, 1)[1] = (uint32_t)port << 16;
+    in_ctx(u, 1)[0] = u->route | (uint32_t)speed << 20 | 1u << 27;
+    in_ctx(u, 1)[1] = (uint32_t)u->port << 16;
+    in_ctx(u, 1)[2] = u->tt_slot | (uint32_t)u->tt_port << 8;
     uint32_t *ep0 = in_ctx(u, 2);
     ep0[1] = 3u << 1 | 4u << 3 | mps << 16;          // 3 retries, control
     ep0[2] = (uint32_t)u->ep[1]->phys | 1;
@@ -403,11 +444,14 @@ static void enumerate(struct xhci *x, uint8_t port, uint8_t speed)
 
     // the configuration stays in buf, which the class driver may keep reading during its probe
     const char *driver = "no driver";
+    bool hub = false;
     const uint8_t *end = buf + total;
     for (const uint8_t *p = buf; p + 2 <= end && p[0] >= 2 && p + p[0] <= end; p += p[0])
         if (p[1] == 4 && p[0] >= 9)
         {
-            if (usb_hid_probe(u, p, end) == 0)
+            if (p[5] == 9)
+                hub = true, driver = "hub";
+            else if (usb_hid_probe(u, p, end) == 0)
                 driver = "hid";
             else if (usb_storage_probe(u, p, end) == 0)
                 driver = "storage";
@@ -415,14 +459,108 @@ static void enumerate(struct xhci *x, uint8_t port, uint8_t speed)
                 continue;
             break;
         }
-    kprintf("usb: port %u: %04x:%04x, %s speed: %s\n", port, vendor, product,
+    kprintf("usb: port %s: %04x:%04x, %s speed: %s\n", u->path, vendor, product,
             (const char *[]){ "?", "full", "low", "high", "super", "super+" }[speed <= 5 ? speed : 0], driver);
     pmm_free(buf_phys);
+    if (hub)
+        hub_enumerate(u);
     return; // shortcut: an unclaimed device keeps its slot and pages
 
 fail:
-    kprintf("xhci: port %u: %s failed\n", port, step);
+    kprintf("xhci: port %s: %s failed\n", u->path, step);
     pmm_free(buf_phys); // shortcut: the slot stays enabled, with its rings and contexts
+}
+
+// hub class requests (USB 2.0 11.24, USB 3.2 10.16)
+#define HUB_TO_HUB   0x20
+#define HUB_TO_PORT  0x23
+#define HUB_FROM_HUB 0xA0
+#define HUB_FROM_PORT 0xA3
+#define REQ_GET_STATUS 0
+#define REQ_CLEAR_FEATURE 1
+#define REQ_SET_FEATURE 3
+#define REQ_GET_DESCRIPTOR 6
+#define REQ_SET_HUB_DEPTH 12
+#define F_PORT_RESET 4
+#define F_PORT_POWER 8
+#define F_C_PORT_CONNECTION 16
+#define F_C_PORT_RESET 20
+#define PS_CONNECTION (1u << 0)
+#define PS_ENABLE     (1u << 1)
+#define PS_LOW_SPEED  (1u << 9)  // USB 2 hubs only
+#define PS_HIGH_SPEED (1u << 10)
+#define PC_RESET      (1u << 4)  // in the change half
+
+// a hub's port status (low 16 bits) and change bits (high 16), or 0 on failure
+static uint32_t hub_port_status(struct usb_dev *h, uint8_t port, uint64_t phys)
+{
+    if (usb_control(h, HUB_FROM_PORT, REQ_GET_STATUS, 0, port, 4, phys) < 0)
+        return 0;
+    return *(volatile uint32_t *)PHYS_TO_VIRT(phys);
+}
+
+// tells the controller h is a hub, powers its ports and enumerates what is plugged into them
+static void hub_enumerate(struct usb_dev *h)
+{
+    struct xhci *x = h->x;
+    bool usb3 = h->speed >= 4;
+    uint64_t phys = pmm_alloc();
+    uint8_t *b = PHYS_TO_VIRT(phys);
+
+    if (usb3 && usb_control(h, HUB_TO_HUB, REQ_SET_HUB_DEPTH, h->depth, 0, 0, 0) < 0)
+        goto fail;
+    if (usb_control(h, HUB_FROM_HUB, REQ_GET_DESCRIPTOR, usb3 ? 0x2A00 : 0x2900, 0, 16, phys) < 0)
+        goto fail;
+    uint8_t nports = b[2];
+    uint32_t think = (b[3] >> 5) & 3, power_ms = b[5] * 2u;
+
+    // the slot context's hub fields; a Configure Endpoint with only the slot added sets them
+    memset(h->in, 0, 33 * x->csz);
+    in_ctx(h, 0)[1] = 1u << 0;
+    uint32_t *slot = in_ctx(h, 1);
+    memcpy(slot, PHYS_TO_VIRT(x->dcbaa[h->slot]), 16);
+    slot[0] |= 1u << 26;                                         // hub
+    slot[1] = (slot[1] & 0x00FFFFFF) | (uint32_t)nports << 24;   // number of ports
+    if (h->speed == 3)
+        slot[2] = (slot[2] & ~(3u << 16)) | think << 16;         // TT think time
+    if (command(x, h->in_phys, TRB_TYPE(TRB_CONFIG_EP) | (uint32_t)h->slot << 24, NULL) < 0)
+        goto fail;
+
+    for (uint8_t p = 1; p <= nports; p++)
+        usb_control(h, HUB_TO_PORT, REQ_SET_FEATURE, F_PORT_POWER, p, 0, 0);
+    timer_sleep_ms(power_ms + 100); // power good, then connects debounced
+
+    for (uint8_t p = 1; p <= nports; p++)
+    {
+        if (!(hub_port_status(h, p, phys) & PS_CONNECTION))
+            continue;
+        if (h->depth >= 5 || p > 15) // the route string has 5 tiers of 4 bits
+        {
+            kprintf("xhci: port %s.%u: too deep in hubs, ignored\n", h->path, p);
+            continue;
+        }
+        usb_control(h, HUB_TO_PORT, REQ_SET_FEATURE, F_PORT_RESET, p, 0, 0);
+        uint32_t st = 0;
+        for (int t = 0; t < 50 && !((st = hub_port_status(h, p, phys)) & PC_RESET << 16); t++)
+            timer_sleep_ms(10);
+        usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_RESET, p, 0, 0);
+        usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, F_C_PORT_CONNECTION, p, 0, 0);
+        if (!(st & PS_ENABLE))
+        {
+            kprintf("xhci: port %s.%u: reset failed\n", h->path, p);
+            continue;
+        }
+        timer_sleep_ms(10); // reset recovery
+        uint8_t speed = usb3 ? 4 : st & PS_LOW_SPEED ? 2 : st & PS_HIGH_SPEED ? 3 : 1;
+        enumerate(x, h, p, speed);
+    }
+    usb_hubs++;
+    pmm_free(phys);
+    return;
+
+fail:
+    kprintf("xhci: port %s: hub setup failed\n", h->path);
+    pmm_free(phys);
 }
 
 // resets a connected port; its speed once enabled, or 0
@@ -562,7 +700,7 @@ static int xhci_probe(struct pci_device *pd)
     {
         uint8_t speed = port_reset(x, p);
         if (speed != 0)
-            enumerate(x, p, speed);
+            enumerate(x, NULL, p, speed);
     }
     return 0;
 

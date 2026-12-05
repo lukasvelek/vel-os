@@ -34,7 +34,7 @@
 #define AT_EXECFN 31
 
 // Guards the process list and tree and each process's zombie/status/thread fields.
-// Lock order: process_lock before sched_lock (it wakes threads while held).
+// Lock order: process_lock before the scheduler's locks (it wakes threads while held).
 static spinlock_t process_lock = SPINLOCK_INIT;
 static struct process *processes;
 static int process_count;

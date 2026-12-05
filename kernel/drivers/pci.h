@@ -15,6 +15,7 @@ struct pci_device {
     volatile uint8_t *cfg;              // this function's 4 KiB of config space
     const struct pci_driver *driver;    // NULL if none bound
     void *priv;                         // the driver's
+    struct pci_device *parent;          // the bridge whose bus it is on; NULL on a root bus
     struct pci_device *next;
 };
 
@@ -51,6 +52,9 @@ uint8_t pci_find_cap(struct pci_device *d, uint8_t id, uint8_t after);
 // NULL for an I/O or missing BAR. *size may be NULL.
 volatile void *pci_map_bar(struct pci_device *d, int n, uint64_t *size);
 
-// gives the device an interrupt: MSI-X entry 0 if it has MSI-X, else MSI. Returns the irq
-// (handler already registered) or -1. Legacy INTx is turned off.
+// gives the device an interrupt: MSI-X entry 0 if it has MSI-X, else MSI, else its legacy INTx
+// line (level triggered: the handler must clear its device's cause). Returns the irq
+// (handler already registered) or -1. With MSI, INTx is turned off; an INTx line only delivers
+// once pci_route_intx (after acpi_aml_init) has looked it up in the ACPI _PRT.
 int pci_enable_irq(struct pci_device *d, irq_handler_t handler);
+void pci_route_intx(void);

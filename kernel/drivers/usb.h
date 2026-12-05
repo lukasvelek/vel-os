@@ -23,4 +23,4 @@ void usb_poll(struct usb_dev *u, int dci, uint64_t phys, uint32_t len,
 int usb_hid_probe(struct usb_dev *u, const uint8_t *desc, const uint8_t *end);
 int usb_storage_probe(struct usb_dev *u, const uint8_t *desc, const uint8_t *end);
 
-extern int usb_keyboards, usb_mice; // bound so far (make test checks them)
+extern int usb_keyboards, usb_mice, usb_hubs; // bound so far (make test checks them)

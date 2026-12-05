@@ -1263,11 +1263,11 @@ static void test_net(void)
     check(getaddrinfo("localhost", NULL, &hints, &res) == 0
           && ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK), "localhost is in /etc/hosts");
 
-    // QEMU's user network (Makefile): its gateway answers pings, and the two cards got
-    // 10.0.2.15 and .16 over DHCP; one of them pings the other across the network
+    // QEMU's user network (Makefile): its gateway answers pings, and the three cards got
+    // 10.0.2.15 to .17 over DHCP; the first pings the others across the network
     char out[1024];
-    const char *hosts[] = { "10.0.2.2", "10.0.2.15", "10.0.2.16" };
-    for (int i = 0; i < 3; i++)
+    const char *hosts[] = { "10.0.2.2", "10.0.2.15", "10.0.2.16", "10.0.2.17" };
+    for (int i = 0; i < 4; i++)
     {
         char *ping[] = { "/bin/ping", "-c", "1", (char *)hosts[i], NULL };
         status = run_capture(ping, out, sizeof(out));

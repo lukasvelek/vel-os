@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include "drivers/pci.h"
 #include "drivers/timer.h"
 #include "core/kprintf.h"
@@ -9,10 +10,10 @@
 #include "mm/pmm.h"
 #include "net/net.h"
 
-// Intel 82574 (e1000e), QEMU's default network card on q35. Legacy descriptors: NDESC to
-// receive into and NDESC to send from, each with a 2 KiB buffer. The interrupt (MSI-X or MSI)
-// only wakes the receiver; sends are reaped when their slot comes round again.
-// The original e1000 (82540, QEMU -device e1000) has no MSI, which pci_enable_irq needs.
+// Intel 82574 (e1000e, QEMU's default network card on q35) and 82540EM (e1000, QEMU -device e1000).
+// Both use the same legacy descriptors: NDESC to receive into and NDESC to send from, each with a
+// 2 KiB buffer. The interrupt (MSI-X or MSI on the 82574, the legacy INTx line on the 82540, which
+// has no MSI) only wakes the receivers; sends are reaped when their slot comes round again.
 
 #define REG_CTRL  0x0000
 #define REG_EERD  0x0014
@@ -41,6 +42,7 @@
 #define CTRL_RST    (1 << 26)
 #define EERD_START  1
 #define EERD_DONE   2
+#define EERD_DONE_82540 (1 << 4)
 #define RCTL_EN     (1 << 1)
 #define RCTL_BAM    (1 << 15) // accept broadcasts (DHCP, ARP)
 #define RCTL_SECRC  (1 << 26) // strip the Ethernet checksum; buffer size bits 0: 2048 bytes
@@ -74,19 +76,26 @@ struct e1000e {
     volatile struct tx_desc *tx;
     uint8_t *rx_buf[NDESC], *tx_buf[NDESC];
     uint32_t rx_next, tx_next;  // the next descriptor to look at
+    bool e1000;                 // an 82540: no MSI, no IVAR, the older EERD layout
 };
 
-static struct e1000e *card; // the irq handler serves one card
+#define MAX_CARDS 4
+static struct e1000e *cards[MAX_CARDS]; // one irq handler serves them all
+static int ncards;
 
 #define reg(c, r) ((c)->regs[(r) / 4])
 
 static void e1000e_irq(void)
 {
-    struct e1000e *c = card;
-    reg(c, REG_ICR) = reg(c, REG_ICR); // clear what we saw, or MSI-X sends no new message for it
-    spin_lock(&c->lock);
-    wake_all(&c->rx_wait);
-    spin_unlock(&c->lock);
+    for (int i = 0; i < __atomic_load_n(&ncards, __ATOMIC_ACQUIRE); i++)
+    {
+        struct e1000e *c = cards[i];
+        // clear what we saw: MSI-X sends no new message for it, and INTx stays asserted until then
+        reg(c, REG_ICR) = reg(c, REG_ICR);
+        spin_lock(&c->lock);
+        wake_all(&c->rx_wait);
+        spin_unlock(&c->lock);
+    }
 }
 
 static size_t e1000e_recv(struct nic *nic, void *frame)
@@ -133,8 +142,10 @@ static int e1000e_send(struct nic *nic, const void *frame, size_t len)
 
 static uint16_t eeprom_read(struct e1000e *c, uint8_t word)
 {
-    reg(c, REG_EERD) = (uint32_t)word << 2 | EERD_START;
-    for (int i = 0; i < 1000 && !(reg(c, REG_EERD) & EERD_DONE); i++)
+    // the 82540 has the word at bits 8-15 and done at bit 4; the 82574 at bits 2-15 and bit 1
+    reg(c, REG_EERD) = (uint32_t)word << (c->e1000 ? 8 : 2) | EERD_START;
+    uint32_t done = c->e1000 ? EERD_DONE_82540 : EERD_DONE;
+    for (int i = 0; i < 1000 && !(reg(c, REG_EERD) & done); i++)
         timer_sleep_ms(1);
     return reg(c, REG_EERD) >> 16;
 }
@@ -158,12 +169,13 @@ static uint64_t alloc_ring(uint8_t *bufs[NDESC], uint64_t addrs_out[NDESC])
 static int e1000e_probe(struct pci_device *pd)
 {
     volatile uint32_t *regs = pci_map_bar(pd, 0, NULL);
-    if (card != NULL || regs == NULL)
+    if (ncards == MAX_CARDS || regs == NULL)
         return -1;
 
     struct e1000e *c = kmalloc(sizeof(*c));
-    *c = (struct e1000e){ .nic = { .driver = "e1000e", .send = e1000e_send, .recv = e1000e_recv },
-                          .regs = regs, .lock = SPINLOCK_INIT, .rx_wait = WAITQ_INIT };
+    bool e1000 = pd->device != 0x10d3;
+    *c = (struct e1000e){ .nic = { .driver = e1000 ? "e1000" : "e1000e", .send = e1000e_send, .recv = e1000e_recv },
+                          .regs = regs, .lock = SPINLOCK_INIT, .rx_wait = WAITQ_INIT, .e1000 = e1000 };
 
     reg(c, REG_IMC) = 0xFFFFFFFF;
     reg(c, REG_CTRL) |= CTRL_RST;
@@ -212,16 +224,18 @@ static int e1000e_probe(struct pci_device *pd)
     reg(c, REG_TIPG) = TIPG_DEFAULT;
     reg(c, REG_TCTL) = TCTL_EN | TCTL_PSP | TCTL_CT | TCTL_COLD;
 
-    card = c; // before the irq can come
+    cards[ncards] = c; // before the irq can come
+    __atomic_store_n(&ncards, ncards + 1, __ATOMIC_RELEASE);
     if (pci_enable_irq(pd, e1000e_irq) < 0)
     {
-        card = NULL;
+        __atomic_store_n(&ncards, ncards - 1, __ATOMIC_RELEASE);
         reg(c, REG_RCTL) = 0;
         reg(c, REG_TCTL) = 0;
         return -1; // shortcut: the pages and the struct stay allocated
     }
-    reg(c, REG_IVAR) = IVAR_RXQ0_VECTOR0; // ignored with MSI
-    reg(c, REG_IMS) = ICR_RXT0 | ICR_RXQ0;
+    if (!e1000)
+        reg(c, REG_IVAR) = IVAR_RXQ0_VECTOR0; // ignored with MSI
+    reg(c, REG_IMS) = ICR_RXT0 | (e1000 ? 0 : ICR_RXQ0);
 
     pd->priv = c;
     net_register(&c->nic);
@@ -230,3 +244,6 @@ static int e1000e_probe(struct pci_device *pd)
 
 static const struct pci_id e1000e_ids[] = { { 0x8086, 0x10d3, PCI_ANY, PCI_ANY }, { 0 } };
 const struct pci_driver e1000e_driver = { "e1000e", e1000e_ids, e1000e_probe };
+
+static const struct pci_id e1000_ids[] = { { 0x8086, 0x100e, PCI_ANY, PCI_ANY }, { 0 } };
+const struct pci_driver e1000_driver = { "e1000", e1000_ids, e1000e_probe };

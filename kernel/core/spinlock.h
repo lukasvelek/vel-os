@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef struct {
     volatile uint32_t locked;
@@ -11,6 +12,7 @@ typedef struct {
 // plain versions: for code that already runs with interrupts disabled
 void spin_lock(spinlock_t *lock);
 void spin_unlock(spinlock_t *lock);
+bool spin_trylock(spinlock_t *lock); // takes it if free; false if held (by anyone, this cpu too)
 
 // everywhere else. Interrupts must stay off while holding a lock, or an interrupt
 // handler on the same CPU could try to take it and spin forever.

@@ -241,6 +241,8 @@ void lapic_timer_start(uint32_t hz)
     lapic_write(LAPIC_TIMER_INITIAL, lapic_ticks_per_second / hz);
 }
 
+static void ioapic_route_gsi(uint32_t gsi, uint32_t low);
+
 void ioapic_route(int isa_irq)
 {
     kassert(isa_irq >= 0 && isa_irq < 16);
@@ -259,6 +261,23 @@ void ioapic_route(int isa_irq)
             low |= REDIRECT_LEVEL;
     }
 
+    ioapic_route_gsi(gsi, low);
+}
+
+bool ioapic_route_pci(uint32_t gsi, int irq, bool level, bool active_low)
+{
+    bool found = false;
+    for (int i = 0; i < ioapic_count; i++)
+        found |= gsi >= ioapics[i].gsi_base && gsi < ioapics[i].gsi_base + ioapics[i].gsi_count;
+    if (!found)
+        return false;
+    ioapic_route_gsi(gsi, (IRQ_BASE + irq) | (level ? REDIRECT_LEVEL : 0) | (active_low ? REDIRECT_ACTIVE_LOW : 0));
+    return true;
+}
+
+// low: the redirection entry's low half (vector and flags); the destination is the BSP
+static void ioapic_route_gsi(uint32_t gsi, uint32_t low)
+{
     struct ioapic *io = ioapic_for(gsi);
     uint32_t pin = gsi - io->gsi_base;
 
