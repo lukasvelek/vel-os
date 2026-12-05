@@ -7,6 +7,7 @@
 #define _GNU_SOURCE // pipe2
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -27,9 +28,11 @@
 
 struct client {
     int pid;            // 0: slot free
-    int events, requests; // our ends of its pipes
-    uint32_t *pixels;
+    int events, requests, acks; // our ends of its pipes
+    uint32_t *pixels;   // its buffer, which it draws into
     size_t size;
+    uint32_t *frame;    // our copy of what it presented last: what we draw, so it never tears
+    size_t frame_size;
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
     uint8_t partial[sizeof(struct wm_present)]; // a request read in part
@@ -89,7 +92,7 @@ static void draw_window(struct client *c, bool top)
     int x0 = c->x < 0 ? 0 : c->x, x1 = right > (int)screen.width ? (int)screen.width : right;
     int y0 = c->y < lo ? lo : c->y, y1 = c->y + (int)c->h > hi ? hi : c->y + (int)c->h;
     for (int y = y0; y < y1 && x0 < x1; y++)
-        memcpy(&back[y * screen.width + x0], &c->pixels[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
+        memcpy(&back[y * screen.width + x0], &c->frame[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
 }
 
 static void draw_pointer(void)
@@ -166,7 +169,9 @@ static void forget(int idx)
         dragging = -1;
     close(c->events);
     close(c->requests);
+    close(c->acks);
     munmap(c->pixels, c->size);
+    free(c->frame);
     c->pid = 0;
 }
 
@@ -174,10 +179,11 @@ static void forget(int idx)
 static int spawn(int idx, char **argv)
 {
     struct client *c = &clients[idx];
-    int ev[2], rq[2];
+    int ev[2], rq[2], ak[2];
     c->size = (size_t)screen.width * screen.height * 4;
     int shm = RAW1(SYS_SHM, c->size);
-    if (shm < 0 || pipe2(ev, O_CLOEXEC) < 0 || pipe2(rq, O_CLOEXEC) < 0)
+    // shortcut: what failed halfway stays open; wm starts few programs, once
+    if (shm < 0 || pipe2(ev, O_CLOEXEC) < 0 || pipe2(rq, O_CLOEXEC) < 0 || pipe2(ak, O_CLOEXEC) < 0)
         return -1;
     fcntl(shm, F_SETFD, FD_CLOEXEC);
     c->pixels = mmap(NULL, c->size, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
@@ -188,11 +194,12 @@ static int spawn(int idx, char **argv)
     if (pid == 0)
     {
         // out of the way first, so no dup2 below overwrites one we still need
-        int fds[] = { fcntl(shm, F_DUPFD, 10), fcntl(ev[0], F_DUPFD, 10), fcntl(rq[1], F_DUPFD, 10) };
-        for (int i = 0; i < 3; i++)
+        int fds[] = { fcntl(shm, F_DUPFD, 10), fcntl(ev[0], F_DUPFD, 10), fcntl(rq[1], F_DUPFD, 10),
+                      fcntl(ak[0], F_DUPFD, 10) };
+        for (int i = 0; i < 4; i++)
             if (fds[i] < 0 || dup2(fds[i], WM_FD_PIXELS + i) < 0)
                 _exit(126);
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
             close(fds[i]);
 
         if (strchr(argv[0], '/') == NULL) // our own search path: login doesn't set PATH
@@ -213,16 +220,19 @@ static int spawn(int idx, char **argv)
     close(shm);
     close(ev[0]);
     close(rq[1]);
+    close(ak[0]);
     if (pid < 0)
     {
         close(ev[1]);
         close(rq[0]);
+        close(ak[1]);
         munmap(c->pixels, c->size);
         return -1;
     }
     fcntl(ev[1], F_SETFL, O_NONBLOCK);
     fcntl(rq[0], F_SETFL, O_NONBLOCK);
-    *c = (struct client){ .pid = pid, .events = ev[1], .requests = rq[0], .pixels = c->pixels, .size = c->size,
+    fcntl(ak[1], F_SETFL, O_NONBLOCK); // a client that doesn't read its acks only loses them
+    *c = (struct client){ .pid = pid, .events = ev[1], .requests = rq[0], .acks = ak[1], .pixels = c->pixels, .size = c->size,
                           .x = 40 + 40 * idx, .y = 40 + BAR + 40 * idx };
     return 0;
 }
@@ -230,16 +240,29 @@ static int spawn(int idx, char **argv)
 static void present(int idx, const struct wm_present *r)
 {
     struct client *c = &clients[idx];
-    if (r->width == 0 || r->height == 0 || (uint64_t)r->width * r->height * 4 > c->size)
-        return; // nonsense: ignored
-    if (c->w > 0)
-        dirty_window(c); // where it was, if it shrinks
-    bool first = c->w == 0;
-    c->w = r->width;
-    c->h = r->height;
-    dirty_window(c);
-    if (first)
-        raise_window(idx);
+    size_t bytes = (size_t)r->width * r->height * 4;
+    if (r->width > 0 && r->height > 0 && bytes <= c->size) // else nonsense: ignored, but still acked
+    {
+        if (bytes > c->frame_size)
+        {
+            uint32_t *bigger = realloc(c->frame, bytes);
+            if (bigger == NULL)
+                goto ack;
+            c->frame = bigger;
+            c->frame_size = bytes;
+        }
+        memcpy(c->frame, c->pixels, bytes); // the client waits for the ack below meanwhile
+        if (c->w > 0)
+            dirty_window(c); // where it was, if it shrinks
+        bool first = c->w == 0;
+        c->w = r->width;
+        c->h = r->height;
+        dirty_window(c);
+        if (first)
+            raise_window(idx);
+    }
+ack:
+    write(c->acks, "", 1); // the buffer is the client's again
 }
 
 static void read_requests(int idx)
@@ -338,6 +361,10 @@ static bool handle_input(void)
                 px += e->value;
             else if (e->type == SYS_EV_REL && e->code == SYS_REL_Y)
                 py += e->value;
+            else if (e->type == SYS_EV_ABS && e->code == SYS_ABS_X) // a tablet (QEMU's usb-tablet)
+                px = e->value;
+            else if (e->type == SYS_EV_ABS && e->code == SYS_ABS_Y)
+                py = e->value;
             else if (e->type == SYS_EV_KEY && e->code >= SYS_BTN_LEFT && e->code <= SYS_BTN_MIDDLE)
             {
                 int bit = 1 << (e->code - SYS_BTN_LEFT);
@@ -437,8 +464,14 @@ int main(int argc, char **argv)
         if (alive == 0)
             break;
         redraw();
-        // shortcut: polls 100 times a second; poll() doesn't wait for pipes or /dev/input yet
-        usleep(10000);
+
+        // sleep until there is input or a request (or a client closed its end)
+        struct pollfd fds[1 + MAX_CLIENTS] = { { .fd = input, .events = POLLIN } };
+        int n = 1;
+        for (int i = 0; i < MAX_CLIENTS; i++)
+            if (clients[i].pid != 0)
+                fds[n++] = (struct pollfd){ .fd = clients[i].requests, .events = POLLIN };
+        poll(fds, n, -1); // EINTR (a child exited) just goes round again
     }
 
     for (int i = 0; i < MAX_CLIENTS; i++)

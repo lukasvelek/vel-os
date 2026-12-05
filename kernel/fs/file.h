@@ -11,6 +11,9 @@ struct file_ops {
     int64_t (*read)(struct file *f, void *buf, uint64_t len);
     int64_t (*write)(struct file *f, const void *buf, uint64_t len);
     void (*close)(struct file *f); // the last reference is gone; may be NULL
+    // which of events (SYS_POLLIN, SYS_POLLOUT) would not block now, plus SYS_POLLHUP or
+    // SYS_POLLERR; never sleeps. NULL: always ready. Whatever it looks at calls poll_notify on change
+    int16_t (*poll)(struct file *f, int16_t events);
 };
 
 struct file {
@@ -23,6 +26,13 @@ struct file {
     uint64_t offset;    // read/write position; the entry index for directories
     void *priv;         // the pipe, for pipe ends
 };
+
+// poll(2)'s sleeping: poll_wait sleeps until the next poll_notify (or the deadline), unless
+// one came since poll_generation returned generation.
+// shortcut: one wait queue for everything, so every change wakes every poll; fine for a few pollers
+uint64_t poll_generation(void);
+void poll_wait(uint64_t generation, uint64_t deadline_ns);
+void poll_notify(void); // any context, interrupts too
 
 struct file *file_alloc(const struct file_ops *ops, uint32_t type);
 void file_ref(struct file *f);

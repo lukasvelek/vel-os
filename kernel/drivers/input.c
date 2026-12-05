@@ -2,6 +2,7 @@
 #include "drivers/timer.h"
 #include "core/spinlock.h"
 #include "core/syscall.h"
+#include "fs/file.h"
 
 static spinlock_t lock = SPINLOCK_INIT; // guards everything below
 static struct sys_input_event queue[256];
@@ -67,22 +68,42 @@ void input_key_set1(uint8_t b)
         }
     }
     spin_unlock(&lock);
+    poll_notify();
 }
 
-void input_mouse(uint8_t buttons, int8_t dx, int8_t dy)
+void input_mouse(uint8_t buttons, bool absolute, int32_t x, int32_t y)
 {
     static const uint16_t codes[] = { SYS_BTN_LEFT, SYS_BTN_RIGHT, SYS_BTN_MIDDLE };
+    static int32_t last_x = -1, last_y = -1;
     spin_lock(&lock);
-    if (dx != 0)
-        push(SYS_EV_REL, SYS_REL_X, dx);
-    if (dy != 0)
-        push(SYS_EV_REL, SYS_REL_Y, dy);
+    if (absolute)
+    {
+        if (x != last_x)
+            push(SYS_EV_ABS, SYS_ABS_X, x);
+        if (y != last_y)
+            push(SYS_EV_ABS, SYS_ABS_Y, y);
+        last_x = x;
+        last_y = y;
+    }
+    else
+    {
+        if (x != 0)
+            push(SYS_EV_REL, SYS_REL_X, x);
+        if (y != 0)
+            push(SYS_EV_REL, SYS_REL_Y, y);
+    }
     for (int i = 0; i < 3; i++)
         if ((buttons ^ mouse_buttons) & 1u << i)
             push(SYS_EV_KEY, codes[i], (buttons >> i) & 1);
     mouse_buttons = buttons;
     push(SYS_EV_SYN, 0, 0);
     spin_unlock(&lock);
+    poll_notify();
+}
+
+bool input_pending(void)
+{
+    return __atomic_load_n(&count, __ATOMIC_RELAXED) > 0;
 }
 
 int64_t input_read(void *buf, uint64_t len)

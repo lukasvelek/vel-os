@@ -1,16 +1,18 @@
 #pragma once
 // The window server's protocol (user/wm.c) and its client side. A program that wm runs
-// (wm "program args" ...) starts with three more file descriptors:
+// (wm program args + program args ...) starts with four more file descriptors:
 //   3  its window's pixels: shared memory (SYS_SHM) as big as the screen
 //   4  events from wm (struct wm_event)
 //   5  requests to wm (struct wm_present)
+//   6  acks from wm: a byte for each present, once wm has copied the picture (so it never tears)
 // A window is width x height pixels at the start of the buffer, rows of width * 4 bytes, each
 // pixel 0x00RRGGBB. Installed for ports as <velos/wm.h>; user/paint.c is a small example:
 //
 //   size_t size;
 //   uint32_t *pixels = wm_pixels(&size);   // NULL: not started by wm
 //   ... draw ...
-//   wm_present(width, height);              // the first one opens the window
+//   wm_present(width, height);              // the first one opens the window; when it
+//                                           // returns, draw the next frame
 //   struct wm_event e;
 //   while (wm_event(&e)) ...                // never blocks
 #include <fcntl.h>
@@ -23,8 +25,10 @@
 #define WM_FD_PIXELS   3
 #define WM_FD_EVENTS   4
 #define WM_FD_REQUESTS 5
+#define WM_FD_ACKS     6
 
 // "the buffer holds a width x height picture now: show it". A new size resizes the window.
+// wm copies it, then acks; the client must not draw until the ack (wm_present waits for it).
 struct wm_present { uint32_t width, height; };
 
 enum { WM_KEY = 1, WM_POINTER, WM_CLOSE };
@@ -51,7 +55,8 @@ static inline uint32_t *wm_pixels(size_t *size)
 static inline int wm_present(uint32_t width, uint32_t height)
 {
     struct wm_present r = { width, height };
-    return write(WM_FD_REQUESTS, &r, sizeof(r)) == sizeof(r) ? 0 : -1;
+    char ack;
+    return write(WM_FD_REQUESTS, &r, sizeof(r)) == sizeof(r) && read(WM_FD_ACKS, &ack, 1) == 1 ? 0 : -1;
 }
 
 // 1 and *e if an event was waiting, else 0

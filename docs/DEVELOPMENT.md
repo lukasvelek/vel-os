@@ -28,7 +28,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | Command | What it does |
 |---|---|
 | `make` | Builds `build/kernel.elf` and the boot disk `build/vel-os.img` (GPT: FAT32 ESP + ext2 root) |
-| `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, virtio-gpu, serial on the terminal. Try `wm paint + doom -iwad /doom/doom.wad` (Ctrl+Alt+Backspace leaves wm) |
+| `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, virtio-gpu, a USB tablet (the mouse works without grabbing it), serial on the terminal. Try `wm paint + doom -iwad /doom/doom.wad` (Ctrl+Alt+Backspace leaves wm) |
 | `make run-bios` | Same, legacy BIOS |
 | `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`). About 2 minutes; times out after 300 s |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
@@ -43,7 +43,7 @@ no list of sources to edit. Each `user/<name>.c` becomes `/bin/<name>` on the ro
 `rtc: <date> UTC`, the 1-second sleep,
 one `pci ...` line per device (with `edu` bound after its test
 interrupt arrived, `e1000e`, `virtio-net` and `virtio-gpu` bound, then `virtio-gpu: showing the WxH framebuffer`; before the line of each disk controller, its disks and partitions:
-`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device: storage and two `hid`), uACPI's `acpi info:` lines ending in
+`vda`/`vda1`, `nvme0n1`/`nvme0n1p1`, `sda`/`sda1`; before the `xhci` line, `usb0`/`usb0p1` and one `usb: port N: ...` line per device: storage and three `hid`: keyboard, mouse, tablet), uACPI's `acpi info:` lines ending in
 `acpi: AML namespace loaded (uACPI)` (any `acpi warn`/`acpi error` line is worth a look),
 `net: en1 is virtio-net, MAC ...` and `net: en2 is e1000e, ...`, `ext2: vdb2: ...` and `fat: vdb1: FAT32 ...`, `vfs self-test passed`,
 two `net: enN (...) is 10.0.2.1x/24, gateway 10.0.2.2` lines (DHCP; they may come at any point from here on),

@@ -498,9 +498,13 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
 
 - **`/dev/input`** (`drivers/input.c`, replaces M19's `/dev/kbd` and USB `/dev/mouse`): Linux's
   `struct input_event` (`struct sys_input_event`): `EV_KEY` with Linux key codes (set-1 scancodes
-  for plain keys, a table for `0xE0` ones) and `BTN_LEFT/RIGHT/MIDDLE`, `EV_REL` `REL_X/Y`, then
-  `EV_SYN`. PS/2 keys and USB boot keyboards and mice feed it. Reads are whole events and never
-  block; while it is open, keys skip the tty (as `/dev/kbd` did). login gives it to the console's user.
+  for plain keys, a table for `0xE0` ones) and `BTN_LEFT/RIGHT/MIDDLE`, `EV_REL` `REL_X/Y` or
+  `EV_ABS` `ABS_X/Y`, then `EV_SYN`. PS/2 keys and USB boot keyboards and mice feed it, and USB
+  pointers that only speak the report protocol: a small report-descriptor parser (`usb_hid.c`)
+  finds their buttons, X and Y. That is QEMU's `usb-tablet`, which follows the host's pointer
+  without grabbing it; its absolute positions are scaled to screen pixels (Linux gives device units
+  and their range by `ioctl`, which VEL OS lacks). Reads are whole events and never block; while it
+  is open, keys skip the tty (as `/dev/kbd` did). login gives it to the console's user.
 - **Shared memory** (`fs/shm.c`): `SYS_SHM(size)` gives an fd of zeroed pages (at most 64 MiB),
   allocated up front; `mmap(MAP_SHARED)` maps them all at once with `PTE_SHARED`, which fork doesn't
   turn copy-on-write and `mprotect` keeps writable. `fstat` gives its size. It is the only shared
@@ -508,6 +512,11 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
 - **Nonblocking pipes:** `pipe2(O_NONBLOCK)` and `F_SETFL` make reads and writes `EAGAIN` instead
   of waiting; a nonblocking write of up to a pipe's size goes in whole or not at all, so messages
   never tear. Other files still ignore `O_NONBLOCK`.
+- **`poll` waits for pipes and `/dev/input`:** files can have a `poll` op (pipes and `/dev/input`
+  do; without one a file is always ready). Whatever such an op looks at calls `poll_notify`, which
+  wakes every sleeping `poll`; a generation counter makes sure none misses a change between looking
+  and sleeping. With sockets among the fds, the other files are only looked at between lwIP's
+  100 ms slices.
 - **The console steps aside:** while `/dev/fb0` is open the kernel console only updates its text
   grid (flanterm doesn't draw); closing it redraws the whole console.
 - **virtio-gpu** (`drivers/virtio_gpu.c`, QEMU's `-vga none -device virtio-vga`, the default now):
@@ -517,8 +526,10 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   VGA, real PCs) the framebuffer is shown directly, as before.
 - **The window server** (`user/wm.c`, protocol in `user/wm.h`, `<velos/wm.h>` for ports): `wm prog
   args + prog args ...` starts each program with fd 3 its window's pixels (screen-sized shm), 4 events
-  from wm, 5 requests to it (nonblocking pipes). A client draws into its buffer and writes
-  `{width, height}` to present it; the first present opens the window. wm composites into a back
+  from wm, 5 requests to it, 6 acks from it (pipes). A client draws into its buffer and writes
+  `{width, height}` to present it; the first present opens the window. wm copies the picture and
+  acks, and `wm_present` waits for the ack, so the client never draws into what wm is reading and
+  frames don't tear. wm sleeps in `poll` on `/dev/input` and the request pipes. It composites into a back
   buffer and writes only the changed rows to `/dev/fb0`: background, windows bottom to top, each
   with a title bar (blue when on top) and a close box, then the pointer. Clicking raises a window,
   dragging its bar moves it, the close box sends `WM_CLOSE`; keys go to the top window and pointer
@@ -531,15 +542,17 @@ Only the ports half is done; M19 stays open until VEL OS boots on a real PC.
   it is made the default so programs asking for an accelerated one get it. Audio is SDL's dummy
   driver, joysticks, threads and `dlopen` are off. Ports link it with the recipe's `libs=`.
 - **DOOM** now uses doomgeneric's own SDL backend (`doomgeneric_velos.c` is gone): `wm doom -iwad
-  /doom/doom.wad`, a window beside the others. It loads slowly in QEMU without KVM (the WAD is read in
-  4 KiB `fread`s).
-- **Shortcuts:** wm polls every 10 ms (no `poll` on pipes yet); clients draw into the buffer wm
-  reads, so a frame can tear; a panic while wm runs isn't drawn (the console is paused); no PS/2
-  mouse; one window per program.
-- **Testing.** `make test` checks `/dev/input` (empty, non-blocking, root's), shm (bad sizes,
-  `MAP_SHARED` only, a forked child's writes), nonblocking pipes, `wm /bin/test --wm-client` (a
-  64x48 window whose pixels must all reach the screen) and `wm sdltest` (the same through SDL's
-  renderer). Several windows (paint beside DOOM) were checked by hand.
+  /doom/doom.wad`, a window beside the others. Keys only: doomgeneric's SDL backend ignores the
+  mouse. It takes minutes to start in QEMU without KVM: its texture setup is slow on an emulated
+  CPU (4 KiB reads of the WAD take well under a millisecond).
+- **Shortcuts:** a panic while wm runs isn't drawn (the console is paused); no PS/2 mouse; one
+  window per program; HID devices with several reports (report IDs) or behind a hub aren't supported
+  (QEMU's xHCI gets 8 USB 2 ports, so its four USB devices need no hub).
+- **Testing.** `make test` checks `/dev/input` (empty, non-blocking, root's), that the tablet binds
+  (two USB mice), shm (bad sizes, `MAP_SHARED` only, a forked child's writes), nonblocking pipes,
+  `poll` on pipes and `/dev/input`, `wm /bin/test --wm-client N` (a 32x24 window whose pixels must
+  all reach the screen; twice side by side) and `wm sdltest` (the same through SDL's renderer).
+  DOOM beside paint and dragging windows with the tablet were checked by hand.
 
 ### Automated testing (from M11)
 

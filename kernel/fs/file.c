@@ -1,11 +1,37 @@
 #include <stdint.h>
 #include "fs/file.h"
+#include "core/spinlock.h"
 #include "fs/devfs.h"
 #include "core/kprintf.h"
 #include "core/syscall.h"
 #include "drivers/tty.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+
+static spinlock_t poll_lock = SPINLOCK_INIT;
+static struct waitq poll_wq = WAITQ_INIT;
+static uint64_t poll_gen; // poll_notify calls so far
+
+uint64_t poll_generation(void)
+{
+    return __atomic_load_n(&poll_gen, __ATOMIC_ACQUIRE);
+}
+
+void poll_wait(uint64_t generation, uint64_t deadline_ns)
+{
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    if (poll_gen == generation)
+        wait_on_until(&poll_wq, &poll_lock, deadline_ns);
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+void poll_notify(void)
+{
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    __atomic_add_fetch(&poll_gen, 1, __ATOMIC_RELEASE);
+    wake_all(&poll_wq);
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
 
 struct file *file_alloc(const struct file_ops *ops, uint32_t type)
 {

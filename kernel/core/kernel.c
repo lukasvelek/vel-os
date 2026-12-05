@@ -381,9 +381,9 @@ static void run_tests(bool aml)
         kprintf("make test: %d network cards got an address over DHCP, expected 2\n", net_configured());
         ok = false;
     }
-    if (usb_keyboards != 1 || usb_mice != 1)
+    if (usb_keyboards != 1 || usb_mice != 2)
     {
-        kprintf("make test: %d USB keyboards and %d mice, expected one each\n", usb_keyboards, usb_mice);
+        kprintf("make test: %d USB keyboards and %d mice, expected one and two (mouse, tablet)\n", usb_keyboards, usb_mice);
         ok = false;
     }
     ok = block_selftest() && ok;

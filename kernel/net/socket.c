@@ -229,16 +229,6 @@ int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out)
     return 0;
 }
 
-// sleeps up to ms; a signal ends it early
-static void sleep_ms(int ms)
-{
-    spinlock_t lock = SPINLOCK_INIT;
-    struct waitq wq = WAITQ_INIT;
-    uint64_t flags = spin_lock_irqsave(&lock);
-    wait_on_until(&wq, &lock, timer_ns() + ms * 1000000ULL);
-    spin_unlock_irqrestore(&lock, flags);
-}
-
 int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
 {
     kassert(n <= SOCKET_POLL_MAX);
@@ -248,34 +238,38 @@ int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t
     int64_t ready = 0;
 
     for (uint64_t i = 0; i < n; i++)
-    {
-        fds[i].revents = 0;
-        if (fds[i].fd < 0)
-            continue;
-        if (files[i] == NULL)
-            fds[i].revents = SYS_POLLNVAL;
-        else if (files[i]->type != SYS_STAT_SOCKET) // shortcut: other files always count as ready; poll them for real when a program needs it
-            fds[i].revents = fds[i].events & (SYS_POLLIN | SYS_POLLOUT);
-        else
+        if (fds[i].fd >= 0 && files[i] != NULL && files[i]->type == SYS_STAT_SOCKET)
         {
             short events = (fds[i].events & SYS_POLLIN ? POLLIN : 0) | (fds[i].events & SYS_POLLOUT ? POLLOUT : 0);
             socks[nsocks] = (struct pollfd){ .fd = sock(files[i]), .events = events };
             index[nsocks++] = i;
         }
-        ready += fds[i].revents != 0;
-    }
 
     uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : timer_ns() + (uint64_t)timeout_ms * 1000000;
     for (;;)
     {
+        // the other files, again each time round: what changed since we last looked wakes poll_wait
+        uint64_t generation = poll_generation();
+        ready = 0;
+        for (uint64_t i = 0; i < n; i++)
+        {
+            struct file *f = files[i];
+            fds[i].revents = fds[i].fd < 0 || (f != NULL && f->type == SYS_STAT_SOCKET) ? 0
+                           : f == NULL ? SYS_POLLNVAL
+                           : f->ops->poll != NULL ? f->ops->poll(f, fds[i].events)
+                           : fds[i].events & (SYS_POLLIN | SYS_POLLOUT); // regular files and most devices never block
+            ready += fds[i].revents != 0;
+        }
+
         uint64_t now = timer_ns();
         int slice = ready > 0 || now >= deadline ? 0
                   : deadline - now >= SLICE_MS * 1000000ULL ? SLICE_MS : (int)((deadline - now + 999999) / 1000000);
         int r = 0;
+        // shortcut: with sockets among them, other files are only looked at between slices
         if (nsocks > 0)
             r = lwip_poll(socks, nsocks, slice); // 0: just look
         else if (slice > 0)
-            sleep_ms(slice);
+            poll_wait(generation, now + slice * 1000000ULL);
         if (r < 0)
             return lwip_error();
         if (r > 0 || ready > 0 || slice == 0)

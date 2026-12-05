@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fs/pipe.h"
+#include "fs/file.h"
 #include "core/process.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
@@ -53,6 +54,7 @@ static int64_t pipe_read(struct file *f, void *buf, uint64_t len)
 
     wake_all(&p->writable);
     spin_unlock_irqrestore(&p->lock, flags);
+    poll_notify();
     return n;
 }
 
@@ -99,6 +101,8 @@ static int64_t pipe_write(struct file *f, const void *buf, uint64_t len)
     }
 
     spin_unlock_irqrestore(&p->lock, flags);
+    if (n > 0)
+        poll_notify();
 
     if (err == -EPIPE)
         process_kill(thread_current_process()->pid, SIGPIPE);
@@ -121,9 +125,23 @@ static void pipe_close(struct file *f)
     wake_all(&p->readable);
     wake_all(&p->writable);
     spin_unlock_irqrestore(&p->lock, flags);
+    poll_notify();
 
     if (last)
         kfree(p);
+}
+
+static int16_t pipe_poll(struct file *f, int16_t events)
+{
+    struct pipe *p = f->priv;
+    int16_t r = 0;
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+    if (f->type == SYS_STAT_PIPE_READ)
+        r = (p->head != p->tail || p->writers == 0 ? events & SYS_POLLIN : 0) | (p->writers == 0 ? SYS_POLLHUP : 0);
+    else
+        r = (p->head - p->tail < PIPE_SIZE || p->readers == 0 ? events & SYS_POLLOUT : 0) | (p->readers == 0 ? SYS_POLLERR : 0);
+    spin_unlock_irqrestore(&p->lock, flags);
+    return r;
 }
 
 static int64_t wrong_end(struct file *f, const void *buf, uint64_t len)
@@ -138,8 +156,8 @@ static int64_t wrong_end_read(struct file *f, void *buf, uint64_t len)
     return -EBADF;
 }
 
-static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close };
-static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close };
+static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close, .poll = pipe_poll };
+static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close, .poll = pipe_poll };
 
 void pipe_create(struct file **read_end, struct file **write_end)
 {

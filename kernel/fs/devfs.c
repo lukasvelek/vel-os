@@ -100,7 +100,14 @@ static void input_dev_close(struct file *f)
 }
 
 static const struct file_ops fbinfo_ops = { .read = fbinfo_read, .write = sink_write };
-static const struct file_ops input_ops = { .read = input_dev_read, .write = sink_write, .close = input_dev_close };
+static int16_t input_dev_poll(struct file *f, int16_t events)
+{
+    (void)f;
+    return (input_pending() ? events & SYS_POLLIN : 0) | (events & SYS_POLLOUT);
+}
+
+static const struct file_ops input_ops = { .read = input_dev_read, .write = sink_write, .close = input_dev_close,
+                                           .poll = input_dev_poll };
 
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },

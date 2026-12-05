@@ -595,22 +595,25 @@ static long count_on_screen(uint32_t colour)
     return found;
 }
 
-// test --wm-client, run by wm: a 64x48 window of one colour, which must show up whole
-static int wm_client(void)
+// test --wm-client N, run by wm: a 32x24 window of colour WM_TEST_COLOUR + N, which must show up
+// whole (wm's first windows don't overlap at this size). Waits until it's gone, to be beside the others
+static int wm_client(int n)
 {
     size_t size;
     uint32_t *pixels = wm_pixels(&size);
-    if (pixels == NULL || size < 64 * 48 * 4)
+    if (pixels == NULL || size < 32 * 24 * 4)
         return printf("wm-client: no window buffer\n"), 1;
-    for (int i = 0; i < 64 * 48; i++)
-        pixels[i] = WM_TEST_COLOUR;
+    for (int i = 0; i < 32 * 24; i++)
+        pixels[i] = WM_TEST_COLOUR + n;
     struct wm_event e;
-    if (wm_present(64, 48) < 0 || wm_event(&e) != 0) // nothing happened yet, and reading doesn't block
+    if (wm_present(32, 24) < 0 || wm_event(&e) != 0) // nothing happened yet, and reading doesn't block
         return printf("wm-client: present or events failed\n"), 1;
+    memset(pixels, 0, 32 * 24 * 4); // wm took a copy: what we draw now isn't shown until the next present
     usleep(300000); // wm draws it
-    long found = count_on_screen(WM_TEST_COLOUR);
-    printf(found == 64 * 48 ? "wm-client: ok\n" : "wm-client: %ld pixels, expected 3072\n", found);
-    return found != 64 * 48;
+    long found = count_on_screen(WM_TEST_COLOUR + n);
+    usleep(200000); // still there while the others look
+    printf(found == 32 * 24 ? "wm-client: ok\n" : "wm-client: %ld pixels, expected 768\n", found);
+    return found != 32 * 24;
 }
 
 static void test_graphics(void)
@@ -656,11 +659,43 @@ static void test_graphics(void)
     close(fds[0]);
     close(fds[1]);
 
-    // the window server, with a client of ours and with an SDL program
+    // poll sleeps until a pipe is ready (wm waits for its clients and /dev/input like this)
+    struct pollfd pf[2];
+    check(pipe(fds) == 0, "pipe for poll");
+    pf[0] = (struct pollfd){ .fd = fds[0], .events = POLLIN };
+    pf[1] = (struct pollfd){ .fd = fds[1], .events = POLLOUT };
+    check(poll(pf, 2, 0) == 1 && pf[0].revents == 0 && pf[1].revents == POLLOUT, "poll: an empty pipe is writable, not readable");
+    int pid = fork();
+    if (pid == 0)
+    {
+        usleep(100000);
+        write(fds[1], "x", 1);
+        _exit(0);
+    }
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int r = poll(pf, 1, 5000);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    check(r == 1 && pf[0].revents == POLLIN && ms >= 50 && ms < 2000, "poll: sleeps until a pipe has data");
+    waitpid(pid, NULL, 0);
+    close(fds[1]);
+    check(read(fds[0], buf, 1) == 1 && poll(pf, 1, 0) == 1 && (pf[0].revents & POLLHUP), "poll: POLLHUP once the writers are gone");
+    close(fds[0]);
+    fd = open("/dev/input", O_RDONLY);
+    pf[0] = (struct pollfd){ .fd = fd, .events = POLLIN };
+    check(fd >= 0 && poll(pf, 1, 50) == 0, "poll: /dev/input with nothing typed times out");
+    close(fd);
+
+    // the window server, with clients of ours and with an SDL program
     char out[256];
-    char *wm[] = { "/bin/wm", "/bin/test", "--wm-client", NULL };
+    char *wm[] = { "/bin/wm", "/bin/test", "--wm-client", "0", NULL };
     int status = run_capture(wm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-client: ok\n") == 0, "wm: a client's window shows on the screen");
+    printf("%s", out);
+    char *two[] = { "/bin/wm", "/bin/test", "--wm-client", "1", "+", "/bin/test", "--wm-client", "2", NULL };
+    status = run_capture(two, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-client: ok\nwm-client: ok\n") == 0, "wm: two windows side by side");
     printf("%s", out);
     char *sdl[] = { "/bin/wm", "sdltest", NULL };
     status = run_capture(sdl, out, sizeof(out));
@@ -1459,8 +1494,8 @@ int main(int argc, char **argv)
         printf("%s\n", fstat(atoi(argv[2]), &st) == 0 ? "open" : "closed");
         return 0;
     }
-    if (argc == 2 && strcmp(argv[1], "--wm-client") == 0)
-        return wm_client();
+    if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
+        return wm_client(atoi(argv[2]));
     if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
     {
         printf("%d %s\n", argc, argv[argc - 1]);
