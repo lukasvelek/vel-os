@@ -8,15 +8,73 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Generated code marks its helpers with this, so -Wunused-function stays quiet about the ones a program never calls
+#if defined(__GNUC__)
+#define VEL_UNUSED __attribute__((unused))
+#else
+#define VEL_UNUSED
+#endif
+
 // Objects
 
-// shortcut: no type pointer yet; it comes with classes and their vtables
+// What every object of one type shares. A class's vtable starts with its VelType, so the object's
+// type pointer is also its vtable pointer.
+typedef struct VelType
+{
+    const char* name;
+    void (*destroy)(void* object); // releases what the object holds; NULL when it holds nothing
+} VelType;
+
 typedef struct VelObject
 {
     int64_t refcount; // -1 marks static objects that are never freed
+    const VelType* type; // NULL for strings
+    int64_t weakcount; // weak fields pointing here; the memory stays until they are gone, so they can see refcount 0
 } VelObject;
 
 void* vel_alloc(size_t size);
+
+// A zeroed object with refcount 1 for the caller
+void* vel_alloc_object(size_t size, const VelType* type);
+
+// Reference counting (ARC). velc inserts the calls; static objects (refcount -1) and NULL (an optional
+// that is null) are left alone.
+// shortcut: refcounts are not atomic; make them atomic when velOS user programs get threads
+
+static inline void* vel_retain(void* object)
+{
+    VelObject* header = object;
+    if (header != NULL && header->refcount >= 0) header->refcount++;
+    return object;
+}
+
+void vel_release(void* object);
+
+// Weak references: a weak field counts in weakcount, not refcount. Once the object is freed (refcount 0)
+// its fields are released, but its memory stays until the last weak reference goes, so loads see refcount 0.
+
+static inline void* vel_weak_retain(void* object)
+{
+    if (object != NULL) ((VelObject*)object)->weakcount++;
+    return object;
+}
+
+void vel_weak_release(void* object);
+
+// A strong (+1) reference to the object, or NULL when it has been freed
+static inline void* vel_weak_load(void* object)
+{
+    return object != NULL && ((VelObject*)object)->refcount > 0 ? vel_retain(object) : NULL;
+}
+
+// Closures: a value of a function type. The compiler makes one struct per lambda that starts with this and holds
+// the captured values. fn is the lambda's code, cast back to its real type at the call:
+// R fn(VelClosure* closure, parameters...)
+typedef struct VelClosure
+{
+    VelObject header;
+    void (*fn)(void);
+} VelClosure;
 
 // Panics: print the message to stderr, then exit
 
@@ -31,17 +89,58 @@ typedef struct VelString
     const char* bytes;
 } VelString;
 
-#define VEL_STRING_LITERAL(text) { { -1 }, sizeof(text) - 1, text }
+// An error that main threw: prints its message like a panic, then exits
+_Noreturn void vel_uncaught_error(VelString* message);
 
+#define VEL_STRING_LITERAL(text) { { -1, NULL, 0 }, sizeof(text) - 1, text }
+
+VelString* vel_string_copy(const char* bytes, int64_t length); // a new string of these bytes
 VelString* vel_string_concat(VelString* left, VelString* right);
 bool vel_string_equals(VelString* left, VelString* right);
 VelString* vel_string_from_int(int64_t value);
 VelString* vel_string_from_float(double value);
 VelString* vel_string_from_bool(bool value);
 
+// Bytes of a string, for the standard library: String's byteCount(), byteAt(i), byteSlice(start, end) and String([Int])
+int64_t vel_string_byte_count(VelString* string);
+int64_t vel_string_byte_at(VelString* string, int64_t index);
+VelString* vel_string_byte_slice(VelString* string, int64_t start, int64_t end);
+struct VelArray;
+VelString* vel_string_from_bytes(struct VelArray* bytes);
+
 // Shortest text that reads back as the same double, always with a '.' or exponent ("3.0", "0.1", "1e+20").
 // Returns the length written to buffer, which needs 32 bytes.
 int vel_format_float(char* buffer, double value);
+
+// Arrays: a counted buffer of elements of one size, shared until it is changed (copy-on-write).
+// The element functions retain and release one element in place; they are NULL for Int, Float and Bool.
+
+typedef struct VelElement
+{
+    size_t size;
+    void (*retain)(void* item);
+    void (*release)(void* item);
+} VelElement;
+
+typedef struct VelArray
+{
+    VelObject header;
+    const VelElement* element;
+    int64_t count;
+    int64_t capacity;
+    unsigned char* items;
+} VelArray;
+
+VelArray* vel_array_new(const VelElement* element, int64_t capacity);
+
+// The element at index, for reading; panics when index is out of range
+void* vel_array_at(VelArray* array, int64_t index);
+
+// The element at index, for writing: *array is copied first when it is shared
+void* vel_array_at_mut(VelArray** array, int64_t index);
+
+// Copies the item to the end; the array takes over the item's reference
+void vel_array_append(VelArray** array, const void* item);
 
 // Output
 
@@ -49,6 +148,28 @@ void vel_print_int(int64_t value);
 void vel_print_float(double value);
 void vel_print_bool(bool value);
 void vel_print_string(VelString* value);
+void vel_print_inline(VelString* value); // write(): no newline
+
+// Input and files (io.c). A failing file function returns NULL or false, and vel_io_last_error says why.
+VelString* vel_read_line(void); // NULL at the end of input
+VelString* vel_io_read_file(VelString* path);
+bool vel_io_write_file(VelString* path, VelString* text);
+bool vel_io_append_file(VelString* path, VelString* text);
+VelString* vel_io_last_error(void);
+
+// Float(String) and Int(String) (string.c): the prelude calls parse only when parses says yes
+bool vel_float_parses(VelString* text);
+double vel_float_parse(VelString* text);
+bool vel_int_parses(VelString* text);
+int64_t vel_int_parse(VelString* text);
+
+// Int <-> Float. A Float becomes the Int toward zero; one that has no Int (NaN, too large) panics.
+static inline double vel_float_from_int(int64_t value) { return (double)value; }
+static inline int64_t vel_int_from_float(double value)
+{
+    if (!(value > -9223372036854777856.0 && value < 9223372036854775808.0)) vel_panic("Float out of Int range");
+    return (int64_t)value;
+}
 
 // Int arithmetic. Signed overflow is undefined behavior in C, so these panic instead, as Swift does.
 // __builtin_*_overflow needs gcc or clang.
@@ -92,6 +213,20 @@ static inline int64_t vel_int_neg(int64_t value)
 {
     if (value == INT64_MIN) vel_panic("Int overflow in unary -");
     return -value;
+}
+
+// Shifting by a negative amount or by 64 or more is undefined in C, so these panic. Bits shifted out of
+// << are lost, as with Swift's &<<; >> keeps the sign.
+static inline int64_t vel_int_shl(int64_t value, int64_t amount)
+{
+    if (amount < 0 || amount > 63) vel_panic("Shift amount out of range in <<");
+    return (int64_t)((uint64_t)value << amount);
+}
+
+static inline int64_t vel_int_shr(int64_t value, int64_t amount)
+{
+    if (amount < 0 || amount > 63) vel_panic("Shift amount out of range in >>");
+    return value >> amount;
 }
 
 #endif
