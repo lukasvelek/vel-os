@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3
+sudo apt install clang lld gcc g++ make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
