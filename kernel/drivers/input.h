@@ -15,3 +15,4 @@ void input_key_set1(uint8_t b);                          // a scancode set 1 byt
 void input_mouse(uint8_t buttons, bool absolute, int32_t x, int32_t y, int32_t wheel);
 bool input_pending(void); // an event is waiting (for poll)
 int64_t input_read(void *buf, uint64_t len); // whole events only; never blocks, 0 when empty
+int64_t input_inject(const void *buf, uint64_t len); // /dev/input write (M32c): synthetic events from the device's owner

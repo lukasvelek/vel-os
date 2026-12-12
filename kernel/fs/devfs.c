@@ -207,7 +207,13 @@ static int64_t input_dev_ioctl(struct file *f, uint64_t request, uint64_t arg)
     return 0;
 }
 
-static const struct file_ops input_ops = { .read = input_dev_read, .write = sink_write, .close = input_dev_close,
+static int64_t input_dev_write(struct file *f, const void *buf, uint64_t len)
+{
+    (void)f;
+    return input_inject(buf, len);
+}
+
+static const struct file_ops input_ops = { .read = input_dev_read, .write = input_dev_write, .close = input_dev_close,
                                            .poll = input_dev_poll, .ioctl = input_dev_ioctl };
 
 // /dev/dsp: the first sound card (audio.h); writes wait for room unless O_NONBLOCK

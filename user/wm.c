@@ -54,6 +54,7 @@ struct client {
     uint32_t w, h;      // 0: no window yet
     bool panel;         // the panel: no bar, at (0, 0), on top of everything
     bool minimized, maximized;
+    bool lock;          // the lock screen (M32c): the only window shown and given input while wm is locked
     int sx, sy;         // maximized: where and how big the window was
     uint32_t sw, sh;
     int cursor;         // the shape it asked for
@@ -64,6 +65,9 @@ struct client {
 static struct client clients[MAX_CLIENTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
+static bool locked;                      // M32c: only the lock screen is drawn and gets input
+static int lock_idx = -1;                // the client wm started as the lock screen; -1 while it is being restarted
+static bool relock;                      // it died while locked: start another
 static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
 static uint32_t *back;                    // what we draw, then copy to fb0
@@ -214,11 +218,13 @@ static void redraw(void)
     if (lo >= hi)
         return;
 
-    fill(0, lo, screen.width, hi, 0x204060);
-    for (int i = 0; i < norder; i++)
+    fill(0, lo, screen.width, hi, locked ? 0x000000 : 0x204060);
+    for (int i = 0; !locked && i < norder; i++)
         draw_window(&clients[order[i]], i == norder - 1);
-    if (panel_idx >= 0 && clients[panel_idx].w > 0)
+    if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx]);
+    if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
+        draw_picture(&clients[lock_idx]);
     draw_pointer();
 
     // devices have no pwrite
@@ -279,6 +285,8 @@ static void update_focus(void)
 
 static void raise_window(int idx)
 {
+    if (locked && idx != lock_idx)
+        return; // M32c: nothing comes up over the lock screen
     clients[idx].minimized = false;
     dirty_window(&clients[idx]);
     int i = 0;
@@ -322,6 +330,13 @@ static void forget(int idx)
     free(c->frame);
     c->pid = 0;
     c->w = 0;
+    c->lock = false;
+    if (idx == lock_idx)
+    {
+        lock_idx = -1; // it exited without WM_REQ_UNLOCK (it was killed): still locked, start another
+        relock = locked;
+        dirty(0, screen.height);
+    }
     if (idx == panel_idx)
     {
         panel_idx = -1;
@@ -509,7 +524,7 @@ static void accept_window(void)
 }
 
 // WM_REQ_SPAWN: a program named by a line of words
-static void spawn_line(const char *line)
+static int spawn_line(const char *line)
 {
     static char copy[64];
     char *argv[MAX_WORDS + 1];
@@ -519,21 +534,44 @@ static void spawn_line(const char *line)
         argv[n++] = p;
     argv[n] = NULL;
     if (n == 0)
-        return;
+        return -1;
     for (int i = 0; i < MAX_CLIENTS; i++)
         if (clients[i].pid == 0)
         {
             if (spawn(i, argv) < 0)
+            {
                 fprintf(stderr, "wm: cannot start %s\n", argv[0]);
-            return;
+                return -1;
+            }
+            return i;
         }
     fprintf(stderr, "wm: too many programs\n");
+    return -1;
+}
+
+// M32c: the lock screen is `lock`, started by wm (so nothing else can claim the part); false if it can't start
+static bool start_lock(void)
+{
+    int idx = spawn_line("lock");
+    if (idx < 0)
+        return false;
+    lock_idx = idx;
+    clients[idx].lock = true;
+    locked = true;
+    dirty(0, screen.height);
+    return true;
 }
 
 // where a window's picture goes the first time it is shown: the middle of the screen if it is the
 // only one, else a step below the one before
 static void place(struct client *c)
 {
+    if (c->lock)
+    {
+        c->x = ((int)screen.width - (int)c->w) / 2;
+        c->y = ((int)screen.height - (int)c->h) / 2;
+        return;
+    }
     int edge = top_edge() + BAR;
     if (norder == 0)
     {
@@ -669,6 +707,15 @@ static void read_requests(int idx)
                 if (layout_find(r.text) >= 0)
                     layout = layout_find(r.text);
                 break;
+            case WM_REQ_UNLOCK:
+                if (idx == lock_idx && locked)
+                {
+                    locked = false;
+                    lock_idx = -1;
+                    c->lock = false;
+                    dirty(0, screen.height);
+                }
+                break;
             case WM_REQ_QUIT:
                 if (idx == panel_idx)
                 {
@@ -691,11 +738,15 @@ static void read_requests(int idx)
 
 static int top(void)
 {
+    if (locked)
+        return lock_idx; // M32c: -1 while it is being restarted: the keys go nowhere
     return norder > 0 ? order[norder - 1] : -1;
 }
 
 static bool over_panel(int x, int y)
 {
+    if (locked)
+        return false;
     if (panel_idx < 0 || clients[panel_idx].w == 0)
         return false;
     struct client *c = &clients[panel_idx];
@@ -710,6 +761,8 @@ static bool in_picture(struct client *c, int x, int y)
 // the topmost window whose frame (bar, borders or picture) holds the pointer, or -1
 static int window_at(int x, int y)
 {
+    if (locked)
+        return lock_idx >= 0 && in_picture(&clients[lock_idx], x, y) ? lock_idx : -1;
     for (int i = norder - 1; i >= 0; i--)
     {
         struct client *c = &clients[order[i]];
@@ -1006,6 +1059,28 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
+// M32c: the seconds of no input after which wm locks, from the file ~/.config/lock-idle (0 or no file: never).
+// shortcut: read again at most every 5 s; the greeter's wm (root, no such file) never locks
+static long long last_input_ms;
+
+static int idle_seconds(void)
+{
+    static long long read_at = -100000;
+    static int seconds;
+    long long now = now_ms();
+    if (now - read_at >= 5000)
+    {
+        read_at = now;
+        char path[PATH_MAX + 32];
+        const char *home = getenv("HOME");
+        FILE *f = home && snprintf(path, sizeof(path), "%s/.config/lock-idle", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
+        seconds = 0;
+        if (f)
+            fscanf(f, "%d", &seconds), fclose(f);
+    }
+    return seconds > 0 ? seconds : 0;
+}
+
 // Print Screen (M32c): the screen as it is now (the picture wm last drew, with the pointer if wm draws it) to
 // ~/screenshot-TIME.png, or /tmp. shortcut: a second screenshot in the same second replaces the first, and
 // nothing says it was taken
@@ -1031,6 +1106,7 @@ static bool handle_input(void)
         {
             struct sys_input_event *e = &evs[i];
             int old_x = px, old_y = py;
+            last_input_ms = now_ms();
             if (e->type == SYS_EV_REL && e->code == SYS_REL_X)
                 px += e->value;
             else if (e->type == SYS_EV_REL && e->code == SYS_REL_Y)
@@ -1059,6 +1135,12 @@ static bool handle_input(void)
                     alt = e->value != 0;
                 if (ctrl && alt && e->code == KEY_BACKSPACE && e->value)
                     return false;
+                if (ctrl && alt && e->code == 38) // Ctrl+Alt+L: lock (M32c)
+                {
+                    if (e->value == 1 && !locked)
+                        start_lock();
+                    continue;
+                }
                 if (e->code == KEY_SYSRQ)
                 {
                     if (e->value == 1)
@@ -1175,6 +1257,7 @@ int main(int argc, char **argv)
     hw_cursor = cursorfd >= 0 && upload_cursor(SHAPE_ARROW); // virtio-gpu draws it on the host
     move_hw_cursor();
 
+    last_input_ms = now_ms();
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
             fprintf(stderr, "wm: cannot start %s\n", programs[i][0]);
@@ -1194,6 +1277,20 @@ int main(int argc, char **argv)
             ;
         if (alive == 0 || quit)
             break;
+        static long long lock_started_ms;
+        if (relock && now_ms() - lock_started_ms >= 1000) // a lock screen that was killed: another, at most one a second
+        {
+            relock = false;
+            lock_started_ms = now_ms();
+            start_lock();
+        }
+        int idle = locked ? 0 : idle_seconds();
+        if (idle > 0 && now_ms() - last_input_ms >= idle * 1000LL)
+        {
+            last_input_ms = now_ms();
+            lock_started_ms = last_input_ms;
+            start_lock();
+        }
         redraw();
 
         // sleep until there is input or a request (or a client closed its end)
@@ -1204,7 +1301,13 @@ int main(int argc, char **argv)
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (clients[i].pid != 0)
                 fds[n++] = (struct pollfd){ .fd = clients[i].requests, .events = POLLIN };
-        poll(fds, n, repeat_tick()); // EINTR (a child exited) just goes round again
+        int wait = repeat_tick();
+        long long idle_left = idle > 0 ? idle * 1000LL - (now_ms() - last_input_ms) : -1;
+        if (idle_left >= 0 && (wait < 0 || idle_left < wait))
+            wait = idle_left > 0 ? (int)idle_left : 1;
+        if (relock && (wait < 0 || wait > 200))
+            wait = 200;
+        poll(fds, n, wait); // EINTR (a child exited) just goes round again
         if (listener >= 0 && (fds[1].revents & POLLIN))
             accept_window();
     }

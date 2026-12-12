@@ -56,10 +56,14 @@
 // WM_REQ_RESOLUTION: (M28e) the screen shows `text` ("1024x768"): not bigger than the boot mode, and
 //   only with virtio-gpu. Windows keep their places where they fit; the panel and maximized windows
 //   get WM_RESIZE. The mode goes back to the boot one when wm exits.
+// WM_REQ_UNLOCK: (M32c) only from the lock screen, the program wm itself started (`lock`, on Ctrl+Alt+L or after
+//   the idle time in ~/.config/lock-idle) when the password was right: wm shows the desktop and the other
+//   windows again. While wm is locked only that program is drawn and gets the keys and the pointer, and if it
+//   dies without this request wm starts it again.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
 //   unknown name changes nothing.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
-       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION };
+       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -215,6 +219,7 @@ static inline int wm_cursor(uint32_t shape)       { return wm_send(WM_REQ_CURSOR
 static inline int wm_maximize(int on)             { return wm_send(WM_REQ_MAXIMIZE, on != 0, NULL); }
 static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMIZE, id, NULL); }
 static inline int wm_resolution(const char *mode) { return wm_send(WM_REQ_RESOLUTION, 0, mode); }
+static inline int wm_unlock(void)                 { return wm_send(WM_REQ_UNLOCK, 0, NULL); }
 
 static inline int wm_event(struct wm_event *e)
 {

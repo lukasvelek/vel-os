@@ -2,7 +2,10 @@
 // the master volume (the sound server, M32a).
 #include "sound.h"
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
 
@@ -24,6 +27,21 @@ static void on_volume(vui_widget *w, void *percent)
     int fd = sound_connect(); // shortcut: no slider widget in libvui yet, and the level isn't read back
     if (fd >= 0)
         sound_control(fd, SOUND_MASTER_VOLUME, atoi(percent)), close(fd);
+}
+
+// the idle time after which wm locks the screen (M32c): ~/.config/lock-idle, read by wm within 5 s
+static void on_lock_idle(vui_widget *w, void *seconds)
+{
+    (void)w;
+    char path[PATH_MAX + 32];
+    const char *home = getenv("HOME");
+    if (!home || snprintf(path, sizeof(path), "%s/.config", home) >= (int)sizeof(path))
+        return;
+    mkdir(path, 0700);
+    strcat(path, "/lock-idle");
+    FILE *f = fopen(path, "w");
+    if (f)
+        fprintf(f, "%s\n", (char *)seconds), fclose(f);
 }
 
 static void on_theme(vui_widget *w, void *name)
@@ -62,6 +80,12 @@ int main(void)
     row = vui_hbox(root);
     vui_button(row, "Light", on_theme, "light");
     vui_button(row, "Dark", on_theme, "dark");
+    vui_label(root, "Lock the screen after (Ctrl+Alt+L locks now):");
+    row = vui_hbox(root);
+    vui_button(row, "Never", on_lock_idle, "0");
+    vui_button(row, "1 min", on_lock_idle, "60");
+    vui_button(row, "5 min", on_lock_idle, "300");
+    vui_button(row, "15 min", on_lock_idle, "900");
     vui_label(root, "Volume:");
     row = vui_hbox(root);
     static const char *const volumes[] = { "0", "25", "50", "75", "100" };

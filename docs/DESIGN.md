@@ -793,11 +793,24 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   program opening `/dev/fb0` would reset the screen mode when it closed it. `make test` checks that
   the theme changes and is saved, that the window is presented again, and the layout of a small PNG; a
   PNG of 200x150 and one of 6x4 were decoded on the host with zlib (CRCs and Adler-32 checked).
-  Not done, and not started: the **lock screen** (it needs wm to give all input to one window and a
-  setuid password check, and cannot be tested without injecting input into wm, so it is left out
-  rather than shipped untested), the scale factor (the font and widget sizes are fixed pixels),
-  wallpaper, time zone and network in Settings, autostart entries, and the Print Screen key itself
-  (no test sends it to wm).
+  **The lock screen** is `lock` (`user/lock.c`), a setuid-root program like sudo (it reads `/etc/shadow`)
+  that checks the password of whoever runs wm. wm starts it on Ctrl+Alt+L or after the seconds in
+  `~/.config/lock-idle` (Settings: Never, 1, 5 or 15 min; no file means never, which is also what the
+  greeter's wm has). While wm is locked it draws a black screen and only that one window, centred,
+  and gives only it the keys and the pointer; Alt+Tab, raising and the panel do nothing. The right
+  password makes `lock` send `WM_REQ_UNLOCK` and exit. wm decides which client is the lock screen (the
+  program it started, not one that asks), so another program cannot take the part, and if `lock` is
+  killed instead (a setuid program can still be signalled by the user who ran it) wm starts another, at
+  most one a second, and stays black meanwhile. Ctrl+Alt+Backspace still ends wm, and with it the
+  session, which returns to the greeter and its password. To test it `/dev/input` now accepts writes
+  (`input_inject`): events join the queue as if a device had sent them, for the device's owner. `make
+  test` runs a wm with a client that types Ctrl+Alt+L, checks the window lost the keys and is not
+  on the screen, types a wrong and then the right root password, checks none of the typing reached
+  the window and that it has the keys again, and a second wm whose idle time is 2 s.
+  Not done: the scale factor (the font and widget sizes are fixed pixels), wallpaper, time zone and
+  network in Settings, autostart entries, the Print Screen key itself (no test sends it to wm), a lock
+  screen on a pointer-only click path (the password box has the focus; the pointer is not tested), and
+  locking on suspend or lid close (no power management yet).
 
 ### How M25 works
 

@@ -120,3 +120,14 @@ int64_t input_read(void *buf, uint64_t len)
     spin_unlock_irqrestore(&lock, flags);
     return n * sizeof(*out);
 }
+
+// whole events written to /dev/input join the queue as if a device sent them (their time is replaced)
+int64_t input_inject(const void *buf, uint64_t len)
+{
+    const struct sys_input_event *in = buf;
+    uint64_t flags = spin_lock_irqsave(&lock);
+    for (uint64_t i = 0; i < len / sizeof(*in); i++)
+        push(in[i].type, in[i].code, in[i].value);
+    spin_unlock_irqrestore(&lock, flags);
+    return len / sizeof(*in) * sizeof(*in);
+}

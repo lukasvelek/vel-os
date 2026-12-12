@@ -725,6 +725,113 @@ static int wm_two_client(void)
     return !(a == 32 * 24 && b == 32 * 24);
 }
 
+// test --wm-lock, run by wm (M32c): Ctrl+Alt+L, written to /dev/input, starts the lock screen; while it is up the
+// keys (a wrong password, then the right one, typed) reach it and not this window; the right one gives the
+// keys back
+static int lock_input;
+
+static void lock_key(int code, int value)
+{
+    struct sys_input_event e[2] = { { .type = 1, .code = code, .value = value }, { .type = 0 } }; // EV_KEY, EV_SYN
+    write(lock_input, e, sizeof(e));
+}
+
+static void lock_tap(int code)
+{
+    lock_key(code, 1);
+    lock_key(code, 0);
+}
+
+// waits up to ms for an event of this program's window; -1 if none came. A WM_KEY is counted in *keys.
+static int lock_wait(int ms, int *keys)
+{
+    struct pollfd p = { .fd = WM_FD_EVENTS, .events = POLLIN };
+    for (struct wm_event e; poll(&p, 1, ms) > 0;)
+        while (wm_event(&e))
+        {
+            if (e.type == WM_KEY && e.b == 1)
+                ++*keys;
+            else if (e.type == WM_FOCUS)
+                return e.a;
+        }
+    return -1;
+}
+
+static int wm_lock_client(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    lock_input = open("/dev/input", O_WRONLY);
+    if (px == NULL || lock_input < 0 || size < 32 * 24 * 4)
+        return printf("wm-lock: no window or input\n"), 1;
+    for (int i = 0; i < 32 * 24; i++)
+        px[i] = WM_TEST_COLOUR + 12;
+    wm_present(32, 24);
+    int keys = 0;
+    lock_wait(500, &keys); // our window's focus
+    keys = 0;
+    lock_tap(30); // a
+    lock_wait(500, &keys);
+    int typed = keys; // 1: the window gets keys
+    lock_key(29, 1); // Ctrl+Alt+L
+    lock_key(56, 1);
+    lock_tap(38);
+    lock_key(56, 0);
+    lock_key(29, 0);
+    keys = 0;
+    int lost = -1;
+    for (int i = 0; i < 20 && lost != 0; i++)
+        lost = lock_wait(500, &keys); // the lock screen came up: this window lost the keys
+    keys = 0; // (the Ctrl and Alt presses came before the lock)
+    long shown = count_on_screen(WM_TEST_COLOUR + 12);
+    lock_tap(48); // b: the lock screen's, not ours
+    lock_tap(45); // a wrong password: x, Enter
+    lock_tap(28);
+    int gone = -1;
+    gone = lock_wait(2500, &keys); // the lock sleeps a second after a wrong one; this window must not get the keys back
+    lock_tap(19); // root, Enter
+    lock_tap(24);
+    lock_tap(24);
+    lock_tap(20);
+    lock_tap(28);
+    int back = -1;
+    for (int i = 0; i < 20 && back != 1; i++)
+        back = lock_wait(500, &keys); // the right password: the lock screen exits and this window has the keys again
+    int leaked = keys;
+    keys = 0;
+    lock_tap(46); // c
+    lock_wait(500, &keys);
+    int ok = typed == 1 && lost == 0 && shown == 0 && gone == -1 && back == 1 && leaked == 0 && keys == 1;
+    printf(ok ? "wm-lock: ok\n" : "wm-lock: typed %d lost %d shown %ld gone %d back %d leaked %d after %d\n", typed, lost, shown, gone, back, leaked, keys);
+    return !ok;
+}
+
+// test --wm-idle, run by wm with ~/.config/lock-idle set to 2 (M32c): with no input the screen locks by itself
+static int wm_idle_client(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    lock_input = open("/dev/input", O_WRONLY);
+    if (px == NULL || lock_input < 0 || size < 32 * 24 * 4)
+        return printf("wm-idle: no window or input\n"), 1;
+    for (int i = 0; i < 32 * 24; i++)
+        px[i] = WM_TEST_COLOUR + 13;
+    wm_present(32, 24);
+    int keys = 0, lost = -1;
+    for (int i = 0; i < 20 && lost != 0; i++)
+        lost = lock_wait(500, &keys); // our window's focus (1), then the lock screen's coming up (0)
+    int back = -1;
+    lock_tap(19); // root, Enter
+    lock_tap(24);
+    lock_tap(24);
+    lock_tap(20);
+    lock_tap(28);
+    for (int i = 0; i < 20 && back != 1; i++)
+        back = lock_wait(500, &keys);
+    printf(lost == 0 && back == 1 ? "wm-idle: ok\n" : "wm-idle: lost %d back %d\n", lost, back);
+    return !(lost == 0 && back == 1);
+}
+
 // the screen's "WxH BOOTWxBOOTH" from /dev/fbmode, or "" without a virtio-gpu's answer
 static void read_fbmode(char *text, size_t size)
 {
@@ -1037,6 +1144,21 @@ static void test_graphics(void)
     char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
     status = run_capture(max, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-max: ok\n") == 0, "wm: a window can ask to be maximized and restored (WM_RESIZE)");
+    printf("%s", out);
+    char *lockwm[] = { "/bin/wm", "/bin/test", "--wm-lock", NULL };
+    status = run_capture(lockwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-lock: ok\n") == 0, "wm: Ctrl+Alt+L locks, only the right password unlocks (/bin/lock)");
+    printf("%s", out);
+    mkdir("/tmp/lockhome", 0700);
+    mkdir("/tmp/lockhome/.config", 0700);
+    FILE *idle_file = fopen("/tmp/lockhome/.config/lock-idle", "w");
+    if (idle_file)
+        fputs("2\n", idle_file), fclose(idle_file);
+    setenv("HOME", "/tmp/lockhome", 1);
+    char *idlewm[] = { "/bin/wm", "/bin/test", "--wm-idle", NULL };
+    status = run_capture(idlewm, out, sizeof(out));
+    unsetenv("HOME");
+    check(exited_with(status, 0) && strcmp(out, "wm-idle: ok\n") == 0, "wm: the screen locks after the idle time in ~/.config/lock-idle");
     printf("%s", out);
     char *vui[] = { "/bin/wm", "/bin/test", "--vui-client", NULL };
     status = run_capture(vui, out, sizeof(out));
@@ -2826,6 +2948,10 @@ int main(int argc, char **argv)
         return wm_client(atoi(argv[2]));
     if (argc == 2 && strcmp(argv[1], "--wm-mode") == 0)
         return wm_mode_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-idle") == 0)
+        return wm_idle_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-lock") == 0)
+        return wm_lock_client();
     if (argc == 2 && strcmp(argv[1], "--wm-two") == 0)
         return wm_two_client();
     if (argc == 2 && strcmp(argv[1], "--wm-max") == 0)
