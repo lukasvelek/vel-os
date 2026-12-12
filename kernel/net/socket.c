@@ -28,18 +28,41 @@ static bool nonblocking(struct file *f, uint64_t flags)
     return (flags & SYS_MSG_DONTWAIT) || (f->flags & SYS_SOCK_NONBLOCK);
 }
 
-static int64_t to_lwip(const struct sys_sockaddr_in *in, struct sockaddr_in *out)
+// the user's address as lwIP's (either family); *len is the size lwIP takes
+static int64_t to_lwip(const union sys_sockaddr *in, struct sockaddr_storage *out, socklen_t *len)
 {
-    if (in->family != SYS_AF_INET)
+    memset(out, 0, sizeof(*out));
+    if (in->family == SYS_AF_INET)
+    {
+        struct sockaddr_in *a = (struct sockaddr_in *)out;
+        *a = (struct sockaddr_in){ .sin_len = sizeof(*a), .sin_family = AF_INET, .sin_port = in->in.port };
+        a->sin_addr.s_addr = in->in.addr;
+        *len = sizeof(*a);
+        return 0;
+    }
+    if (in->family != SYS_AF_INET6)
         return -EAFNOSUPPORT;
-    *out = (struct sockaddr_in){ .sin_len = sizeof(*out), .sin_family = AF_INET, .sin_port = in->port };
-    out->sin_addr.s_addr = in->addr;
+    struct sockaddr_in6 *a = (struct sockaddr_in6 *)out;
+    *a = (struct sockaddr_in6){ .sin6_len = sizeof(*a), .sin6_family = AF_INET6, .sin6_port = in->in6.port,
+                                .sin6_flowinfo = in->in6.flowinfo, .sin6_scope_id = in->in6.scope_id };
+    memcpy(&a->sin6_addr, in->in6.addr, 16);
+    *len = sizeof(*a);
     return 0;
 }
 
-static void from_lwip(const struct sockaddr_in *in, struct sys_sockaddr_in *out)
+static void from_lwip(const struct sockaddr_storage *in, union sys_sockaddr *out)
 {
-    *out = (struct sys_sockaddr_in){ .family = SYS_AF_INET, .port = in->sin_port, .addr = in->sin_addr.s_addr };
+    memset(out, 0, sizeof(*out));
+    if (in->ss_family == AF_INET6)
+    {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)in;
+        out->in6 = (struct sys_sockaddr_in6){ .family = SYS_AF_INET6, .port = a->sin6_port, .flowinfo = a->sin6_flowinfo,
+                                              .scope_id = a->sin6_scope_id };
+        memcpy(out->in6.addr, &a->sin6_addr, 16);
+        return;
+    }
+    const struct sockaddr_in *a = (const struct sockaddr_in *)in;
+    out->in = (struct sys_sockaddr_in){ .family = SYS_AF_INET, .port = a->sin_port, .addr = a->sin_addr.s_addr };
 }
 
 // Waits until socket s has one of events (lwIP's POLL bits), or -EINTR.
@@ -84,7 +107,7 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
     // shortcut: SOCK_CLOEXEC is accepted and ignored, there is no close-on-exec yet
     int64_t kind = type & ~(int64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC);
     *err = 0;
-    if (domain != SYS_AF_INET)
+    if (domain != SYS_AF_INET && domain != SYS_AF_INET6)
         *err = -EAFNOSUPPORT;
     else if ((kind != SOCK_STREAM && kind != SOCK_DGRAM && kind != SOCK_RAW) || protocol < 0 || protocol > 255)
         *err = -EINVAL;
@@ -93,7 +116,7 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
     if (*err < 0)
         return NULL;
 
-    int s = lwip_socket(AF_INET, (int)kind, (int)protocol);
+    int s = lwip_socket(domain == SYS_AF_INET6 ? AF_INET6 : AF_INET, (int)kind, (int)protocol);
     if (s < 0)
     {
         *err = lwip_error();
@@ -102,15 +125,16 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
     return wrap(s, type & SYS_SOCK_NONBLOCK);
 }
 
-int64_t socket_connect(struct file *f, const struct sys_sockaddr_in *addr)
+int64_t socket_connect(struct file *f, const union sys_sockaddr *addr)
 {
-    struct sockaddr_in a;
-    int64_t e = to_lwip(addr, &a);
+    struct sockaddr_storage a;
+    socklen_t al;
+    int64_t e = to_lwip(addr, &a, &al);
     if (e < 0)
         return e;
 
     int s = sock(f);
-    if (lwip_connect(s, (struct sockaddr *)&a, sizeof(a)) == 0)
+    if (lwip_connect(s, (struct sockaddr *)&a, al) == 0)
         return 0;
     if (errno != EINPROGRESS || nonblocking(f, 0))
         return lwip_error();
@@ -124,13 +148,14 @@ int64_t socket_connect(struct file *f, const struct sys_sockaddr_in *addr)
     return -(int64_t)so_error;
 }
 
-int64_t socket_bind(struct file *f, const struct sys_sockaddr_in *addr)
+int64_t socket_bind(struct file *f, const union sys_sockaddr *addr)
 {
-    struct sockaddr_in a;
-    int64_t e = to_lwip(addr, &a);
+    struct sockaddr_storage a;
+    socklen_t al;
+    int64_t e = to_lwip(addr, &a, &al);
     if (e < 0)
         return e;
-    return lwip_bind(sock(f), (struct sockaddr *)&a, sizeof(a)) == 0 ? 0 : lwip_error();
+    return lwip_bind(sock(f), (struct sockaddr *)&a, al) == 0 ? 0 : lwip_error();
 }
 
 int64_t socket_listen(struct file *f, int64_t backlog)
@@ -192,11 +217,11 @@ int64_t socket_option(struct file *f, bool set, int level, int name, void *val, 
     return r == 0 ? 0 : lwip_error();
 }
 
-struct file *socket_accept(struct file *f, struct sys_sockaddr_in *peer, int64_t *err)
+struct file *socket_accept(struct file *f, union sys_sockaddr *peer, int64_t *err)
 {
     for (;;)
     {
-        struct sockaddr_in a;
+        struct sockaddr_storage a;
         socklen_t n = sizeof(a);
         int s = lwip_accept(sock(f), (struct sockaddr *)&a, &n);
         if (s >= 0)
@@ -212,13 +237,14 @@ struct file *socket_accept(struct file *f, struct sys_sockaddr_in *peer, int64_t
     }
 }
 
-int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const struct sys_sockaddr_in *to)
+int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const union sys_sockaddr *to)
 {
     // shortcut: no SIGPIPE on a closed connection, as if MSG_NOSIGNAL was always set
     if (flags & ~(uint64_t)(SYS_MSG_DONTWAIT | SYS_MSG_NOSIGNAL))
         return -EOPNOTSUPP;
-    struct sockaddr_in a;
-    int64_t e = to != NULL ? to_lwip(to, &a) : 0;
+    struct sockaddr_storage a;
+    socklen_t al = 0;
+    int64_t e = to != NULL ? to_lwip(to, &a, &al) : 0;
     if (e < 0)
         return e;
 
@@ -228,7 +254,7 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
     {
         uint64_t chunk = len - done < INT_MAX ? len - done : INT_MAX;
         int n = lwip_sendto(s, (const char *)buf + done, chunk, 0,
-                            to != NULL ? (struct sockaddr *)&a : NULL, to != NULL ? sizeof(a) : 0);
+                            to != NULL ? (struct sockaddr *)&a : NULL, al);
         if (n >= 0)
         {
             done += n;
@@ -241,14 +267,14 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
     return done;
 }
 
-int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, struct sys_sockaddr_in *from)
+int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, union sys_sockaddr *from)
 {
     if (flags & ~(uint64_t)(SYS_MSG_DONTWAIT | SYS_MSG_PEEK))
         return -EOPNOTSUPP;
     int s = sock(f);
     for (;;)
     {
-        struct sockaddr_in a;
+        struct sockaddr_storage a;
         socklen_t n = sizeof(a);
         int r = lwip_recvfrom(s, buf, len < INT_MAX ? len : INT_MAX, flags & SYS_MSG_PEEK ? MSG_PEEK : 0,
                               (struct sockaddr *)&a, &n);
@@ -271,9 +297,9 @@ int64_t socket_shutdown(struct file *f, int64_t how)
     return lwip_shutdown(sock(f), (int)how) == 0 ? 0 : lwip_error();
 }
 
-int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out)
+int64_t socket_name(struct file *f, bool peer, union sys_sockaddr *out)
 {
-    struct sockaddr_in a;
+    struct sockaddr_storage a;
     socklen_t n = sizeof(a);
     int r = peer ? lwip_getpeername(sock(f), (struct sockaddr *)&a, &n)
                  : lwip_getsockname(sock(f), (struct sockaddr *)&a, &n);

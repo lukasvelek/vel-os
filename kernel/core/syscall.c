@@ -659,11 +659,17 @@ static struct file *socket_get(int64_t fd, int64_t *err)
     return *err == 0 ? f : NULL;
 }
 
-static int64_t copy_addr_from_user(struct sys_sockaddr_in *addr, uint64_t user, uint64_t len)
+static int64_t copy_addr_from_user(union sys_sockaddr *addr, uint64_t user, uint64_t len)
 {
-    if (len < sizeof(*addr))
+    memset(addr, 0, sizeof(*addr));
+    if (len < sizeof(addr->family) || copy_from_user(&addr->family, user, sizeof(addr->family)) < 0)
+        return len < sizeof(addr->family) ? -EINVAL : -EFAULT;
+    if (addr->family != SYS_AF_INET && addr->family != SYS_AF_INET6)
+        return -EAFNOSUPPORT;
+    uint32_t size = sys_sockaddr_size(addr);
+    if (len < size)
         return -EINVAL;
-    return copy_from_user(addr, user, sizeof(*addr));
+    return copy_from_user(addr, user, size);
 }
 
 // checked before a call that would lose data if the address can't be written afterwards
@@ -674,14 +680,15 @@ static bool addr_writable(uint64_t user, uint64_t user_len)
 }
 
 // as Linux: at most *user_len bytes of addr, then *user_len = its whole size
-static int64_t copy_addr_to_user(uint64_t user, uint64_t user_len, const struct sys_sockaddr_in *addr)
+static int64_t copy_addr_to_user(uint64_t user, uint64_t user_len, const union sys_sockaddr *addr)
 {
     uint32_t len;
     if (copy_from_user(&len, user_len, sizeof(len)) < 0)
         return -EFAULT;
-    if (len > 0 && copy_to_user(user, addr, len < sizeof(*addr) ? len : sizeof(*addr)) < 0)
+    uint32_t size = sys_sockaddr_size(addr);
+    if (len > 0 && copy_to_user(user, addr, len < size ? len : size) < 0)
         return -EFAULT;
-    len = sizeof(*addr);
+    len = size;
     return copy_to_user(user_len, &len, sizeof(len));
 }
 
@@ -754,7 +761,7 @@ static int64_t sys_socketpair(int64_t domain, int64_t type, int64_t protocol, ui
 
 static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bool bind)
 {
-    struct sys_sockaddr_in addr;
+    union sys_sockaddr addr;
     int64_t err;
     AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f != NULL && unix_is(f))
@@ -789,7 +796,7 @@ static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len, uin
     if (user_addr != 0 && !addr_writable(user_addr, user_len))
         return -EFAULT;
 
-    struct sys_sockaddr_in peer;
+    union sys_sockaddr peer;
     bool local = unix_is(f);
     struct file *conn = local ? unix_accept(f, f->flags & SYS_SOCK_NONBLOCK, &err) : socket_accept(f, &peer, &err);
     if (conn == NULL)
@@ -891,7 +898,7 @@ static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, ui
 
 static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t addr_len)
 {
-    struct sys_sockaddr_in addr;
+    union sys_sockaddr addr;
     int64_t err;
     AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
@@ -935,7 +942,7 @@ static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t fla
         return n;
     }
 
-    struct sys_sockaddr_in from;
+    union sys_sockaddr from;
     user_access_begin();
     int64_t n = socket_recvfrom(f, (void *)buf, len, flags, user_addr != 0 ? &from : NULL);
     user_access_end();
@@ -953,7 +960,7 @@ static int64_t sys_shutdown(int64_t fd, int64_t how)
 
 static int64_t sys_sockname(int64_t fd, uint64_t user_addr, uint64_t user_len, bool peer)
 {
-    struct sys_sockaddr_in addr;
+    union sys_sockaddr addr;
     int64_t err;
     AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f != NULL && unix_is(f))
@@ -995,7 +1002,7 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
         if (!user_readable(iov[i].base, iov[i].len))
             return -EFAULT;
 
-    struct sys_sockaddr_in addr;
+    union sys_sockaddr addr;
     bool local = unix_is(f);
     if (!local && m.name != 0 && (err = copy_addr_from_user(&addr, m.name, m.namelen)) < 0)
         return err;
@@ -1128,7 +1135,7 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
     }
     else
     {
-        struct sys_sockaddr_in from;
+        union sys_sockaddr from;
         user_access_begin();
         n = socket_recvfrom(f, (void *)buf, len, flags, m.name != 0 ? &from : NULL);
         user_access_end();
@@ -1136,10 +1143,11 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
             return n;
         if (m.name != 0)
         {
-            uint32_t k = m.namelen < sizeof(from) ? m.namelen : sizeof(from);
+            uint32_t size = sys_sockaddr_size(&from);
+            uint32_t k = m.namelen < size ? m.namelen : size;
             if (copy_to_user(m.name, &from, k) < 0)
                 return -EFAULT;
-            m.namelen = sizeof(from);
+            m.namelen = size;
         }
         m.controllen = 0;
     }

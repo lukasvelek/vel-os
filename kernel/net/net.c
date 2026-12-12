@@ -6,6 +6,8 @@
 #include "lwip/netif.h"
 #include "lwip/dhcp.h"
 #include "lwip/etharp.h"
+#include "lwip/ethip6.h"
+#include "lwip/ip6_addr.h"
 #include "lwip/dns.h"
 #include "net/net.h"
 #include "core/kprintf.h"
@@ -55,8 +57,8 @@ size_t net_format_resolv(char *buf, size_t size)
         const ip_addr_t *a = dns_getserver(i);
         if (ip_addr_isany(a))
             continue;
-        char addr[16];
-        ip4addr_ntoa_r(ip_2_ip4(a), addr, sizeof(addr));
+        char addr[48]; // IPv4 or IPv6 text
+        ipaddr_ntoa_r(a, addr, sizeof(addr));
         n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "nameserver %s\n", addr);
     }
     UNLOCK_TCPIP_CORE();
@@ -78,6 +80,7 @@ static err_t card_init(struct netif *n)
     n->name[0] = 'e';
     n->name[1] = 'n';
     n->output = etharp_output;
+    n->output_ip6 = ethip6_output;
     n->linkoutput = card_output;
     n->mtu = 1500;
     n->hwaddr_len = 6;
@@ -138,6 +141,8 @@ void net_init(void)
         netif_add(n, NULL, NULL, NULL, c, card_init, tcpip_input);
         netif_set_status_callback(n, card_status);
         netif_set_up(n);
+        n->ip6_autoconfig_enabled = 1;
+        netif_create_ip6_linklocal_address(n, 1);
         netif_set_link_up(n); // shortcut: link state is not watched; a card is assumed plugged in
         dhcp_start(n);
         const uint8_t *m = c->nic->mac;

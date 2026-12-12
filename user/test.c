@@ -2070,7 +2070,7 @@ static void test_unix(void)
 
 static void test_net(void)
 {
-    check(socket(AF_INET6, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT, "socket rejects other families");
+    check(socket(AF_APPLETALK, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT, "socket rejects other families");
     check(socket(AF_INET, 42, 0) == -1 && errno == EINVAL, "socket rejects unknown types");
     check(listen(STDIN_FILENO, 1) == -1 && errno == ENOTSOCK, "listen on a non-socket gives ENOTSOCK");
     int u = socket(AF_INET, SOCK_DGRAM, 0);
@@ -2100,6 +2100,27 @@ static void test_net(void)
     check(read(conn, buf, sizeof(buf)) == 0, "read gives end of file once the peer closes");
     close(conn);
     close(server);
+
+    // IPv6 (M31b): TCP over ::1, then a link-local address that the card made itself
+    struct sockaddr_in6 a6 = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT }, p6;
+    int server6 = socket(AF_INET6, SOCK_STREAM, 0), client6 = socket(AF_INET6, SOCK_STREAM, 0);
+    socklen_t len6 = sizeof(a6);
+    check(server6 >= 0 && bind(server6, (struct sockaddr *)&a6, sizeof(a6)) == 0 && listen(server6, 4) == 0
+          && getsockname(server6, (struct sockaddr *)&a6, &len6) == 0 && len6 == sizeof(a6) && a6.sin6_port != 0,
+          "IPv6 TCP socket bound to ::1 and listening");
+    check(connect(client6, (struct sockaddr *)&a6, sizeof(a6)) == 0, "TCP connect to ::1");
+    len6 = sizeof(p6);
+    int conn6 = accept(server6, (struct sockaddr *)&p6, &len6);
+    char buf6[16] = { 0 };
+    check(conn6 >= 0 && p6.sin6_family == AF_INET6 && memcmp(&p6.sin6_addr, &in6addr_loopback, 16) == 0
+          && write(client6, "six", 3) == 3 && read(conn6, buf6, sizeof(buf6)) == 3 && memcmp(buf6, "six", 3) == 0,
+          "IPv6 TCP accepts and carries data");
+    close(client6);
+    close(conn6);
+    close(server6);
+    struct addrinfo hints6 = { .ai_family = AF_INET6 }, *res6;
+    check(getaddrinfo("localhost", NULL, &hints6, &res6) == 0 && res6->ai_family == AF_INET6, "localhost has an IPv6 address");
+    freeaddrinfo(res6);
 
     // UDP, and poll
     struct sockaddr_in a_addr, b_addr, from;

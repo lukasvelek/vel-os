@@ -16,9 +16,13 @@
 void *lwip_port_calloc(size_t count, size_t size);
 #define MEM_ALIGNMENT               8
 
-// IPv4 over Ethernet; IPv6 later
+// IPv4 and IPv6 over Ethernet: IPv6 gets a link-local address and, from router advertisements, SLAAC addresses
+// (M31b); no MLD (QEMU delivers multicast to everyone), no DHCPv6, no forwarding
 #define LWIP_IPV4                   1
-#define LWIP_IPV6                   0
+#define LWIP_IPV6                   1
+#define LWIP_IPV6_MLD               0
+#define LWIP_IPV6_DHCP6             0
+#define IPV6_FRAG_COPYHEADER        1 // required where struct ip6_reass_helper is bigger than the fragment header (64-bit)
 #define LWIP_ARP                    1
 #define LWIP_ETHERNET               1
 #define LWIP_ICMP                   1

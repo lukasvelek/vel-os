@@ -4,23 +4,23 @@
 #include "core/syscall.h"
 #include "fs/file.h"
 
-// BSD sockets (AF_INET: TCP, UDP and raw IP) on lwIP's socket API, as open files of type
-// SYS_STAT_SOCKET; read and write are recv and send. Addresses are struct sys_sockaddr_in
+// BSD sockets (AF_INET and AF_INET6: TCP, UDP and raw IP) on lwIP's socket API, as open files of type
+// SYS_STAT_SOCKET; read and write are recv and send. Addresses are union sys_sockaddr
 // (Linux's layout). buf arguments are user pointers the caller already checked. Errors are
 // -errno; a call that waits returns -EINTR when a signal comes, so Ctrl-C and kill work.
 
 struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t *err); // NULL and *err on failure
-int64_t socket_connect(struct file *f, const struct sys_sockaddr_in *addr);
-int64_t socket_bind(struct file *f, const struct sys_sockaddr_in *addr);
+int64_t socket_connect(struct file *f, const union sys_sockaddr *addr);
+int64_t socket_bind(struct file *f, const union sys_sockaddr *addr);
 int64_t socket_listen(struct file *f, int64_t backlog);
 // the next connection, and its address in *peer; NULL and *err on failure
-struct file *socket_accept(struct file *f, struct sys_sockaddr_in *peer, int64_t *err);
+struct file *socket_accept(struct file *f, union sys_sockaddr *peer, int64_t *err);
 // to: NULL for a connected socket. Returns the bytes sent: all of them unless non-blocking or interrupted
-int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const struct sys_sockaddr_in *to);
+int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const union sys_sockaddr *to);
 // from may be NULL. Bytes received, 0 at the end of a stream
-int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, struct sys_sockaddr_in *from);
+int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, union sys_sockaddr *from);
 int64_t socket_shutdown(struct file *f, int64_t how);
-int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out); // getpeername or getsockname
+int64_t socket_name(struct file *f, bool peer, union sys_sockaddr *out); // getpeername or getsockname
 // setsockopt or getsockopt with Linux's level and option numbers, on an int (len bytes at val, 4 or more for a get);
 // the options a program usually sets that lwIP lacks are accepted and ignored. 0 or -errno; a get puts the size in *len
 int64_t socket_option(struct file *f, bool set, int level, int name, void *val, uint32_t *len);

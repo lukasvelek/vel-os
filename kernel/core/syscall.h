@@ -181,6 +181,7 @@
 // Linux's values, named with SYS_ because lwIP's headers use the plain names for other values
 #define SYS_AF_UNIX       1
 #define SYS_AF_INET       2
+#define SYS_AF_INET6      10
 #define SYS_SOL_SOCKET    1
 #define SYS_SCM_RIGHTS    1
 #define SYS_MSG_CTRUNC    0x8
@@ -361,6 +362,27 @@ struct sys_sockaddr_in {
     uint32_t addr;
     uint8_t zero[8];
 };
+
+// Linux's struct sockaddr_in6; port in network byte order
+struct sys_sockaddr_in6 {
+    uint16_t family;    // SYS_AF_INET6
+    uint16_t port;
+    uint32_t flowinfo;
+    uint8_t addr[16];
+    uint32_t scope_id;  // the interface of a link-local address (lwIP's zone: the netif number + 1)
+};
+
+// an address of either family; sys_sockaddr_size says how much of it is used
+union sys_sockaddr {
+    uint16_t family;
+    struct sys_sockaddr_in in;
+    struct sys_sockaddr_in6 in6;
+};
+
+static inline uint32_t sys_sockaddr_size(const union sys_sockaddr *a)
+{
+    return a->family == SYS_AF_INET6 ? sizeof(a->in6) : sizeof(a->in);
+}
 
 // AF_UNIX's address: Linux's struct sockaddr_un
 struct sys_sockaddr_un {
