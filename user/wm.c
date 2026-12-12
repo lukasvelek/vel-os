@@ -71,6 +71,8 @@ static int lock_idx = -1;                // the client wm started as the lock sc
 static int popup_idx = -1;                // at most one popup
 static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ_DRAG) is on: its payload is in a file it wrote
 static char drag_label[64];
+static char note[48];                    // M32b: the notification on the screen, if any
+static long long note_until;
 static bool relock;                      // it died while locked: start another
 static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
@@ -235,6 +237,13 @@ static void redraw(void)
     }
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
         draw_picture(&clients[lock_idx]);
+    if (note[0] && !locked)
+    {
+        int w = (int)strlen(note) * 8 + 16, x = (int)screen.width - w - 10, y = top_edge() + 8;
+        fill(x - 1, y - 1, x + w + 1, y + 27, 0xFFFFFF);
+        fill(x, y, x + w, y + 26, 0x303030);
+        draw_text(x + 8, y + 5, note, x + w, 0xFFFFFF);
+    }
     if (drag_src >= 0 && !locked) // the label of what is being dragged, by the pointer
     {
         int len = (int)strlen(drag_label) * 8;
@@ -256,6 +265,15 @@ static void redraw(void)
             lseek(fb, (off_t)y * screen.pitch, SEEK_SET);
             write(fb, &back[y * screen.width], screen.width * 4);
         }
+}
+
+// M32b: a notification for four seconds; the main loop takes it down
+static long long now_ms(void);
+static void show_note(const char *text)
+{
+    snprintf(note, sizeof(note), "%s", text);
+    note_until = now_ms() + 4000;
+    dirty(top_edge() + 7, top_edge() + 36);
 }
 
 // ---- clients ----
@@ -742,6 +760,9 @@ static void read_requests(int idx)
                 if (layout_find(r.text) >= 0)
                     layout = layout_find(r.text);
                 break;
+            case WM_REQ_NOTIFY:
+                show_note(r.text);
+                break;
             case WM_REQ_POPUP:
                 if (c->w == 0 && !c->panel && !c->lock && idx != popup_idx)
                 {
@@ -1174,11 +1195,13 @@ static void screenshot(void)
     char path[PATH_MAX + 48];
     const char *home = getenv("HOME");
     snprintf(path, sizeof(path), "%s/screenshot-%ld.png", home ? home : "/tmp", (long)time(NULL));
-    if (png_write(path, back, screen.width, screen.height) < 0 && home)
+    bool saved = png_write(path, back, screen.width, screen.height) == 0;
+    if (!saved && home)
     {
         snprintf(path, sizeof(path), "/tmp/screenshot-%ld.png", (long)time(NULL));
-        png_write(path, back, screen.width, screen.height);
+        saved = png_write(path, back, screen.width, screen.height) == 0;
     }
+    show_note(saved ? "Screenshot saved" : "Screenshot failed");
 }
 
 static bool handle_input(void)
@@ -1377,6 +1400,11 @@ int main(int argc, char **argv)
             lock_started_ms = now_ms();
             start_lock();
         }
+        if (note[0] && now_ms() >= note_until)
+        {
+            note[0] = '\0';
+            dirty(top_edge() + 7, top_edge() + 36);
+        }
         int idle = locked ? 0 : idle_seconds();
         if (idle > 0 && now_ms() - last_input_ms >= idle * 1000LL)
         {
@@ -1398,6 +1426,8 @@ int main(int argc, char **argv)
         long long idle_left = idle > 0 ? idle * 1000LL - (now_ms() - last_input_ms) : -1;
         if (idle_left >= 0 && (wait < 0 || idle_left < wait))
             wait = idle_left > 0 ? (int)idle_left : 1;
+        if (note[0] && (wait < 0 || wait > note_until - now_ms()))
+            wait = note_until - now_ms() > 0 ? (int)(note_until - now_ms()) : 1;
         if (relock && (wait < 0 || wait > 200))
             wait = 200;
         poll(fds, n, wait); // EINTR (a child exited) just goes round again

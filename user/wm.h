@@ -68,10 +68,12 @@
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
 //   When the button goes up over another window, that window gets WM_DROP (a, b = position in it); over nothing,
 //   or over the window itself, nothing happens.
+// WM_REQ_NOTIFY: (M32b) `text` (up to 40 characters) shows in a box at the top right of the screen for four seconds, over
+//   everything but the lock screen; a new one replaces it.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
 //   unknown name changes nothing.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
-       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG };
+       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -230,6 +232,7 @@ static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMI
 static inline int wm_resolution(const char *mode) { return wm_send(WM_REQ_RESOLUTION, 0, mode); }
 static inline int wm_unlock(void)                 { return wm_send(WM_REQ_UNLOCK, 0, NULL); }
 static inline int wm_popup(void)                  { return wm_send(WM_REQ_POPUP, 0, NULL); }
+static inline int wm_notify(const char *text)     { return wm_send(WM_REQ_NOTIFY, 0, text); }
 static inline int wm_drag(const char *label)      { return wm_send(WM_REQ_DRAG, 0, label); }
 
 static inline int wm_event(struct wm_event *e)

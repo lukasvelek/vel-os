@@ -793,11 +793,26 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   and, with a wm fed pointer events through `/dev/input`, a drop landing at the right place in the
   other window (and not in the first), a popup at the pointer receiving it, and a popup closed by a
   click elsewhere and by Escape.
-  Not done: right-click menus on lists, menu bars, tabs, scroll areas, tooltips, MIME types on the
-  clipboard, notifications, panel applets (volume, network, battery), a trash restore, drags of
-  folders and of text, a drag cursor change, and a dialog that is modal, shows file types or asks
-  before overwriting. The Actions button, the drag from the file manager and a double click there
-  were not tried by hand; the payload file round trip is not in `make test`.
+  **Tabs, scroll areas, tooltips, notifications and the volume applet** (the rest of M32b's widgets).
+  libvui widgets can be `VUI_HIDDEN` (not measured, placed, drawn, hit or focused) or `VUI_CLIP` (what
+  is under them is drawn only inside their box). `vui_tabs` is a row of buttons over pages (the shown
+  tab is in brackets, 16 at most). `vui_scroll(parent, height)` returns a taller box to fill; the
+  wheel scrolls it and a thumb shows where it is (the whole window is laid out and drawn again on each
+  step). `vui_tooltip(widget, text)` shows a line by the pointer after 600 ms on the widget or
+  inside it, drawn over the window's widgets, in a fixed pale yellow. wm's `WM_REQ_NOTIFY` shows a
+  box in the top right corner for four seconds (a new one replaces it; not over the lock screen), and
+  Print Screen uses it to say it saved a PNG. The panel has `-` and `+` beside a "vol N%" label: they
+  change soundd's master volume by 10 and notify. soundd answers `SOUND_GET_MASTER` with the volume;
+  frames on different connections are handled in no fixed order, so the panel sets and reads on one
+  connection (`sound_set_master`). `make test` checks the tabs' pages and the tab shown, a scroll
+  area's steps and its end, a tooltip appearing after the delay and going away, the soundd query, and,
+  with a wm fed key events, a notification's pixels on the screen and the PNG that Print Screen writes.
+  Not done: right-click menus on lists, menu bars, a trash restore, MIME types on the clipboard,
+  network and battery applets (battery needs M29's ACPI), the volume label following Settings, drags of
+  folders and of text, a drag cursor, tab and scroll keys (the wheel and clicks only), and a dialog that
+  is modal, shows file types or asks before overwriting. The Actions button, the drag from the file
+  manager, the panel applet and a double click in the file manager were not tried by hand; the drag
+  payload file round trip is not in `make test`.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
   `dark`; per-user config) is read when a libvui window is created, and every window checks the file's
@@ -824,7 +839,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   on the screen, types a wrong and then the right root password, checks none of the typing reached
   the window and that it has the keys again, and a second wm whose idle time is 2 s.
   Not done: the scale factor (the font and widget sizes are fixed pixels), wallpaper, time zone and
-  network in Settings, autostart entries, the Print Screen key itself (no test sends it to wm), a lock
+  network in Settings, autostart entries, a lock
   screen on a pointer-only click path (the password box has the focus; the pointer is not tested), and
   locking on suspend or lid close (no power management yet).
 

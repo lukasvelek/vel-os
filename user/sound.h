@@ -15,6 +15,7 @@ enum {
     SOUND_PCM = 0,           // payload: samples; the client's stream, mixed with the others'
     SOUND_CLIENT_VOLUME = 1, // payload: u32 percent, 0-100: this client's volume (default 100)
     SOUND_MASTER_VOLUME = 2, // payload: u32 percent, 0-100: everyone's (default 100)
+    SOUND_GET_MASTER = 3,    // payload: u32, ignored: soundd answers with the master volume as a u32 (no frame)
 };
 
 // a connection to soundd, or -1
@@ -36,4 +37,30 @@ static inline int sound_control(int fd, uint32_t type, uint32_t value)
 {
     uint32_t frame[3] = { type, 4, value };
     return write(fd, frame, sizeof(frame)) == sizeof(frame) ? 0 : -1;
+}
+
+// the master volume in percent, or -1 if soundd isn't running
+static inline int sound_master(void)
+{
+    int fd = sound_connect(), volume = -1;
+    uint32_t value;
+    if (fd >= 0 && sound_control(fd, SOUND_GET_MASTER, 0) == 0 && read(fd, &value, 4) == 4)
+        volume = (int)value;
+    if (fd >= 0)
+        close(fd);
+    return volume;
+}
+
+// sets the master volume and returns what soundd then says it is (the two frames go on one connection, so they are
+// handled in order; another connection's frames may be handled before or after), or -1 if soundd isn't running
+static inline int sound_set_master(int percent)
+{
+    int fd = sound_connect(), volume = -1;
+    uint32_t value;
+    if (fd >= 0 && sound_control(fd, SOUND_MASTER_VOLUME, percent) == 0 && sound_control(fd, SOUND_GET_MASTER, 0) == 0
+        && read(fd, &value, 4) == 4)
+        volume = (int)value;
+    if (fd >= 0)
+        close(fd);
+    return volume;
 }

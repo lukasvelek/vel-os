@@ -71,7 +71,9 @@ struct vui_ops {
 
 enum { VUI_FOCUSABLE = 1, // Tab stops here and a click gives it the keys
        VUI_EXPAND = 2,    // takes the space left over in its box (shared with other expanding widgets)
-       VUI_WANTS_TAB = 4 }; // Tab and Shift+Tab are keys for it while it has the focus, not a move of the focus
+       VUI_WANTS_TAB = 4, // Tab and Shift+Tab are keys for it while it has the focus, not a move of the focus
+       VUI_HIDDEN = 8,    // (M32b) not measured, placed, drawn, hit or given the focus, with everything under it
+       VUI_CLIP = 16 };   // (M32b) what is under it is drawn only inside its box (a scroll area)
 
 struct vui_widget {
     const struct vui_ops *ops;
@@ -81,6 +83,7 @@ struct vui_widget {
     int pw, ph;       // what measure said
     unsigned flags;
     int cursor;       // the pointer's shape over it: 0 arrow, 1 text (wm.h's WM_CURSOR_*)
+    char *tip;        // (M32b) its tooltip, or NULL: vui_tooltip
 };
 
 // a widget of yours: `w` is zeroed memory of your struct (calloc) that starts with a vui_widget;
@@ -141,6 +144,19 @@ vui_window *vui_menu(const char *title, const char *const *items, int count, vui
 typedef void (*vui_path_cb)(const char *path, void *ctx);
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx);
 
+// Tabs (M32b): a row of buttons over pages, one page shown. vui_tabs_add returns the page, a vertical box to fill (NULL
+// after 16); the tab shown has brackets around its name. A click on a tab, or vui_tabs_select, shows its page.
+vui_widget *vui_tabs(vui_widget *parent);
+vui_widget *vui_tabs_add(vui_widget *tabs, const char *name);
+int vui_tabs_selected(vui_widget *tabs);
+void vui_tabs_select(vui_widget *tabs, int index);
+// A scroll area `height` pixels tall: returns the vertical box to put widgets in, which may be taller; the wheel over
+// the area scrolls it (a widget that scrolls itself, like a list, gets the wheel first)
+vui_widget *vui_scroll(vui_widget *parent, int height);
+int vui_scroll_offset(vui_widget *content); // how far its content is scrolled up, in pixels
+// A tooltip: the text shows by the pointer after it rests on the widget (or what is in it) for 600 ms
+void vui_tooltip(vui_widget *w, const char *text);
+const char *vui_tooltip_shown(vui_window *win); // its text while one is showing, else NULL
 // Themes (M32c): "light" or "dark", saved in ~/.config/theme. Every libvui program follows a change, its own
 // windows at once and the others within a second, without a restart.
 void vui_theme_set(const char *name);

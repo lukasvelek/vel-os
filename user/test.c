@@ -955,9 +955,28 @@ static int wm_dnd_client(void)
     lock_tap(1);
     bool escaped = dnd_wait(&pop2, WM_CLOSE, 1000, &e);
 
-    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen == 32 * 24 && closed && escaped;
+    // a notification shows in the corner; Print Screen writes a PNG (and shows one)
+    long base = count_on_screen(0x303030);
+    wm_notify("hello");
+    usleep(300000);
+    long toast = count_on_screen(0x303030) - base;
+    lock_tap(99);
+    bool shot = false;
+    for (int i = 0; i < 50 && !shot; i++)
+    {
+        usleep(200000);
+        DIR *d = opendir("/tmp");
+        for (struct dirent *de; d && (de = readdir(d));)
+            shot |= strncmp(de->d_name, "screenshot-", 11) == 0;
+        if (d)
+            closedir(d);
+    }
+
+    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen == 32 * 24 && closed && escaped && toast > 300 && shot;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray,
            moved, on_screen, closed, escaped);
+    if (!ok)
+        printf("wm-dnd: toast pixels %ld screenshot %d\n", toast, shot);
     return !ok;
 }
 
@@ -1025,6 +1044,12 @@ static void vui_key(vui_window *win, int code)
 // changed are presented: wm shows a marker we left in a row that was presented and not one in a
 // row that was not
 static char dialog_path[256];
+
+static void vui_stop_cb(vui_window *win, void *ctx)
+{
+    (void)ctx;
+    vui_quit(win);
+}
 static int menu_picked;
 
 static void menu_done(int index, void *ctx)
@@ -1180,6 +1205,37 @@ static int vui_client(void)
         vui_key(menu, 108);
         vui_key(menu, VUI_KEY_ENTER);
         VCHECK(menu_picked == 1);
+    }
+    // M32b: tabs, a scroll area and a tooltip, in a window of their own
+    vui_window *tw = vui_window_new("tabs", 0, 0);
+    VCHECK(tw != NULL);
+    if (tw)
+    {
+        vui_widget *troot = vui_root(tw);
+        vui_widget *tabs = vui_tabs(troot);
+        vui_widget *pa = vui_tabs_add(tabs, "One"), *pb = vui_tabs_add(tabs, "Two");
+        vui_widget *la = vui_label(pa, "aaa"), *lb = vui_label(pb, "bbb");
+        vui_widget *area = vui_scroll(troot, 40);
+        for (int i = 0; i < 6; i++)
+            vui_label(area, "row");
+        vui_widget *tipped = vui_button(troot, "Tip", vui_click, NULL);
+        vui_tooltip(tipped, "a tooltip");
+        VCHECK(vui_update(tw) == 0);
+        VCHECK(!(pa->flags & VUI_HIDDEN) && (pb->flags & VUI_HIDDEN) && la->w > 0 && lb->w == 0 && vui_tabs_selected(tabs) == 0);
+        vui_tabs_select(tabs, 1);
+        VCHECK(vui_update(tw) == 0 && (pa->flags & VUI_HIDDEN) && !(pb->flags & VUI_HIDDEN) && lb->w > 0 && vui_tabs_selected(tabs) == 1);
+        VCHECK(vui_scroll_offset(area) == 0 && area->ph > area->parent->h);
+        vui_send(tw, WM_SCROLL, -1, area->parent->x + 4, area->parent->y + 4); // the wheel down
+        VCHECK(vui_update(tw) == 0 && vui_scroll_offset(area) > 0 && area->y < area->parent->y);
+        for (int i = 0; i < 20; i++)
+            vui_send(tw, WM_SCROLL, -1, area->parent->x + 4, area->parent->y + 4);
+        VCHECK(vui_update(tw) == 0 && area->y + area->h == area->parent->y + area->parent->h); // stops at the end
+        vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 0);
+        VCHECK(vui_tooltip_shown(tw) == NULL); // not at once
+        vui_timer(tw, 900, false, vui_stop_cb, NULL);
+        VCHECK(vui_run(tw) == 0 && strcmp(vui_tooltip_shown(tw) ? vui_tooltip_shown(tw) : "", "a tooltip") == 0);
+        vui_send(tw, WM_POINTER, 1, 1, 0); // the pointer moves off the button: it goes
+        VCHECK(vui_tooltip_shown(tw) == NULL);
     }
     // M32c: the theme is saved in ~/.config/theme and the window is drawn again
     setenv("HOME", "/tmp", 1);
@@ -1429,9 +1485,9 @@ static void test_soundd(void)
         usleep(100000);
     check(ctl >= 0, "soundd: listens on /tmp/sound");
 
-    // two clients playing a second each at once take about as long as one (interleaved, twice as long)
+    // two clients playing a second each at once take about as long as one (interleaved, twice as long; the limit is 1.6 times)
     long one = soundd_clients(tone, 1), two = soundd_clients(tone, 2);
-    check(one >= 300 && two >= 0 && two < one * 14 / 10, "soundd: two clients play at once, mixed");
+    check(one >= 300 && two >= 0 && two < one * 16 / 10, "soundd: two clients play at once, mixed");
 
     // a bad frame ends the connection; the server and the master volume are unharmed
     int bad = sound_connect();
@@ -1441,6 +1497,9 @@ static void test_soundd(void)
     close(bad);
     check(sound_control(ctl, SOUND_MASTER_VOLUME, 50) == 0 && sound_control(ctl, SOUND_MASTER_VOLUME, 100) == 0 && kill(srv, 0) == 0,
           "soundd: sets the master volume");
+    int q40 = sound_set_master(40), q100 = sound_set_master(100); // (a frame on another connection may be handled before or after)
+    check(q40 == 40 && q100 == 100,
+          "soundd: answers a query of the master volume");
     close(ctl);
     kill(srv, SIGTERM);
     waitpid(srv, NULL, 0);

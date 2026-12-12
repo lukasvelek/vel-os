@@ -23,6 +23,10 @@
 #define MAX_WINDOWS 8 // a program's windows
 
 static bool theme_load(void);
+static void tip_hide(vui_window *win);
+static void tip_fire(vui_window *win, void *ctx);
+static vui_widget *tip_owner(vui_widget *w);
+static void dirty_rect(vui_window *win, int x, int y, int width, int height);
 static void theme_tick(vui_window *win, void *ctx);
 
 struct vui_theme vui_theme = {
@@ -61,6 +65,9 @@ struct vui_window {
     int last_down_x, last_down_y, last_down_button;
     bool caps;
     int cursor;                 // the shape last asked of wm
+    int tip_timer;              // the timer that shows the tooltip of the hovered widget (0: none)
+    const char *tip_text;       // the tooltip on the screen, or NULL
+    int tip_x, tip_y, tip_w;    // where (the height is one line)
     vui_window_cb on_close;
     void *close_ctx;
     vui_key_cb on_key;
@@ -391,6 +398,7 @@ static void free_tree(vui_widget *w)
     }
     if (w->ops->destroy)
         w->ops->destroy(w);
+    free(w->tip);
     free(w);
 }
 
@@ -421,18 +429,25 @@ void vui_destroy(vui_widget *w)
 static void draw_tree(vui_widget *w)
 {
     vui_window *win = w->win;
-    if (w->x >= win->cx1 || w->x + w->w <= win->cx0 || w->y >= win->cy1 || w->y + w->h <= win->cy0)
+    if ((w->flags & VUI_HIDDEN) || w->x >= win->cx1 || w->x + w->w <= win->cx0 || w->y >= win->cy1 || w->y + w->h <= win->cy0)
         return; // nothing of it is being redrawn
     if (w->ops->draw)
         w->ops->draw(w);
+    int c0 = win->cx0, r0 = win->cy0, c1 = win->cx1, r1 = win->cy1;
+    if (w->flags & VUI_CLIP) // what is under it is drawn only inside it
+    {
+        win->cx0 = imax(c0, w->x), win->cy0 = imax(r0, w->y);
+        win->cx1 = imin(c1, w->x + w->w), win->cy1 = imin(r1, w->y + w->h);
+    }
     for (vui_widget *c = w->first; c; c = c->next)
         draw_tree(c);
+    win->cx0 = c0, win->cy0 = r0, win->cx1 = c1, win->cy1 = r1;
 }
 
 // the deepest widget holding (x, y)
 static vui_widget *hit(vui_widget *w, int x, int y)
 {
-    if (x < w->x || x >= w->x + w->w || y < w->y || y >= w->y + w->h)
+    if ((w->flags & VUI_HIDDEN) || x < w->x || x >= w->x + w->w || y < w->y || y >= w->y + w->h)
         return NULL;
     for (vui_widget *c = w->first; c; c = c->next)
     {
@@ -469,6 +484,8 @@ void vui_focus(vui_widget *w)
 // the focusable widgets in tree order: stored in out (when not NULL), counted
 static int collect_focusable(vui_widget *w, vui_widget **out, int n)
 {
+    if (w->flags & VUI_HIDDEN)
+        return n;
     if (w->flags & VUI_FOCUSABLE)
     {
         if (out)
@@ -507,8 +524,11 @@ static void box_measure(vui_widget *w, int *pw, int *ph)
 {
     struct box *b = (struct box *)w;
     int main = 0, cross = 0, n = 0;
-    for (vui_widget *c = w->first; c; c = c->next, n++)
+    for (vui_widget *c = w->first; c; c = c->next)
     {
+        if (c->flags & VUI_HIDDEN)
+            continue;
+        n++;
         vui_measure(c);
         main += b->horizontal ? c->pw : c->ph;
         cross = imax(cross, b->horizontal ? c->ph : c->pw);
@@ -524,8 +544,11 @@ static void box_layout(vui_widget *w)
     struct box *b = (struct box *)w;
     int inner_w = w->w - 2 * b->padding, inner_h = w->h - 2 * b->padding;
     int total = 0, n = 0, expanders = 0;
-    for (vui_widget *c = w->first; c; c = c->next, n++)
+    for (vui_widget *c = w->first; c; c = c->next)
     {
+        if (c->flags & VUI_HIDDEN)
+            continue;
+        n++;
         total += b->horizontal ? c->pw : c->ph;
         expanders += (c->flags & VUI_EXPAND) != 0;
     }
@@ -534,6 +557,8 @@ static void box_layout(vui_widget *w)
     int pos = (b->horizontal ? w->x : w->y) + b->padding, seen = 0;
     for (vui_widget *c = w->first; c; c = c->next)
     {
+        if (c->flags & VUI_HIDDEN)
+            continue;
         int size = b->horizontal ? c->pw : c->ph;
         if ((c->flags & VUI_EXPAND) && extra > 0)
             size += extra / expanders + (seen++ < extra % expanders);
@@ -1559,6 +1584,12 @@ int vui_update(vui_window *win)
 
     win->cx0 = win->dx0; win->cy0 = win->dy0; win->cx1 = win->dx1; win->cy1 = win->dy1;
     draw_tree(win->root);
+    if (win->tip_text) // the tooltip over everything (clipped to what is redrawn)
+    {
+        vui_fill(win, win->tip_x, win->tip_y, win->tip_w, VUI_FONT_H + 6, 0xFFFFE0);
+        vui_frame(win, win->tip_x, win->tip_y, win->tip_w, VUI_FONT_H + 6, 0x606060);
+        vui_text(win, win->tip_x + 4, win->tip_y + 3, win->tip_text, 0x101010);
+    }
     int y0 = win->dy0, y1 = win->dy1;
     win->cx0 = win->cy0 = 0;
     win->cx1 = win->w;
@@ -1623,7 +1654,10 @@ static void set_hover(vui_window *win, vui_widget *w)
         struct vui_event leave = { .type = VUI_POINTER_LEAVE, .x = -1, .y = -1 };
         win->hover->ops->event(win->hover, &leave);
     }
+    tip_hide(win);
     win->hover = w;
+    if (tip_owner(w))
+        win->tip_timer = vui_timer(win, 600, false, tip_fire, NULL);
 }
 
 static int deliver(vui_widget *w, const struct vui_event *e)
@@ -2329,4 +2363,212 @@ void vui_list_on_drag(vui_widget *list, vui_list_drag_cb cb, void *ctx)
 {
     ((struct list *)list)->on_drag = cb;
     ((struct list *)list)->drag_ctx = ctx;
+}
+
+// ---- tabs, scroll areas and tooltips (M32b) ----
+
+#define MAX_TABS 16
+
+struct tabs
+{
+    struct box box; // a vertical box: the row of tab buttons, then the pages (one shown, the rest VUI_HIDDEN)
+    vui_widget *header;
+    int count, selected;
+    struct tab
+    {
+        vui_widget *button, *page;
+        char *name;
+        struct tabs *owner;
+        int index;
+    } tab[MAX_TABS];
+};
+
+static void tabs_destroy(vui_widget *w)
+{
+    struct tabs *t = (struct tabs *)w;
+    for (int i = 0; i < t->count; i++)
+        free(t->tab[i].name);
+}
+
+static const struct vui_ops tabs_ops = { box_measure, box_layout, box_draw, NULL, tabs_destroy };
+
+static void tab_click(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct tab *tab = ctx;
+    vui_tabs_select(&tab->owner->box.base, tab->index);
+}
+
+vui_widget *vui_tabs(vui_widget *parent)
+{
+    struct tabs *t = new_widget(sizeof(*t), parent, &tabs_ops);
+    t->box.padding = 0;
+    t->box.spacing = 4;
+    t->header = vui_hbox(&t->box.base);
+    vui_box_set(t->header, 0, 2);
+    return &t->box.base;
+}
+
+// a page (a vertical box) to fill; the first page added is shown. NULL after MAX_TABS (16) pages.
+vui_widget *vui_tabs_add(vui_widget *tabs, const char *name)
+{
+    struct tabs *t = (struct tabs *)tabs;
+    if (t->count == MAX_TABS)
+        return NULL;
+    struct tab *tab = &t->tab[t->count];
+    tab->owner = t;
+    tab->index = t->count++;
+    tab->name = xstrdup(name);
+    tab->button = vui_button(t->header, name, tab_click, tab);
+    tab->page = vui_vbox(tabs);
+    tab->page->flags |= VUI_EXPAND;
+    if (t->count > 1)
+        tab->page->flags |= VUI_HIDDEN;
+    else
+        vui_tabs_select(tabs, 0);
+    return tab->page;
+}
+
+int vui_tabs_selected(vui_widget *tabs)
+{
+    return ((struct tabs *)tabs)->selected;
+}
+
+void vui_tabs_select(vui_widget *tabs, int index)
+{
+    struct tabs *t = (struct tabs *)tabs;
+    if (index < 0 || index >= t->count)
+        return;
+    t->selected = index;
+    for (int i = 0; i < t->count; i++)
+    {
+        struct tab *tab = &t->tab[i];
+        if (i == index)
+            tab->page->flags &= ~VUI_HIDDEN;
+        else
+            tab->page->flags |= VUI_HIDDEN;
+        char label[48]; // the shown tab is in brackets
+        snprintf(label, sizeof(label), i == index ? "[%s]" : "%s", tab->name);
+        struct button *b = (struct button *)tab->button;
+        free(b->text);
+        b->text = xstrdup(label);
+        vui_changed(tab->button);
+    }
+    tabs->win->need_layout = true;
+    vui_invalidate(tabs);
+}
+
+// A scroll area: a box of the given height that shows part of a taller one.
+struct scroll
+{
+    vui_widget base;
+    vui_widget *content;
+    int view_h, offset;
+};
+
+static void scroll_measure(vui_widget *w, int *pw, int *ph)
+{
+    struct scroll *s = (struct scroll *)w;
+    vui_measure(s->content);
+    *pw = s->content->pw + BAR_W + 2;
+    *ph = s->view_h;
+}
+
+static void scroll_layout(vui_widget *w)
+{
+    struct scroll *s = (struct scroll *)w;
+    int most = imax(s->content->ph - w->h, 0);
+    s->offset = imax(imin(s->offset, most), 0);
+    vui_place(s->content, w->x, w->y - s->offset, w->w - BAR_W - 2, imax(s->content->ph, w->h));
+}
+
+static void scroll_draw(vui_widget *w)
+{
+    struct scroll *s = (struct scroll *)w;
+    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
+    if (s->content->ph > w->h) // the thumb
+    {
+        int thumb = imax(w->h * w->h / s->content->ph, 12);
+        int at = (w->h - thumb) * s->offset / (s->content->ph - w->h);
+        vui_fill(w->win, w->x + w->w - BAR_W, w->y + at, BAR_W, thumb, vui_theme.border);
+    }
+}
+
+static int scroll_event(vui_widget *w, const struct vui_event *e)
+{
+    struct scroll *s = (struct scroll *)w;
+    if (e->type != VUI_SCROLL || s->content->ph <= w->h)
+        return 0;
+    int offset = imax(imin(s->offset - e->delta * 3 * ROW_H, s->content->ph - w->h), 0);
+    if (offset != s->offset)
+    {
+        s->offset = offset;
+        w->win->need_layout = true; // shortcut: the whole window is laid out and drawn again, not just the area
+        vui_invalidate(w);
+    }
+    return 1;
+}
+
+static const struct vui_ops scroll_ops = { scroll_measure, scroll_layout, scroll_draw, scroll_event, NULL };
+
+// returns the area's content: a vertical box to put the widgets in (the area is its parent)
+vui_widget *vui_scroll(vui_widget *parent, int height)
+{
+    struct scroll *s = new_widget(sizeof(*s), parent, &scroll_ops);
+    s->view_h = height;
+    s->base.flags = VUI_CLIP;
+    s->content = vui_vbox(&s->base);
+    return s->content;
+}
+
+// the pixels the content is scrolled up by
+int vui_scroll_offset(vui_widget *content)
+{
+    return ((struct scroll *)content->parent)->offset;
+}
+
+// Tooltips: a line of text by the pointer after it rests 600 ms on a widget that has one (or is inside one that does),
+// drawn over the window's widgets. shortcut: one line, a fixed pale yellow whatever the theme
+static vui_widget *tip_owner(vui_widget *w)
+{
+    while (w && !w->tip)
+        w = w->parent;
+    return w;
+}
+
+static void tip_hide(vui_window *win)
+{
+    if (win->tip_timer)
+        vui_timer_cancel(win, win->tip_timer);
+    win->tip_timer = 0;
+    if (win->tip_text)
+    {
+        win->tip_text = NULL;
+        dirty_rect(win, win->tip_x, win->tip_y, win->tip_w, VUI_FONT_H + 6);
+    }
+}
+
+static void tip_fire(vui_window *win, void *ctx)
+{
+    (void)ctx;
+    win->tip_timer = 0;
+    vui_widget *owner = tip_owner(win->hover);
+    if (!owner)
+        return;
+    win->tip_text = owner->tip;
+    win->tip_w = vui_text_width(owner->tip) + 8;
+    win->tip_x = imax(imin(win->pointer_x + 12, win->w - win->tip_w), 0);
+    win->tip_y = imax(imin(win->pointer_y + 18, win->h - VUI_FONT_H - 6), 0);
+    dirty_rect(win, win->tip_x, win->tip_y, win->tip_w, VUI_FONT_H + 6);
+}
+
+void vui_tooltip(vui_widget *w, const char *text)
+{
+    free(w->tip);
+    w->tip = xstrdup(text);
+}
+
+const char *vui_tooltip_shown(vui_window *win)
+{
+    return win->tip_text;
 }

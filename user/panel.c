@@ -2,7 +2,7 @@
 // left to right: a button for each program in /usr/share/apps (a file per program with Name= and
 // Exec= lines; Exec is what WM_REQ_SPAWN starts), a button for each open window (wm sends them as
 // WM_WINDOW events; a click raises it, or hides it if it has the keys; a hidden one is in parentheses), the clock, and Log out, Restart and Shut down, which end
-// wm with the status init acts on (wm.h, WM_REQ_QUIT).
+// wm with the status init acts on (wm.h, WM_REQ_QUIT). A volume applet sits before the clock.
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
+#include "sound.h"
 #include "wm.h"
 
 #define MAX_APPS 16
@@ -18,7 +19,7 @@
 #define TITLE_SHOWN 16 // characters of a window's title on its button
 
 static vui_window *win;
-static vui_widget *apps_box, *window_box, *clock_label;
+static vui_widget *apps_box, *window_box, *clock_label, *volume_label;
 static time_t apps_mtime;
 
 static struct {
@@ -26,6 +27,31 @@ static struct {
     bool focused, minimized;
     char title[24];
 } windows[MAX_WINDOWS];
+
+// the volume applet (M32b): - and + change the master volume of the sound server by 10 and say so in a notification.
+// shortcut: the label is read when the panel starts and after a click, not when Settings changes it
+static void show_volume(void)
+{
+    int v = sound_master();
+    char text[24];
+    snprintf(text, sizeof(text), v < 0 ? "vol --" : "vol %d%%", v);
+    vui_label_set_text(volume_label, text);
+}
+
+static void on_volume(vui_widget *w, void *step)
+{
+    (void)w;
+    int v = sound_master();
+    if (v >= 0)
+    {
+        v += (int)(long)step;
+        v = sound_set_master(v < 0 ? 0 : v > 100 ? 100 : v); // what soundd says it is now
+        char text[24];
+        snprintf(text, sizeof(text), "Volume %d%%", v);
+        wm_notify(text);
+    }
+    show_volume();
+}
 
 static void on_app(vui_widget *w, void *exec)
 {
@@ -168,6 +194,10 @@ int main(void)
     window_box = vui_hbox(bar);
     vui_box_set(window_box, 0, 6);
     vui_expand(window_box);
+    volume_label = vui_label(bar, "vol 100%");
+    vui_button(bar, "-", on_volume, (void *)-10L);
+    vui_button(bar, "+", on_volume, (void *)10L);
+    show_volume();
     clock_label = vui_label(bar, "00:00");
     vui_button(bar, "Log out", on_quit, (void *)0L);
     vui_button(bar, "Restart", on_quit, (void *)(long)WM_EXIT_REBOOT);

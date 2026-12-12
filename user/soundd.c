@@ -52,7 +52,7 @@ static int feed(struct client *c)
         {
             c->left = c->hdr[1];
             c->value = 0;
-            if (c->hdr[0] > SOUND_MASTER_VOLUME || (c->hdr[0] != SOUND_PCM && c->left != 4))
+            if (c->hdr[0] > SOUND_GET_MASTER || (c->hdr[0] != SOUND_PCM && c->left != 4))
                 return -1;
         }
     }
@@ -73,7 +73,13 @@ static int feed(struct client *c)
         c->left -= n;
         if (c->left == 0)
         {
-            if (c->hdr[0] == SOUND_MASTER_VOLUME)
+            if (c->hdr[0] == SOUND_GET_MASTER)
+            {
+                uint32_t now = master;
+                if (write(c->fd, &now, 4) != 4)
+                    return -1;
+            }
+            else if (c->hdr[0] == SOUND_MASTER_VOLUME)
                 master = percent(c->value);
             else
                 c->volume = percent(c->value);
