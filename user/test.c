@@ -1233,6 +1233,7 @@ static int vui_client(void)
     VCHECK(strcmp(vui_textbox_text(text), "") == 0); // blocked
     vui_quit(note);
     VCHECK(vui_modal_window() == NULL);
+    vui_window_close(note);
     vui_key(win, 16);
     VCHECK(strcmp(vui_textbox_text(text), "q") == 0);
     vui_key(win, VUI_KEY_BACKSPACE);
@@ -1241,10 +1242,12 @@ static int vui_client(void)
     VCHECK(ask != NULL && vui_update(ask) == 0);
     vui_quit(ask); // closed with No: no call
     VCHECK(confirmed == 0 && vui_modal_window() == NULL);
+    vui_window_close(ask);
     vui_window *ask2 = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
     VCHECK(ask2 && vui_update(ask2) == 0);
     vui_key(ask2, VUI_KEY_ENTER); // Yes has the focus
     VCHECK(confirmed == 1 && vui_modal_window() == NULL);
+    vui_window_close(ask2);
     dialog_path[0] = '\0';
     close(creat("/tmp/q", 0600)); // Save As of a file that exists asks first
     vui_window *dlg = vui_file_dialog("Save As", true, "/tmp", dialog_done, NULL);
@@ -1259,7 +1262,9 @@ static int vui_client(void)
         if (q)
             vui_key(q, VUI_KEY_ENTER);
         VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
+        vui_window_close(q);
         unlink("/tmp/q");
+        vui_window_close(dlg);
     }
     // M32b: a menu: Down twice, Enter picks the second item once
     static const char *const menu_items[] = { "one", "two", "three" };
@@ -1271,6 +1276,28 @@ static int vui_client(void)
         vui_key(menu, 108);
         vui_key(menu, 108);
         vui_key(menu, VUI_KEY_ENTER);
+        VCHECK(menu_picked == 1);
+        vui_window_close(menu);
+    }
+    // M32b: a menu bar: a click on its button opens the menu; Down twice, Enter picks the second item
+    vui_window *bw = vui_window_new("bar", 0, 0);
+    VCHECK(bw != NULL);
+    if (bw)
+    {
+        vui_widget *bar = vui_menubar(vui_root(bw));
+        vui_widget *fb = vui_menubar_add(bar, "File", menu_items, 3, menu_done, NULL);
+        VCHECK(vui_update(bw) == 0 && fb->w > 0);
+        menu_picked = -1;
+        vui_send(bw, WM_POINTER, fb->x + 3, fb->y + 3, 1);
+        vui_send(bw, WM_POINTER, fb->x + 3, fb->y + 3, 0);
+        vui_window *m = vui_menubar_menu();
+        VCHECK(m != NULL && vui_update(m) == 0);
+        if (m)
+        {
+            vui_key(m, 108);
+            vui_key(m, 108);
+            vui_key(m, VUI_KEY_ENTER);
+        }
         VCHECK(menu_picked == 1);
     }
     // M32b: a right click on a list row selects it and calls the context callback (not for the left button)
@@ -1311,6 +1338,7 @@ static int vui_client(void)
         VCHECK(vui_run(tw) == 0 && strcmp(vui_tooltip_shown(tw) ? vui_tooltip_shown(tw) : "", "a tooltip") == 0);
         vui_send(tw, WM_POINTER, 1, 1, 0); // the pointer moves off the button: it goes
         VCHECK(vui_tooltip_shown(tw) == NULL);
+        vui_window_close(tw);
     }
     // M32c: the theme is saved in ~/.config/theme and the window is drawn again
     setenv("HOME", "/tmp", 1);

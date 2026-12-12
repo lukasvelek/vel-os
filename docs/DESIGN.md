@@ -808,7 +808,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   area's steps and its end, a tooltip appearing after the delay and going away, the soundd query, and,
   with a wm fed key events, a notification's pixels on the screen and the PNG that Print Screen writes.
   A list can also report a right click (`vui_list_on_context`: the row is selected, then the callback; the
-  file manager opens its Actions popup there). Not done: menu bars, MIME types on the clipboard,
+  file manager opens its Actions popup there). Not done: MIME types on the clipboard,
   network and battery applets (battery needs M29's ACPI), the volume label following Settings, drags of
   folders and of text, a drag cursor, tab and scroll keys (the wheel and clicks only), and a file dialog that
   shows file types. The Actions button, the drag from the file
@@ -819,6 +819,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   get no pointer, key, wheel or drop events (`vui_modal_window`; they are not raised over it). Save As asks before
   it chooses a file that exists, and the file manager asks before it empties the trash. `make test` covers the
   blocking, Yes and No, and the overwrite question.
+Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup at the pointer, so under the click) of a static item array; the editor's File menu (Open, Save, Save As) uses it. No sub-menus, accelerators or keyboard walk along the bar.
   **Desktop colour and autostart** (M32c): wm reads `~/.config/wallpaper` (a hex colour, default 204060, read
   again every 5 s) and `~/.config/autostart` (one command line per line, `#` comments, started after the
   session's programs); Settings has four colour buttons. Checked by a wm run with both files set (colour

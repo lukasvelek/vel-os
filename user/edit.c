@@ -292,6 +292,12 @@ static void on_save_as(vui_widget *w, void *ctx)
     vui_file_dialog("Save As", true, ".", save, NULL);
 }
 
+static void on_file_menu(int item, void *ctx)
+{
+    (void)ctx;
+    (item == 0 ? on_open : item == 1 ? on_save : on_save_as)(NULL, NULL);
+}
+
 // a file dragged here from the file manager opens (M32b)
 static void on_drop(vui_window *win, int x, int y, void *ctx)
 {
@@ -312,9 +318,8 @@ int main(int argc, char **argv)
     name_box = vui_textbox(bar, 30);
     vui_expand(name_box);
     vui_textbox_set_text(name_box, argc > 1 ? argv[1] : "note.txt");
-    vui_button(bar, "Open", on_open, NULL);
-    vui_button(bar, "Save", on_save, NULL);
-    vui_button(bar, "Save As", on_save_as, NULL);
+    static const char *const file_items[] = { "Open", "Save", "Save As" };
+    vui_menubar_add(bar, "File", file_items, 3, on_file_menu, NULL);
     area = calloc(1, sizeof(*area));
     area->cap = 65536;
     area->buf = malloc(area->cap);

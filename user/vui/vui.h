@@ -139,6 +139,10 @@ vui_window *vui_message_box(const char *title, const char *text); // the text an
 // with its index (once) and closes it; a click elsewhere or Escape closes it and calls nothing.
 typedef void (*vui_menu_cb)(int index, void *ctx);
 vui_window *vui_menu(const char *title, const char *const *items, int count, vui_menu_cb cb, void *ctx);
+// A menu bar (M32b): a row of buttons, each opening a vui_menu of `items` (a static array) that calls cb with the index.
+vui_widget *vui_menubar(vui_widget *parent);
+vui_widget *vui_menubar_add(vui_widget *bar, const char *label, const char *const *items, int count, vui_menu_cb cb, void *ctx);
+vui_window *vui_menubar_menu(void); // the menu opened last, for tests
 // A file dialog: a list of `dir`'s entries and a name box. Open or Save, a double click on a file or Enter in
 // the name calls cb with the full path (once), then the dialog closes; Cancel and the close box call nothing.
 typedef void (*vui_path_cb)(const char *path, void *ctx);

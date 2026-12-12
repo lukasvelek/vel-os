@@ -1770,6 +1770,7 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
 
 static bool alive(vui_window *win);
 static vui_window *modal_win; // the newest message box, confirm or file dialog: the program's other windows get no input while it is open
+static vui_window *last_menu; // the menu a menu bar opened last
 
 void vui_handle_event(vui_window *win, const struct wm_event *e)
 {
@@ -1893,6 +1894,10 @@ void vui_window_close(vui_window *win)
             windows[i] = windows[--nwindows];
             break;
         }
+    if (modal_win == win)
+        modal_win = NULL;
+    if (last_menu == win)
+        last_menu = NULL;
     munmap(win->px, win->size);
     wm_close_window(&win->wm);
     struct vui_widget *root = win->root;
@@ -2663,4 +2668,44 @@ void vui_list_on_context(vui_widget *list, vui_callback cb, void *ctx)
 vui_window *vui_modal_window(void)
 {
     return modal_win && !modal_win->quit && alive(modal_win) ? modal_win : NULL;
+}
+
+// ---- menu bars (M32b) ----
+
+struct menubar_item
+{
+    const char *label;
+    const char *const *items;
+    int count;
+    vui_menu_cb cb;
+    void *ctx;
+};
+
+
+static void menubar_open(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct menubar_item *m = ctx;
+    last_menu = vui_menu(m->label, m->items, m->count, m->cb, m->ctx);
+}
+
+// a row of buttons, each opening a menu; it is an hbox, so other widgets can go in it
+vui_widget *vui_menubar(vui_widget *parent)
+{
+    vui_widget *bar = vui_hbox(parent);
+    vui_box_set(bar, 0, 4);
+    return bar;
+}
+
+// `items` must stay valid (a static array). shortcut: the item is not freed; the menu opens at the pointer, not under the button
+vui_widget *vui_menubar_add(vui_widget *bar, const char *label, const char *const *items, int count, vui_menu_cb cb, void *ctx)
+{
+    struct menubar_item *m = xcalloc(sizeof(*m));
+    *m = (struct menubar_item){ label, items, count, cb, ctx };
+    return vui_button(bar, label, menubar_open, m);
+}
+
+vui_window *vui_menubar_menu(void) // the menu window opened last (it may be closed by now), or NULL
+{
+    return last_menu;
 }
