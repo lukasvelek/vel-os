@@ -807,7 +807,8 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   connection (`sound_set_master`). `make test` checks the tabs' pages and the tab shown, a scroll
   area's steps and its end, a tooltip appearing after the delay and going away, the soundd query, and,
   with a wm fed key events, a notification's pixels on the screen and the PNG that Print Screen writes.
-  Not done: right-click menus on lists, menu bars, a trash restore, MIME types on the clipboard,
+  A list can also report a right click (`vui_list_on_context`: the row is selected, then the callback; the
+  file manager opens its Actions popup there). Not done: menu bars, a trash restore, MIME types on the clipboard,
   network and battery applets (battery needs M29's ACPI), the volume label following Settings, drags of
   folders and of text, a drag cursor, tab and scroll keys (the wheel and clicks only), and a dialog that
   is modal, shows file types or asks before overwriting. The Actions button, the drag from the file

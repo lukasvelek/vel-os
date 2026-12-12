@@ -1207,6 +1207,8 @@ struct list {
     int n, cap, rows, selected, top;
     vui_callback on_select, on_activate;
     void *ctx, *activate_ctx;
+    vui_callback on_context;    // M32b: a right click on a row (which is selected first)
+    void *context_ctx;
     vui_list_drag_cb on_drag;   // M32b: the pointer moved with the button down on a row
     void *drag_ctx;
     bool pressed;
@@ -1272,6 +1274,12 @@ static void list_pick(vui_widget *w, int i)
 static int list_event(vui_widget *w, const struct vui_event *e)
 {
     struct list *l = (struct list *)w;
+    if (e->type == VUI_POINTER_DOWN && e->button == 1 && l->on_context)
+    {
+        list_pick(w, l->top + (e->y - w->y - 1) / ROW_H);
+        l->on_context(w, l->context_ctx);
+        return 1;
+    }
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         list_pick(w, l->top + (e->y - w->y - 1) / ROW_H);
@@ -2571,4 +2579,10 @@ void vui_tooltip(vui_widget *w, const char *text)
 const char *vui_tooltip_shown(vui_window *win)
 {
     return win->tip_text;
+}
+
+void vui_list_on_context(vui_widget *list, vui_callback cb, void *ctx)
+{
+    ((struct list *)list)->on_context = cb;
+    ((struct list *)list)->context_ctx = ctx;
 }

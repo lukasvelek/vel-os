@@ -138,6 +138,7 @@ int main(void)
     vui_list_on_activate(list, on_open, NULL);
     files_win = win;
     vui_list_on_drag(list, on_drag_row, NULL);
+    vui_list_on_context(list, on_actions, NULL); // right click: the same menu as Actions
     show();
     return vui_run(win);
 }

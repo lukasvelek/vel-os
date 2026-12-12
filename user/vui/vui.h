@@ -211,6 +211,7 @@ typedef void (*vui_drop_cb)(vui_window *win, int x, int y, void *ctx);
 void vui_drag_start(vui_window *win, const char *label, const char *payload);
 char *vui_drop_payload(void);
 void vui_on_drop(vui_window *win, vui_drop_cb cb, void *ctx);
+void vui_list_on_context(vui_widget *list, vui_callback cb, void *ctx); // a right click: the row under it is selected, then cb (a context menu: vui_menu)
 // a list's row dragged out of it (the pointer moved 6 pixels with the button down on it): cb gets the row's index
 typedef void (*vui_list_drag_cb)(vui_widget *list, int index, void *ctx);
 void vui_list_on_drag(vui_widget *list, vui_list_drag_cb cb, void *ctx);

@@ -1044,6 +1044,13 @@ static void vui_key(vui_window *win, int code)
 // changed are presented: wm shows a marker we left in a row that was presented and not one in a
 // row that was not
 static char dialog_path[256];
+static int context_count;
+
+static void context_cb(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    context_count++;
+}
 
 static void vui_stop_cb(vui_window *win, void *ctx)
 {
@@ -1206,6 +1213,14 @@ static int vui_client(void)
         vui_key(menu, VUI_KEY_ENTER);
         VCHECK(menu_picked == 1);
     }
+    // M32b: a right click on a list row selects it and calls the context callback (not for the left button)
+    vui_list_on_context(list, context_cb, NULL);
+    vui_send(win, WM_POINTER, list->x + 10, list->y + 6, 2);
+    vui_send(win, WM_POINTER, list->x + 10, list->y + 6, 0);
+    VCHECK(context_count == 1 && vui_list_selected(list) >= 0);
+    vui_send(win, WM_POINTER, list->x + 10, list->y + 6, 1);
+    vui_send(win, WM_POINTER, list->x + 10, list->y + 6, 0);
+    VCHECK(context_count == 1);
     // M32b: tabs, a scroll area and a tooltip, in a window of their own
     vui_window *tw = vui_window_new("tabs", 0, 0);
     VCHECK(tw != NULL);
