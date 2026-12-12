@@ -809,12 +809,16 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   with a wm fed key events, a notification's pixels on the screen and the PNG that Print Screen writes.
   A list can also report a right click (`vui_list_on_context`: the row is selected, then the callback; the
   file manager opens its Actions popup there). Not done: menu bars, MIME types on the clipboard,
-  Trash restore: `trash_move` records `name<TAB>original path` in `~/.trash/.index` (hidden in the file manager); Actions, Restore from the trash, puts the selected entry of the open trash back, and fails rather than overwrite what is now at the old place.
   network and battery applets (battery needs M29's ACPI), the volume label following Settings, drags of
-  folders and of text, a drag cursor, tab and scroll keys (the wheel and clicks only), and a dialog that
-  is modal, shows file types or asks before overwriting. The Actions button, the drag from the file
+  folders and of text, a drag cursor, tab and scroll keys (the wheel and clicks only), and a file dialog that
+  shows file types. The Actions button, the drag from the file
   manager, the panel applet and a double click in the file manager were not tried by hand; the drag
   payload file round trip is not in `make test`.
+  Trash restore: `trash_move` records `name<TAB>original path` in `~/.trash/.index` (hidden in the file manager); Actions, Restore from the trash, puts the selected entry of the open trash back, and fails rather than overwrite what is now at the old place.
+  Modal dialogs: while a message box, `vui_confirm` (Yes/No) or file dialog is open, the program's other windows
+  get no pointer, key, wheel or drop events (`vui_modal_window`; they are not raised over it). Save As asks before
+  it chooses a file that exists, and the file manager asks before it empties the trash. `make test` covers the
+  blocking, Yes and No, and the overwrite question.
   **Desktop colour and autostart** (M32c): wm reads `~/.config/wallpaper` (a hex colour, default 204060, read
   again every 5 s) and `~/.config/autostart` (one command line per line, `#` comments, started after the
   session's programs); Settings has four colour buttons. Checked by a wm run with both files set (colour

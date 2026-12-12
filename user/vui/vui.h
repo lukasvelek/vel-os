@@ -143,6 +143,11 @@ vui_window *vui_menu(const char *title, const char *const *items, int count, vui
 // the name calls cb with the full path (once), then the dialog closes; Cancel and the close box call nothing.
 typedef void (*vui_path_cb)(const char *path, void *ctx);
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx);
+// Modal dialogs (M32b): while a message box, confirm or file dialog of this program is open, its other windows get no
+// pointer, key, wheel or drop events. vui_confirm asks Yes or No and calls yes(ctx) on Yes; the file dialog asks before
+// it chooses a file that exists (Save As). shortcut: the blocked windows are not raised over the dialog.
+vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx);
+vui_window *vui_modal_window(void); // the dialog that blocks the others, or NULL
 
 // Tabs (M32b): a row of buttons over pages, one page shown. vui_tabs_add returns the page, a vertical box to fill (NULL
 // after 16); the tab shown has brackets around its name. A click on a tab, or vui_tabs_select, shows its page.

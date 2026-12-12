@@ -1768,8 +1768,14 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
         win->on_key(win, &e, win->key_ctx);
 }
 
+static bool alive(vui_window *win);
+static vui_window *modal_win; // the newest message box, confirm or file dialog: the program's other windows get no input while it is open
+
 void vui_handle_event(vui_window *win, const struct wm_event *e)
 {
+    bool input = e->type == WM_KEY || e->type == WM_POINTER || e->type == WM_SCROLL || e->type == WM_DROP;
+    if (input && modal_win && modal_win != win && !modal_win->quit && alive(modal_win))
+        return; // shortcut: the blocked window is not raised over the dialog; it just does nothing
     switch (e->type)
     {
     case WM_KEY:
@@ -2077,7 +2083,45 @@ vui_window *vui_message_box(const char *title, const char *text)
     {
         vui_label(vui_root(win), text);
         vui_button(vui_root(win), "OK", message_ok, win);
+        modal_win = win;
     }
+    return win;
+}
+
+// A question with Yes and No; yes(ctx) runs on Yes. Modal like the message box.
+struct confirm
+{
+    vui_window *win;
+    void (*yes)(void *ctx);
+    void *ctx;
+};
+
+static void confirm_yes(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct confirm *c = ctx;
+    vui_quit(c->win);
+    c->yes(c->ctx);
+}
+
+static void confirm_no(vui_widget *w, void *ctx)
+{
+    (void)w;
+    vui_quit(((struct confirm *)ctx)->win);
+}
+
+vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx)
+{
+    vui_window *win = vui_window_new(title, 0, 0);
+    if (win == NULL)
+        return NULL;
+    struct confirm *c = xcalloc(sizeof(*c)); // shortcut: not freed (a few bytes per question)
+    c->win = win, c->yes = yes, c->ctx = ctx;
+    vui_label(vui_root(win), text);
+    vui_widget *row = vui_hbox(vui_root(win));
+    vui_button(row, "Yes", confirm_yes, c);
+    vui_button(row, "No", confirm_no, c);
+    modal_win = win;
     return win;
 }
 
@@ -2125,6 +2169,25 @@ static void dialog_show(struct dialog *d)
     }
 }
 
+static void dialog_pick(struct dialog *d, const char *path)
+{
+    d->cb(path, d->ctx);
+    vui_quit(d->win);
+}
+
+struct overwrite
+{
+    struct dialog *d;
+    char path[PATH_MAX + 260];
+};
+
+static void dialog_overwrite(void *ctx)
+{
+    struct overwrite *o = ctx;
+    dialog_pick(o->d, o->path);
+    free(o);
+}
+
 static void dialog_choose(vui_widget *w, void *ctx)
 {
     (void)w;
@@ -2137,8 +2200,17 @@ static void dialog_choose(vui_widget *w, void *ctx)
         snprintf(path, sizeof(path), "%s", name);
     else
         snprintf(path, sizeof(path), "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
-    d->cb(path, d->ctx);
-    vui_quit(d->win);
+    struct stat st;
+    if (d->save && stat(path, &st) == 0) // asks before overwriting
+    {
+        struct overwrite *o = xcalloc(sizeof(*o));
+        o->d = d;
+        snprintf(o->path, sizeof(o->path), "%s", path);
+        if (vui_confirm("Save As", "That file exists. Replace it?", dialog_overwrite, o))
+            return;
+        free(o);
+    }
+    dialog_pick(d, path);
 }
 
 static void dialog_cancel(vui_widget *w, void *ctx)
@@ -2206,6 +2278,7 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_p
     vui_button(row, "Cancel", dialog_cancel, d);
     dialog_show(d);
     vui_focus(d->name);
+    modal_win = d->win;
     return d->win;
 }
 
@@ -2585,4 +2658,9 @@ void vui_list_on_context(vui_widget *list, vui_callback cb, void *ctx)
 {
     ((struct list *)list)->on_context = cb;
     ((struct list *)list)->context_ctx = ctx;
+}
+
+vui_window *vui_modal_window(void)
+{
+    return modal_win && !modal_win->quit && alive(modal_win) ? modal_win : NULL;
 }

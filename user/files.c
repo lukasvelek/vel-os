@@ -74,6 +74,14 @@ static void on_open(vui_widget *w, void *ctx)
     vui_open_file(path);
 }
 
+static void empty_trash(void *ctx)
+{
+    (void)ctx;
+    if (trash_empty() < 0)
+        vui_message_box("Trash", "Some of the trash could not be deleted.");
+    show();
+}
+
 // the Actions menu (M32b): trash the selected entry, empty the trash, look at it, or restore an entry from it
 static void on_action(int item, void *ctx)
 {
@@ -92,9 +100,7 @@ static void on_action(int item, void *ctx)
     }
     else if (item == 1)
     {
-        if (trash_empty() < 0)
-            vui_message_box("Trash", "Some of the trash could not be deleted.");
-        show();
+        vui_confirm("Trash", "Delete everything in the trash for good?", empty_trash, NULL);
     }
     else if (item == 3) // the selected entry of the trash folder goes back
     {

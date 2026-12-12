@@ -1072,7 +1072,13 @@ static void vui_key(vui_window *win, int code)
 // changed are presented: wm shows a marker we left in a row that was presented and not one in a
 // row that was not
 static char dialog_path[256];
-static int context_count;
+static int context_count, confirmed;
+
+static void confirm_yes_cb(void *ctx)
+{
+    (void)ctx;
+    confirmed++;
+}
 
 static void context_cb(vui_widget *w, void *ctx)
 {
@@ -1219,15 +1225,41 @@ static int vui_client(void)
     free(got);
     VCHECK(strcmp(vui_association("/tmp/a.PNG"), "view") == 0 && strcmp(vui_association("/x/b.txt"), "edit") == 0
            && strcmp(vui_association("/x/noext"), "edit") == 0 && strcmp(vui_association("/a.d/noext"), "edit") == 0);
-    VCHECK(vui_message_box("note", "hello") != NULL);
+    // M32b: a message box blocks the other windows until it is closed; a confirm calls yes only on Yes
+    vui_textbox_set_text(text, "");
+    vui_window *note = vui_message_box("note", "hello");
+    VCHECK(note != NULL && vui_modal_window() == note);
+    vui_key(win, 16);
+    VCHECK(strcmp(vui_textbox_text(text), "") == 0); // blocked
+    vui_quit(note);
+    VCHECK(vui_modal_window() == NULL);
+    vui_key(win, 16);
+    VCHECK(strcmp(vui_textbox_text(text), "q") == 0);
+    vui_key(win, VUI_KEY_BACKSPACE);
+    confirmed = 0;
+    vui_window *ask = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
+    VCHECK(ask != NULL && vui_update(ask) == 0);
+    vui_quit(ask); // closed with No: no call
+    VCHECK(confirmed == 0 && vui_modal_window() == NULL);
+    vui_window *ask2 = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
+    VCHECK(ask2 && vui_update(ask2) == 0);
+    vui_key(ask2, VUI_KEY_ENTER); // Yes has the focus
+    VCHECK(confirmed == 1 && vui_modal_window() == NULL);
     dialog_path[0] = '\0';
+    close(creat("/tmp/q", 0600)); // Save As of a file that exists asks first
     vui_window *dlg = vui_file_dialog("Save As", true, "/tmp", dialog_done, NULL);
     VCHECK(dlg != NULL && vui_update(dlg) == 0);
     if (dlg)
     {
         vui_key(dlg, 16); // q
         vui_key(dlg, VUI_KEY_ENTER);
+        VCHECK(dialog_path[0] == 0 && vui_modal_window() != NULL && vui_modal_window() != dlg); // the question
+        vui_window *q = vui_modal_window();
+        VCHECK(q && vui_update(q) == 0);
+        if (q)
+            vui_key(q, VUI_KEY_ENTER);
         VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
+        unlink("/tmp/q");
     }
     // M32b: a menu: Down twice, Enter picks the second item once
     static const char *const menu_items[] = { "one", "two", "three" };
