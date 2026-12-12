@@ -104,7 +104,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M26g | Done | UI library (`libvui`) | A client-side widget toolkit over the wm protocol, static `libvui.a` in `user/vui/`, installed as `<velos/vui.h>`; wm stays a pixel compositor and each app draws its own widgets into its shm buffer. A retained widget tree where every widget, built-in or the app's own, is a struct with `measure`/`layout`/`draw`/`event` ops; `vui_window_new`, vbox/hbox layout, label, button, textbox (also as a password field), checkbox, list, and `canvas` (raw pixels and events, for paint-style apps); callbacks such as `vui_button(parent, text, on_click, ctx)`; `vui_run` as the event loop (blocks in `poll` on the events fd, hit-tests pointer events, sends keys to the focused widget, Tab moves focus, redraws only invalidated widgets, then presents), with `vui_timer` and `vui_watch_fd` so apps never write their own loop; the 8x16 bitmap font Flanterm already has and a small colour theme (TrueType comes in M28); in wm: titles (`WM_REQ_TITLE`) and a `WM_FOCUS` event, with requests made tagged so later ones fit (see §7, "How M26g works") | `paint` is rebuilt on libvui with a Clear button, without a `usleep` loop; `make test` drives a test client with synthetic events and checks that a click calls the button's callback, typed keys reach the focused textbox, Tab moves focus and only the invalidated rows are presented |
 | M27 | Done | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
 | M28a | Done | Input | Scroll wheel (USB HID and virtio-input to a new wm event); key repeat done in wm so every client gets it; double-click in libvui; keyboard layouts as a flat table (US, then Czech, no dead keys) chosen by a setting | Holding a key repeats it in the terminal, the wheel scrolls a libvui list, and Czech characters type in a textbox |
-| M28b | Planned | Window management | Resize by dragging an edge, maximize/minimize/restore, Alt+Tab, cursor shapes (a request; wm draws the sprite), a `WM_RESIZE` event with libvui re-measuring, re-laying out and redrawing; every window's shm buffer is sized for the full screen up front, so a resize only changes the size in the protocol (no fd passing yet) | A window resizes, maximizes and minimizes, Alt+Tab switches windows, and the terminal reflows when resized |
+| M28b | Done | Window management | Resize by dragging an edge, maximize/minimize/restore, Alt+Tab, cursor shapes (a request; wm draws the sprite), a `WM_RESIZE` event with libvui re-measuring, re-laying out and redrawing; every window's shm buffer is sized for the full screen up front, so a resize only changes the size in the protocol (no fd passing yet) | A window resizes, maximizes and minimizes, Alt+Tab switches windows, and the terminal reflows when resized |
 | M28c | Planned | Several windows & clipboard | wm over AF_UNIX (M26e) so new windows' shm fds can be passed; several windows per program, with libvui's `the_window` global replaced by a window list; a plain-text clipboard held in wm (copy and paste requests) used by libvui's textbox | One program opens two windows, and text copied in one program pastes in another |
 | M28d | Planned | Fonts | TrueType (libschrift or stb_truetype) behind libvui's text functions, with a font shipped in `root/`; widths measured from the font, not fixed at 8 pixels; the terminal keeps the bitmap font | Labels and textboxes render in TrueType |
 | M28e | Planned | virtio-gpu | virtio-gpu with its own resources, a resolution change (wm re-creates its buffers), a hardware cursor | A setting changes the resolution without a reboot, and moving the cursor no longer redraws the screen |
@@ -1111,6 +1111,22 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   `vui_list_on_activate` on a double click or Enter. The terminal sends UTF-8 to its shell.
   Checked: `make test` (libvui: layout text, double click, wheel) and by hand in QEMU (Czech `y` types
   `z`, a held key repeats). The wheel was not checked end to end: no app has a list yet.
+- **M28b, window management.** A window now has a 3-pixel frame beside and below its picture, and
+  three boxes in the bar: minimize, maximize and close. Dragging the right edge, the bottom edge or
+  the corner resizes it: wm sends `WM_RESIZE` (the size it wants) and the program redraws and presents
+  at that size, which is when the window changes (one that ignores the event, like an SDL program,
+  just keeps its size). The buffer was always the size of the screen, so a resize needs no new shared
+  memory. Maximizing (the box, a double click on the bar, or `WM_REQ_MAXIMIZE`) asks for the screen
+  below the panel and remembers the old place and size; minimizing takes the window out of the
+  stack (`WM_REQ_MINIMIZE`, panel only; the panel marks it `(title)` and a click brings it back, and
+  a click on the focused window's button minimizes it). Alt+Tab raises the window at the bottom, so
+  they take turns (minimized ones are skipped). The pointer has shapes (`WM_REQ_CURSOR`: arrow or
+  text, which libvui sets from the widget under the pointer, and wm's own resize arrows). libvui lays
+  everything out again on `WM_RESIZE`; the terminal fits as many cells as the widget has and tells its
+  program (`TIOCSWINSZ`), by starting a new Flanterm screen and playing the last 64 KiB of output into
+  it. Checked: `make test` (a window asks for maximize and restore and gets `WM_RESIZE`; libvui
+  re-lays out at a new size) and by hand in QEMU (maximize, drag the corner, minimize and restore
+  from the panel, Alt+Tab).
 
 ### Automated testing (from M11)
 

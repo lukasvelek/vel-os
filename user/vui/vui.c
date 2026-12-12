@@ -48,6 +48,7 @@ struct vui_window {
     long long last_down_ms;     // the last button press, for double clicks
     int last_down_x, last_down_y, last_down_button;
     bool caps;
+    int cursor;                 // the shape last asked of wm
     vui_window_cb on_close;
     void *close_ctx;
     vui_key_cb on_key;
@@ -796,6 +797,7 @@ vui_widget *vui_textbox(vui_widget *parent, int columns)
     t->cap = 32;
     t->buf = xcalloc(t->cap);
     t->base.flags = VUI_FOCUSABLE;
+    t->base.cursor = 1; // the text cursor
     return &t->base;
 }
 
@@ -1248,6 +1250,12 @@ static void set_hover(vui_window *win, vui_widget *w)
     // wm sends a pointer at (-1, -1) when the pointer leaves the window: nothing is under it then
     if (win->hover == w)
         return;
+    int want = w ? w->cursor : 0;
+    if (want != win->cursor)
+    {
+        win->cursor = want;
+        wm_cursor(want);
+    }
     if (win->hover && win->hover->ops->event)
     {
         struct vui_event leave = { .type = VUI_POINTER_LEAVE, .x = -1, .y = -1 };
@@ -1374,6 +1382,16 @@ void vui_handle_event(vui_window *win, const struct wm_event *e)
                 break;
         break;
     }
+    case WM_RESIZE:
+        if (e->a > 0 && e->b > 0 && (size_t)e->a * e->b * 4 <= win->size && (e->a != win->w || e->b != win->h))
+        {
+            win->w = e->a;
+            win->h = e->b;
+            win->cx1 = win->w;
+            win->cy1 = win->h;
+            win->need_layout = true;
+        }
+        break;
     case WM_FOCUS:
         win->active = e->a != 0;
         if (win->focus)

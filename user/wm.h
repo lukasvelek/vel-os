@@ -43,9 +43,16 @@
 // WM_REQ_RAISE: (panel only) raises and focuses the window `width` (the id of a WM_WINDOW event).
 // WM_REQ_QUIT: (panel only) ends wm with exit status `width`: 0 for a log out; init acts on
 //   WM_EXIT_REBOOT and WM_EXIT_SHUTDOWN as they say.
+// WM_REQ_CURSOR: (M28b) the pointer's shape while it is over this window: `width` is WM_CURSOR_ARROW
+//   (the default) or WM_CURSOR_TEXT.
+// WM_REQ_MAXIMIZE: this window fills the screen below the panel (`width` = 1), or goes back (0). wm
+//   asks for the size with WM_RESIZE; the user can do it with the bar's middle box or a double click.
+// WM_REQ_MINIMIZE: (panel only) hides the window `width` (the id of a WM_WINDOW event); WM_REQ_RAISE shows it.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
 //   unknown name changes nothing.
-enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT };
+enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
+       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE };
+enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
     uint32_t type;
@@ -53,7 +60,7 @@ struct wm_request {
     char text[64];                  // TITLE and SPAWN: NUL-terminated (longer ones are cut)
 };
 
-enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL };
+enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE };
 struct wm_event {
     uint32_t type;
     int32_t a, b, c; // WM_KEY: a = Linux key code, b = 1 pressed, 0 released; a held key repeats as presses.
@@ -64,7 +71,9 @@ struct wm_event {
                      // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit)
                      // WM_FOCUS: a = 1 the window is on top and gets the keys, 0 it lost them
                      // WM_SCROLL: the wheel turned over the window: a = notches (positive up), b, c = position in the window
-                     // WM_WINDOW (to the panel): window a opened or changed (b = 1) or is gone (b = 0);
+                     // WM_RESIZE: wm wants the window to be a x b pixels (the user dragged an edge, or maximized
+                     //   it): redraw at that size and present it (a program that ignores this keeps its size)
+                     // WM_WINDOW (to the panel): window a opened or changed (b = 1; 2 if it is minimized) or is gone (b = 0);
                      //   c = 1 if it has the keys; text is its title
     char text[24];
 };
@@ -110,6 +119,9 @@ static inline int wm_spawn(const char *command)   { return wm_send(WM_REQ_SPAWN,
 static inline int wm_raise(uint32_t id)           { return wm_send(WM_REQ_RAISE, id, NULL); }
 static inline int wm_quit(uint32_t status)        { return wm_send(WM_REQ_QUIT, status, NULL); }
 static inline int wm_layout(const char *name)     { return wm_send(WM_REQ_LAYOUT, 0, name); }
+static inline int wm_cursor(uint32_t shape)       { return wm_send(WM_REQ_CURSOR, shape, NULL); }
+static inline int wm_maximize(int on)             { return wm_send(WM_REQ_MAXIMIZE, on != 0, NULL); }
+static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMIZE, id, NULL); }
 
 // 1 and *e if an event was waiting, else 0
 static inline int wm_event(struct wm_event *e)

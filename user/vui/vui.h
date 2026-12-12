@@ -79,6 +79,7 @@ struct vui_widget {
     int x, y, w, h;   // where it is, set by layout
     int pw, ph;       // what measure said
     unsigned flags;
+    int cursor;       // the pointer's shape over it: 0 arrow, 1 text (wm.h's WM_CURSOR_*)
 };
 
 // a widget of yours: `w` is zeroed memory of your struct (calloc) that starts with a vui_widget;
@@ -171,6 +172,10 @@ int vui_run(vui_window *win);   // lays out, draws and presents what changed, sl
                                 // next event, descriptor or timer; returns 0 after vui_quit or the
                                 // close box, -1 if wm went away
 void vui_quit(vui_window *win);
+
+// A window can be resized by the user (wm sends WM_RESIZE): the widgets are laid out again at the new
+// size and a box's expanding widgets take the difference; nothing is smaller than 1 pixel and
+// widgets that don't fit are clipped.
 
 // the pieces of vui_run, for programs that drive the toolkit themselves and for tests
 void vui_handle_event(vui_window *win, const struct wm_event *e); // as if wm had sent it

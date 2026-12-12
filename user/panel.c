@@ -1,7 +1,7 @@
 // panel (M27): the desktop's bar, a wm client docked at the top of the screen (WM_REQ_PANEL). From
 // left to right: a button for each program in /usr/share/apps (a file per program with Name= and
 // Exec= lines; Exec is what WM_REQ_SPAWN starts), a button for each open window (wm sends them as
-// WM_WINDOW events; a click raises it), the clock, and Log out, Restart and Shut down, which end
+// WM_WINDOW events; a click raises it, or hides it if it has the keys; a hidden one is in parentheses), the clock, and Log out, Restart and Shut down, which end
 // wm with the status init acts on (wm.h, WM_REQ_QUIT).
 #include <dirent.h>
 #include <stdio.h>
@@ -21,7 +21,7 @@ static vui_widget *window_box, *clock_label;
 
 static struct {
     bool open;
-    bool focused;
+    bool focused, minimized;
     char title[24];
 } windows[MAX_WINDOWS];
 
@@ -31,10 +31,15 @@ static void on_app(vui_widget *w, void *exec)
     wm_spawn(exec);
 }
 
+// a click on a window's button: shows it (or raises it), or hides the one that has the keys
 static void on_window(vui_widget *w, void *id)
 {
     (void)w;
-    wm_raise((uint32_t)(long)id);
+    int i = (int)(long)id;
+    if (windows[i].focused)
+        wm_minimize(i);
+    else
+        wm_raise(i);
 }
 
 static void on_quit(vui_widget *w, void *status)
@@ -52,7 +57,7 @@ static void show_windows(void)
         if (windows[i].open)
         {
             char text[TITLE_SHOWN + 4];
-            snprintf(text, sizeof(text), windows[i].focused ? "> %.*s" : "%.*s", TITLE_SHOWN, windows[i].title);
+            snprintf(text, sizeof(text), windows[i].focused ? "> %.*s" : windows[i].minimized ? "(%.*s)" : "%.*s", TITLE_SHOWN, windows[i].title);
             vui_button(window_box, text, on_window, (void *)(long)i);
         }
 }
@@ -64,6 +69,7 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
     if (e->type != WM_WINDOW || e->a < 0 || e->a >= MAX_WINDOWS)
         return;
     windows[e->a].open = e->b != 0;
+    windows[e->a].minimized = e->b == 2;
     windows[e->a].focused = e->c != 0;
     snprintf(windows[e->a].title, sizeof(windows[e->a].title), "%s", e->text);
     show_windows();

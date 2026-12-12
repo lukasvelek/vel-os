@@ -30,7 +30,8 @@
 #define MAX_CLIENTS 16
 #define MAX_WORDS 8 // the words of a spawned program's command line
 #define BAR    18 // title bar height
-#define CLOSE  12 // the close box, in the bar's right end
+#define BORDER 3  // the frame beside and below the picture: drag its right and bottom to resize
+#define CLOSE  12 // the close box, in the bar's right end; the maximize and minimize boxes are left of it
 #define KEY_LEFTCTRL 29
 #define KEY_LEFTALT  56
 #define KEY_BACKSPACE 14
@@ -46,6 +47,10 @@ struct client {
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
     bool panel;         // the panel: no bar, at (0, 0), on top of everything
+    bool minimized, maximized;
+    int sx, sy;         // maximized: where and how big the window was
+    uint32_t sw, sh;
+    int cursor;         // the shape it asked for
     uint8_t partial[sizeof(struct wm_request)]; // a request read in part
     size_t npartial;
 };
@@ -59,6 +64,12 @@ static uint32_t *back;                    // what we draw, then copy to fb0
 static int fb, input;
 static int px, py, buttons;               // the pointer
 static int dragging = -1, drag_dx, drag_dy; // a client whose window follows the pointer
+static int sizing = -1, sizing_mode;       // a client whose window is being resized by its edge: 1 right, 2 bottom, 3 both
+static int size_px, size_py;               // the pointer when the resize began
+static uint32_t size_w, size_h;            // and the window's size then
+static int bar_click_idx = -1;             // the last click on a bar, for double clicks
+static long long bar_click_ms;
+static int shape;                          // the pointer's shape now
 static int grab = -1;                     // the client a pressed button went down over: gets the pointer until it is up
 static int pointer_in = -1;               // the client the pointer was last reported to
 static int dirty_lo = 0, dirty_hi = 1 << 30; // rows to draw again: everything, at first
@@ -71,12 +82,26 @@ static int repeat_code, repeat_target = -1;
 static long long repeat_due;
 static bool quit;
 
+// pointer shapes (WM_CURSOR_*, then the ones wm uses for the frame): the arrow is X black and . white;
+// the others are X only and get a white outline when drawn
+enum { SHAPE_ARROW, SHAPE_TEXT, SHAPE_WE, SHAPE_NS, SHAPE_NWSE };
 static const char *const arrow[] = {
     "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X", "X......X", "X.......X", "X........X",
-    "X.....XXXXX", "X..X..X", "X.X X..X", "XX  X..X", "X    X..X", "     X..X", "      XX",
+    "X.....XXXXX", "X..X..X", "X.X X..X", "XX  X..X", "X    X..X", "     X..X", "      XX", NULL,
 };
-#define ARROW_H (int)(sizeof(arrow) / sizeof(arrow[0]))
-#define ARROW_W 11
+static const char *const ibeam[] = { "XXXXX", "..X..", "..X..", "..X..", "..X..", "..X..", "..X..", "..X..", "..X..",
+                                     "..X..", "..X..", "..X..", "..X..", "..X..", "XXXXX", NULL };
+static const char *const size_we[] = { "..X.......X..", ".XX.......XX.", "XXXXXXXXXXXXX", ".XX.......XX.", "..X.......X..", NULL };
+static const char *const size_ns[] = { "..X..", ".XXX.", "XXXXX", "..X..", "..X..", "..X..", "..X..", "..X..", "..X..",
+                                       "..X..", "XXXXX", ".XXX.", "..X..", NULL };
+static const char *const size_nwse[] = { "XXXX.....", "XXX......", "XXXX.....", "X..XX....", "....XX...", ".....XX.X",
+                                         "......XXX", ".....XXXX", "....XXXXX", NULL };
+static const struct { const char *const *rows; int hx, hy; bool outline; } shapes[] = {
+    { arrow, 0, 0, false }, { ibeam, 2, 7, true }, { size_we, 6, 2, true }, { size_ns, 2, 6, true }, { size_nwse, 4, 4, true },
+};
+#define ARROW_H 17
+
+static long long now_ms(void);
 
 static void dirty(int y0, int y1)
 {
@@ -88,7 +113,7 @@ static void dirty(int y0, int y1)
 
 static void dirty_window(struct client *c)
 {
-    dirty(c->y - (c->panel ? 0 : BAR), c->y + (int)c->h);
+    dirty(c->y - (c->panel ? 0 : BAR), c->y + (int)c->h + (c->panel ? 0 : BORDER));
 }
 
 // where windows may start: below the panel
@@ -138,18 +163,34 @@ static void draw_picture(struct client *c)
 static void draw_window(struct client *c, bool top)
 {
     int right = c->x + (int)c->w;
-    fill(c->x, c->y - BAR, right, c->y, top ? 0x3070C0 : 0x707070);
-    draw_text(c->x + 4, c->y - BAR + 1, c->title, right - CLOSE - 6, 0xFFFFFF);
-    fill(right - CLOSE - 3, c->y - BAR + 3, right - 3, c->y - BAR + 3 + CLOSE, 0xD03030);
+    uint32_t bar = top ? 0x3070C0 : 0x707070;
+    fill(c->x - BORDER, c->y - BAR, right + BORDER, c->y + (int)c->h + BORDER, bar);
+    draw_text(c->x + 4, c->y - BAR + 1, c->title, right - 3 * CLOSE - 12, 0xFFFFFF);
+    int by = c->y - BAR + 3;
+    fill(right - CLOSE - 3, by, right - 3, by + CLOSE, 0xD03030);                 // close
+    int mx = right - 2 * CLOSE - 6;                                                // maximize: an outlined box
+    fill(mx, by, mx + CLOSE, by + CLOSE, 0xE0E0E0);
+    fill(mx + 2, by + 2, mx + CLOSE - 2, by + CLOSE - 2, bar);
+    int nx = right - 3 * CLOSE - 9;                                                // minimize: a low bar
+    fill(nx, by, nx + CLOSE, by + CLOSE, 0xE0E0E0);
+    fill(nx + 2, by + CLOSE - 5, nx + CLOSE - 2, by + CLOSE - 3, 0x303030);
     draw_picture(c);
 }
 
 static void draw_pointer(void)
 {
-    for (int r = 0; r < ARROW_H; r++)
-        for (int i = 0; arrow[r][i]; i++)
-            if (arrow[r][i] != ' ')
-                fill(px + i, py + r, px + i + 1, py + r + 1, arrow[r][i] == 'X' ? 0 : 0xFFFFFF);
+    const char *const *rows = shapes[shape].rows;
+    int hx = shapes[shape].hx, hy = shapes[shape].hy;
+    bool outline = shapes[shape].outline;
+    if (outline)
+        for (int r = 0; rows[r]; r++)
+            for (int i = 0; rows[r][i]; i++)
+                if (rows[r][i] == 'X')
+                    fill(px - hx + i - 1, py - hy + r - 1, px - hx + i + 2, py - hy + r + 2, 0xFFFFFF);
+    for (int r = 0; rows[r]; r++)
+        for (int i = 0; rows[r][i]; i++)
+            if (rows[r][i] == 'X' || (rows[r][i] == '.' && !outline))
+                fill(px - hx + i, py - hy + r, px - hx + i + 1, py - hy + r + 1, rows[r][i] == 'X' ? 0 : 0xFFFFFF);
 }
 
 static void redraw(void)
@@ -203,7 +244,7 @@ static void tell_panel(int idx, bool open)
 {
     if (panel_idx < 0 || clients[panel_idx].pid == 0 || idx == panel_idx)
         return;
-    send_event(&clients[panel_idx], WM_WINDOW, idx, open, idx == focused, clients[idx].title);
+    send_event(&clients[panel_idx], WM_WINDOW, idx, open ? (clients[idx].minimized ? 2 : 1) : 0, idx == focused, clients[idx].title);
 }
 
 // tells the window that lost the top, and the one that got it (WM_FOCUS)
@@ -226,6 +267,8 @@ static void update_focus(void)
 
 static void raise_window(int idx)
 {
+    clients[idx].minimized = false;
+    dirty_window(&clients[idx]);
     int i = 0;
     while (i < norder && order[i] != idx)
         i++;
@@ -252,6 +295,10 @@ static void forget(int idx)
     norder = j;
     if (dragging == idx)
         dragging = -1;
+    if (sizing == idx)
+        sizing = -1;
+    if (bar_click_idx == idx)
+        bar_click_idx = -1;
     if (grab == idx)
         grab = -1;
     if (pointer_in == idx)
@@ -271,6 +318,58 @@ static void forget(int idx)
     else
         tell_panel(idx, false);
     update_focus(); // after pid = 0: a window that is gone is told nothing
+}
+
+static void update_cursor(void);
+
+// hides a window: it leaves the stack (so another one gets the keys) but its program keeps running
+static void minimize_window(int idx)
+{
+    struct client *c = &clients[idx];
+    if (c->minimized || c->panel || c->w == 0)
+        return;
+    dirty_window(c);
+    int j = 0;
+    for (int i = 0; i < norder; i++)
+        if (order[i] != idx)
+            order[j++] = order[i];
+    norder = j;
+    c->minimized = true;
+    if (dragging == idx)
+        dragging = -1;
+    if (sizing == idx)
+        sizing = -1;
+    if (grab == idx)
+        grab = -1;
+    dirty(0, screen.height);
+    update_focus();
+    tell_panel(idx, true);
+    update_cursor();
+}
+
+// fills the screen below the panel, or goes back; the program is asked to draw at the new size
+static void maximize(int idx, bool on)
+{
+    struct client *c = &clients[idx];
+    if (c->panel || c->w == 0 || c->maximized == on)
+        return;
+    dirty_window(c);
+    c->maximized = on;
+    if (on)
+    {
+        c->sx = c->x; c->sy = c->y; c->sw = c->w; c->sh = c->h;
+        c->x = 0;
+        c->y = top_edge() + BAR;
+        send(c, WM_RESIZE, screen.width, screen.height - c->y, 0);
+    }
+    else
+    {
+        c->x = c->sx;
+        c->y = c->sy;
+        send(c, WM_RESIZE, c->sw, c->sh, 0);
+    }
+    dirty_window(c);
+    update_cursor();
 }
 
 // starts argv (NULL-terminated) with a window buffer; -1 on failure
@@ -480,6 +579,17 @@ static void read_requests(int idx)
                     && !clients[r.width].panel)
                     raise_window(r.width);
                 break;
+            case WM_REQ_CURSOR:
+                c->cursor = r.width <= WM_CURSOR_TEXT ? (int)r.width : 0;
+                update_cursor();
+                break;
+            case WM_REQ_MAXIMIZE:
+                maximize(idx, r.width != 0);
+                break;
+            case WM_REQ_MINIMIZE:
+                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0)
+                    minimize_window(r.width);
+                break;
             case WM_REQ_LAYOUT:
                 if (layout_find(r.text) >= 0)
                     layout = layout_find(r.text);
@@ -517,22 +627,77 @@ static bool over_panel(int x, int y)
     return x >= 0 && x < (int)c->w && y >= 0 && y < (int)c->h;
 }
 
-// the topmost window whose frame (bar or picture) holds the pointer, or -1
+static bool in_picture(struct client *c, int x, int y)
+{
+    return x >= c->x && x < c->x + (int)c->w && y >= c->y && y < c->y + (int)c->h;
+}
+
+// the topmost window whose frame (bar, borders or picture) holds the pointer, or -1
 static int window_at(int x, int y)
 {
     for (int i = norder - 1; i >= 0; i--)
     {
         struct client *c = &clients[order[i]];
-        if (x >= c->x && x < c->x + (int)c->w && y >= c->y - BAR && y < c->y + (int)c->h)
+        if (x >= c->x - BORDER && x < c->x + (int)c->w + BORDER && y >= c->y - BAR && y < c->y + (int)c->h + BORDER)
             return order[i];
     }
     return -1;
 }
 
+// what the frame under the pointer is for: 1 right edge, 2 bottom, 3 both (a corner), 0 neither
+static int edge_at(struct client *c, int x, int y)
+{
+    if (c->maximized || y < c->y || in_picture(c, x, y))
+        return 0;
+    return (x >= c->x + (int)c->w ? 1 : 0) | (y >= c->y + (int)c->h ? 2 : 0);
+}
+
+static int cursor_wanted(void)
+{
+    if (sizing >= 0)
+        return sizing_mode == 1 ? SHAPE_WE : sizing_mode == 2 ? SHAPE_NS : SHAPE_NWSE;
+    if (dragging >= 0)
+        return SHAPE_ARROW;
+    if (over_panel(px, py))
+        return clients[panel_idx].cursor;
+    int t = window_at(px, py);
+    if (t < 0)
+        return SHAPE_ARROW;
+    if (in_picture(&clients[t], px, py))
+        return clients[t].cursor;
+    int mode = edge_at(&clients[t], px, py);
+    return mode == 1 ? SHAPE_WE : mode == 2 ? SHAPE_NS : mode == 3 ? SHAPE_NWSE : SHAPE_ARROW;
+}
+
+static void update_cursor(void)
+{
+    int want = cursor_wanted();
+    if (want != shape)
+    {
+        dirty(py - 8, py + ARROW_H + 3);
+        shape = want;
+    }
+}
+
 static void pointer_moved(int old_y)
 {
-    dirty(old_y, old_y + ARROW_H);
-    dirty(py, py + ARROW_H);
+    dirty(old_y - 8, old_y + ARROW_H + 3);
+    dirty(py - 8, py + ARROW_H + 3);
+    if (sizing >= 0)
+    {
+        struct client *c = &clients[sizing];
+        int nw = (int)size_w + (sizing_mode & 1 ? px - size_px : 0), nh = (int)size_h + (sizing_mode & 2 ? py - size_py : 0);
+        nw = nw < 96 ? 96 : nw > (int)screen.width ? (int)screen.width : nw;
+        nh = nh < 48 ? 48 : nh > (int)screen.height - c->y ? (int)screen.height - c->y : nh;
+        static int asked_w, asked_h;
+        if (nw != asked_w || nh != asked_h) // the program redraws and presents; until then the window keeps its size
+        {
+            asked_w = nw;
+            asked_h = nh;
+            send(c, WM_RESIZE, nw, nh, 0);
+        }
+    }
+    update_cursor();
     if (dragging >= 0)
     {
         struct client *c = &clients[dragging];
@@ -546,7 +711,8 @@ static void pointer_moved(int old_y)
 }
 
 // a button went down at the pointer: the panel or a window's picture gets the pointer until it is
-// up; a left click also raises a window and, on its bar, drags it or closes it
+// up; a left click also raises a window and, on its bar, drags it, closes, maximizes or minimizes
+// it (a double click maximizes), or on its edge resizes it
 static void click(bool left)
 {
     if (over_panel(px, py))
@@ -560,18 +726,47 @@ static void click(bool left)
     struct client *c = &clients[idx];
     if (left && idx != top())
         raise_window(idx);
-    if (py >= c->y)
-        grab = idx;
-    else if (left)
+    if (in_picture(c, px, py))
     {
-        if (px >= c->x + (int)c->w - CLOSE - 3)
+        grab = idx;
+        return;
+    }
+    if (!left)
+        return;
+    if (py < c->y) // the bar
+    {
+        int right = c->x + (int)c->w;
+        if (px >= right - CLOSE - 3)
             send(c, WM_CLOSE, 0, 0, 0);
+        else if (px >= right - 2 * CLOSE - 6)
+            maximize(idx, !c->maximized);
+        else if (px >= right - 3 * CLOSE - 9)
+            minimize_window(idx);
+        else if (bar_click_idx == idx && now_ms() - bar_click_ms < 400)
+        {
+            bar_click_idx = -1;
+            maximize(idx, !c->maximized);
+        }
         else
         {
-            dragging = idx;
-            drag_dx = px - c->x;
-            drag_dy = py - c->y;
+            bar_click_idx = idx;
+            bar_click_ms = now_ms();
+            if (!c->maximized)
+            {
+                dragging = idx;
+                drag_dx = px - c->x;
+                drag_dy = py - c->y;
+            }
         }
+    }
+    else if (edge_at(c, px, py))
+    {
+        sizing = idx;
+        sizing_mode = edge_at(c, px, py);
+        size_px = px;
+        size_py = py;
+        size_w = c->w;
+        size_h = c->h;
     }
 }
 
@@ -591,7 +786,7 @@ static void report_pointer(void)
         t = grab;
     else if (over_panel(px, py))
         t = panel_idx;
-    else if (dragging < 0 && top() >= 0 && window_at(px, py) == top() && py >= clients[top()].y)
+    else if (dragging < 0 && sizing < 0 && top() >= 0 && window_at(px, py) == top() && in_picture(&clients[top()], px, py))
         t = top();
     if (pointer_in >= 0 && pointer_in != t && clients[pointer_in].pid != 0)
         send(&clients[pointer_in], WM_POINTER, -1, -1, 0); // it left that window
@@ -672,7 +867,7 @@ static bool handle_input(void)
                 if (e->value)
                     click(e->code == SYS_BTN_LEFT);
                 if (e->code == SYS_BTN_LEFT && !e->value)
-                    dragging = -1;
+                    dragging = sizing = -1;
                 clicked = true;
             }
             else if (e->type == SYS_EV_KEY)
@@ -683,6 +878,12 @@ static bool handle_input(void)
                     alt = e->value != 0;
                 if (ctrl && alt && e->code == KEY_BACKSPACE && e->value)
                     return false;
+                if (alt && e->code == 15) // Alt+Tab: the window at the bottom comes up, so they take turns
+                {
+                    if (e->value == 1 && norder > 1)
+                        raise_window(order[0]);
+                    continue;
+                }
                 if (e->code == 42 || e->code == 54)
                     key_mods = e->value ? key_mods | 1 : key_mods & ~1;
                 else if (e->code == 100)
@@ -706,6 +907,7 @@ static bool handle_input(void)
                 report_pointer();
                 if (buttons == 0)
                     grab = -1;
+                update_cursor();
                 moved = clicked = false;
             }
 

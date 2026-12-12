@@ -21,16 +21,22 @@
 #include "flanterm.h"
 #include "flanterm_backends/fb.h"
 
-#define COLS 80
+#define COLS 80 // the first size
 #define ROWS 24
 #define CELL_W 8
 #define CELL_H 16
+#define HISTORY 65536
 
 struct term {
     vui_widget base;
     struct flanterm_context *ft;
-    uint32_t *px;    // what Flanterm draws, COLS * CELL_W by ROWS * CELL_H
+    uint32_t *px;    // what Flanterm draws, cols * CELL_W by rows * CELL_H
+    int cols, rows;
     int master;      // the pty's
+    // shortcut: a resize starts a new Flanterm screen and plays the last 64 KiB the program wrote into
+    // it again (Flanterm cannot change size); the text reflows, but it is not a real scrollback
+    char *history;
+    size_t hlen;
 };
 
 static void free_with_size(void *p, size_t size)
@@ -39,16 +45,54 @@ static void free_with_size(void *p, size_t size)
     free(p);
 }
 
+// a screen of cols x rows cells; false if out of memory
+static bool new_screen(struct term *t, int cols, int rows)
+{
+    uint32_t *px = calloc((size_t)cols * CELL_W * rows * CELL_H, 4);
+    struct flanterm_context *ft = px ? flanterm_fb_init(malloc, free_with_size, px, cols * CELL_W, rows * CELL_H, cols * CELL_W * 4,
+                                     8, 16, 8, 8, 8, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                     NULL, 0, 0, 1, 1, 1, 0, FLANTERM_FB_ROTATE_0, false) : NULL;
+    if (ft == NULL)
+    {
+        free(px);
+        return false;
+    }
+    if (t->ft)
+    {
+        flanterm_deinit(t->ft, free_with_size);
+        free(t->px);
+    }
+    t->ft = ft;
+    t->px = px;
+    t->cols = cols;
+    t->rows = rows;
+    return true;
+}
+
 static void term_measure(vui_widget *w, int *pw, int *ph)
 {
-    (void)w;
-    *pw = COLS * CELL_W;
-    *ph = ROWS * CELL_H;
+    struct term *t = (struct term *)w;
+    *pw = t->cols * CELL_W;
+    *ph = t->rows * CELL_H;
+}
+
+// the widget's size changed: as many cells as fit
+static void term_layout(vui_widget *w)
+{
+    struct term *t = (struct term *)w;
+    int cols = w->w / CELL_W > 10 ? w->w / CELL_W : 10, rows = w->h / CELL_H > 3 ? w->h / CELL_H : 3;
+    if ((cols == t->cols && rows == t->rows) || !new_screen(t, cols, rows))
+        return;
+    flanterm_write(t->ft, t->history, t->hlen);
+    flanterm_flush(t->ft);
+    struct winsize ws = { .ws_row = rows, .ws_col = cols, .ws_xpixel = cols * CELL_W, .ws_ypixel = rows * CELL_H };
+    ioctl(t->master, TIOCSWINSZ, &ws); // the program gets SIGWINCH
 }
 
 static void term_draw(vui_widget *w)
 {
-    vui_blit(w->win, w->x, w->y, ((struct term *)w)->px, COLS * CELL_W, ROWS * CELL_H);
+    struct term *t = (struct term *)w;
+    vui_blit(w->win, w->x, w->y, t->px, t->cols * CELL_W, t->rows * CELL_H);
 }
 
 // what a terminal sends for a key: text, the control characters, and xterm's escape sequences for
@@ -114,9 +158,10 @@ static void term_destroy(vui_widget *w)
     struct term *t = (struct term *)w;
     flanterm_deinit(t->ft, free_with_size);
     free(t->px);
+    free(t->history);
 }
 
-static const struct vui_ops term_ops = { term_measure, NULL, term_draw, term_event, term_destroy };
+static const struct vui_ops term_ops = { term_measure, term_layout, term_draw, term_event, term_destroy };
 
 // what the program wrote, to Flanterm; more is read while there is some, so a burst is drawn once
 static void on_master(vui_window *win, int fd, void *ctx)
@@ -132,6 +177,14 @@ static void on_master(vui_window *win, int fd, void *ctx)
             break;
         }
         flanterm_write(t->ft, buf, n);
+        if (t->hlen + n > HISTORY)
+        {
+            size_t drop = t->hlen + n - HISTORY;
+            memmove(t->history, t->history + drop, t->hlen - drop);
+            t->hlen -= drop;
+        }
+        memcpy(t->history + t->hlen, buf, n);
+        t->hlen += n;
         struct pollfd more = { .fd = fd, .events = POLLIN };
         if (poll(&more, 1, 0) <= 0 || !(more.revents & POLLIN))
             break;
@@ -189,17 +242,14 @@ int main(int argc, char **argv)
     vui_box_set(vui_root(win), 0, 0);
 
     struct term *t = calloc(1, sizeof(*t));
-    t->px = calloc((size_t)COLS * CELL_W * ROWS * CELL_H, 4);
-    t->ft = t->px ? flanterm_fb_init(malloc, free_with_size, t->px, COLS * CELL_W, ROWS * CELL_H, COLS * CELL_W * 4,
-                                     8, 16, 8, 8, 8, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                                     NULL, 0, 0, 1, 1, 1, 0, FLANTERM_FB_ROTATE_0, false) : NULL;
-    if (t->ft == NULL)
+    t->history = malloc(HISTORY);
+    if (t->history == NULL || !new_screen(t, COLS, ROWS))
     {
         fprintf(stderr, "term: out of memory\n");
         return 1;
     }
     vui_widget_init(&t->base, vui_root(win), &term_ops);
-    t->base.flags = VUI_FOCUSABLE | VUI_WANTS_TAB;
+    t->base.flags = VUI_FOCUSABLE | VUI_WANTS_TAB | VUI_EXPAND;
 
     char *shell[] = { getenv("SHELL") ? getenv("SHELL") : "/bin/sh", NULL };
     int pid;

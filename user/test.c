@@ -652,6 +652,41 @@ static int wm_client(int n)
     return found != 32 * 24;
 }
 
+// the next WM_RESIZE (other events are skipped), waiting up to 2 s; 1 and *e, or 0
+static int wait_resize(struct wm_event *e)
+{
+    for (int tries = 0; tries < 20; tries++)
+    {
+        while (wm_event(e))
+            if (e->type == WM_RESIZE)
+                return 1;
+        struct pollfd pf = { .fd = WM_FD_EVENTS, .events = POLLIN };
+        poll(&pf, 1, 100);
+    }
+    return 0;
+}
+
+// test --wm-max, run by wm (M28b): a window that asks to be maximized is told the screen's size
+// below the bar, and told its own size again when it asks to go back
+static int wm_max_client(void)
+{
+    struct { uint32_t width, height, pitch, bpp; } screen;
+    int info = open("/dev/fbinfo", O_RDONLY);
+    size_t size;
+    uint32_t *pixels = wm_pixels(&size);
+    if (info < 0 || read(info, &screen, sizeof(screen)) != sizeof(screen) || pixels == NULL || size < 32 * 24 * 4)
+        return printf("wm-max: no window buffer\n"), 1;
+    memset(pixels, 0x40, 32 * 24 * 4);
+    struct wm_event e;
+    if (wm_present(32, 24) < 0 || wm_maximize(1) < 0 || !wait_resize(&e) || e.a != (int)screen.width || e.b <= 24
+        || e.b >= (int)screen.height)
+        return printf("wm-max: no resize to the screen's size\n"), 1;
+    if (wm_maximize(0) < 0 || !wait_resize(&e) || e.a != 32 || e.b != 24)
+        return printf("wm-max: not back to 32x24\n"), 1;
+    printf("wm-max: ok\n");
+    return 0;
+}
+
 // ---- M26g: libvui ----
 
 static int vui_clicks;
@@ -762,6 +797,10 @@ static int vui_client(void)
     int before = vui_presents(win);
     vui_send(win, WM_SCROLL, -1, lx, ly); // the wheel down: the list shows later rows
     VCHECK(vui_update(win) == 0 && vui_presents(win) == before + 1);
+
+    // M28b: a resize lays everything out again and presents the whole window at the new size
+    vui_send(win, WM_RESIZE, 300, 200, 0);
+    VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 == 0 && y1 == 200 && root->w == 300 && root->h == 200);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }
@@ -846,6 +885,10 @@ static void test_graphics(void)
     char *two[] = { "/bin/wm", "/bin/test", "--wm-client", "1", "+", "/bin/test", "--wm-client", "2", NULL };
     status = run_capture(two, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-client: ok\nwm-client: ok\n") == 0, "wm: two windows side by side");
+    printf("%s", out);
+    char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
+    status = run_capture(max, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-max: ok\n") == 0, "wm: a window can ask to be maximized and restored (WM_RESIZE)");
     printf("%s", out);
     char *vui[] = { "/bin/wm", "/bin/test", "--vui-client", NULL };
     status = run_capture(vui, out, sizeof(out));
@@ -2376,6 +2419,8 @@ int main(int argc, char **argv)
         return pty_child();
     if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
         return wm_client(atoi(argv[2]));
+    if (argc == 2 && strcmp(argv[1], "--wm-max") == 0)
+        return wm_max_client();
     if (argc == 2 && strcmp(argv[1], "--vui-client") == 0)
         return vui_client();
     if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
