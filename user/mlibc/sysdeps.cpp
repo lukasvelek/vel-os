@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -866,6 +867,48 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
 	return 0;
 }
 
+// select as poll. shortcut: the signal mask is ignored (not applied during the wait), no exceptional conditions
+static bool sel_get(const fd_set *s, int fd) {
+	return s && (((const unsigned long *)s)[fd / 64] >> (fd % 64)) & 1;
+}
+
+static void sel_set(fd_set *s, int fd) {
+	((unsigned long *)s)[fd / 64] |= 1UL << (fd % 64);
+}
+
+int Sysdeps<Pselect>::operator()(int nfds, fd_set *rs, fd_set *ws, fd_set *es, const struct timespec *timeout,
+                                 const sigset_t *, int *num_events) {
+	if (nfds < 0 || nfds > FD_SETSIZE)
+		return EINVAL;
+	struct pollfd fds[FD_SETSIZE];
+	int n = 0;
+	for (int fd = 0; fd < nfds; fd++) {
+		short ev = (sel_get(rs, fd) ? POLLIN : 0) | (sel_get(ws, fd) ? POLLOUT : 0);
+		if (ev)
+			fds[n++] = (struct pollfd){ .fd = fd, .events = ev, .revents = 0 };
+	}
+	long ms = timeout == nullptr ? -1 : timeout->tv_sec * 1000 + (timeout->tv_nsec + 999999) / 1000000;
+	long r = sc(SYS_POLL, fds, n, ms);
+	if (r < 0)
+		return (int)-r;
+	if (rs) memset(rs, 0, sizeof(fd_set));
+	if (ws) memset(ws, 0, sizeof(fd_set));
+	if (es) memset(es, 0, sizeof(fd_set));
+	int count = 0;
+	for (int i = 0; i < n; i++) {
+		if (rs && (fds[i].events & POLLIN) && (fds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
+			sel_set(rs, fds[i].fd);
+			count++;
+		}
+		if (ws && (fds[i].events & POLLOUT) && (fds[i].revents & (POLLOUT | POLLERR))) {
+			sel_set(ws, fds[i].fd);
+			count++;
+		}
+	}
+	*num_events = count;
+	return 0;
+}
+
 pid_t Sysdeps<GetPid>::operator()() {
 	return (pid_t)sc(SYS_GETPID);
 }
@@ -908,6 +951,19 @@ int Sysdeps<SetUid>::operator()(uid_t uid) {
 
 int Sysdeps<SetGid>::operator()(gid_t gid) {
 	return err(sc(SYS_SETGID, gid));
+}
+
+int Sysdeps<SetEuid>::operator()(uid_t uid) {
+	return err(sc(SYS_SETEUID, uid));
+}
+
+int Sysdeps<SetEgid>::operator()(gid_t gid) {
+	return err(sc(SYS_SETEGID, gid));
+}
+
+// shortcut: no supplementary groups (a process has only its gid), so setgroups/initgroups succeed and do nothing
+int Sysdeps<SetGroups>::operator()(size_t, const gid_t *) {
+	return 0;
 }
 
 } // namespace mlibc

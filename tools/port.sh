@@ -43,7 +43,7 @@ if type build 2>/dev/null | grep -q function; then
 	cp -p tools/velos-cc tools/velos-c++ $dir/bin/ # -p: an unchanged file must not look new to make or ninja
 	cp -Rp ports/$name/. $dir/recipe/
 	ports=$(cd $dir/recipe && pwd)
-	export DESTDIR=$out PATH="$(cd $dir/bin && pwd):$PATH" JOBS=$(nproc)
+	export VELOS_REPO=$(pwd) DESTDIR=$out PATH="$(cd $dir/bin && pwd):$PATH" JOBS=$(nproc)
 	cd $dir/build
 	build
 	exit

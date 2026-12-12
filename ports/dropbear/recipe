@@ -1,0 +1,25 @@
+# Dropbear, the small SSH server and client: /usr/bin/dropbear (sshd), dbclient (ssh), dropbearkey, scp. Its
+# bundled libtomcrypt and libtommath; no zlib, PAM, agent or forwarding (localoptions.h). Passwords are checked
+# with a crypt() over VEL OS's sha512-crypt (crypt.c, built into libcrypt.a with Monocypher's SHA-512).
+version=2024.86-1
+desc="Dropbear, an SSH server and client"
+url=https://matt.ucc.asn.au/dropbear/releases/dropbear-2024.86.tar.bz2
+sha256=e78936dffc395f2e0db099321d6be659190966b99712b55c530dd0a1822e0a5e
+
+build() {
+	cp $ports/localoptions.h .
+	if [ ! -f libcrypt.a ]; then
+		u=$VELOS_REPO/user
+		for f in $ports/crypt.c $u/monocypher/monocypher.c $u/monocypher/monocypher-ed25519.c; do
+			velos-cc -w -O2 -I$u -I$u/monocypher -c $f -o $(basename $f .c).o
+		done
+		ar rcs libcrypt.a crypt.o monocypher.o monocypher-ed25519.o
+	fi
+	[ -f Makefile ] || CC=velos-cc LDFLAGS=-L$PWD $tree/configure --host=x86_64-linux-musl --build=x86_64-pc-linux-gnu \
+		--prefix=/usr --disable-zlib --disable-pam --disable-syslog --disable-lastlog --disable-utmp --disable-utmpx \
+		--disable-wtmp --disable-wtmpx --disable-pututline --disable-pututxline
+	make -j$JOBS PROGRAMS="dropbear dbclient dropbearkey scp" MULTI=1
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/dropbearmulti dropbearmulti
+	for p in dropbear dbclient dropbearkey scp; do ln -sf dropbearmulti $DESTDIR/usr/bin/$p; done
+}

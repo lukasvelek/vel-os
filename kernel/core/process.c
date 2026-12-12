@@ -1166,6 +1166,29 @@ int64_t process_setgid(uint64_t gid)
     return set_id(&c->rgid, &c->egid, &c->sgid, gid);
 }
 
+// seteuid/setegid: root may set the effective id to anything, others to the real or the saved one
+static int64_t set_effective(uint32_t *real, uint32_t *effective, uint32_t *saved, uint32_t root_check, uint64_t id)
+{
+    if (id > UINT32_MAX)
+        return -EINVAL;
+    if (root_check != 0 && id != *real && id != *effective && id != *saved)
+        return -EPERM;
+    *effective = (uint32_t)id;
+    return 0;
+}
+
+int64_t process_seteuid(uint64_t uid)
+{
+    struct cred *c = &current()->cred;
+    return set_effective(&c->ruid, &c->euid, &c->suid, c->euid, uid);
+}
+
+int64_t process_setegid(uint64_t gid)
+{
+    struct cred *c = &current()->cred;
+    return set_effective(&c->rgid, &c->egid, &c->sgid, c->euid, gid); // groups follow the user id's privilege
+}
+
 // ---- sessions and controlling terminals (M26d) ----
 
 // p (the caller) lets go of its controlling terminal; a session leader also ends the session's

@@ -2068,6 +2068,60 @@ static void test_unix(void)
     close(s);
 }
 
+// SSH (M31b): Dropbear's server on 127.0.0.1 and ::1, and its client logging in with a key and with the
+// password (checked against /etc/shadow through crypt.c), each running a command
+static void test_ssh(void)
+{
+    char out[1024];
+    unlink("/tmp/ssh-client-key"); // the second boot of make test finds the first one's
+    unlink("/tmp/ssh-host-key");
+    unlink("/tmp/ssh-client-key.pub");
+    unlink("/tmp/ssh-host-key.pub");
+    unlink("/root/.ssh/known_hosts"); // the new host key would not match
+    char *keygen[] = { "/usr/bin/dropbearkey", "-t", "ed25519", "-f", "/tmp/ssh-client-key", NULL };
+    int status = run_capture(keygen, out, sizeof(out));
+    char *pub = strstr(out, "ssh-ed25519 ");
+    char *hostkey[] = { "/usr/bin/dropbearkey", "-t", "ed25519", "-f", "/tmp/ssh-host-key", NULL };
+    char hout[1024];
+    check(exited_with(status, 0) && pub != NULL && exited_with(run_capture(hostkey, hout, sizeof(hout)), 0),
+          "dropbearkey makes an ed25519 key");
+    if (pub == NULL)
+        return;
+    pub[strcspn(pub, "\n")] = '\0';
+    mkdir("/root/.ssh", 0700);
+    char line[512];
+    snprintf(line, sizeof(line), "%s\n", pub);
+    check(write_file("/root/.ssh/authorized_keys", line) == 0 && chmod("/root/.ssh/authorized_keys", 0600) == 0,
+          "authorized_keys written");
+
+    int server = fork();
+    if (server == 0)
+    {
+        close(STDIN_FILENO);
+        char *argv[] = { "dropbear", "-F", "-r", "/tmp/ssh-host-key", "-p", "127.0.0.1:2222", "-p", "[::1]:2223", NULL };
+        execv("/usr/bin/dropbear", argv);
+        _exit(127);
+    }
+    usleep(1000000);
+    char *key_login[] = { "/usr/bin/dbclient", "-y", "-i", "/tmp/ssh-client-key", "-p", "2222", "root@127.0.0.1", "echo hello-ssh", NULL };
+    status = run_capture(key_login, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "hello-ssh") != NULL, "ssh with a key runs a command");
+    char *key6[] = { "/usr/bin/dbclient", "-y", "-i", "/tmp/ssh-client-key", "-p", "2223", "root@::1", "echo hello-six", NULL };
+    status = run_capture(key6, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "hello-six") != NULL, "ssh over IPv6 (::1)");
+    setenv("DROPBEAR_PASSWORD", "root", 1);
+    char *pw_login[] = { "/usr/bin/dbclient", "-y", "-p", "2222", "root@127.0.0.1", "echo hello-pw", NULL };
+    rename("/root/.ssh/authorized_keys", "/root/.ssh/ak.off"); // so the key is not what lets us in
+    status = run_capture(pw_login, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "hello-pw") != NULL, "ssh with the password from /etc/shadow");
+    setenv("DROPBEAR_PASSWORD", "wrong", 1);
+    status = run_capture(pw_login, out, sizeof(out));
+    check(!exited_with(status, 0) && strstr(out, "hello-pw") == NULL, "ssh with a wrong password is refused");
+    unsetenv("DROPBEAR_PASSWORD");
+    kill(server, SIGTERM);
+    waitpid(server, &status, 0);
+}
+
 static void test_net(void)
 {
     check(socket(AF_APPLETALK, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT, "socket rejects other families");
@@ -2232,6 +2286,7 @@ static void test_services(void)
     status = run_capture(https, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "hello over TLS") != NULL, "fetch https verifies the chain and the IP name, and gets the page");
     unsetenv("FETCH_CA");
+    test_ssh();
     char *date[] = { "/bin/date", NULL };
     status = run_capture(date, out, sizeof(out));
     check(exited_with(status, 0) && strncmp(out, "Mon Jul  1 12:00:0", 18) == 0 && strstr(out, " CEST 2030") != NULL,

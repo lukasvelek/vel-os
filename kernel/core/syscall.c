@@ -1493,6 +1493,8 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_GETEGID:     result = current_cred()->egid; break;
         case SYS_SETUID:      result = process_setuid(a1); break;
         case SYS_SETGID:      result = process_setgid(a1); break;
+        case SYS_SETEUID:     result = process_seteuid(a1); break;
+        case SYS_SETEGID:     result = process_setegid(a1); break;
         case SYS_CHMOD:       result = sys_chmod(a1, a2); break;
         case SYS_CHOWN:       result = sys_chown(a1, a2, a3); break;
         case SYS_UMASK:       result = sys_umask(a1); break;

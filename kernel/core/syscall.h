@@ -104,6 +104,8 @@
 #define SYS_SETSOCKOPT  88 // setsockopt(fd, level, name, value, len): Linux's numbers, int values
 #define SYS_GETSOCKOPT  89 // getsockopt(fd, level, name, value, int *len)
 #define SYS_ACCEPT4     90 // accept4(fd, addr or NULL, addrlen or NULL, flags: SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)
+#define SYS_SETEUID     91 // seteuid(uid): the effective user id; root: any, others: the real or saved one
+#define SYS_SETEGID     92 // setegid(gid): the same for the group
 #define SYS_EPOLL_ADD   1
 #define SYS_EPOLL_DEL   2
 #define SYS_EPOLL_MOD   3

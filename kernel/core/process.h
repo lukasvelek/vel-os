@@ -104,6 +104,8 @@ int64_t process_setpgid(int64_t pid, int64_t pgid);
 int64_t process_getpgid(int64_t pid);
 int64_t process_setuid(uint64_t uid);
 int64_t process_setgid(uint64_t gid);
+int64_t process_seteuid(uint64_t uid);
+int64_t process_setegid(uint64_t gid);
 
 // The current process's ids; the kernel's own threads act as root.
 const struct cred *current_cred(void);
