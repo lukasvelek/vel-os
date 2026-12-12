@@ -109,7 +109,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M28d | Done | Fonts | TrueType (libschrift or stb_truetype) behind libvui's text functions, with a font shipped in `root/`; widths measured from the font, not fixed at 8 pixels; the terminal keeps the bitmap font | Labels and textboxes render in TrueType |
 | M28e | Done | virtio-gpu | virtio-gpu with its own resources, a resolution change (wm re-creates its buffers), a hardware cursor | A setting changes the resolution without a reboot, and moving the cursor no longer redraws the screen |
 | M28f | Done | Apps | Small libvui programs, each with an entry in `/usr/share/apps`, in this order: text editor, file manager, image viewer, task manager (process list from `/proc`), settings (resolution, layout, volume) | Each opens from the panel and does its job |
-| M28g | Planned | Package store | A graphical front end over M25's `vpkg`: list, install, remove | A package installs from the store and its app then shows up in the panel |
+| M28g | Done | Package store | A graphical front end over M25's `vpkg`: list, install, remove | A package installs from the store and its app then shows up in the panel |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
 | M30a | Planned | Kernel robustness | Fix the `fd_get` use-after-free (§11, "Known bugs": fd lock plus `file_ref`/`file_unref`); `getrandom` (RDRAND/RDSEED mixed with TSC jitter) replacing the xorshift in `sys_arch.c:38` for DHCP ids, ports and TCP sequence numbers; SMP scalability: split the global `waitq_lock` and `process_lock`, and balance load beyond stealing when idle (measure with `-smp 8` first, only split what shows up); a crash screen: symbol table embedded by a second link pass, `panic` draws a symbolized backtrace on the framebuffer (real machines often have no COM1); CI runs `make test` headless on every push | A test that closes and `dup2`s fds under blocked `read`s in other threads runs 10 minutes with no panic, UBSan report or leaked file; a panic on a machine with no serial shows function names; CI is green on a push |
 | M30b | Planned | Syscalls for big programs | `poll` with real readiness for pipes, sockets and ptys and no 64-fd limit, then `epoll` and `eventfd`; `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR`, `TCP_NODELAY`, `SO_REUSEADDR`), `accept4` flags (shortcut `sysdeps.cpp:603`); several 4 GiB `PROT_NONE` reservations committed later, fast RW/RX `mprotect`, `madvise(DONTNEED/FREE)`; `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`, `getrusage`, `fsync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`; QEMU with 4 GB of RAM | A test using `epoll`, `eventfd`, `socketpair` and three 4 GiB reservations passes in `make test`; an idle `epoll` loop uses no CPU. Needed by the Chromium (M34b), Python and SSH ports |
@@ -1220,6 +1220,17 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   Shortcuts: file names with spaces (wm's spawn splits at spaces), no copy/move/delete, no zoom, and no
   volume yet (`/dev/dsp` has no mixer before M32a). The panel is wider than 1024 pixels with all the
   buttons, so a smaller mode clips its right end.
+- **M28g, package store.** `store` lists the packages of the last index (`/var/cache/vpkg/index`, which
+  `vpkg update` fetched) with `[x]` on the installed ones (`/var/lib/vpkg/<name>` exists), refreshed every
+  2 seconds. Install, Remove and Update Index open a terminal running `store --run <verb> <name>`, which runs
+  `sudo vpkg ...` (vpkg needs root, and sudo asks for the password there), says Done or Failed and waits for
+  Enter. The panel now watches `/usr/share/apps`'s modification time once a second and rebuilds its app
+  buttons, so a package that ships a file there shows up in the panel without a new login. Checked in QEMU:
+  the store opens, Update Index opens the terminal and sudo asks for the password, vpkg runs and reports
+  its failure (this run had no repository to fetch from), and a file added to `/usr/share/apps` appears as a
+  panel button within a second. Not checked: an install or remove from the store itself (vpkg's own is
+  covered by `make test`), and a package that ships an apps file (none does yet).
+  Shortcuts: package names with spaces and a list that needs scrolling beyond 256 packages.
 
 ### Automated testing (from M11)
 

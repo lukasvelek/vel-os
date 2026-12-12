@@ -7,17 +7,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
 #include "wm.h"
 
-#define MAX_APPS 8
+#define MAX_APPS 16
 #define MAX_WINDOWS 16
 #define TITLE_SHOWN 16 // characters of a window's title on its button
 
 static vui_window *win;
-static vui_widget *window_box, *clock_label;
+static vui_widget *apps_box, *window_box, *clock_label;
+static time_t apps_mtime;
 
 static struct {
     bool open;
@@ -75,10 +77,21 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
     show_windows();
 }
 
+static void add_apps(vui_widget *bar);
+
 static void tick(vui_window *w, void *ctx)
 {
     (void)w;
     (void)ctx;
+    struct stat st;
+    if (stat("/usr/share/apps", &st) == 0 && st.st_mtime != apps_mtime) // a package added or removed one
+    {
+        apps_mtime = st.st_mtime;
+        while (apps_box->first) // shortcut: the Exec strings of the old buttons leak
+            vui_destroy(apps_box->first);
+        add_apps(apps_box);
+        vui_changed(apps_box);
+    }
     time_t now = time(NULL);
     struct tm tm;
     static char shown[8];
@@ -150,7 +163,8 @@ int main(void)
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *bar = vui_hbox(vui_root(win));
     vui_box_set(bar, 4, 6);
-    add_apps(bar);
+    apps_box = vui_hbox(bar);
+    vui_box_set(apps_box, 0, 6);
     window_box = vui_hbox(bar);
     vui_box_set(window_box, 0, 6);
     vui_expand(window_box);
