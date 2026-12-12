@@ -2203,6 +2203,14 @@ static void test_services(void)
     check(exited_with(status, 1) && time(NULL) < 1909130400, "ntpdate as a user: clock_settime refuses");
     status = run_capture(settime, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "clock set from 10.0.2.2") != NULL, "ntpdate syncs the clock over SNTP");
+    // fetch over TLS (M31a): tools/https-test.py serves 10.0.2.100:443 with a certificate from the test CA
+    char *https[] = { "/bin/fetch", "https://10.0.2.100/", NULL };
+    status = run_capture(https, out, sizeof(out));
+    check(!exited_with(status, 0) && strstr(out, "hello over TLS") == NULL, "fetch https refuses a certificate no trusted root signed");
+    setenv("FETCH_CA", "/etc/ssl/test-ca.pem", 1);
+    status = run_capture(https, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "hello over TLS") != NULL, "fetch https verifies the chain and the IP name, and gets the page");
+    unsetenv("FETCH_CA");
     char *date[] = { "/bin/date", NULL };
     status = run_capture(date, out, sizeof(out));
     check(exited_with(status, 0) && strncmp(out, "Mon Jul  1 12:00:0", 18) == 0 && strstr(out, " CEST 2030") != NULL,

@@ -1,0 +1,17 @@
+# Mbed TLS, for fetch (https): the static libraries libmbedtls.a, libmbedx509.a and libmbedcrypto.a and their
+# headers in /usr. Its default configuration, but without the timing module (alarm and signals). Entropy
+# comes from /dev/urandom.
+version=3.6.2-1
+desc="Mbed TLS, a TLS and crypto library"
+url=https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.2/mbedtls-3.6.2.tar.bz2
+sha256=8b54fb9bcf4d5a7078028e0520acddefb7900b3e66fec7f7175bb5b7d85ccdca
+
+build() {
+	[ -f Makefile ] || cp -r $tree/. .
+	python3 scripts/config.py unset MBEDTLS_TIMING_C
+	python3 scripts/config.py unset MBEDTLS_NET_C
+	make -j$JOBS lib CC=velos-cc AR=ar
+	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include
+	cp library/libmbedtls.a library/libmbedx509.a library/libmbedcrypto.a $DESTDIR/usr/lib/
+	cp -r include/mbedtls include/psa $DESTDIR/usr/include/
+}

@@ -118,6 +118,16 @@ build/user/term.o: USER_CFLAGS += -Ikernel/lib/flanterm
 build/root/bin/term: LINK_EXTRA += $(FLANTERM_OBJS)
 build/root/bin/term: $(FLANTERM_OBJS)
 
+# fetch (M31a) speaks TLS with the mbedtls port's libraries
+MBEDTLS := build/ports/mbedtls/root/usr
+FETCH_LIBS := $(MBEDTLS)/lib/libmbedtls.a $(MBEDTLS)/lib/libmbedx509.a $(MBEDTLS)/lib/libmbedcrypto.a
+build/user/fetch.o: USER_CFLAGS += -I$(MBEDTLS)/include
+build/user/fetch.o: build/ports/mbedtls/installed
+$(FETCH_LIBS): build/ports/mbedtls/installed
+build/root/bin/fetch: build/user/fetch.o $(FETCH_LIBS) $(MLIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(FETCH_LIBS) $(MLIBC) $(BUILTINS) -o $@
+
 # vpkg (M25) also links Monocypher (vendored in user/monocypher: ed25519 and SHA-512) and the zlib
 # port's libz.a (gzip)
 ZLIB := build/ports/zlib/root/usr
@@ -297,7 +307,7 @@ build/%.img:
 QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand
 
 QEMU_DEVICES = -device edu -vga none -device virtio-vga \
-	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh' \
+	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh,guestfwd=tcp:10.0.2.100:443-cmd:python3 tools/https-test.py' \
 	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
 	-netdev hubport,id=hub-vnet,hubid=0 -device virtio-net-pci,netdev=hub-vnet,disable-legacy=on \
 	-netdev hubport,id=hub-e1000e,hubid=0 -device e1000e,netdev=hub-e1000e \
