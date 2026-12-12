@@ -28,6 +28,7 @@
 #include "crypt.h"
 #include "raw_syscall.h"
 #include "wm.h"
+#include <velos/vui.h>
 
 static int failures;
 static int capture_uid = -1; // >= 0: run_capture's program runs as this user (and group)
@@ -639,7 +640,9 @@ static int wm_client(int n)
     for (int i = 0; i < 32 * 24; i++)
         pixels[i] = WM_TEST_COLOUR + n;
     struct wm_event e;
-    if (wm_present(32, 24) < 0 || wm_event(&e) != 0) // nothing happened yet, and reading doesn't block
+    // opening the window made it the top one, which wm says (WM_FOCUS) before it acks; reading does not block
+    // (a window opened beside this one may take the focus away again: another WM_FOCUS may follow)
+    if (wm_present(32, 24) < 0 || wm_event(&e) != 1 || e.type != WM_FOCUS || e.a != 1)
         return printf("wm-client: present or events failed\n"), 1;
     memset(pixels, 0, 32 * 24 * 4); // wm took a copy: what we draw now isn't shown until the next present
     usleep(300000); // wm draws it
@@ -647,6 +650,87 @@ static int wm_client(int n)
     usleep(200000); // still there while the others look
     printf(found == 32 * 24 ? "wm-client: ok\n" : "wm-client: %ld pixels, expected 768\n", found);
     return found != 32 * 24;
+}
+
+// ---- M26g: libvui ----
+
+static int vui_clicks;
+
+static void vui_click(vui_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    vui_clicks++;
+}
+
+static void vui_send(vui_window *win, int type, int a, int b, int c)
+{
+    struct wm_event e = { type, a, b, c };
+    vui_handle_event(win, &e);
+}
+
+static void vui_key(vui_window *win, int code)
+{
+    vui_send(win, WM_KEY, code, 1, 0);
+    vui_send(win, WM_KEY, code, 0, 0);
+}
+
+// test --vui-client, run by wm: widgets driven with synthetic events. A click calls the button's
+// callback, typed keys reach the focused textbox, Tab moves the focus, and only the rows of what
+// changed are presented: wm shows a marker we left in a row that was presented and not one in a
+// row that was not
+static int vui_client(void)
+{
+    int bad = 0;
+#define VCHECK(c) do { if (!(c)) { printf("vui-client: %s (line %d)\n", #c, __LINE__); bad++; } } while (0)
+    vui_window *win = vui_window_new("vui test", 0, 0);
+    if (win == NULL)
+        return printf("vui-client: no window\n"), 1;
+    vui_widget *root = vui_root(win);
+    vui_widget *label = vui_label(root, "libvui");
+    vui_widget *text = vui_textbox(root, 12);
+    vui_widget *button = vui_button(root, "Click", vui_click, NULL);
+    int y0, y1;
+    VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 == 0 && y1 == root->h && vui_presents(win) == 1);
+    VCHECK(vui_update(win) == 0 && vui_presents(win) == 1); // nothing changed: nothing presented
+
+    VCHECK(vui_has_focus(text)); // the first widget that takes keys
+    vui_key(win, 47); // v
+    vui_key(win, 18); // e
+    vui_key(win, 38); // l
+    VCHECK(strcmp(vui_textbox_text(text), "vel") == 0);
+    vui_key(win, 15); // Tab
+    VCHECK(vui_has_focus(button) && !vui_has_focus(text));
+    vui_key(win, 30); // a: the button has no use for it
+    VCHECK(strcmp(vui_textbox_text(text), "vel") == 0 && vui_clicks == 0);
+    vui_send(win, WM_KEY, 42, 1, 0); // Shift+Tab goes back
+    vui_key(win, 15);
+    vui_send(win, WM_KEY, 42, 0, 0);
+    VCHECK(vui_has_focus(text));
+    vui_key(win, 15); // and on to the button again: pressing it then redraws just the button
+    VCHECK(vui_has_focus(button));
+    VCHECK(vui_update(win) == 0);
+    usleep(100000);
+
+    // a click: the pointer goes down over the button, which redraws only itself, then up
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    int bx = button->x + button->w / 2, by = button->y + button->h / 2;
+    px[label->y * root->w + 1] = 0x765432;        // a row the click will not present
+    px[(button->y + 3) * root->w + 1] = 0x765433; // a row it will (whole rows go), though nothing draws there
+    vui_send(win, WM_POINTER, bx, by, 1);
+    VCHECK(vui_clicks == 0); // not before the button is released
+    VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 >= button->y && y1 <= button->y + button->h);
+    vui_send(win, WM_POINTER, bx, by, 0);
+    VCHECK(vui_clicks == 1 && vui_has_focus(button));
+    VCHECK(vui_update(win) == 0);
+    usleep(300000); // wm draws it
+    VCHECK(count_on_screen(0x765432) == 0 && count_on_screen(0x765433) == 1);
+    vui_send(win, WM_POINTER, bx, by, 1); // down, then up somewhere else: no click
+    vui_send(win, WM_POINTER, 1, 1, 0);
+    VCHECK(vui_clicks == 1);
+    printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
+    return bad != 0;
 }
 
 static void test_graphics(void)
@@ -729,6 +813,10 @@ static void test_graphics(void)
     char *two[] = { "/bin/wm", "/bin/test", "--wm-client", "1", "+", "/bin/test", "--wm-client", "2", NULL };
     status = run_capture(two, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-client: ok\nwm-client: ok\n") == 0, "wm: two windows side by side");
+    printf("%s", out);
+    char *vui[] = { "/bin/wm", "/bin/test", "--vui-client", NULL };
+    status = run_capture(vui, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "vui-client: ok\n") == 0, "libvui: a click, typed keys, Tab and only the changed rows presented");
     printf("%s", out);
     char *sdl[] = { "/bin/wm", "sdltest", NULL };
     status = run_capture(sdl, out, sizeof(out));
@@ -2255,6 +2343,8 @@ int main(int argc, char **argv)
         return pty_child();
     if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
         return wm_client(atoi(argv[2]));
+    if (argc == 2 && strcmp(argv[1], "--vui-client") == 0)
+        return vui_client();
     if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
     {
         printf("%d %s\n", argc, argv[argc - 1]);

@@ -1,0 +1,168 @@
+#pragma once
+// libvui: a small widget toolkit over the window server's protocol (wm.h). wm stays a pixel
+// compositor: each program draws its own widgets into its window buffer. Installed as
+// <velos/vui.h> with libvui.a (link it before libc); include <velos/wm.h> too if you use
+// wm_event.
+//
+//   vui_window *win = vui_window_new("Login", 260, 0);     // height 0: as tall as the widgets
+//   vui_widget *root = vui_root(win);                       // a vertical box
+//   vui_label(root, "Password:");
+//   vui_widget *pw = vui_textbox(root, 20);
+//   vui_textbox_set_password(pw, true);
+//   vui_button(root, "Log in", on_login, NULL);
+//   return vui_run(win);                                    // the event loop; 0 when it ends
+//
+// Widgets form a retained tree. Every widget, built in or yours, is a struct that starts with a
+// vui_widget and has four operations (struct vui_ops): measure (preferred size), layout (place
+// the children), draw and event. Changing a widget invalidates the part of the window it covers;
+// vui_run (or vui_update) draws only that and presents only the rows it touches.
+// Coordinates are window pixels. The text is Flanterm's 8x16 font (bytes, no UTF-8).
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct wm_event;
+typedef struct vui_widget vui_widget;
+typedef struct vui_window vui_window;
+typedef void (*vui_callback)(vui_widget *w, void *ctx);          // a widget's callback
+typedef void (*vui_window_cb)(vui_window *win, void *ctx);       // a window's (close box, timers)
+
+#define VUI_FONT_W 8
+#define VUI_FONT_H 16
+
+// ---- events a widget's `event` op gets ----
+enum { VUI_KEY = 1,        // a key press (not releases, and not Tab: that moves the focus)
+       VUI_POINTER_DOWN,   // a button went down over the widget (it then gets the pointer until the button is up)
+       VUI_POINTER_UP,
+       VUI_POINTER_MOVE,   // over the widget, or any move while it has the pointer
+       VUI_POINTER_LEAVE };
+enum { VUI_SHIFT = 1, VUI_CTRL = 2, VUI_ALT = 4 };
+struct vui_event {
+    int type;
+    int x, y;    // pointer events: the position in the window
+    int button;  // pointer events: 0 left, 1 right, 2 middle
+    int key;     // VUI_KEY: the Linux key code
+    int ch;      // VUI_KEY: the character it types (US layout) or 0
+    int mods;    // VUI_SHIFT | VUI_CTRL | VUI_ALT
+};
+
+// Linux key codes the toolkit knows about, for `key`
+enum { VUI_KEY_ESC = 1, VUI_KEY_BACKSPACE = 14, VUI_KEY_TAB = 15, VUI_KEY_ENTER = 28, VUI_KEY_SPACE = 57,
+       VUI_KEY_HOME = 102, VUI_KEY_UP = 103, VUI_KEY_LEFT = 105, VUI_KEY_RIGHT = 106, VUI_KEY_END = 107,
+       VUI_KEY_DOWN = 108, VUI_KEY_DELETE = 111 };
+
+// ---- widgets ----
+struct vui_ops {
+    // the preferred size (children, if any, are measured with vui_measure first)
+    void (*measure)(vui_widget *w, int *width, int *height);
+    // w->x, y, w, h are set: place the children with vui_place (may be NULL)
+    void (*layout)(vui_widget *w);
+    // draw w itself (not its children) with the vui_fill/vui_frame/vui_text calls; it is clipped
+    // to what needs redrawing, and the background under w is already there (a box paints it)
+    void (*draw)(vui_widget *w);
+    // returns 1 if the event was used (may be NULL)
+    int (*event)(vui_widget *w, const struct vui_event *e);
+    void (*destroy)(vui_widget *w); // frees what w owns (not w itself)
+};
+
+enum { VUI_FOCUSABLE = 1, // Tab stops here and a click gives it the keys
+       VUI_EXPAND = 2 };  // takes the space left over in its box (shared with other expanding widgets)
+
+struct vui_widget {
+    const struct vui_ops *ops;
+    vui_window *win;
+    vui_widget *parent, *first, *last, *next; // children in order
+    int x, y, w, h;   // where it is, set by layout
+    int pw, ph;       // what measure said
+    unsigned flags;
+};
+
+// a widget of yours: `w` is zeroed memory of your struct (calloc) that starts with a vui_widget;
+// it joins parent's children. Free it with vui_destroy.
+void vui_widget_init(vui_widget *w, vui_widget *parent, const struct vui_ops *ops);
+void vui_destroy(vui_widget *w);                  // w and everything under it leave the tree and are freed
+void vui_measure(vui_widget *w);                  // measure op into w->pw, w->ph
+void vui_place(vui_widget *w, int x, int y, int width, int height); // set its box and run its layout
+void vui_invalidate(vui_widget *w);               // redraw it
+void vui_changed(vui_widget *w);                  // its content changed: measures again, and lays out if its size did
+void vui_focus(vui_widget *w);                    // gives it the keys (it must be focusable)
+bool vui_has_focus(vui_widget *w);                // it has the keys, and the window is on top
+
+// ---- built in ----
+vui_widget *vui_root(vui_window *win);            // the window's vertical box
+vui_widget *vui_vbox(vui_widget *parent);         // children top to bottom, each as wide as the box
+vui_widget *vui_hbox(vui_widget *parent);         // children left to right, each as tall as the box
+void vui_box_set(vui_widget *box, int padding, int spacing); // default 8 and 6
+void vui_expand(vui_widget *w);                   // w.flags |= VUI_EXPAND
+
+vui_widget *vui_label(vui_widget *parent, const char *text);
+void vui_label_set_text(vui_widget *label, const char *text);
+
+vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx);
+
+vui_widget *vui_checkbox(vui_widget *parent, const char *text, bool checked, vui_callback on_toggle, void *ctx);
+bool vui_checkbox_checked(vui_widget *checkbox);
+void vui_checkbox_set(vui_widget *checkbox, bool checked); // does not call on_toggle
+
+vui_widget *vui_textbox(vui_widget *parent, int columns); // a line of text, columns wide at least
+void vui_textbox_set_password(vui_widget *tb, bool password); // shows * for each character
+const char *vui_textbox_text(vui_widget *tb);
+void vui_textbox_set_text(vui_widget *tb, const char *text);
+void vui_textbox_on_enter(vui_widget *tb, vui_callback cb, void *ctx);
+void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx);
+
+vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
+int vui_list_add(vui_widget *list, const char *text);   // returns its index
+void vui_list_clear(vui_widget *list);
+int vui_list_count(vui_widget *list);
+const char *vui_list_item(vui_widget *list, int index);
+int vui_list_selected(vui_widget *list);                // -1: none
+void vui_list_select(vui_widget *list, int index);      // does not call on_select
+
+// Raw pixels and events, for programs that paint. The canvas keeps its own width x height pixels
+// (0x00RRGGBB, cleared to white): draw into them and call vui_canvas_invalidate for the changed
+// part. Pointer events arrive with x, y relative to the canvas, keys too (it is focusable).
+// A canvas gets the pointer from button down to button up, wherever it goes.
+typedef void (*vui_canvas_event)(vui_widget *canvas, const struct vui_event *e, void *ctx);
+vui_widget *vui_canvas(vui_widget *parent, int width, int height, vui_canvas_event on_event, void *ctx);
+uint32_t *vui_canvas_pixels(vui_widget *canvas, int *width, int *height); // rows of `width` pixels
+void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int height);
+
+// ---- drawing, for draw ops; clipped to the window and to what is being redrawn ----
+struct vui_theme {
+    uint32_t bg, fg, button, button_hot, button_down, border, field, field_fg, accent, accent_fg, disabled;
+};
+extern struct vui_theme vui_theme; // change it before building the widgets, or call vui_changed on them
+void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour);
+void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour); // 1 pixel outline
+void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left; n characters
+void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour);
+int vui_text_width(const char *text);
+
+// ---- the window and the event loop ----
+// Needs wm: NULL if the program was not started by it (or for a second window: a program has one).
+// A width or height of 0 is what the widgets want. At most the screen's size. The window opens
+// at the first vui_update (vui_run does it).
+vui_window *vui_window_new(const char *title, int width, int height);
+void vui_window_set_title(vui_window *win, const char *title);
+void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx); // the close box; the default quits the loop
+// keys no widget used (Escape, for one), with the same fields as VUI_KEY
+typedef void (*vui_key_cb)(vui_window *win, const struct vui_event *e, void *ctx);
+void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx);
+
+// timers and descriptors, so that programs never write their own loop. Callbacks run from vui_run.
+int vui_timer(vui_window *win, int ms, bool repeat, vui_window_cb cb, void *ctx); // returns an id, or -1 when full
+void vui_timer_cancel(vui_window *win, int id);
+int vui_watch_fd(vui_window *win, int fd, void (*cb)(vui_window *win, int fd, void *ctx), void *ctx); // 0, or -1 when full
+void vui_unwatch_fd(vui_window *win, int fd);
+
+int vui_run(vui_window *win);   // lays out, draws and presents what changed, sleeps in poll until the
+                                // next event, descriptor or timer; returns 0 after vui_quit or the
+                                // close box, -1 if wm went away
+void vui_quit(vui_window *win);
+
+// the pieces of vui_run, for programs that drive the toolkit themselves and for tests
+void vui_handle_event(vui_window *win, const struct wm_event *e); // as if wm had sent it
+int vui_update(vui_window *win);   // layout if needed, redraw what is invalid, present those rows; 0, or -1 if wm went away
+bool vui_last_present(vui_window *win, int *y0, int *y1); // the rows [y0, y1) the last present sent (the first sends all); false if none yet
+int vui_presents(vui_window *win); // how many presents so far

@@ -1,0 +1,1417 @@
+// libvui (M26g): see vui.h. One file: the window and event loop, drawing, and the built-in widgets.
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include "vui.h"
+#include "font8x16.h"
+#include <velos/wm.h>
+
+// shortcut: fixed tables of timers and watched descriptors (vui_timer and vui_watch_fd fail when full)
+#define MAX_TIMERS 16
+#define MAX_WATCHES 8
+
+struct vui_theme vui_theme = {
+    .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
+    .border = 0x606060, .field = 0xFFFFFF, .field_fg = 0x000000, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
+    .disabled = 0x808080,
+};
+
+struct timer {
+    int id;           // 0: free
+    long long due;    // CLOCK_MONOTONIC, ms
+    int interval;
+    bool repeat;
+    vui_window_cb cb;
+    void *ctx;
+};
+
+struct watch {
+    int fd;           // -1: free
+    void (*cb)(vui_window *win, int fd, void *ctx);
+    void *ctx;
+};
+
+struct vui_window {
+    uint32_t *px;               // the buffer wm gave us; the window is w x h at its start
+    size_t size;
+    int w, h, req_w, req_h;
+    char title[32];
+    vui_widget *root, *focus, *hover, *grab;
+    bool active, need_layout, sized, opened, quit;
+    int dx0, dy0, dx1, dy1;     // what needs redrawing; empty when dx0 >= dx1
+    int cx0, cy0, cx1, cy1;     // drawing is clipped to this
+    int mods, buttons, pointer_x, pointer_y;
+    bool caps;
+    vui_window_cb on_close;
+    void *close_ctx;
+    vui_key_cb on_key;
+    void *key_ctx;
+    struct timer timers[MAX_TIMERS];
+    int next_timer;
+    struct watch watches[MAX_WATCHES];
+    int last_y0, last_y1, presents;
+};
+
+static void *xcalloc(size_t n)
+{
+    void *p = calloc(1, n);
+    if (p == NULL)
+    {
+        fprintf(stderr, "vui: out of memory\n"); // shortcut: no recovery, a toolkit that can't allocate can't draw
+        abort();
+    }
+    return p;
+}
+
+static char *xstrdup(const char *s)
+{
+    char *p = strdup(s ? s : "");
+    if (p == NULL)
+        abort();
+    return p;
+}
+
+static int imin(int a, int b) { return a < b ? a : b; }
+static int imax(int a, int b) { return a > b ? a : b; }
+
+// ---- drawing ----
+
+void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour)
+{
+    int x0 = imax(x, win->cx0), x1 = imin(x + width, win->cx1);
+    int y0 = imax(y, win->cy0), y1 = imin(y + height, win->cy1);
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = x0; xx < x1; xx++)
+            win->px[yy * win->w + xx] = colour;
+}
+
+void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour)
+{
+    vui_fill(win, x, y, width, 1, colour);
+    vui_fill(win, x, y + height - 1, width, 1, colour);
+    vui_fill(win, x, y, 1, height, colour);
+    vui_fill(win, x + width - 1, y, 1, height, colour);
+}
+
+void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour)
+{
+    if (y + VUI_FONT_H <= win->cy0 || y >= win->cy1)
+        return;
+    for (int i = 0; i < n && text[i]; i++, x += VUI_FONT_W)
+    {
+        if (x + VUI_FONT_W <= win->cx0 || x >= win->cx1)
+            continue;
+        const uint8_t *glyph = &vel_font8x16[(uint8_t)text[i] * VUI_FONT_H];
+        for (int r = 0; r < VUI_FONT_H; r++)
+        {
+            int yy = y + r;
+            if (yy < win->cy0 || yy >= win->cy1)
+                continue;
+            for (int b = 0; b < VUI_FONT_W; b++)
+            {
+                int xx = x + b;
+                if ((glyph[r] & (0x80 >> b)) && xx >= win->cx0 && xx < win->cx1)
+                    win->px[yy * win->w + xx] = colour;
+            }
+        }
+    }
+}
+
+void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour)
+{
+    vui_text_n(win, x, y, text, (int)strlen(text), colour);
+}
+
+int vui_text_width(const char *text)
+{
+    return (int)strlen(text) * VUI_FONT_W;
+}
+
+// ---- the tree ----
+
+static void dirty_rect(vui_window *win, int x, int y, int width, int height)
+{
+    // shortcut: one rectangle, the union of everything invalidated; a list of them if windows
+    // change in far apart places often enough to matter
+    int x0 = imax(x, 0), y0 = imax(y, 0), x1 = imin(x + width, win->w), y1 = imin(y + height, win->h);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+    if (win->dx0 >= win->dx1)
+    {
+        win->dx0 = x0; win->dy0 = y0; win->dx1 = x1; win->dy1 = y1;
+        return;
+    }
+    win->dx0 = imin(win->dx0, x0); win->dy0 = imin(win->dy0, y0);
+    win->dx1 = imax(win->dx1, x1); win->dy1 = imax(win->dy1, y1);
+}
+
+static void dirty_all(vui_window *win)
+{
+    win->dx0 = win->dy0 = 0;
+    win->dx1 = win->w;
+    win->dy1 = win->h;
+}
+
+void vui_widget_init(vui_widget *w, vui_widget *parent, const struct vui_ops *ops)
+{
+    w->ops = ops;
+    w->parent = parent;
+    w->win = parent->win;
+    if (parent->last)
+        parent->last->next = w;
+    else
+        parent->first = w;
+    parent->last = w;
+    w->win->need_layout = true;
+}
+
+static void *new_widget(size_t size, vui_widget *parent, const struct vui_ops *ops)
+{
+    vui_widget *w = xcalloc(size);
+    vui_widget_init(w, parent, ops);
+    return w;
+}
+
+void vui_measure(vui_widget *w)
+{
+    w->pw = w->ph = 0;
+    if (w->ops->measure)
+        w->ops->measure(w, &w->pw, &w->ph);
+}
+
+void vui_place(vui_widget *w, int x, int y, int width, int height)
+{
+    w->x = x;
+    w->y = y;
+    w->w = width;
+    w->h = height;
+    if (w->ops->layout)
+        w->ops->layout(w);
+}
+
+void vui_invalidate(vui_widget *w)
+{
+    if (w->win)
+        dirty_rect(w->win, w->x, w->y, w->w, w->h);
+}
+
+void vui_changed(vui_widget *w)
+{
+    int pw = w->pw, ph = w->ph;
+    vui_measure(w);
+    if (pw != w->pw || ph != w->ph)
+        w->win->need_layout = true; // its size changed: everything moves
+    else
+        vui_invalidate(w);
+}
+
+static bool in_tree(vui_widget *root, vui_widget *w)
+{
+    for (; w; w = w->parent)
+        if (w == root)
+            return true;
+    return false;
+}
+
+// frees w, what it owns and everything under it (not the links: the caller has dealt with those)
+static void free_tree(vui_widget *w)
+{
+    while (w->first)
+    {
+        vui_widget *c = w->first;
+        w->first = c->next;
+        free_tree(c);
+    }
+    if (w->ops->destroy)
+        w->ops->destroy(w);
+    free(w);
+}
+
+void vui_destroy(vui_widget *w)
+{
+    vui_window *win = w->win;
+    vui_widget *parent = w->parent;
+    if (parent == NULL)
+        return; // the root goes with the window
+    if (win->focus && in_tree(w, win->focus)) win->focus = NULL;
+    if (win->hover && in_tree(w, win->hover)) win->hover = NULL;
+    if (win->grab && in_tree(w, win->grab)) win->grab = NULL;
+    vui_invalidate(w);
+    vui_widget **link = &parent->first;
+    vui_widget *prev = NULL;
+    while (*link != w)
+    {
+        prev = *link;
+        link = &prev->next;
+    }
+    *link = w->next;
+    if (parent->last == w)
+        parent->last = prev;
+    win->need_layout = true;
+    free_tree(w);
+}
+
+static void draw_tree(vui_widget *w)
+{
+    vui_window *win = w->win;
+    if (w->x >= win->cx1 || w->x + w->w <= win->cx0 || w->y >= win->cy1 || w->y + w->h <= win->cy0)
+        return; // nothing of it is being redrawn
+    if (w->ops->draw)
+        w->ops->draw(w);
+    for (vui_widget *c = w->first; c; c = c->next)
+        draw_tree(c);
+}
+
+// the deepest widget holding (x, y)
+static vui_widget *hit(vui_widget *w, int x, int y)
+{
+    if (x < w->x || x >= w->x + w->w || y < w->y || y >= w->y + w->h)
+        return NULL;
+    for (vui_widget *c = w->first; c; c = c->next)
+    {
+        vui_widget *r = hit(c, x, y);
+        if (r)
+            return r;
+    }
+    return w;
+}
+
+static bool inside(vui_widget *w, int x, int y)
+{
+    return x >= w->x && x < w->x + w->w && y >= w->y && y < w->y + w->h;
+}
+
+// ---- focus ----
+
+bool vui_has_focus(vui_widget *w)
+{
+    return w->win->focus == w && w->win->active;
+}
+
+void vui_focus(vui_widget *w)
+{
+    vui_window *win = w->win;
+    if (win->focus == w || !(w->flags & VUI_FOCUSABLE))
+        return;
+    if (win->focus)
+        vui_invalidate(win->focus);
+    win->focus = w;
+    vui_invalidate(w);
+}
+
+// the focusable widgets in tree order: stored in out (when not NULL), counted
+static int collect_focusable(vui_widget *w, vui_widget **out, int n)
+{
+    if (w->flags & VUI_FOCUSABLE)
+    {
+        if (out)
+            out[n] = w;
+        n++;
+    }
+    for (vui_widget *c = w->first; c; c = c->next)
+        n = collect_focusable(c, out, n);
+    return n;
+}
+
+static void move_focus(vui_window *win, int dir)
+{
+    int n = collect_focusable(win->root, NULL, 0);
+    if (n == 0)
+        return;
+    vui_widget **list = xcalloc(n * sizeof(*list));
+    collect_focusable(win->root, list, 0);
+    int at = -1;
+    for (int i = 0; i < n; i++)
+        if (list[i] == win->focus)
+            at = i;
+    vui_focus(list[at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n]);
+    free(list);
+}
+
+// ---- boxes ----
+
+struct box {
+    vui_widget base;
+    bool horizontal;
+    int padding, spacing;
+};
+
+static void box_measure(vui_widget *w, int *pw, int *ph)
+{
+    struct box *b = (struct box *)w;
+    int main = 0, cross = 0, n = 0;
+    for (vui_widget *c = w->first; c; c = c->next, n++)
+    {
+        vui_measure(c);
+        main += b->horizontal ? c->pw : c->ph;
+        cross = imax(cross, b->horizontal ? c->ph : c->pw);
+    }
+    main += (n > 1 ? n - 1 : 0) * b->spacing + 2 * b->padding;
+    cross += 2 * b->padding;
+    *pw = b->horizontal ? main : cross;
+    *ph = b->horizontal ? cross : main;
+}
+
+static void box_layout(vui_widget *w)
+{
+    struct box *b = (struct box *)w;
+    int inner_w = w->w - 2 * b->padding, inner_h = w->h - 2 * b->padding;
+    int total = 0, n = 0, expanders = 0;
+    for (vui_widget *c = w->first; c; c = c->next, n++)
+    {
+        total += b->horizontal ? c->pw : c->ph;
+        expanders += (c->flags & VUI_EXPAND) != 0;
+    }
+    total += (n > 1 ? n - 1 : 0) * b->spacing;
+    int extra = (b->horizontal ? inner_w : inner_h) - total;
+    int pos = (b->horizontal ? w->x : w->y) + b->padding, seen = 0;
+    for (vui_widget *c = w->first; c; c = c->next)
+    {
+        int size = b->horizontal ? c->pw : c->ph;
+        if ((c->flags & VUI_EXPAND) && extra > 0)
+            size += extra / expanders + (seen++ < extra % expanders);
+        if (b->horizontal)
+            vui_place(c, pos, w->y + b->padding, size, inner_h);
+        else
+            vui_place(c, w->x + b->padding, pos, inner_w, size);
+        pos += size + b->spacing;
+    }
+}
+
+static void box_draw(vui_widget *w)
+{
+    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
+}
+
+static const struct vui_ops box_ops = { box_measure, box_layout, box_draw, NULL, NULL };
+
+static vui_widget *make_box(vui_widget *parent, bool horizontal)
+{
+    struct box *b = new_widget(sizeof(*b), parent, &box_ops);
+    b->horizontal = horizontal;
+    b->padding = 8;
+    b->spacing = 6;
+    return &b->base;
+}
+
+vui_widget *vui_vbox(vui_widget *parent) { return make_box(parent, false); }
+vui_widget *vui_hbox(vui_widget *parent) { return make_box(parent, true); }
+
+void vui_box_set(vui_widget *box, int padding, int spacing)
+{
+    struct box *b = (struct box *)box;
+    b->padding = padding;
+    b->spacing = spacing;
+    box->win->need_layout = true;
+}
+
+void vui_expand(vui_widget *w)
+{
+    w->flags |= VUI_EXPAND;
+    w->win->need_layout = true;
+}
+
+vui_widget *vui_root(vui_window *win)
+{
+    return win->root;
+}
+
+// ---- label ----
+
+struct label {
+    vui_widget base;
+    char *text;
+};
+
+static void label_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = vui_text_width(((struct label *)w)->text);
+    *ph = VUI_FONT_H;
+}
+
+static void label_draw(vui_widget *w)
+{
+    vui_text(w->win, w->x, w->y, ((struct label *)w)->text, vui_theme.fg);
+}
+
+static void label_destroy(vui_widget *w)
+{
+    free(((struct label *)w)->text);
+}
+
+static const struct vui_ops label_ops = { label_measure, NULL, label_draw, NULL, label_destroy };
+
+vui_widget *vui_label(vui_widget *parent, const char *text)
+{
+    struct label *l = new_widget(sizeof(*l), parent, &label_ops);
+    l->text = xstrdup(text);
+    return &l->base;
+}
+
+void vui_label_set_text(vui_widget *label, const char *text)
+{
+    struct label *l = (struct label *)label;
+    free(l->text);
+    l->text = xstrdup(text);
+    vui_changed(label);
+}
+
+// ---- button ----
+
+struct button {
+    vui_widget base;
+    char *text;
+    vui_callback on_click;
+    void *ctx;
+    bool hot, down;
+};
+
+static void button_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = vui_text_width(((struct button *)w)->text) + 24;
+    *ph = VUI_FONT_H + 12;
+}
+
+static void button_draw(vui_widget *w)
+{
+    struct button *b = (struct button *)w;
+    uint32_t face = b->down ? vui_theme.button_down : b->hot ? vui_theme.button_hot : vui_theme.button;
+    vui_fill(w->win, w->x, w->y, w->w, w->h, face);
+    vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    if (vui_has_focus(w))
+        vui_frame(w->win, w->x + 1, w->y + 1, w->w - 2, w->h - 2, vui_theme.accent);
+    int off = b->down; // pressed: the label moves a pixel
+    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2 + off, w->y + (w->h - VUI_FONT_H) / 2 + off, b->text,
+             vui_theme.fg);
+}
+
+static int button_event(vui_widget *w, const struct vui_event *e)
+{
+    struct button *b = (struct button *)w;
+    bool hot = inside(w, e->x, e->y);
+    switch (e->type)
+    {
+    case VUI_POINTER_DOWN:
+        if (e->button != 0)
+            return 0;
+        b->down = true;
+        b->hot = true;
+        vui_invalidate(w);
+        return 1;
+    case VUI_POINTER_MOVE:
+        if (b->hot != hot)
+        {
+            b->hot = hot;
+            vui_invalidate(w);
+        }
+        return 1;
+    case VUI_POINTER_LEAVE:
+        b->hot = false;
+        vui_invalidate(w);
+        return 1;
+    case VUI_POINTER_UP:
+        if (e->button != 0)
+            return 0;
+        {
+            bool click = b->down && hot;
+            b->down = false;
+            b->hot = hot;
+            vui_invalidate(w);
+            if (click && b->on_click)
+                b->on_click(w, b->ctx);
+        }
+        return 1;
+    case VUI_KEY:
+        if (e->key == VUI_KEY_ENTER || e->key == VUI_KEY_SPACE)
+        {
+            if (b->on_click)
+                b->on_click(w, b->ctx);
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static void button_destroy(vui_widget *w)
+{
+    free(((struct button *)w)->text);
+}
+
+static const struct vui_ops button_ops = { button_measure, NULL, button_draw, button_event, button_destroy };
+
+vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx)
+{
+    struct button *b = new_widget(sizeof(*b), parent, &button_ops);
+    b->text = xstrdup(text);
+    b->on_click = on_click;
+    b->ctx = ctx;
+    b->base.flags = VUI_FOCUSABLE;
+    return &b->base;
+}
+
+// ---- checkbox ----
+
+struct checkbox {
+    vui_widget base;
+    char *text;
+    bool checked;
+    vui_callback on_toggle;
+    void *ctx;
+};
+
+#define CHECK 14
+
+static void checkbox_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = CHECK + 6 + vui_text_width(((struct checkbox *)w)->text);
+    *ph = VUI_FONT_H + 4;
+}
+
+static void checkbox_draw(vui_widget *w)
+{
+    struct checkbox *c = (struct checkbox *)w;
+    int by = w->y + (w->h - CHECK) / 2;
+    vui_fill(w->win, w->x, by, CHECK, CHECK, vui_theme.field);
+    vui_frame(w->win, w->x, by, CHECK, CHECK, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    if (c->checked)
+        vui_fill(w->win, w->x + 3, by + 3, CHECK - 6, CHECK - 6, vui_theme.accent);
+    vui_text(w->win, w->x + CHECK + 6, w->y + (w->h - VUI_FONT_H) / 2, c->text, vui_theme.fg);
+}
+
+static void checkbox_toggle(vui_widget *w)
+{
+    struct checkbox *c = (struct checkbox *)w;
+    c->checked = !c->checked;
+    vui_invalidate(w);
+    if (c->on_toggle)
+        c->on_toggle(w, c->ctx);
+}
+
+static int checkbox_event(vui_widget *w, const struct vui_event *e)
+{
+    if ((e->type == VUI_POINTER_DOWN && e->button == 0) || (e->type == VUI_KEY && e->key == VUI_KEY_SPACE))
+    {
+        checkbox_toggle(w);
+        return 1;
+    }
+    return 0;
+}
+
+static void checkbox_destroy(vui_widget *w)
+{
+    free(((struct checkbox *)w)->text);
+}
+
+static const struct vui_ops checkbox_ops = { checkbox_measure, NULL, checkbox_draw, checkbox_event, checkbox_destroy };
+
+vui_widget *vui_checkbox(vui_widget *parent, const char *text, bool checked, vui_callback on_toggle, void *ctx)
+{
+    struct checkbox *c = new_widget(sizeof(*c), parent, &checkbox_ops);
+    c->text = xstrdup(text);
+    c->checked = checked;
+    c->on_toggle = on_toggle;
+    c->ctx = ctx;
+    c->base.flags = VUI_FOCUSABLE;
+    return &c->base;
+}
+
+bool vui_checkbox_checked(vui_widget *checkbox)
+{
+    return ((struct checkbox *)checkbox)->checked;
+}
+
+void vui_checkbox_set(vui_widget *checkbox, bool checked)
+{
+    struct checkbox *c = (struct checkbox *)checkbox;
+    if (c->checked != checked)
+    {
+        c->checked = checked;
+        vui_invalidate(checkbox);
+    }
+}
+
+// ---- textbox ----
+
+struct textbox {
+    vui_widget base;
+    char *buf;               // len characters, NUL-terminated, cap bytes
+    int len, cap, cur, scroll, columns;
+    bool password;
+    vui_callback on_enter, on_change;
+    void *enter_ctx, *change_ctx;
+};
+
+#define FIELD_PAD 4
+
+static int textbox_visible(vui_widget *w) // characters that fit
+{
+    return imax(1, (w->w - 2 * FIELD_PAD) / VUI_FONT_W);
+}
+
+static void textbox_scroll(vui_widget *w)
+{
+    struct textbox *t = (struct textbox *)w;
+    int vis = textbox_visible(w);
+    if (t->cur < t->scroll)
+        t->scroll = t->cur;
+    if (t->cur - t->scroll > vis - 1)
+        t->scroll = t->cur - (vis - 1);
+}
+
+static void textbox_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = ((struct textbox *)w)->columns * VUI_FONT_W + 2 * FIELD_PAD;
+    *ph = VUI_FONT_H + 2 * FIELD_PAD;
+}
+
+static void textbox_layout(vui_widget *w)
+{
+    textbox_scroll(w);
+}
+
+static void textbox_draw(vui_widget *w)
+{
+    struct textbox *t = (struct textbox *)w;
+    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
+    vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    int x = w->x + FIELD_PAD, y = w->y + FIELD_PAD, n = imin(t->len - t->scroll, textbox_visible(w));
+    if (t->password)
+        for (int i = 0; i < n; i++)
+            vui_text_n(w->win, x + i * VUI_FONT_W, y, "*", 1, vui_theme.field_fg);
+    else
+        vui_text_n(w->win, x, y, t->buf + t->scroll, n, vui_theme.field_fg);
+    if (vui_has_focus(w))
+        vui_fill(w->win, x + (t->cur - t->scroll) * VUI_FONT_W, y, 1, VUI_FONT_H, vui_theme.field_fg);
+}
+
+static void textbox_edited(vui_widget *w)
+{
+    struct textbox *t = (struct textbox *)w;
+    textbox_scroll(w);
+    vui_invalidate(w);
+    if (t->on_change)
+        t->on_change(w, t->change_ctx);
+}
+
+static void textbox_grow(struct textbox *t, int extra)
+{
+    if (t->len + extra + 1 <= t->cap)
+        return;
+    int cap = imax(t->cap * 2, t->len + extra + 16);
+    char *bigger = realloc(t->buf, cap);
+    if (bigger == NULL)
+        abort();
+    t->buf = bigger;
+    t->cap = cap;
+}
+
+static int textbox_event(vui_widget *w, const struct vui_event *e)
+{
+    // shortcut: ASCII only, no selection, clipboard or undo; M28 brings the clipboard
+    struct textbox *t = (struct textbox *)w;
+    if (e->type == VUI_POINTER_DOWN && e->button == 0)
+    {
+        int col = (e->x - w->x - FIELD_PAD + VUI_FONT_W / 2) / VUI_FONT_W; // the nearest gap
+        t->cur = imax(0, imin(t->scroll + col, t->len));
+        textbox_scroll(w);
+        vui_invalidate(w);
+        return 1;
+    }
+    if (e->type != VUI_KEY)
+        return 0;
+    if (e->ch >= 32 && e->ch < 127 && !(e->mods & (VUI_CTRL | VUI_ALT)))
+    {
+        textbox_grow(t, 1);
+        memmove(t->buf + t->cur + 1, t->buf + t->cur, t->len - t->cur + 1);
+        t->buf[t->cur++] = (char)e->ch;
+        t->len++;
+        textbox_edited(w);
+        return 1;
+    }
+    switch (e->key)
+    {
+    case VUI_KEY_BACKSPACE:
+        if (t->cur > 0)
+        {
+            memmove(t->buf + t->cur - 1, t->buf + t->cur, t->len - t->cur + 1);
+            t->cur--;
+            t->len--;
+            textbox_edited(w);
+        }
+        return 1;
+    case VUI_KEY_DELETE:
+        if (t->cur < t->len)
+        {
+            memmove(t->buf + t->cur, t->buf + t->cur + 1, t->len - t->cur);
+            t->len--;
+            textbox_edited(w);
+        }
+        return 1;
+    case VUI_KEY_LEFT:
+    case VUI_KEY_RIGHT:
+    case VUI_KEY_HOME:
+    case VUI_KEY_END:
+        t->cur = e->key == VUI_KEY_LEFT ? imax(t->cur - 1, 0) : e->key == VUI_KEY_RIGHT ? imin(t->cur + 1, t->len)
+               : e->key == VUI_KEY_HOME ? 0 : t->len;
+        textbox_scroll(w);
+        vui_invalidate(w);
+        return 1;
+    case VUI_KEY_ENTER:
+        if (t->on_enter == NULL)
+            return 0;
+        t->on_enter(w, t->enter_ctx);
+        return 1;
+    }
+    return 0;
+}
+
+static void textbox_destroy(vui_widget *w)
+{
+    free(((struct textbox *)w)->buf);
+}
+
+static const struct vui_ops textbox_ops = { textbox_measure, textbox_layout, textbox_draw, textbox_event, textbox_destroy };
+
+vui_widget *vui_textbox(vui_widget *parent, int columns)
+{
+    struct textbox *t = new_widget(sizeof(*t), parent, &textbox_ops);
+    t->columns = columns > 0 ? columns : 20;
+    t->cap = 32;
+    t->buf = xcalloc(t->cap);
+    t->base.flags = VUI_FOCUSABLE;
+    return &t->base;
+}
+
+void vui_textbox_set_password(vui_widget *tb, bool password)
+{
+    ((struct textbox *)tb)->password = password;
+    vui_invalidate(tb);
+}
+
+const char *vui_textbox_text(vui_widget *tb)
+{
+    return ((struct textbox *)tb)->buf;
+}
+
+void vui_textbox_set_text(vui_widget *tb, const char *text)
+{
+    struct textbox *t = (struct textbox *)tb;
+    t->len = 0;
+    textbox_grow(t, (int)strlen(text));
+    t->len = (int)strlen(text);
+    memcpy(t->buf, text, t->len + 1);
+    t->cur = t->len;
+    t->scroll = 0;
+    textbox_scroll(tb);
+    vui_invalidate(tb);
+}
+
+void vui_textbox_on_enter(vui_widget *tb, vui_callback cb, void *ctx)
+{
+    ((struct textbox *)tb)->on_enter = cb;
+    ((struct textbox *)tb)->enter_ctx = ctx;
+}
+
+void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx)
+{
+    ((struct textbox *)tb)->on_change = cb;
+    ((struct textbox *)tb)->change_ctx = ctx;
+}
+
+// ---- list ----
+
+struct list {
+    vui_widget base;
+    char **items;
+    int n, cap, rows, selected, top;
+    vui_callback on_select;
+    void *ctx;
+};
+
+#define ROW_H (VUI_FONT_H + 2)
+#define BAR_W 6
+
+static void list_measure(vui_widget *w, int *pw, int *ph)
+{
+    struct list *l = (struct list *)w;
+    int widest = 12 * VUI_FONT_W;
+    for (int i = 0; i < l->n; i++)
+        widest = imax(widest, vui_text_width(l->items[i]));
+    *pw = widest + 2 * FIELD_PAD + BAR_W;
+    *ph = l->rows * ROW_H + 2;
+}
+
+static void list_draw(vui_widget *w)
+{
+    struct list *l = (struct list *)w;
+    vui_window *win = w->win;
+    vui_fill(win, w->x, w->y, w->w, w->h, vui_theme.field);
+    vui_frame(win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    for (int r = 0; r < l->rows && l->top + r < l->n; r++)
+    {
+        int i = l->top + r, y = w->y + 1 + r * ROW_H;
+        bool sel = i == l->selected;
+        if (sel)
+            vui_fill(win, w->x + 1, y, w->w - 2 - BAR_W, ROW_H, vui_theme.accent);
+        vui_text(win, w->x + FIELD_PAD, y + 1, l->items[i], sel ? vui_theme.accent_fg : vui_theme.field_fg);
+    }
+    if (l->n > l->rows) // a scroll bar: where the visible rows are among all of them
+    {
+        int track = w->h - 2, thumb = imax(6, track * l->rows / l->n);
+        int at = (track - thumb) * l->top / (l->n - l->rows);
+        vui_fill(win, w->x + w->w - 1 - BAR_W, w->y + 1 + at, BAR_W, thumb, vui_theme.border);
+    }
+}
+
+static void list_show_selected(struct list *l)
+{
+    if (l->selected < l->top)
+        l->top = l->selected;
+    if (l->selected >= l->top + l->rows)
+        l->top = l->selected - l->rows + 1;
+}
+
+// the user (not the program) picked row i
+static void list_pick(vui_widget *w, int i)
+{
+    struct list *l = (struct list *)w;
+    if (i < 0 || i >= l->n || i == l->selected)
+        return;
+    l->selected = i;
+    list_show_selected(l);
+    vui_invalidate(w);
+    if (l->on_select)
+        l->on_select(w, l->ctx);
+}
+
+static int list_event(vui_widget *w, const struct vui_event *e)
+{
+    struct list *l = (struct list *)w;
+    if (e->type == VUI_POINTER_DOWN && e->button == 0)
+    {
+        list_pick(w, l->top + (e->y - w->y - 1) / ROW_H);
+        return 1;
+    }
+    if (e->type != VUI_KEY)
+        return 0;
+    int at = l->selected < 0 ? 0 : l->selected;
+    switch (e->key)
+    {
+    case VUI_KEY_UP:   list_pick(w, l->selected < 0 ? l->n - 1 : at - 1); return 1;
+    case VUI_KEY_DOWN: list_pick(w, l->selected < 0 ? 0 : at + 1); return 1;
+    case VUI_KEY_HOME: list_pick(w, 0); return 1;
+    case VUI_KEY_END:  list_pick(w, l->n - 1); return 1;
+    case 104:          list_pick(w, imax(at - l->rows, 0)); return 1;          // page up
+    case 109:          list_pick(w, imin(at + l->rows, l->n - 1)); return 1;   // page down
+    }
+    return 0;
+}
+
+static void list_destroy(vui_widget *w)
+{
+    struct list *l = (struct list *)w;
+    for (int i = 0; i < l->n; i++)
+        free(l->items[i]);
+    free(l->items);
+}
+
+static const struct vui_ops list_ops = { list_measure, NULL, list_draw, list_event, list_destroy };
+
+vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx)
+{
+    struct list *l = new_widget(sizeof(*l), parent, &list_ops);
+    l->rows = rows > 0 ? rows : 5;
+    l->selected = -1;
+    l->on_select = on_select;
+    l->ctx = ctx;
+    l->base.flags = VUI_FOCUSABLE;
+    return &l->base;
+}
+
+int vui_list_add(vui_widget *list, const char *text)
+{
+    struct list *l = (struct list *)list;
+    if (l->n == l->cap)
+    {
+        l->cap = l->cap ? l->cap * 2 : 8;
+        l->items = realloc(l->items, l->cap * sizeof(*l->items));
+        if (l->items == NULL)
+            abort();
+    }
+    l->items[l->n] = xstrdup(text);
+    vui_changed(list);
+    return l->n++;
+}
+
+void vui_list_clear(vui_widget *list)
+{
+    struct list *l = (struct list *)list;
+    for (int i = 0; i < l->n; i++)
+        free(l->items[i]);
+    l->n = 0;
+    l->selected = -1;
+    l->top = 0;
+    vui_changed(list);
+}
+
+int vui_list_count(vui_widget *list) { return ((struct list *)list)->n; }
+int vui_list_selected(vui_widget *list) { return ((struct list *)list)->selected; }
+
+const char *vui_list_item(vui_widget *list, int index)
+{
+    struct list *l = (struct list *)list;
+    return index >= 0 && index < l->n ? l->items[index] : NULL;
+}
+
+void vui_list_select(vui_widget *list, int index)
+{
+    struct list *l = (struct list *)list;
+    if (index < -1 || index >= l->n)
+        return;
+    l->selected = index;
+    if (index >= 0)
+        list_show_selected(l);
+    vui_invalidate(list);
+}
+
+// ---- canvas ----
+
+struct canvas {
+    vui_widget base;
+    uint32_t *px;
+    int cw, ch;
+    vui_canvas_event on_event;
+    void *ctx;
+};
+
+static void canvas_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = ((struct canvas *)w)->cw;
+    *ph = ((struct canvas *)w)->ch;
+}
+
+static void canvas_draw(vui_widget *w)
+{
+    struct canvas *c = (struct canvas *)w;
+    vui_window *win = w->win;
+    int x0 = imax(imax(w->x, win->cx0), 0), x1 = imin(imin(w->x + c->cw, w->x + w->w), win->cx1);
+    int y0 = imax(w->y, win->cy0), y1 = imin(imin(w->y + c->ch, w->y + w->h), win->cy1);
+    for (int y = y0; y < y1 && x0 < x1; y++)
+        memcpy(&win->px[y * win->w + x0], &c->px[(y - w->y) * c->cw + (x0 - w->x)], (x1 - x0) * 4);
+}
+
+static int canvas_event(vui_widget *w, const struct vui_event *e)
+{
+    struct canvas *c = (struct canvas *)w;
+    if (c->on_event == NULL)
+        return 0;
+    struct vui_event rel = *e;
+    rel.x -= w->x;
+    rel.y -= w->y;
+    c->on_event(w, &rel, c->ctx);
+    return e->type != VUI_KEY; // keys also go on to the window's vui_on_key
+}
+
+static void canvas_destroy(vui_widget *w)
+{
+    free(((struct canvas *)w)->px);
+}
+
+static const struct vui_ops canvas_ops = { canvas_measure, NULL, canvas_draw, canvas_event, canvas_destroy };
+
+vui_widget *vui_canvas(vui_widget *parent, int width, int height, vui_canvas_event on_event, void *ctx)
+{
+    struct canvas *c = new_widget(sizeof(*c), parent, &canvas_ops);
+    c->cw = imax(width, 1);
+    c->ch = imax(height, 1);
+    c->px = xcalloc((size_t)c->cw * c->ch * 4);
+    for (int i = 0; i < c->cw * c->ch; i++)
+        c->px[i] = 0xFFFFFF;
+    c->on_event = on_event;
+    c->ctx = ctx;
+    c->base.flags = VUI_FOCUSABLE;
+    return &c->base;
+}
+
+uint32_t *vui_canvas_pixels(vui_widget *canvas, int *width, int *height)
+{
+    struct canvas *c = (struct canvas *)canvas;
+    *width = c->cw;
+    *height = c->ch;
+    return c->px;
+}
+
+void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int height)
+{
+    int x0 = imax(x, 0), y0 = imax(y, 0);
+    int x1 = imin(x + width, ((struct canvas *)canvas)->cw), y1 = imin(y + height, ((struct canvas *)canvas)->ch);
+    if (x0 < x1 && y0 < y1)
+        dirty_rect(canvas->win, canvas->x + x0, canvas->y + y0, x1 - x0, y1 - y0);
+}
+
+// ---- the window ----
+
+static vui_window *the_window; // shortcut: one window per program, as wm gives one buffer (M28)
+
+vui_window *vui_window_new(const char *title, int width, int height)
+{
+    size_t size;
+    if (the_window || width < 0 || height < 0)
+        return NULL;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL || (width > 0 && height > 0 && (size_t)width * height * 4 > size))
+        return NULL;
+    vui_window *win = xcalloc(sizeof(*win));
+    win->px = px;
+    win->size = size;
+    win->req_w = width;
+    win->req_h = height;
+    snprintf(win->title, sizeof(win->title), "%s", title);
+    win->active = true; // until wm says otherwise
+    win->need_layout = true;
+    win->next_timer = 1;
+    for (int i = 0; i < MAX_WATCHES; i++)
+        win->watches[i].fd = -1;
+    win->root = xcalloc(sizeof(struct box));
+    win->root->ops = &box_ops;
+    win->root->win = win;
+    ((struct box *)win->root)->padding = 8;
+    ((struct box *)win->root)->spacing = 6;
+    the_window = win;
+    return win;
+}
+
+void vui_window_set_title(vui_window *win, const char *title)
+{
+    snprintf(win->title, sizeof(win->title), "%s", title);
+    if (win->opened)
+        wm_set_title(win->title);
+}
+
+void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx)
+{
+    win->on_close = cb;
+    win->close_ctx = ctx;
+}
+
+void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx)
+{
+    win->on_key = cb;
+    win->key_ctx = ctx;
+}
+
+void vui_quit(vui_window *win)
+{
+    win->quit = true;
+}
+
+bool vui_last_present(vui_window *win, int *y0, int *y1)
+{
+    *y0 = win->last_y0;
+    *y1 = win->last_y1;
+    return win->presents > 0;
+}
+
+int vui_presents(vui_window *win)
+{
+    return win->presents;
+}
+
+int vui_update(vui_window *win)
+{
+    if (win->need_layout)
+    {
+        vui_measure(win->root);
+        if (!win->sized)
+        {
+            win->w = imax(win->req_w ? win->req_w : win->root->pw, 1);
+            win->h = imax(win->req_h ? win->req_h : win->root->ph, 1);
+            if ((size_t)win->w * win->h * 4 > win->size) // the buffer is the screen: a window can't be bigger
+                win->h = (int)(win->size / ((size_t)win->w * 4));
+            win->cx1 = win->w;
+            win->cy1 = win->h;
+            win->sized = true;
+        }
+        vui_place(win->root, 0, 0, win->w, win->h);
+        win->need_layout = false;
+        if (win->focus == NULL && collect_focusable(win->root, NULL, 0) > 0)
+            move_focus(win, 1);
+        dirty_all(win);
+    }
+    if (win->dx0 >= win->dx1 && win->opened)
+        return 0;
+    if (win->dx0 >= win->dx1) // a window without anything to draw still opens
+        dirty_all(win);
+
+    win->cx0 = win->dx0; win->cy0 = win->dy0; win->cx1 = win->dx1; win->cy1 = win->dy1;
+    draw_tree(win->root);
+    int y0 = win->dy0, y1 = win->dy1;
+    win->cx0 = win->cy0 = 0;
+    win->cx1 = win->w;
+    win->cy1 = win->h;
+    win->dx0 = win->dx1 = win->dy0 = win->dy1 = 0;
+
+    if (!win->opened) // the first present opens the window, with all of it
+    {
+        wm_set_title(win->title);
+        y0 = 0;
+        y1 = win->h;
+        win->opened = true;
+    }
+    win->last_y0 = y0;
+    win->last_y1 = y1;
+    win->presents++;
+    return wm_present_rows(win->w, win->h, y0, y1) < 0 ? -1 : 0;
+}
+
+// ---- input ----
+
+// Linux key codes to US characters: each row starts at its first code.
+// shortcut: US layout only and no key repeat (wm sends one press); layouts come in M28
+static int key_char(int code, bool shift, bool caps)
+{
+    static const struct { int first; const char *lower, *upper; } rows[] = {
+        { 2, "1234567890-=", "!@#$%^&*()_+" },
+        { 16, "qwertyuiop[]", "QWERTYUIOP{}" },
+        { 30, "asdfghjkl;'`", "ASDFGHJKL:\"~" },
+        { 43, "\\", "|" },
+        { 44, "zxcvbnm,./", "ZXCVBNM<>?" },
+        { 57, " ", " " },
+    };
+    for (size_t r = 0; r < sizeof(rows) / sizeof(rows[0]); r++)
+    {
+        int i = code - rows[r].first;
+        if (i >= 0 && i < (int)strlen(rows[r].lower))
+        {
+            char c = rows[r].lower[i];
+            bool letter = c >= 'a' && c <= 'z';
+            return (letter ? shift != caps : shift) ? rows[r].upper[i] : c;
+        }
+    }
+    return 0;
+}
+
+static void set_hover(vui_window *win, vui_widget *w)
+{
+    // shortcut: wm sends pointer events only over a window, so a pointer that leaves it never clears
+    // the hover; wm should tell the window (M28)
+    if (win->hover == w)
+        return;
+    if (win->hover && win->hover->ops->event)
+    {
+        struct vui_event leave = { .type = VUI_POINTER_LEAVE, .x = -1, .y = -1 };
+        win->hover->ops->event(win->hover, &leave);
+    }
+    win->hover = w;
+}
+
+static int deliver(vui_widget *w, const struct vui_event *e)
+{
+    return w && w->ops->event ? w->ops->event(w, e) : 0;
+}
+
+static void on_pointer(vui_window *win, int x, int y, int buttons)
+{
+    vui_widget *under = hit(win->root, x, y);
+    vui_widget *target = win->grab ? win->grab : under;
+    if (!win->grab)
+        set_hover(win, under);
+    struct vui_event e = { .type = VUI_POINTER_MOVE, .x = x, .y = y };
+    if (x != win->pointer_x || y != win->pointer_y || buttons == win->buttons)
+        deliver(target, &e);
+    win->pointer_x = x;
+    win->pointer_y = y;
+    for (int b = 0; b < 3; b++)
+    {
+        int bit = 1 << b;
+        if (!((buttons ^ win->buttons) & bit))
+            continue;
+        e.button = b;
+        if (buttons & bit)
+        {
+            if (!win->grab)
+            {
+                win->grab = under;
+                for (vui_widget *f = under; f; f = f->parent) // the keys go to what was clicked
+                    if (f->flags & VUI_FOCUSABLE)
+                    {
+                        vui_focus(f);
+                        break;
+                    }
+            }
+            e.type = VUI_POINTER_DOWN;
+            deliver(win->grab, &e);
+        }
+        else
+        {
+            e.type = VUI_POINTER_UP;
+            deliver(win->grab ? win->grab : target, &e);
+        }
+    }
+    win->buttons = buttons;
+    if (buttons == 0 && win->grab)
+    {
+        win->grab = NULL;
+        set_hover(win, hit(win->root, x, y)); // the pointer may have left what it pressed
+    }
+}
+
+static void on_key(vui_window *win, int code, bool pressed)
+{
+    switch (code)
+    {
+    case 42: case 54: win->mods = pressed ? win->mods | VUI_SHIFT : win->mods & ~VUI_SHIFT; return;
+    case 29: case 97: win->mods = pressed ? win->mods | VUI_CTRL : win->mods & ~VUI_CTRL; return;
+    case 56: case 100: win->mods = pressed ? win->mods | VUI_ALT : win->mods & ~VUI_ALT; return;
+    case 58: win->caps ^= pressed; return;
+    }
+    if (!pressed)
+        return;
+    if (code == 96)
+        code = VUI_KEY_ENTER; // the keypad's
+    if (code == VUI_KEY_TAB)
+    {
+        move_focus(win, win->mods & VUI_SHIFT ? -1 : 1);
+        return;
+    }
+    struct vui_event e = { .type = VUI_KEY, .key = code, .mods = win->mods };
+    e.ch = win->mods & (VUI_CTRL | VUI_ALT) ? 0 : key_char(code, win->mods & VUI_SHIFT, win->caps);
+    if (!deliver(win->focus, &e) && win->on_key)
+        win->on_key(win, &e, win->key_ctx);
+}
+
+void vui_handle_event(vui_window *win, const struct wm_event *e)
+{
+    switch (e->type)
+    {
+    case WM_KEY:
+        on_key(win, e->a, e->b != 0);
+        break;
+    case WM_POINTER:
+        on_pointer(win, e->a, e->b, e->c & 7);
+        break;
+    case WM_FOCUS:
+        win->active = e->a != 0;
+        if (win->focus)
+            vui_invalidate(win->focus);
+        break;
+    case WM_CLOSE:
+        if (win->on_close)
+            win->on_close(win, win->close_ctx);
+        else
+            win->quit = true;
+        break;
+    }
+}
+
+// ---- timers, descriptors and the loop ----
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int vui_timer(vui_window *win, int ms, bool repeat, vui_window_cb cb, void *ctx)
+{
+    for (int i = 0; i < MAX_TIMERS; i++)
+        if (win->timers[i].id == 0)
+        {
+            win->timers[i] = (struct timer){ win->next_timer++, now_ms() + ms, ms > 0 ? ms : 1, repeat, cb, ctx };
+            return win->timers[i].id;
+        }
+    return -1;
+}
+
+void vui_timer_cancel(vui_window *win, int id)
+{
+    for (int i = 0; i < MAX_TIMERS; i++)
+        if (win->timers[i].id == id)
+            win->timers[i].id = 0;
+}
+
+int vui_watch_fd(vui_window *win, int fd, void (*cb)(vui_window *win, int fd, void *ctx), void *ctx)
+{
+    for (int i = 0; i < MAX_WATCHES; i++)
+        if (win->watches[i].fd < 0)
+        {
+            win->watches[i] = (struct watch){ fd, cb, ctx };
+            return 0;
+        }
+    return -1;
+}
+
+void vui_unwatch_fd(vui_window *win, int fd)
+{
+    for (int i = 0; i < MAX_WATCHES; i++)
+        if (win->watches[i].fd == fd)
+            win->watches[i].fd = -1;
+}
+
+// everything wm has sent; -1 if it went away
+static int read_events(vui_window *win)
+{
+    struct wm_event e;
+    for (;;)
+    {
+        long n = read(WM_FD_EVENTS, &e, sizeof(e));
+        if (n == 0)
+            return -1;
+        if (n != (long)sizeof(e))
+            return 0; // nothing waiting (EAGAIN)
+        vui_handle_event(win, &e);
+    }
+}
+
+int vui_run(vui_window *win)
+{
+    while (!win->quit)
+    {
+        if (vui_update(win) < 0)
+            return -1;
+
+        struct pollfd fds[1 + MAX_WATCHES] = { { .fd = WM_FD_EVENTS, .events = POLLIN } };
+        int watched[MAX_WATCHES], n = 1;
+        for (int i = 0; i < MAX_WATCHES; i++)
+            if (win->watches[i].fd >= 0)
+            {
+                watched[n - 1] = i;
+                fds[n++] = (struct pollfd){ .fd = win->watches[i].fd, .events = POLLIN };
+            }
+        long long next = -1, now = now_ms();
+        for (int i = 0; i < MAX_TIMERS; i++)
+            if (win->timers[i].id && (next < 0 || win->timers[i].due < next))
+                next = win->timers[i].due;
+        int timeout = next < 0 ? -1 : next <= now ? 0 : (int)(next - now);
+        if (poll(fds, n, timeout) < 0 && errno != EINTR)
+            return -1;
+
+        if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) && read_events(win) < 0)
+            return -1;
+        for (int k = 1; k < n; k++)
+        {
+            struct watch w = win->watches[watched[k - 1]];
+            if ((fds[k].revents & (POLLIN | POLLHUP | POLLERR)) && w.fd == fds[k].fd) // a callback may have dropped it
+                w.cb(win, w.fd, w.ctx);
+        }
+        now = now_ms();
+        for (int i = 0; i < MAX_TIMERS; i++)
+        {
+            struct timer t = win->timers[i];
+            if (t.id == 0 || t.due > now)
+                continue;
+            if (t.repeat)
+                win->timers[i].due = now + t.interval;
+            else
+                win->timers[i].id = 0;
+            t.cb(win, t.ctx);
+        }
+    }
+    return 0;
+}

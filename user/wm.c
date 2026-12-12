@@ -2,7 +2,8 @@
 // window each (wm.h), and draws the windows over each other with a pointer. Programs are
 // separated by "+" (the VEL OS shell has no quotes):
 //   wm paint + doom -iwad /doom/doom.wad
-// Click a window to raise it; drag its title bar to move it; its red box asks it to close.
+// Click a window to raise it; drag its title bar (it shows the title the program set, or its name) to
+// move it; its red box asks it to close.
 // Keys go to the top window. Ctrl+Alt+Backspace quits; wm also ends when its last program does.
 #define _GNU_SOURCE // pipe2
 #include <errno.h>
@@ -17,6 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "raw_syscall.h"
+#include "vui/font8x16.h"
 #include "wm.h"
 
 #define MAX_CLIENTS 8
@@ -33,9 +35,10 @@ struct client {
     size_t size;
     uint32_t *frame;    // our copy of what it presented last: what we draw, so it never tears
     size_t frame_size;
+    char title[32];     // shown in its bar
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
-    uint8_t partial[sizeof(struct wm_present)]; // a request read in part
+    uint8_t partial[sizeof(struct wm_request)]; // a request read in part
     size_t npartial;
 };
 
@@ -83,10 +86,24 @@ static void fill(int x0, int y0, int x1, int y1, uint32_t color)
             back[y * screen.width + x] = color;
 }
 
+// the glyphs of the 8x16 font from x on, none past x_end
+static void draw_text(int x, int y, const char *s, int x_end, uint32_t color)
+{
+    for (; *s && x + 8 <= x_end; s++, x += 8)
+        for (int r = 0; r < 16; r++)
+        {
+            uint8_t bits = vel_font8x16[(uint8_t)*s * 16 + r];
+            for (int i = 0; i < 8; i++)
+                if (bits & (0x80 >> i))
+                    fill(x + i, y + r, x + i + 1, y + r + 1, color);
+        }
+}
+
 static void draw_window(struct client *c, bool top)
 {
     int right = c->x + (int)c->w;
     fill(c->x, c->y - BAR, right, c->y, top ? 0x3070C0 : 0x707070);
+    draw_text(c->x + 4, c->y - BAR + 1, c->title, right - CLOSE - 6, 0xFFFFFF);
     fill(right - CLOSE - 3, c->y - BAR + 3, right - 3, c->y - BAR + 3 + CLOSE, 0xD03030);
 
     int x0 = c->x < 0 ? 0 : c->x, x1 = right > (int)screen.width ? (int)screen.width : right;
@@ -140,6 +157,21 @@ static void send(struct client *c, uint32_t type, int a, int b, int d)
     write(c->events, &e, sizeof(e)); // full: it isn't reading, so it loses the event
 }
 
+static int focused = -1; // the window last told it has the keys
+
+// tells the window that lost the top, and the one that got it (WM_FOCUS)
+static void update_focus(void)
+{
+    int t = norder > 0 ? order[norder - 1] : -1;
+    if (t == focused)
+        return;
+    if (focused >= 0 && clients[focused].pid != 0)
+        send(&clients[focused], WM_FOCUS, 0, 0, 0);
+    focused = t;
+    if (t >= 0)
+        send(&clients[t], WM_FOCUS, 1, 0, 0);
+}
+
 static void raise_window(int idx)
 {
     int i = 0;
@@ -151,6 +183,7 @@ static void raise_window(int idx)
         order[i] = order[i + 1];
     order[norder - 1] = idx;
     dirty(0, screen.height); // the old top's bar changes colour too
+    update_focus();
 }
 
 static void forget(int idx)
@@ -173,6 +206,7 @@ static void forget(int idx)
     munmap(c->pixels, c->size);
     free(c->frame);
     c->pid = 0;
+    update_focus(); // after pid = 0: a window that is gone is told nothing
 }
 
 // starts argv (NULL-terminated) with a window buffer; -1 on failure
@@ -234,10 +268,12 @@ static int spawn(int idx, char **argv)
     fcntl(ak[1], F_SETFL, O_NONBLOCK); // a client that doesn't read its acks only loses them
     *c = (struct client){ .pid = pid, .events = ev[1], .requests = rq[0], .acks = ak[1], .pixels = c->pixels, .size = c->size,
                           .x = 40 + 40 * idx, .y = 40 + BAR + 40 * idx };
+    const char *name = strrchr(argv[0], '/');
+    snprintf(c->title, sizeof(c->title), "%s", name ? name + 1 : argv[0]);
     return 0;
 }
 
-static void present(int idx, const struct wm_present *r)
+static void present(int idx, const struct wm_request *r)
 {
     struct client *c = &clients[idx];
     size_t bytes = (size_t)r->width * r->height * 4;
@@ -251,13 +287,27 @@ static void present(int idx, const struct wm_present *r)
             c->frame = bigger;
             c->frame_size = bytes;
         }
-        memcpy(c->frame, c->pixels, bytes); // the client waits for the ack below meanwhile
-        if (c->w > 0)
+        // just the rows the client says changed, when the size is the same and the range makes
+        // sense; else the whole picture
+        bool same = c->w == r->width && c->h == r->height;
+        uint32_t y0 = 0, y1 = r->height;
+        if (same && r->y0 < r->y1 && r->y1 <= r->height)
+        {
+            y0 = r->y0;
+            y1 = r->y1;
+        }
+        size_t row = (size_t)r->width * 4;
+        // the client waits for the ack below meanwhile
+        memcpy((char *)c->frame + y0 * row, (char *)c->pixels + y0 * row, (y1 - y0) * row);
+        if (!same && c->w > 0)
             dirty_window(c); // where it was, if it shrinks
         bool first = c->w == 0;
         c->w = r->width;
         c->h = r->height;
-        dirty_window(c);
+        if (same)
+            dirty(c->y + (int)y0, c->y + (int)y1);
+        else
+            dirty_window(c);
         if (first)
             raise_window(idx);
     }
@@ -270,7 +320,7 @@ static void read_requests(int idx)
     struct client *c = &clients[idx];
     for (;;)
     {
-        uint8_t buf[sizeof(struct wm_present) * 32];
+        uint8_t buf[sizeof(struct wm_request) * 8];
         memcpy(buf, c->partial, c->npartial);
         long n = read(c->requests, buf + c->npartial, sizeof(buf) - c->npartial);
         if (n == 0)
@@ -281,11 +331,19 @@ static void read_requests(int idx)
         if (n < 0)
             return; // nothing waiting (EAGAIN)
         size_t have = c->npartial + n, done = 0;
-        for (; have - done >= sizeof(struct wm_present); done += sizeof(struct wm_present))
+        for (; have - done >= sizeof(struct wm_request); done += sizeof(struct wm_request))
         {
-            struct wm_present r;
+            struct wm_request r;
             memcpy(&r, buf + done, sizeof(r));
-            present(idx, &r);
+            if (r.type == WM_REQ_PRESENT)
+                present(idx, &r);
+            else if (r.type == WM_REQ_TITLE)
+            {
+                snprintf(c->title, sizeof(c->title), "%.31s", r.title); // a client's string may lack the NUL
+                if (c->w > 0)
+                    dirty(c->y - BAR, c->y);
+            }
+            // anything else: a request from a newer client, ignored (and not acked)
         }
         c->npartial = have - done;
         memcpy(c->partial, buf + done, c->npartial);

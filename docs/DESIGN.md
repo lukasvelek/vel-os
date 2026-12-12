@@ -1,6 +1,6 @@
 # VEL OS – Design Document
 
-Status: draft · Last updated: 2026-12-05
+Status: draft · Last updated: 2026-12-12
 
 ## 1. Key decisions
 
@@ -101,7 +101,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M26d | Done | Terminals | ptys (`/dev/ptmx`, `/dev/pts/N`) with the tty line discipline moved onto them; `setsid` and controlling terminals; `ioctl` (`TIOCGWINSZ`, termios, `/dev/input` ranges) (see §7, "How M26d works") | A program on a pty sees its window size and gets Ctrl-C |
 | M26e | Done | Local sockets | AF_UNIX stream sockets (paths in the VFS) with `SCM_RIGHTS` (see §7, "How M26e works") | A client connects to a running server over AF_UNIX and receives an shm fd |
 | M26f | Done | System services | USB hot plug (port change events, hubs' status endpoints, stall recovery); a small `/proc` (process list, `meminfo`, `mounts`); hashed passwords (sha512-crypt or yescrypt behind `auth.h`, before the M27 greeter); DNS server from DHCP written to `resolv.conf`, clock sync with lwIP's SNTP, `clock_settime`, a time zone for `date` (see §7, "How M26f works") | A mouse plugged in after boot works; `ps` reads `/proc`; `/etc/shadow` holds no plain-text password; `date` prints the local time after an SNTP sync |
-| M26g | Planned | UI library (`libvui`) | A client-side widget toolkit over the wm protocol, static `libvui.a` in `user/vui/`, installed as `<velos/vui.h>`; wm stays a pixel compositor and each app draws its own widgets into its shm buffer. A retained widget tree where every widget, built-in or the app's own, is a struct with `measure`/`layout`/`draw`/`event` ops; `vui_window_new`, vbox/hbox layout, label, button, textbox (also as a password field), checkbox, list, and `canvas` (raw pixels and events, for paint-style apps); callbacks such as `vui_button(parent, text, on_click, ctx)`; `vui_run` as the event loop (blocks in `poll` on the events fd, hit-tests pointer events, sends keys to the focused widget, Tab moves focus, redraws only invalidated widgets, then presents), with `vui_timer` and `vui_watch_fd` so apps never write their own loop; the 8x16 bitmap font Flanterm already has and a small colour theme (TrueType comes in M28); in wm: titles (`WM_SET_TITLE`) and a `WM_FOCUS` event, with requests made tagged so later ones fit | `paint` is rebuilt on libvui with a Clear button, without a `usleep` loop; `make test` drives a test client with synthetic events and checks that a click calls the button's callback, typed keys reach the focused textbox, Tab moves focus and only the invalidated rows are presented |
+| M26g | Done | UI library (`libvui`) | A client-side widget toolkit over the wm protocol, static `libvui.a` in `user/vui/`, installed as `<velos/vui.h>`; wm stays a pixel compositor and each app draws its own widgets into its shm buffer. A retained widget tree where every widget, built-in or the app's own, is a struct with `measure`/`layout`/`draw`/`event` ops; `vui_window_new`, vbox/hbox layout, label, button, textbox (also as a password field), checkbox, list, and `canvas` (raw pixels and events, for paint-style apps); callbacks such as `vui_button(parent, text, on_click, ctx)`; `vui_run` as the event loop (blocks in `poll` on the events fd, hit-tests pointer events, sends keys to the focused widget, Tab moves focus, redraws only invalidated widgets, then presents), with `vui_timer` and `vui_watch_fd` so apps never write their own loop; the 8x16 bitmap font Flanterm already has and a small colour theme (TrueType comes in M28); in wm: titles (`WM_REQ_TITLE`) and a `WM_FOCUS` event, with requests made tagged so later ones fit (see §7, "How M26g works") | `paint` is rebuilt on libvui with a Clear button, without a `usleep` loop; `make test` drives a test client with synthetic events and checks that a click calls the button's callback, typed keys reach the focused textbox, Tab moves focus and only the invalidated rows are presented |
 | M27 | Planned | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
 | M28 | Planned | Complete window manager & apps | Several windows per program, titles, resize, maximize/minimize, Alt+Tab, clipboard, cursor shapes; scroll wheel, USB key repeat, double-click, keyboard layouts (Czech first); fonts (libschrift or stb_truetype, behind M26g's text functions), and in libvui a `WM_RESIZE` event and several windows per program (each window's shm fd passed over M26e's AF_UNIX); virtio-gpu with its own resources (resolution change, hardware cursor); file manager, text editor, settings (resolution, layout, volume), image viewer, task manager (process list via `/proc` or a syscall), package store (a graphical front end over M25's `vpkg`) | Everyday use (files, editing, settings, installing apps) works from the desktop alone |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
@@ -1004,6 +1004,62 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   from `/dev/input`. make test runs `/bin/test` twice; the second time the helper unplugs the mouse
   (`device_del`) before plugging it in again, so the detach path runs too.
 
+### How M26g works
+
+- **libvui** (`user/vui/vui.c`, `vui.h`, `font8x16.h`) is a client-side widget toolkit: wm stays a
+  pixel compositor and each program draws its own widgets into its window buffer. `make` builds
+  `libvui.a` and installs it and `vui.h` in the sysroot (`<velos/vui.h>`); a program links it ahead of
+  libc (`VUI_BINS` in the Makefile). One file, no dependency beyond mlibc and `<velos/wm.h>`.
+- **Widgets.** A retained tree. Every widget, built in or the program's own, is a struct that
+  starts with a `vui_widget` and has `struct vui_ops`: `measure` (preferred size), `layout` (place the
+  children), `draw` and `event` (and `destroy`). Layout is two passes: measure bottom up, then
+  place top down. A box (`vui_vbox`, `vui_hbox`; the window's `vui_root` is a vbox) gives each child
+  its preferred size along its axis and the full width or height across it, and shares what is left
+  among children marked `vui_expand`. Built in: label, button, checkbox, textbox (also a password
+  field), list (scrolls, up/down/Home/End/PageUp/PageDown) and canvas (its own `width x height`
+  pixels, to draw into, and raw pointer and key events relative to it). `vui_button(parent, text,
+  on_click, ctx)` and the others take a callback and a context. The drawing calls a `draw` op
+  uses (`vui_fill`, `vui_frame`, `vui_text`) are public, and `vui_theme` holds the colours.
+- **Text** is the 8x16 font Flanterm's console has (`font8x16.h` is a copy of its table, which wm
+  also uses for titles), bytes without UTF-8; TrueType comes in M28 behind these text functions.
+- **Events and focus.** `vui_run` blocks in `poll` on wm's events fd, the descriptors given to
+  `vui_watch_fd` and the earliest `vui_timer`, so a program never writes its own loop. wm's events
+  become `struct vui_event`s: a pointer event goes to the widget under the pointer (hit test), and
+  a button press makes that widget the one that gets the pointer until the button is up (a button
+  released outside doesn't click; a canvas keeps getting a drag that leaves it) and gives the
+  nearest focusable widget the keys. Keys go to the focused widget; Tab and Shift+Tab move the
+  focus through the focusable widgets in tree order (the window handles them, widgets never see
+  Tab); a key no widget used goes to `vui_on_key` (paint's Escape). Key codes become characters
+  with a US layout table, tracking Shift, Ctrl, Alt and Caps Lock from the press and release events.
+  `WM_FOCUS` tells the window whether it is on top: a window that isn't draws no focus rings or
+  cursor.
+- **Drawing only what changed.** Changing a widget invalidates the rectangle it covers
+  (`vui_invalidate`; `vui_changed` first measures it again and lays everything out if its preferred
+  size changed). The window keeps one dirty rectangle, the union of what was invalidated;
+  `vui_update` clips the drawing to it, draws the widgets that touch it (parents paint their
+  background first, so nothing is erased), and presents just its rows.
+- **The wm protocol changed to carry that.** Requests on fd 5 are now one tagged struct
+  (`struct wm_request`): `WM_REQ_PRESENT` has `y0`/`y1`, the rows that changed since the last present
+  of the same size, and wm copies and redraws only those (a new size, or `y0 >= y1`, is everything);
+  `WM_REQ_TITLE` sets the title wm draws in the bar (a program's name until it sets one; no ack).
+  wm ignores kinds it doesn't know, so later requests fit; the new event `WM_FOCUS` (`a` = 1 the
+  window is on top and gets the keys, 0 it lost them) is sent when the top window changes and once
+  when a window opens, and clients that don't know it ignore it (SDL's driver does). `wm_present` is
+  unchanged for programs (SDL); `wm_present_rows` and `wm_set_title` are new.
+- **paint** is rebuilt on libvui: a canvas the left button paints on (the right one clears), a
+  Clear button, keys 1-5 for the colour, Escape to quit, with no `usleep` loop.
+- **Testing.** `vui_handle_event` and `vui_update` are the pieces of `vui_run`, so a test can drive
+  the toolkit with synthetic events. `make test` runs `wm /bin/test --vui-client`: widgets in a
+  window; a click on the button (down, then up) calls its callback and one released elsewhere
+  doesn't; typed keys reach the focused textbox and not the button; Tab and Shift+Tab move the focus;
+  an update with nothing invalid presents nothing; the first present is the whole window and the one
+  after a button press is only the button's rows. wm's side of that is checked too: the test leaves
+  a marker pixel in a row that was not presented and one in a row that was, and only the second
+  reaches the screen. The existing `wm-client` test now expects a `WM_FOCUS` event when its window
+  opens. The toolkit was also run on the build machine against a fake wm (a shared buffer and pipes)
+  under AddressSanitizer and UBSan, with a longer script (list, checkbox, canvas drag outside the
+  canvas, timers, a watched descriptor, the close box).
+
 ### Automated testing (from M11)
 
 `make test` boots the test disk image headless in QEMU with a test `init`. The test init
@@ -1200,7 +1256,14 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/mlibc/sysdeps.cpp:735` | accept4 can't make a non-blocking socket; close-on-exec doesn't exist yet |
 | `user/mlibc/thread.cpp:31` | no guard page below a thread's stack; mprotect one when a program overflows one |
 | `user/vpkg.c:514` | the record is written after the files, so a power cut mid-install leaves files no package owns (installing again then refuses them); write a journal first once that matters |
-| `user/wm.c:185` | what failed halfway stays open; wm starts few programs, once |
+| `user/wm.c:219` | what failed halfway stays open; wm starts few programs, once |
+| `user/vui/vui.c:13` | fixed tables of 16 timers and 8 watched descriptors; `vui_timer` and `vui_watch_fd` fail when full |
+| `user/vui/vui.c:64` | a failed allocation aborts: a toolkit that can't allocate can't draw |
+| `user/vui/vui.c:138` | one dirty rectangle, the union of everything invalidated; a list of rectangles if a window often changes in far apart places |
+| `user/vui/vui.c:715` | the textbox is ASCII only, with no selection, clipboard or undo; M28 brings the clipboard |
+| `user/vui/vui.c:1059` | one window per program (wm gives one buffer); M28 |
+| `user/vui/vui.c:1175` | US key layout only, and no key repeat (wm sends one press); layouts and repeat come in M28 |
+| `user/vui/vui.c:1201` | wm sends pointer events only over a window, so a pointer that leaves it never clears a hover (a button stays highlighted); wm should say when it leaves |
 
 ## 11. Suggested additions
 

@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M26f · Last updated: 2026-12-05
+Status: covers M0–M26g · Last updated: 2026-12-12
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -127,6 +127,7 @@ kernel/
 user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir (-p), rm, rmdir, date, shutdown, reboot, ping, fetch, vpkg; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
+user/vui/                 libvui, the widget toolkit over wm.h (M26g): vui.c, vui.h and the 8x16 font; built into build/sysroot/lib/libvui.a
 user/monocypher/          vendored Monocypher 4.0.2 (ed25519, SHA-512) for vpkg: do not edit
 root/                     files copied as is into the ext2 root (user/ programs go to /bin); etc/hosts, etc/services (the build adds etc/localtime and the etc/resolv.conf link)
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
@@ -302,7 +303,10 @@ the standard C and POSIX headers (`<stdio.h>`, `<unistd.h>`, `<sys/wait.h>`, ...
 `make` builds it against mlibc and puts it on the root disk as `/bin/<name>`. Not
 there yet: datagram AF_UNIX sockets (stream only, DESIGN.md, How M26e works).
 A program with a window is started by the window server (`wm prog args + prog args`) and uses
-`user/wm.h` (`<velos/wm.h>` for ports); `user/paint.c` is the example. One that takes over the whole
+the UI toolkit libvui (`#include <velos/vui.h>`, `user/vui/`; add the program to `VUI_BINS` in the
+Makefile to link it, DESIGN.md, How M26g works): widgets, an event loop and drawing only what
+changed; `user/paint.c` is the example. Programs that draw their own pixels (SDL, ports) use
+`user/wm.h` (`<velos/wm.h>`) directly. One that takes over the whole
 screen reads `/dev/input` and writes `/dev/fb0` (DESIGN.md, How M23 works). Sound is 48 kHz 16-bit
 stereo samples written to `/dev/dsp` (How M24 works); SDL programs get it through SDL's audio.
 Raw syscalls for tests go through `user/raw_syscall.h`.
