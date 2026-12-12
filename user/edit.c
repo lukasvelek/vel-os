@@ -277,7 +277,7 @@ static void save(const char *path, void *ctx)
 static void on_open(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    vui_file_dialog("Open", false, ".", load, (void *)1);
+    vui_file_dialog("Open", false, ".", NULL, load, (void *)1);
 }
 
 static void on_save(vui_widget *w, void *ctx)
@@ -289,7 +289,7 @@ static void on_save(vui_widget *w, void *ctx)
 static void on_save_as(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    vui_file_dialog("Save As", true, ".", save, NULL);
+    vui_file_dialog("Save As", true, ".", NULL, save, NULL);
 }
 
 static void on_file_menu(int item, void *ctx)

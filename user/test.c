@@ -1250,7 +1250,7 @@ static int vui_client(void)
     vui_window_close(ask2);
     dialog_path[0] = '\0';
     close(creat("/tmp/q", 0600)); // Save As of a file that exists asks first
-    vui_window *dlg = vui_file_dialog("Save As", true, "/tmp", dialog_done, NULL);
+    vui_window *dlg = vui_file_dialog("Save As", true, "/tmp", NULL, dialog_done, NULL);
     VCHECK(dlg != NULL && vui_update(dlg) == 0);
     if (dlg)
     {
@@ -1266,6 +1266,19 @@ static int vui_client(void)
         unlink("/tmp/q");
         vui_window_close(dlg);
     }
+    // M32b: the clipboard holds other types, a file dialog's filter
+    size_t clen = 0;
+    vui_clipboard_set_data("text/html", "<b>x</b>", 8);
+    vui_clipboard_set_data("application/x-foo", "\0\1\2", 3);
+    char *html = vui_clipboard_get_data("text/html", &clen);
+    VCHECK(html && clen == 8 && memcmp(html, "<b>x</b>", 8) == 0 && html[8] == 0);
+    free(html);
+    char *bin = vui_clipboard_get_data("application/x-foo", &clen);
+    VCHECK(bin && clen == 3 && bin[1] == 1);
+    free(bin);
+    VCHECK(vui_clipboard_get_data("text/none", &clen) == NULL && vui_clipboard_get_data("../etc", &clen) == NULL);
+    VCHECK(vui_filter_match(NULL, "a.bin") && vui_filter_match(".png .jpg", "A.PNG") && vui_filter_match(".png .jpg", "b.jpg")
+           && !vui_filter_match(".png .jpg", "c.txt") && !vui_filter_match(".png", "png"));
     // M32b: a menu: Down twice, Enter picks the second item once
     static const char *const menu_items[] = { "one", "two", "three" };
     menu_picked = -1;
@@ -1596,7 +1609,7 @@ static void test_audio(void)
 }
 
 // n clients of soundd each play 8 x 125 ms; the milliseconds they take, or -1 if one failed
-static long soundd_clients(const int16_t *tone, int n)
+static long soundd_clients(const int16_t *tone, int n, uint32_t rate)
 {
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -1607,7 +1620,7 @@ static long soundd_clients(const int16_t *tone, int n)
         if (kids[k] == 0)
         {
             int fd = sound_connect();
-            if (fd < 0 || sound_control(fd, SOUND_CLIENT_VOLUME, k ? 50 : 100) < 0)
+            if (fd < 0 || sound_control(fd, SOUND_CLIENT_VOLUME, k ? 50 : 100) < 0 || (rate != 48000 && sound_control(fd, SOUND_RATE, rate) < 0))
                 _exit(1);
             uint32_t header[2] = { SOUND_PCM, 48000 };
             for (int i = 0; i < 8; i++)
@@ -1645,8 +1658,10 @@ static void test_soundd(void)
     check(ctl >= 0, "soundd: listens on /tmp/sound");
 
     // two clients playing a second each at once take about as long as one (interleaved, twice as long; the limit is 1.6 times)
-    long one = soundd_clients(tone, 1), two = soundd_clients(tone, 2);
+    long one = soundd_clients(tone, 1, 48000), two = soundd_clients(tone, 2, 48000);
+    long half = soundd_clients(tone, 1, 24000); // the same bytes at half the rate make twice the frames
     check(one >= 300 && two >= 0 && two < one * 16 / 10, "soundd: two clients play at once, mixed");
+    check(one >= 300 && half > one * 16 / 10 && half < one * 26 / 10, "soundd: a client at 24 kHz is resampled to the card's rate");
 
     // a bad frame ends the connection; the server and the master volume are unharmed
     int bad = sound_connect();

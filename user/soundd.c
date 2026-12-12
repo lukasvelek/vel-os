@@ -6,9 +6,10 @@
 // from each client that has some, adds them with each client's volume, scales by the master volume,
 // clips and writes the result to the card (a blocking write, which paces the whole loop). The card
 // is opened for the first sound and closed after 200 ms without any, which plays out its last period.
-// shortcut: every client must send the card's format (SDL converts); resampling here when a raw
-// client wants another rate.
+// A client may say its rate (SOUND_RATE) and soundd converts it to the card's 48 kHz; the sample format is always
+// 16-bit signed stereo (SDL converts that).
 #include <poll.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -27,6 +28,12 @@ struct client
     uint32_t value;              // a control frame's payload so far
     int volume, len;             // percent; bytes in buf
     int eof;                     // closed or broke the protocol: dropped once its audio has played
+    uint32_t rate;               // the rate of its PCM (SOUND_RATE); 48000 is the card's and is copied as it is
+    uint32_t pos, step;          // resampling: where the next output frame lies between prev and the next input frame (16.16)
+    int16_t prev[2];
+    bool have_prev;
+    uint8_t part[4];             // the start of a frame the last read ended in the middle of
+    int nparts;
     int16_t buf[BUF_SIZE / 2];
 };
 
@@ -36,6 +43,51 @@ static int master = 100, dsp = -1;
 static int percent(uint32_t v)
 {
     return v > 100 ? 100 : (int)v;
+}
+
+// the most frames one input frame can make at the card's rate (1 when it is the card's)
+static int max_out(const struct client *c)
+{
+    return c->rate == 48000 ? 1 : (int)(48000 / c->rate) + 2;
+}
+
+// Linear interpolation from the client's rate to 48 kHz: reads what fits and appends the converted frames.
+// shortcut: linear, not a filtered resampler (aliasing when going down is not removed); stereo only
+static long resample(struct client *c)
+{
+    uint8_t in[1024];
+    int room = (BUF_SIZE - c->len) / 4 / max_out(c) * 4; // input bytes whose output surely fits
+    if (room > (int)sizeof(in) - 4)
+        room = (int)sizeof(in) - 4;
+    if (room < 4)
+        return 0;
+    memcpy(in, c->part, c->nparts);
+    long n = read(c->fd, in + c->nparts, c->left < (uint32_t)room ? c->left : (uint32_t)room);
+    if (n <= 0)
+        return -1;
+    c->left -= n;
+    int total = c->nparts + (int)n, frames = total / 4;
+    for (int f = 0; f < frames; f++)
+    {
+        const int16_t *cur = (const int16_t *)(in + f * 4);
+        if (!c->have_prev)
+        {
+            c->prev[0] = cur[0], c->prev[1] = cur[1];
+            c->have_prev = true;
+            c->pos = 0;
+        }
+        for (; c->pos < 65536; c->pos += c->step)
+        {
+            c->buf[c->len / 2] = c->prev[0] + (int)(((int64_t)(cur[0] - c->prev[0]) * c->pos) >> 16);
+            c->buf[c->len / 2 + 1] = c->prev[1] + (int)(((int64_t)(cur[1] - c->prev[1]) * c->pos) >> 16);
+            c->len += 4;
+        }
+        c->pos -= 65536;
+        c->prev[0] = cur[0], c->prev[1] = cur[1];
+    }
+    c->nparts = total - frames * 4;
+    memcpy(c->part, in + frames * 4, c->nparts);
+    return n;
 }
 
 // reads what its socket has: the header, then the payload; -1 when the client is to be dropped
@@ -52,18 +104,26 @@ static int feed(struct client *c)
         {
             c->left = c->hdr[1];
             c->value = 0;
-            if (c->hdr[0] > SOUND_GET_MASTER || (c->hdr[0] != SOUND_PCM && c->left != 4))
+            if (c->hdr[0] > SOUND_RATE || (c->hdr[0] != SOUND_PCM && c->left != 4))
                 return -1;
         }
     }
     else if (c->hdr[0] == SOUND_PCM)
     {
-        long room = BUF_SIZE - c->len;
-        n = read(c->fd, (char *)c->buf + c->len, c->left < room ? c->left : room);
-        if (n <= 0)
-            return -1;
-        c->len += n;
-        c->left -= n;
+        if (c->rate != 48000)
+        {
+            if (resample(c) < 0)
+                return -1;
+        }
+        else
+        {
+            long room = BUF_SIZE - c->len;
+            n = read(c->fd, (char *)c->buf + c->len, c->left < room ? c->left : room);
+            if (n <= 0)
+                return -1;
+            c->len += n;
+            c->left -= n;
+        }
     }
     else
     {
@@ -78,6 +138,15 @@ static int feed(struct client *c)
                 uint32_t now = master;
                 if (write(c->fd, &now, 4) != 4)
                     return -1;
+            }
+            else if (c->hdr[0] == SOUND_RATE)
+            {
+                if (c->value < 8000 || c->value > 192000)
+                    return -1;
+                c->rate = c->value;
+                c->step = (uint32_t)((uint64_t)c->value * 65536 / 48000);
+                c->have_prev = false;
+                c->nparts = 0;
             }
             else if (c->hdr[0] == SOUND_MASTER_VOLUME)
                 master = percent(c->value);
@@ -167,7 +236,7 @@ static int serve(void)
         {
             struct client *c = &clients[i];
             have |= c->len >= 4;
-            if (c->fd >= 0 && !c->eof && (c->hdrn < 8 || c->hdr[0] != SOUND_PCM || c->len < BUF_SIZE))
+            if (c->fd >= 0 && !c->eof && (c->hdrn < 8 || c->hdr[0] != SOUND_PCM || c->len + 4 * max_out(c) <= BUF_SIZE + 3))
             {
                 p[n] = (struct pollfd){ .fd = c->fd, .events = POLLIN };
                 of[n++] = c;
@@ -181,7 +250,7 @@ static int serve(void)
             while (fd >= 0 && c < clients + MAX_CLIENTS && c->fd >= 0)
                 c++;
             if (fd >= 0 && c < clients + MAX_CLIENTS)
-                *c = (struct client){ .fd = fd, .volume = 100 };
+                *c = (struct client){ .fd = fd, .volume = 100, .rate = 48000, .step = 65536 };
             else if (fd >= 0)
                 close(fd);
         }

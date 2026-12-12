@@ -129,6 +129,9 @@ char *vui_clipboard_get(void);
 // An image on the clipboard too (0x00RRGGBB rows); get returns malloc'd pixels, or NULL if there is none.
 void vui_clipboard_set_image(const uint32_t *pixels, int width, int height);
 uint32_t *vui_clipboard_get_image(int *width, int *height);
+// Other data by MIME type ("text/html"): get returns a malloc'd copy (with a 0 after it), or NULL if there is none.
+void vui_clipboard_set_data(const char *mime, const void *data, size_t len);
+void *vui_clipboard_get_data(const char *mime, size_t *len);
 // File associations: the program for a file by its extension, from /usr/share/associations; "edit" if none matches.
 // vui_open_file starts it with the file through wm (0, or -1).
 const char *vui_association(const char *path);
@@ -143,10 +146,13 @@ vui_window *vui_menu(const char *title, const char *const *items, int count, vui
 vui_widget *vui_menubar(vui_widget *parent);
 vui_widget *vui_menubar_add(vui_widget *bar, const char *label, const char *const *items, int count, vui_menu_cb cb, void *ctx);
 vui_window *vui_menubar_menu(void); // the menu opened last, for tests
-// A file dialog: a list of `dir`'s entries and a name box. Open or Save, a double click on a file or Enter in
+
 // the name calls cb with the full path (once), then the dialog closes; Cancel and the close box call nothing.
+// `filter` is a list of suffixes separated by spaces (".png .jpg") that the files shown must end in, or NULL for all
+// of them; folders always show. vui_filter_match tells whether a name passes.
+bool vui_filter_match(const char *filter, const char *name);
 typedef void (*vui_path_cb)(const char *path, void *ctx);
-vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx);
+vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx);
 // Modal dialogs (M32b): while a message box, confirm or file dialog of this program is open, its other windows get no
 // pointer, key, wheel or drop events. vui_confirm asks Yes or No and calls yes(ctx) on Yes; the file dialog asks before
 // it chooses a file that exists (Save As). shortcut: the blocked windows are not raised over the dialog.

@@ -16,6 +16,7 @@ enum {
     SOUND_CLIENT_VOLUME = 1, // payload: u32 percent, 0-100: this client's volume (default 100)
     SOUND_MASTER_VOLUME = 2, // payload: u32 percent, 0-100: everyone's (default 100)
     SOUND_GET_MASTER = 3,    // payload: u32, ignored: soundd answers with the master volume as a u32 (no frame)
+    SOUND_RATE = 4,          // payload: u32 Hz, 8000-192000: the rate of this client's PCM from now on (default 48000); soundd resamples it
 };
 
 // a connection to soundd, or -1

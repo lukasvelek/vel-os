@@ -2167,6 +2167,62 @@ uint32_t *vui_clipboard_get_image(int *width, int *height)
     return px;
 }
 
+// Any other kind of data on the clipboard, by MIME type ("text/html", "application/x-foo"): one file each in
+// /tmp/clipboard-<uid>-<type with / as _>. shortcut: nothing clears the others, no limit on size, and the text and
+// image calls above keep their own files
+static bool clip_data_path(const char *mime, char *path, size_t size)
+{
+    char type[48];
+    if (mime[0] == '\0' || strlen(mime) >= sizeof(type) || strstr(mime, ".."))
+        return false;
+    size_t i = 0;
+    for (; mime[i]; i++)
+        type[i] = mime[i] == '/' ? '_' : mime[i];
+    type[i] = '\0';
+    return snprintf(path, size, "/tmp/clipboard-%d-%s", (int)getuid(), type) < (int)size;
+}
+
+void vui_clipboard_set_data(const char *mime, const void *data, size_t len)
+{
+    char path[96];
+    if (!clip_data_path(mime, path, sizeof(path)))
+        return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return;
+    for (size_t done = 0; done < len;)
+    {
+        long w = write(fd, (const char *)data + done, len - done);
+        if (w <= 0)
+            break;
+        done += w;
+    }
+    close(fd);
+}
+
+void *vui_clipboard_get_data(const char *mime, size_t *len)
+{
+    char path[96];
+    struct stat st;
+    if (!clip_data_path(mime, path, sizeof(path)) || stat(path, &st) != 0 || st.st_size < 0 || st.st_size > (64L << 20))
+        return NULL;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return NULL;
+    char *buf = xcalloc((size_t)st.st_size + 1);
+    size_t done = 0;
+    while (done < (size_t)st.st_size)
+    {
+        long r = read(fd, buf + done, (size_t)st.st_size - done);
+        if (r <= 0)
+            break;
+        done += r;
+    }
+    close(fd);
+    *len = done;
+    return buf;
+}
+
 // the program for a file: the line "extension program" of /usr/share/associations that matches its extension, else edit
 const char *vui_association(const char *path)
 {
@@ -2255,6 +2311,7 @@ struct dialog
     vui_widget *list, *path, *name;
     char dir[PATH_MAX];
     bool save;
+    char filter[64];   // suffixes, space separated (".png .jpg"), or empty: all files; folders always show
     vui_path_cb cb;
     void *ctx;
 };
@@ -2262,6 +2319,22 @@ struct dialog
 static int dialog_cmp(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+// does `name` end in one of the space separated suffixes (case-insensitively)? An empty list matches all
+bool vui_filter_match(const char *filter, const char *name)
+{
+    if (filter == NULL || filter[0] == '\0')
+        return true;
+    size_t len = strlen(name);
+    for (const char *p = filter; *p;)
+    {
+        size_t n = strcspn(p, " ");
+        if (n > 0 && n <= len && strncasecmp(name + len - n, p, n) == 0)
+            return true;
+        p += n + (p[n] == ' ');
+    }
+    return false;
 }
 
 static void dialog_show(struct dialog *d)
@@ -2280,6 +2353,8 @@ static void dialog_show(struct dialog *d)
         struct stat st;
         snprintf(full, sizeof(full), "%s/%s", d->dir, e->d_name);
         bool is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+        if (!is_dir && !vui_filter_match(d->filter, e->d_name))
+            continue;
         names[n] = xcalloc(strlen(e->d_name) + 2);
         sprintf(names[n++], "%s%s", e->d_name, is_dir ? "/" : "");
     }
@@ -2376,7 +2451,7 @@ static void dialog_activate(vui_widget *w, void *ctx)
 
 // shortcut: the state is not freed when the dialog closes (a few hundred bytes), and it is not modal:
 // the window it was opened from still takes input
-vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx)
+vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx)
 {
     struct dialog *d = xcalloc(sizeof(*d));
     d->win = vui_window_new(title, 0, 0);
@@ -2386,6 +2461,7 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_p
         return NULL;
     }
     d->save = save;
+    snprintf(d->filter, sizeof(d->filter), "%s", filter ? filter : "");
     d->cb = cb;
     d->ctx = ctx;
     if (!dir || !realpath(dir, d->dir))
