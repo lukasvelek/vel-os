@@ -15,7 +15,7 @@
 
 #define TEXT_MAX 4096
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, PID_DIR, PID_STATUS };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, PID_DIR, PID_STATUS };
 
 struct proc_node {
     struct vnode vn;
@@ -25,7 +25,7 @@ struct proc_node {
 
 static const struct vnode_ops dir_ops, file_ops;
 static uint32_t devno;
-static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus;
+static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus, netconfig;
 
 static struct proc_node *node_of(struct vnode *v)
 {
@@ -85,7 +85,7 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
 {
     struct proc_node *d = node_of(dir);
     if (d->kind == NET)
-        return name_is(name, len, "resolv.conf") ? &resolv.vn : name_is(name, len, "status") ? &netstatus.vn : NULL;
+        return name_is(name, len, "resolv.conf") ? &resolv.vn : name_is(name, len, "status") ? &netstatus.vn : name_is(name, len, "config") ? &netconfig.vn : NULL;
     if (d->kind == PID_DIR)
         return name_is(name, len, "status") ? pid_node(PID_STATUS, d->pid) : NULL;
     if (name_is(name, len, "meminfo"))
@@ -117,7 +117,7 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
     const char *name = NULL;
     uint32_t type = VFS_FILE;
     if (d->kind == NET)
-        name = index == 0 ? "resolv.conf" : index == 1 ? "status" : NULL;
+        name = index == 0 ? "resolv.conf" : index == 1 ? "status" : index == 2 ? "config" : NULL;
     else if (d->kind == PID_DIR)
         name = index == 0 ? "status" : NULL;
     else if (index < 4)
@@ -188,8 +188,23 @@ static int64_t proc_read(struct vnode *v, uint64_t offset, void *buf, uint64_t l
     return (int64_t)got;
 }
 
+// only /proc/net/config takes writes (root only: the vfs checks the 0 mode bits); the rest is read only
+static int64_t proc_write(struct vnode *v, uint64_t offset, const void *buf, uint64_t len)
+{
+    (void)offset;
+    if (node_of(v)->kind != NETCONFIG)
+        return -EROFS;
+    char line[128];
+    if (len == 0 || len >= sizeof(line))
+        return -EINVAL;
+    memcpy(line, buf, len); // buf may be the user's: the syscall checked it
+    line[len] = '\0';
+    int r = net_configure(line);
+    return r < 0 ? r : (int64_t)len;
+}
+
 static const struct vnode_ops dir_ops = { .lookup = proc_lookup, .readdir = proc_readdir, .put = proc_put };
-static const struct vnode_ops file_ops = { .read = proc_read, .put = proc_put };
+static const struct vnode_ops file_ops = { .read = proc_read, .write = proc_write, .put = proc_put };
 
 struct vnode *procfs_init(void)
 {
@@ -201,5 +216,6 @@ struct vnode *procfs_init(void)
     node_init(&resolv, RESOLV, 0, 5);
     node_init(&cmdline, CMDLINE, 0, 6);
     node_init(&netstatus, NETSTATUS, 0, 7);
+    node_init(&netconfig, NETCONFIG, 0, 8);
     return &root.vn;
 }

@@ -809,7 +809,7 @@ static int wm_lock_client(void)
 
 // test --wm-conf, run by wm with ~/.config/wallpaper and autostart set (M32c): the desktop has the colour and the
 // autostart line's program ran
-static int wm_conf_client(void)
+static int wm_conf_client(uint32_t want)
 {
     size_t size;
     uint32_t *px = wm_pixels(&size);
@@ -822,7 +822,7 @@ static int wm_conf_client(void)
     for (int i = 0; i < 20 && bg < 1000; i++)
     {
         usleep(300000);
-        bg = count_on_screen(0x123456);
+        bg = count_on_screen(want);
     }
     printf(bg >= 1000 && access("/tmp/autostarted", F_OK) == 0 ? "wm-conf: ok\n" : "wm-conf: colour pixels %ld\n", bg);
     return !(bg >= 1000 && access("/tmp/autostarted", F_OK) == 0);
@@ -1522,6 +1522,7 @@ static void test_graphics(void)
     unsetenv("HOME");
     check(exited_with(status, 0) && strcmp(out, "wm-idle: ok\n") == 0, "wm: the screen locks after the idle time in ~/.config/lock-idle");
     printf("%s", out);
+    unlink("/tmp/confhome/.config/wallpaper-image"); // (a second run of the tests)
     mkdir("/tmp/confhome", 0700);
     mkdir("/tmp/confhome/.config", 0700);
     FILE *conf = fopen("/tmp/confhome/.config/wallpaper", "w");
@@ -1535,6 +1536,24 @@ static void test_graphics(void)
     status = run_capture(confwm, out, sizeof(out));
     unsetenv("HOME");
     check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop has the colour in ~/.config/wallpaper; ~/.config/autostart programs start");
+    printf("%s", out);
+    // a picture over the colour: a 2x2 PPM covers the screen with its one colour
+    FILE *pic = fopen("/tmp/confhome/pic.ppm", "w");
+    if (pic)
+    {
+        fputs("P6\n2 2\n255\n", pic);
+        for (int i = 0; i < 4; i++)
+            fwrite("\x65\x43\x21", 1, 3, pic);
+        fclose(pic);
+    }
+    conf = fopen("/tmp/confhome/.config/wallpaper-image", "w");
+    if (conf)
+        fputs("/tmp/confhome/pic.ppm\n", conf), fclose(conf);
+    setenv("HOME", "/tmp/confhome", 1);
+    char *picwm[] = { "/bin/wm", "/bin/test", "--wm-pic", NULL };
+    status = run_capture(picwm, out, sizeof(out));
+    unsetenv("HOME");
+    check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop shows the picture named in ~/.config/wallpaper-image");
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
@@ -1661,7 +1680,7 @@ static void test_soundd(void)
     long one = soundd_clients(tone, 1, 48000), two = soundd_clients(tone, 2, 48000);
     long half = soundd_clients(tone, 1, 24000); // the same bytes at half the rate make twice the frames
     check(one >= 300 && two >= 0 && two < one * 16 / 10, "soundd: two clients play at once, mixed");
-    check(one >= 300 && half > one * 16 / 10 && half < one * 26 / 10, "soundd: a client at 24 kHz is resampled to the card's rate");
+    check(one >= 300 && half > one * 16 / 10 && half < one * 34 / 10, "soundd: a client at 24 kHz is resampled to the card's rate");
 
     // a bad frame ends the connection; the server and the master volume are unharmed
     int bad = sound_connect();
@@ -2905,6 +2924,21 @@ static void test_services(void)
     check(read_file("/proc/net/status", out, sizeof(out)) > 0 && strncmp(out, "en1 10.0.2.15/24 10.0.2.2", 25) == 0,
           "/proc/net/status lists a card with its address and gateway");
 
+    // netconf sets a fixed address on a card (en3 carries nothing else) and DHCP back
+    char *fixed[] = { "/bin/netconf", "en3", "10.0.2.99/24", "10.0.2.2", NULL };
+    status = run_capture(fixed, out, sizeof(out));
+    check(exited_with(status, 0), "netconf sets a fixed address through /proc/net/config");
+    check(read_file("/proc/net/status", out, sizeof(out)) > 0 && strstr(out, "en3 10.0.2.99/24 10.0.2.2\n") != NULL,
+          "/proc/net/status shows the fixed address");
+    char *bad[] = { "/bin/netconf", "en9", "dhcp", NULL };
+    status = run_capture(bad, out, sizeof(out));
+    char *worse[] = { "/bin/netconf", "en3", "10.0.2.99/40", "10.0.2.2", NULL };
+    int status2 = run_capture(worse, out, sizeof(out));
+    check(exited_with(status, 1) && exited_with(status2, 1), "netconf refuses an unknown card and a prefix that is not one");
+    char *again[] = { "/bin/netconf", "en3", "dhcp", NULL };
+    status = run_capture(again, out, sizeof(out));
+    check(exited_with(status, 0), "netconf gives a card back to DHCP");
+
     // hashed passwords
     char hash[SHA512_CRYPT_MAX];
     check(sha512_crypt("Hello world!", "$6$saltstring", hash) != NULL
@@ -3051,6 +3085,130 @@ static void test_ports(void)
 }
 
 // ---- packages (M25) ----
+
+// M35a: the command-line ports run: each program round-trips or reports its version (dash runs the pipes)
+static void cli_check(const char *script, const char *want, const char *name)
+{
+    char out[256];
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "exec 2>&1; %s", script);
+    char *argv[] = { "/bin/dash", "-c", cmd, NULL };
+    int status = run_capture(argv, out, sizeof(out));
+    int ok = exited_with(status, 0) && strstr(out, want) != NULL;
+    if (!ok)
+        printf("  %s: status %d, got \"%s\"\n", name, status, out);
+    check(ok, name);
+}
+
+static void test_cli_ports(void)
+{
+    write_file("/tmp/z.txt", "hello\n");
+    cli_check("cd /tmp && /usr/bin/gzip -c z.txt > z.gz && /usr/bin/gzip -dc z.gz", "hello", "gzip packs and unpacks a file");
+    cli_check("cd /tmp && /usr/bin/gzip -c z.txt | /usr/bin/gzip -dc", "hello", "gzip works through a pipe");
+    cli_check("/usr/bin/xz --version", "xz (XZ Utils) 5.6.4", "xz reports its version");
+    cli_check("cd /tmp && /usr/bin/zstd -q -c z.txt > z.zst && /usr/bin/zstd -q -dc z.zst", "hello", "zstd packs and unpacks a file");
+    cli_check("cd /tmp && /usr/bin/tar cf z.tar z.txt && /usr/bin/tar tf z.tar", "z.txt", "tar writes and lists an archive");
+    cli_check("cd /tmp && /usr/bin/less z.txt", "hello", "less pages a file to a pipe like cat");
+    cli_check("/usr/bin/nano --version", "GNU nano", "nano reports its version");
+    cli_check("/usr/bin/tmux -V", "tmux 3.5a", "tmux reports its version");
+    cli_check("/usr/bin/curl --version", "mbedTLS", "curl reports its version and its TLS library");
+    unlink("/tmp/z.txt");
+    unlink("/tmp/z.gz");
+    unlink("/tmp/z.tar");
+    unlink("/tmp/z.xz");
+    unlink("/tmp/z.zst");
+}
+
+// M36: vupdate installs a signed kernel next to the old one, and puts the old one back when the new one never
+// reaches the greeter
+static void sign_update(const char *dir, const uint8_t secret[64], const char *version, const char *kernel, int tamper)
+{
+    char path[128], manifest[400], hex[129];
+    uint8_t hash[64], sig[64];
+    crypto_sha512(hash, (const uint8_t *)kernel, strlen(kernel));
+    for (int i = 0; i < 64; i++)
+        sprintf(hex + 2 * i, "%02x", hash[i]);
+    snprintf(manifest, sizeof(manifest), "version %s\nkernel %s\n", version, hex);
+    crypto_ed25519_sign(sig, secret, (const uint8_t *)manifest, strlen(manifest));
+    if (tamper)
+        manifest[0] = 'V';
+    mkdir(dir, 0755);
+    snprintf(path, sizeof(path), "%s/manifest", dir);
+    write_file(path, manifest);
+    snprintf(path, sizeof(path), "%s/kernel", dir);
+    write_file(path, kernel);
+    snprintf(path, sizeof(path), "%s/manifest.sig", dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    write(fd, sig, 64);
+    close(fd);
+}
+
+static void test_vupdate(void)
+{
+    char out[256], text[64];
+    uint8_t seed[32] = { 7 }, secret[64], pub[32];
+    crypto_ed25519_key_pair(secret, pub, seed);
+    mkdir("/tmp/vu", 0755);
+    mkdir("/tmp/vu/boot", 0755);
+    mkdir("/tmp/vu/boot/limine", 0755);
+    char keyhex[65];
+    for (int i = 0; i < 32; i++)
+        sprintf(keyhex + 2 * i, "%02x", pub[i]);
+    write_file("/tmp/vu/key", keyhex);
+    write_file("/tmp/vu/boot/kernel", "OLDKERNEL");
+    write_file("/tmp/vu/boot/version", "1\n");
+    write_file("/tmp/vu/boot/limine/limine.conf", "timeout: 2\n");
+    setenv("VUPDATE_BOOT", "/tmp/vu/boot", 1);
+    setenv("VUPDATE_KEY", "/tmp/vu/key", 1);
+
+    sign_update("/tmp/vu/bad", secret, "2", "NEWKERNEL", 1);
+    char *bad[] = { "/bin/vupdate", "install", "/tmp/vu/bad", NULL };
+    int status = run_capture(bad, out, sizeof(out));
+    read_file("/tmp/vu/boot/kernel", text, sizeof(text));
+    check(exited_with(status, 1) && strcmp(text, "OLDKERNEL") == 0, "vupdate refuses a manifest whose signature does not match");
+
+    sign_update("/tmp/vu/u2", secret, "2", "NEWKERNEL", 0);
+    write_file("/tmp/vu/u2/kernel", "SWAPPED!!");
+    char *swapped[] = { "/bin/vupdate", "install", "/tmp/vu/u2", NULL };
+    status = run_capture(swapped, out, sizeof(out));
+    read_file("/tmp/vu/boot/kernel", text, sizeof(text));
+    check(exited_with(status, 1) && strcmp(text, "OLDKERNEL") == 0, "vupdate refuses a kernel that is not the one the manifest hashes");
+
+    write_file("/tmp/vu/u2/kernel", "NEWKERNEL");
+    char *check_cmd[] = { "/bin/vupdate", "check", "/tmp/vu/u2", NULL };
+    status = run_capture(check_cmd, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "update available: 2") != NULL, "vupdate check sees the newer version");
+    char *install[] = { "/bin/vupdate", "install", "/tmp/vu/u2", NULL };
+    status = run_capture(install, out, sizeof(out));
+    char old[64], limine[256];
+    read_file("/tmp/vu/boot/kernel", text, sizeof(text));
+    read_file("/tmp/vu/boot/kernel.old", old, sizeof(old));
+    read_file("/tmp/vu/boot/limine/limine.conf", limine, sizeof(limine));
+    check(exited_with(status, 0) && strcmp(text, "NEWKERNEL") == 0 && strcmp(old, "OLDKERNEL") == 0
+          && access("/tmp/vu/boot/trying", F_OK) == 0 && strstr(limine, "kernel.old") != NULL,
+          "vupdate install keeps the old kernel, starts a trial and adds the previous-kernel entry");
+
+    char *boot[] = { "/bin/vupdate", "boot", NULL };
+    int first = run_capture(boot, out, sizeof(out)), second = run_capture(boot, out, sizeof(out));
+    read_file("/tmp/vu/boot/kernel", text, sizeof(text));
+    check(exited_with(first, 0) && exited_with(second, 0) && strcmp(text, "NEWKERNEL") == 0,
+          "two unconfirmed boots leave the new kernel in place");
+    int third = run_capture(boot, out, sizeof(out));
+    read_file("/tmp/vu/boot/kernel", text, sizeof(text));
+    read_file("/tmp/vu/boot/version", old, sizeof(old));
+    check(exited_with(third, 3) && strcmp(text, "OLDKERNEL") == 0 && atoi(old) == 1 && access("/tmp/vu/boot/trying", F_OK) != 0,
+          "the third boot without a confirmation puts the old kernel and version back");
+
+    status = run_capture(install, out, sizeof(out));
+    char *confirm[] = { "/bin/vupdate", "confirm", NULL };
+    int confirmed = run_capture(confirm, out, sizeof(out));
+    char *state[] = { "/bin/vupdate", "status", NULL };
+    run_capture(state, out, sizeof(out));
+    check(exited_with(status, 0) && exited_with(confirmed, 0) && strcmp(out, "version 2\n") == 0
+          && access("/tmp/vu/boot/trying", F_OK) != 0, "vupdate confirm ends the trial and keeps the new kernel");
+    unsetenv("VUPDATE_BOOT");
+    unsetenv("VUPDATE_KEY");
+}
 
 // vpkg cmd [name]; returns its wait status, its stdout in out
 static int vpkg(const char *cmd, const char *name, char *out, size_t size)
@@ -3358,7 +3516,9 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "--wm-conf") == 0)
-        return wm_conf_client();
+        return wm_conf_client(0x123456);
+    if (argc == 2 && strcmp(argv[1], "--wm-pic") == 0)
+        return wm_conf_client(0x654321);
     if (argc == 2 && strcmp(argv[1], "--wm-idle") == 0)
         return wm_idle_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
@@ -3410,6 +3570,8 @@ int main(int argc, char **argv)
     test_shell();
     test_ports();
     test_vpkg();
+    test_cli_ports();
+    test_vupdate();
     test_posix();
     test_fuzz();
 

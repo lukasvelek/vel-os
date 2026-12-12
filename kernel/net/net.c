@@ -12,6 +12,7 @@
 #include "net/net.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
+#include "core/syscall.h" // errno values
 #include "lib/string.h"
 #include "mm/heap.h"
 
@@ -89,6 +90,81 @@ size_t net_format_status(char *buf, size_t size)
     }
     UNLOCK_TCPIP_CORE();
     return n;
+}
+
+// /proc/net/config, written by root: "NAME dhcp" asks DHCP again, "NAME ADDR/PREFIX GATEWAY [DNS]" sets a fixed
+// address (DHCP stops on that card). 0, -EINVAL for a line that doesn't parse, -ENODEV for an unknown card.
+// shortcut: IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot)
+int net_configure(const char *line)
+{
+    char text[128], *tok[5];
+    int nt = 0;
+    size_t len = strlen(line);
+    if (len == 0 || len >= sizeof(text))
+        return -EINVAL;
+    memcpy(text, line, len + 1);
+    for (char *p = text; *p && nt < 5;)
+    {
+        while (*p == ' ' || *p == '\n')
+            *p++ = '\0';
+        if (*p)
+            tok[nt++] = p;
+        while (*p && *p != ' ' && *p != '\n')
+            p++;
+    }
+    if (nt < 2)
+        return -EINVAL;
+    struct netif *n = NULL;
+    for (int i = 0; i < ncards; i++)
+    {
+        char name[8];
+        struct netif *f = &cards[i]->netif;
+        ksnprintf(name, sizeof(name), "%c%c%u", f->name[0], f->name[1], f->num);
+        if (strcmp(name, tok[0]) == 0)
+            n = f;
+    }
+    if (n == NULL)
+        return -ENODEV;
+    ip4_addr_t addr, mask, gw, dns;
+    bool dhcp = strcmp(tok[1], "dhcp") == 0, have_dns = false;
+    if (!dhcp)
+    {
+        char *slash = strchr(tok[1], '/');
+        int prefix = -1;
+        if (slash && slash[1] >= '0' && slash[1] <= '9')
+            prefix = slash[2] >= '0' && slash[2] <= '9' ? (slash[1] - '0') * 10 + (slash[2] - '0') : slash[1] - '0';
+        if (slash == NULL || prefix < 1 || prefix > 30 || nt < 3)
+            return -EINVAL;
+        *slash = '\0';
+        if (!ip4addr_aton(tok[1], &addr) || !ip4addr_aton(tok[2], &gw) || ip4_addr_isany_val(addr))
+            return -EINVAL;
+        ip4_addr_set_u32(&mask, lwip_htonl(0xFFFFFFFFu << (32 - prefix)));
+        if (nt >= 4)
+        {
+            if (!ip4addr_aton(tok[3], &dns))
+                return -EINVAL;
+            have_dns = true;
+        }
+    }
+    LOCK_TCPIP_CORE();
+    dhcp_stop(n);
+    if (dhcp)
+    {
+        netif_set_addr(n, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+        dhcp_start(n);
+    }
+    else
+    {
+        netif_set_addr(n, &addr, &mask, &gw);
+        if (have_dns)
+        {
+            ip_addr_t d;
+            ip_addr_copy_from_ip4(d, dns);
+            dns_setserver(0, &d);
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+    return 0;
 }
 
 static err_t card_output(struct netif *n, struct pbuf *p)

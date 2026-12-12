@@ -104,6 +104,9 @@ build/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
 build/root/bin/view: LINK_EXTRA += build/user/vui/stbi.o
 build/root/bin/view: build/user/vui/stbi.o
 build/user/view.o: USER_CFLAGS += -Iuser/vui
+build/root/bin/wm: LINK_EXTRA += build/user/vui/stbi.o # the desktop picture (M32c)
+build/root/bin/wm: build/user/vui/stbi.o
+build/user/wm.o: USER_CFLAGS += -Iuser/vui
 
 # M27: term draws with Flanterm, the kernel console's terminal library (kernel/lib/flanterm, vendored: its
 # warnings are not ours to fix), in a wm window
@@ -140,6 +143,12 @@ build/root/bin/vpkg: build/user/vpkg.o $(VPKG_LIBS) $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(VPKG_LIBS) $(MLIBC) $(BUILTINS) -o $@
 
+# vupdate (M36) checks the same ed25519 signatures: Monocypher too, no zlib
+build/user/vupdate.o: USER_CFLAGS += -Iuser/monocypher
+build/root/bin/vupdate: build/user/vupdate.o build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o $(MLIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $^ $(BUILTINS) -o $@
+
 # The shared C library and the dynamic linker every port starts with (its PT_INTERP), and the
 # libraries mlibc keeps empty for programs linked with -lm, -ldl, -lpthread or -lrt (llvm)
 SHARED_LIBS := $(addprefix build/root/lib/,ld.so libc.so libm.so libdl.so libpthread.so librt.so)
@@ -171,7 +180,11 @@ $(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh 
 	touch $@
 
 build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
+build/ports/nano/installed build/ports/less/installed: build/ports/ncurses/installed # built against the ncurses port
+build/ports/tmux/installed: build/ports/ncurses/installed build/ports/libevent/installed
 build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
+build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
+build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 
 # the window server's protocol (user/wm.h), for ports that open windows (SDL) as <velos/wm.h>
@@ -225,7 +238,7 @@ IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PO
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /bin/sudo mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/ping mode 0104755' \
+PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /bin/sudo mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms

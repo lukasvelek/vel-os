@@ -1,10 +1,12 @@
-// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme, desktop colour and time zone (M32c) and
-// the master volume (the sound server, M32a).
+// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme, scale, desktop
+// colour and picture, time zone and network (M32c) and the master volume (the sound server, M32a).
 #include "sound.h"
 #include <stdio.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
@@ -73,6 +75,72 @@ static void on_scale(vui_widget *w, void *scale)
     vui_scale_set(atoi(scale));
 }
 
+// the desktop picture (M32c): ~/.config/wallpaper-image holds a path (empty: none); wm decodes it within 5 s
+static void picture_chosen(const char *path, void *ctx)
+{
+    (void)ctx;
+    write_config("wallpaper-image", path);
+}
+
+static void on_picture(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    vui_file_dialog("Desktop picture", false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
+}
+
+static void on_no_picture(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    write_config("wallpaper-image", "");
+}
+
+// the network (M32c): the cards and their addresses from /proc/net/status; a fixed address or DHCP through the setuid
+// helper netconf (the kernel's /proc/net/config is root's). shortcut: nothing remembers the choice across a reboot
+static vui_widget *net_status, *net_card, *net_addr, *net_gw, *net_dns;
+
+static void net_refresh(void)
+{
+    char text[256] = "", line[96];
+    FILE *f = fopen("/proc/net/status", "r");
+    while (f && fgets(line, sizeof(line), f) && strlen(text) + strlen(line) < sizeof(text))
+        strcat(text, line);
+    if (f)
+        fclose(f);
+    for (char *p = text; *p; p++) // one line in the label
+        if (*p == '\n')
+            *p = ';';
+    vui_label_set_text(net_status, text[0] ? text : "no network card");
+}
+
+static int run_netconf(const char *a, const char *b, const char *c, const char *d)
+{
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execl("/bin/netconf", "netconf", a, b, c, d, (char *)NULL); // a NULL ends the list: fewer arguments
+        _exit(127);
+    }
+    int status = 0;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void on_net_apply(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    const char *dns = vui_textbox_text(net_dns);
+    if (run_netconf(vui_textbox_text(net_card), vui_textbox_text(net_addr), vui_textbox_text(net_gw), dns[0] ? dns : NULL) != 0)
+        vui_message_box("Network", "That address was not accepted (card name, ADDRESS/PREFIX, gateway).");
+    net_refresh();
+}
+
+static void on_net_dhcp(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    if (run_netconf(vui_textbox_text(net_card), "dhcp", NULL, NULL) != 0)
+        vui_message_box("Network", "No such card.");
+    net_refresh();
+}
+
 static void on_theme(vui_widget *w, void *name)
 {
     (void)w;
@@ -119,6 +187,8 @@ int main(void)
     vui_button(row, "Green", on_wallpaper, "205040");
     vui_button(row, "Grey", on_wallpaper, "505050");
     vui_button(row, "Black", on_wallpaper, "000000");
+    vui_button(row, "Picture...", on_picture, NULL);
+    vui_button(row, "No picture", on_no_picture, NULL);
     vui_label(root, "Time zone (the panel's clock):");
     row = vui_hbox(root);
     vui_button(row, "UTC", on_zone, "UTC0");
@@ -131,6 +201,18 @@ int main(void)
     vui_button(row, "1 min", on_lock_idle, "60");
     vui_button(row, "5 min", on_lock_idle, "300");
     vui_button(row, "15 min", on_lock_idle, "900");
+    vui_label(root, "Network (card, address/prefix, gateway, DNS):");
+    net_status = vui_label(root, "");
+    row = vui_hbox(root);
+    net_card = vui_textbox(row, 5);
+    net_addr = vui_textbox(row, 18);
+    net_gw = vui_textbox(row, 15);
+    net_dns = vui_textbox(row, 15);
+    vui_textbox_set_text(net_card, "en1");
+    row = vui_hbox(root);
+    vui_button(row, "Use this address", on_net_apply, NULL);
+    vui_button(row, "Use DHCP", on_net_dhcp, NULL);
+    net_refresh();
     vui_label(root, "Volume:");
     row = vui_hbox(root);
     static const char *const volumes[] = { "0", "25", "50", "75", "100" };

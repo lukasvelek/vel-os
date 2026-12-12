@@ -127,6 +127,24 @@ int main(void)
         close(fd);
     }
 
+    // M36: counts a trial boot after an update (the third unconfirmed one puts the old kernel back and
+    // reboots); a kernel that is still up and running init 30 s later is confirmed.
+    // shortcut: 30 s of uptime stands for "reached the greeter"; make the greeter confirm if that is too weak
+    pid_t vu = fork();
+    if (vu == 0)
+    {
+        execl("/bin/vupdate", "vupdate", "boot", (char *)NULL);
+        _exit(127);
+    }
+    if (vu > 0)
+        waitpid(vu, NULL, 0);
+    if (fork() == 0)
+    {
+        sleep(30);
+        execl("/bin/vupdate", "vupdate", "confirm", (char *)NULL);
+        _exit(127);
+    }
+
     // the sound server (M32a); it owns /dev/dsp, so the session's user gets no direct access to it
     if (fork() == 0)
     {

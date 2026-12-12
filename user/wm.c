@@ -29,6 +29,7 @@
 #include "raw_syscall.h"
 #include "layout.h"
 #include "png.h"
+#include "stb_image.h" // the desktop picture (M32c); the viewer's stb_image, built once (build/user/vui/stbi.o)
 #include "vui/font8x16.h"
 #include "wm.h"
 
@@ -74,6 +75,8 @@ static char drag_label[64];
 static char note[48];                    // M32b: the notification on the screen, if any
 static long long note_until;
 static uint32_t wallpaper = 0x204060; // the desktop colour: read_wallpaper
+static uint32_t *wall_px;     // the desktop picture, screen sized, or NULL (load_wall)
+static char wall_path[PATH_MAX];
 static bool relock;                      // it died while locked: start another
 static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
@@ -225,7 +228,10 @@ static void redraw(void)
     if (lo >= hi)
         return;
 
-    fill(0, lo, screen.width, hi, locked ? 0x000000 : wallpaper);
+    if (wall_px && !locked)
+        memcpy(&back[lo * screen.width], &wall_px[lo * screen.width], (size_t)(hi - lo) * screen.width * 4);
+    else
+        fill(0, lo, screen.width, hi, locked ? 0x000000 : wallpaper);
     for (int i = 0; !locked && i < norder; i++)
         draw_window(&clients[order[i]], i == norder - 1);
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
@@ -1169,9 +1175,36 @@ static void finish_drag(void)
 // M32c: the desktop colour is the hex number in ~/.config/wallpaper (default 204060), read again every 5 s with the
 // idle time. shortcut: a plain colour; a picture would need a decoder in wm
 
+// the picture: the file named in ~/.config/wallpaper-image, scaled to cover the screen (the middle kept)
+
+static void load_wall(const char *path)
+{
+    free(wall_px);
+    wall_px = NULL;
+    snprintf(wall_path, sizeof(wall_path), "%s", path);
+    int w, h, n;
+    unsigned char *img = path[0] ? stbi_load(path, &w, &h, &n, 4) : NULL;
+    if (img && (wall_px = malloc((size_t)screen.width * screen.height * 4)) != NULL)
+    {
+        // shortcut: nearest neighbour; the whole picture is decoded again only when the path changes
+        long sw = screen.width, sh = screen.height;
+        long cw = w * sh > h * sw ? h * sw / sh : w, ch = w * sh > h * sw ? h : w * sh / sw; // the part used
+        long ox = (w - cw) / 2, oy = (h - ch) / 2;
+        for (long y = 0; y < sh; y++)
+            for (long x = 0; x < sw; x++)
+            {
+                const unsigned char *p = img + 4 * ((oy + y * ch / sh) * w + ox + x * cw / sw);
+                wall_px[y * sw + x] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
+            }
+    }
+    if (img)
+        stbi_image_free(img);
+    dirty(0, screen.height);
+}
+
 static void read_wallpaper(void)
 {
-    char path[PATH_MAX + 32];
+    char path[PATH_MAX + 32], pic[PATH_MAX] = "";
     const char *home = getenv("HOME");
     FILE *f = home && snprintf(path, sizeof(path), "%s/.config/wallpaper", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
     unsigned c = 0x204060;
@@ -1186,6 +1219,15 @@ static void read_wallpaper(void)
         wallpaper = c & 0xFFFFFF;
         dirty(0, screen.height);
     }
+    f = home && snprintf(path, sizeof(path), "%s/.config/wallpaper-image", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
+    if (f)
+    {
+        if (fgets(pic, sizeof(pic), f))
+            pic[strcspn(pic, "\n")] = '\0';
+        fclose(f);
+    }
+    if (strcmp(pic, wall_path) != 0)
+        load_wall(pic);
 }
 
 // M32c: ~/.config/autostart, one command line per line, started with the session (after its programs)
