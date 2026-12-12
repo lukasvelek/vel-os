@@ -166,6 +166,10 @@ int vui_scroll_offset(vui_widget *content); // how far its content is scrolled u
 // A tooltip: the text shows by the pointer after it rests on the widget (or what is in it) for 600 ms
 void vui_tooltip(vui_widget *w, const char *text);
 const char *vui_tooltip_shown(vui_window *win); // its text while one is showing, else NULL
+// The scale (M32c): 1, or 2 for HiDPI, kept in ~/.config/scale; windows follow it within a second. A window at
+// scale 2 draws at half the size and every pixel is shown 2x2 (text is blocky), the pointer is divided by two.
+int vui_scale(void);
+void vui_scale_set(int scale); // saves it and applies it to this program's windows at once
 // Themes (M32c): "light" or "dark", saved in ~/.config/theme. Every libvui program follows a change, its own
 // windows at once and the others within a second, without a restart.
 void vui_theme_set(const char *name);

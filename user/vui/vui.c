@@ -28,6 +28,7 @@ static void tip_fire(vui_window *win, void *ctx);
 static vui_widget *tip_owner(vui_widget *w);
 static void dirty_rect(vui_window *win, int x, int y, int width, int height);
 static void theme_tick(vui_window *win, void *ctx);
+static void scale_check(void);
 
 struct vui_theme vui_theme = {
     .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
@@ -52,7 +53,9 @@ struct watch {
 
 struct vui_window {
     struct wm_window wm;        // its four descriptors
-    uint32_t *px;               // the buffer wm gave us; the window is w x h at its start
+    uint32_t *px;               // what is drawn into: the window's w x h pixels (logical ones)
+    uint32_t *shm;              // the buffer wm gave us; px itself at scale 1, else px is drawn upscaled into it
+    int scale;                  // (M32c) 1 or 2: a logical pixel is scale x scale on the screen
     size_t size;
     int w, h, req_w, req_h;
     char title[32];
@@ -1480,6 +1483,101 @@ static vui_window *windows[MAX_WINDOWS]; // this program's windows
 static int nwindows;
 static bool first_taken;                 // the descriptors 3-6 are the first window's
 
+// ---- scale (M32c) ----
+// HiDPI: with ~/.config/scale at 2, a window draws at half the size into its own buffer and each present repeats
+// every pixel 2x2 into wm's buffer, so every widget, font and image is twice as big and the pointer is divided by
+// two. shortcut: whole-number scales only, by repeating pixels, so text is blocky, not redrawn at the larger size
+static int scale_wanted = 1;
+static long long scale_seen = -1;
+
+static bool scale_path(char *path, size_t size)
+{
+    const char *home = getenv("HOME");
+    return home && snprintf(path, size, "%s/.config/scale", home) < (int)size;
+}
+
+// reads the file when it changed; true if the wanted scale did
+static bool scale_load(void)
+{
+    char path[PATH_MAX + 32];
+    struct stat st;
+    long long stamp = 0;
+    int s = 1;
+    if (scale_path(path, sizeof(path)) && stat(path, &st) == 0)
+    {
+        stamp = (long long)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+        FILE *f = fopen(path, "r");
+        if (f)
+            fscanf(f, "%d", &s), fclose(f);
+    }
+    if (stamp == scale_seen)
+        return false;
+    scale_seen = stamp;
+    s = s >= 2 ? 2 : 1;
+    bool changed = s != scale_wanted;
+    scale_wanted = s;
+    return changed;
+}
+
+static void scale_apply(vui_window *win, int s)
+{
+    if (s == win->scale)
+        return;
+    uint32_t *px = s > 1 ? malloc(win->size / ((size_t)s * s)) : win->shm; // the logical buffer holds 1/s^2 of the pixels
+    if (px == NULL)
+        return;
+    if (win->px != win->shm)
+        free(win->px);
+    win->px = px;
+    win->scale = s;
+    win->sized = false; // measured again at the new size, which also draws all of it
+    win->need_layout = true;
+    win->cx0 = win->cy0 = 0;
+}
+
+static void scale_check(void)
+{
+    if (!scale_load())
+        return;
+    for (int i = 0; i < nwindows; i++)
+        scale_apply(windows[i], scale_wanted);
+}
+
+int vui_scale(void)
+{
+    return scale_wanted;
+}
+
+void vui_scale_set(int scale)
+{
+    char dir[PATH_MAX + 32], path[PATH_MAX + 32];
+    if (!scale_path(path, sizeof(path)))
+        return;
+    snprintf(dir, sizeof(dir), "%s", path);
+    *strrchr(dir, '/') = '\0';
+    mkdir(dir, 0700);
+    FILE *f = fopen(path, "w");
+    if (f)
+        fprintf(f, "%d\n", scale >= 2 ? 2 : 1), fclose(f);
+    scale_seen = -1; // two changes in one clock tick have the same time
+    scale_check();
+}
+
+// repeats the logical rows y0 to y1 into wm's buffer
+static void scale_present(vui_window *win, int y0, int y1)
+{
+    int s = win->scale, stride = win->w * s;
+    for (int y = y0; y < y1; y++)
+    {
+        uint32_t *row = &win->shm[(size_t)y * s * stride];
+        for (int x = 0; x < win->w; x++)
+            for (int k = 0; k < s; k++)
+                row[x * s + k] = win->px[y * win->w + x];
+        for (int k = 1; k < s; k++)
+            memcpy(row + (size_t)k * stride, row, (size_t)stride * 4);
+    }
+}
+
 vui_window *vui_window_new(const char *title, int width, int height)
 {
     size_t size;
@@ -1496,8 +1594,11 @@ vui_window *vui_window_new(const char *title, int width, int height)
     first_taken = true;
     vui_window *win = xcalloc(sizeof(*win));
     win->wm = handle;
-    win->px = px;
+    win->px = win->shm = px;
+    win->scale = 1;
     win->size = size;
+    scale_load();
+    scale_apply(win, scale_wanted);
     win->req_w = width;
     win->req_h = height;
     snprintf(win->title, sizeof(win->title), "%s", title);
@@ -1573,8 +1674,9 @@ int vui_update(vui_window *win)
         {
             win->w = imax(win->req_w ? win->req_w : win->root->pw, 1);
             win->h = imax(win->req_h ? win->req_h : win->root->ph, 1);
-            if ((size_t)win->w * win->h * 4 > win->size) // the buffer is the screen: a window can't be bigger
-                win->h = (int)(win->size / ((size_t)win->w * 4));
+            size_t unit = (size_t)win->scale * win->scale * 4;
+            if ((size_t)win->w * win->h * unit > win->size) // the buffer is the screen: a window can't be bigger
+                win->h = (int)(win->size / ((size_t)win->w * unit));
             win->cx1 = win->w;
             win->cy1 = win->h;
             win->sized = true;
@@ -1614,7 +1716,10 @@ int vui_update(vui_window *win)
     win->last_y0 = y0;
     win->last_y1 = y1;
     win->presents++;
-    return wm_window_present_rows(&win->wm, win->w, win->h, y0, y1) < 0 ? -1 : 0;
+    int s = win->scale;
+    if (s > 1)
+        scale_present(win, y0, y1);
+    return wm_window_present_rows(&win->wm, win->w * s, win->h * s, y0 * s, y1 * s) < 0 ? -1 : 0;
 }
 
 // ---- input ----
@@ -1772,8 +1877,20 @@ static bool alive(vui_window *win);
 static vui_window *modal_win; // the newest message box, confirm or file dialog: the program's other windows get no input while it is open
 static vui_window *last_menu; // the menu a menu bar opened last
 
-void vui_handle_event(vui_window *win, const struct wm_event *e)
+void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
 {
+    struct wm_event scaled = *wm_e; // coordinates and sizes in logical pixels (a pointer that left is -1, -1)
+    const struct wm_event *e = &scaled;
+    int s = win->scale;
+    if (s > 1)
+    {
+        if (e->type == WM_POINTER || e->type == WM_DROP)
+            scaled.a = scaled.a < 0 ? scaled.a : scaled.a / s, scaled.b = scaled.b < 0 ? scaled.b : scaled.b / s;
+        else if (e->type == WM_SCROLL)
+            scaled.b = scaled.b < 0 ? scaled.b : scaled.b / s, scaled.c = scaled.c < 0 ? scaled.c : scaled.c / s;
+        else if (e->type == WM_RESIZE)
+            scaled.a /= s, scaled.b /= s;
+    }
     bool input = e->type == WM_KEY || e->type == WM_POINTER || e->type == WM_SCROLL || e->type == WM_DROP;
     if (input && modal_win && modal_win != win && !modal_win->quit && alive(modal_win))
         return; // shortcut: the blocked window is not raised over the dialog; it just does nothing
@@ -1798,7 +1915,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *e)
             win->on_drop(win, e->a, e->b, win->drop_ctx);
         break;
     case WM_RESIZE:
-        if (e->a > 0 && e->b > 0 && (size_t)e->a * e->b * 4 <= win->size && (e->a != win->w || e->b != win->h))
+        if (e->a > 0 && e->b > 0 && (size_t)e->a * e->b * s * s * 4 <= win->size && (e->a != win->w || e->b != win->h))
         {
             win->w = e->a;
             win->h = e->b;
@@ -1898,7 +2015,9 @@ void vui_window_close(vui_window *win)
         modal_win = NULL;
     if (last_menu == win)
         last_menu = NULL;
-    munmap(win->px, win->size);
+    if (win->px != win->shm)
+        free(win->px);
+    munmap(win->shm, win->size);
     wm_close_window(&win->wm);
     struct vui_widget *root = win->root;
     win->root = NULL;
@@ -2336,6 +2455,7 @@ static bool theme_load(void)
 static void theme_tick(vui_window *win, void *ctx)
 {
     (void)win, (void)ctx;
+    scale_check();
     if (!theme_load())
         return;
     for (int i = 0; i < nwindows; i++)

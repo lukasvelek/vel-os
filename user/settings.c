@@ -67,6 +67,12 @@ static void on_zone(vui_widget *w, void *tz)
     write_config("timezone", tz);
 }
 
+static void on_scale(vui_widget *w, void *scale)
+{
+    (void)w;
+    vui_scale_set(atoi(scale));
+}
+
 static void on_theme(vui_widget *w, void *name)
 {
     (void)w;
@@ -103,6 +109,10 @@ int main(void)
     row = vui_hbox(root);
     vui_button(row, "Light", on_theme, "light");
     vui_button(row, "Dark", on_theme, "dark");
+    vui_label(root, "Scale (HiDPI):");
+    row = vui_hbox(root);
+    vui_button(row, "1x", on_scale, "1");
+    vui_button(row, "2x", on_scale, "2");
     vui_label(root, "Desktop colour:");
     row = vui_hbox(root);
     vui_button(row, "Blue", on_wallpaper, "204060");

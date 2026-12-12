@@ -1340,6 +1340,48 @@ static int vui_client(void)
         VCHECK(vui_tooltip_shown(tw) == NULL);
         vui_window_close(tw);
     }
+    // M32c: the scale: at 2 a 10x10 canvas shows as 20x20 pixels on the screen, and the pointer is halved
+    {
+        vui_window *sw = vui_window_new("scale", 0, 0);
+        VCHECK(sw != NULL);
+        if (sw)
+        {
+            int cw, ch;
+            vui_widget *cv = vui_canvas(vui_root(sw), 10, 10, NULL, NULL);
+            uint32_t *cp = vui_canvas_pixels(cv, &cw, &ch);
+            for (int i = 0; i < 100; i++)
+                cp[i] = 0x123499;
+            char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+            char scale_home[] = "/tmp/schome";
+            mkdir(scale_home, 0700);
+            setenv("HOME", scale_home, 1);
+            vui_scale_set(2);
+            VCHECK(vui_scale() == 2 && vui_update(sw) == 0);
+            long seen = 0;
+            for (int i = 0; i < 20 && seen < 400; i++)
+            {
+                usleep(200000);
+                seen = count_on_screen(0x123499);
+            }
+            VCHECK(seen == 400);
+            vui_send(sw, WM_POINTER, (cv->x + 6) * 2, (cv->y + 6) * 2, 1); // the canvas gets (6, 6)
+            vui_scale_set(1);
+            VCHECK(vui_scale() == 1 && vui_update(sw) == 0);
+            seen = 0;
+            for (int i = 0; i < 20 && seen != 100; i++)
+            {
+                usleep(200000);
+                seen = count_on_screen(0x123499);
+            }
+            VCHECK(seen == 100);
+            vui_window_close(sw);
+            if (old_home)
+                setenv("HOME", old_home, 1);
+            else
+                unsetenv("HOME");
+            free(old_home);
+        }
+    }
     // M32c: the theme is saved in ~/.config/theme and the window is drawn again
     setenv("HOME", "/tmp", 1);
     int before_theme = vui_presents(win);
