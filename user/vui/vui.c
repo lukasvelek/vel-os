@@ -1,12 +1,16 @@
 // libvui (M26g): see vui.h. One file: the window and event loop, drawing, and the built-in widgets.
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "vui.h"
+#include "stb_truetype.h" // the code is in stb.c
 #include "font8x16.h"
 #include <velos/wm.h>
 
@@ -112,27 +116,150 @@ void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t co
     vui_fill(win, x + width - 1, y, 1, height, colour);
 }
 
+// ---- text ----
+// UTF-8 text in TrueType (stb_truetype, DejaVu Sans from /usr/share/fonts), each glyph drawn once
+// into a coverage bitmap and blended; without the font file, the 8x16 bitmap font (ASCII only).
+// shortcut: no kerning, whole-pixel advances, no hinting beyond stb's, and one font size; add a size
+// argument when something needs a title font
+
+#define FONT_FILE "/usr/share/fonts/DejaVuSans.ttf"
+#define FONT_EM 14.0f  // pixels per em: a 16 pixel line
+#define BASELINE 13    // from the top of the line
+
+struct glyph {
+    int cp, adv, w, h, xo, yo;
+    unsigned char *alpha;
+    bool filled;
+};
+
+#define GLYPHS 512
+static stbtt_fontinfo font;
+static float font_scale;
+static int font_state; // 0 not tried, 1 loaded, -1 no font
+static struct glyph glyphs[GLYPHS];
+
+static bool font_ready(void)
+{
+    if (font_state == 0)
+    {
+        font_state = -1;
+        int fd = open(FONT_FILE, O_RDONLY);
+        struct stat st;
+        if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0)
+        {
+            void *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (data != MAP_FAILED && stbtt_InitFont(&font, data, 0))
+            {
+                font_scale = stbtt_ScaleForMappingEmToPixels(&font, FONT_EM);
+                font_state = 1;
+            }
+        }
+        if (fd >= 0)
+            close(fd);
+    }
+    return font_state > 0;
+}
+
+// the code point at s and how many bytes it takes; a byte that isn't valid UTF-8 is itself, 1 byte
+static int utf8_next(const char *s, int *cp)
+{
+    unsigned char c = (unsigned char)s[0];
+    int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+    int v = n <= 0 ? c : c & (0x3F >> n);
+    for (int i = 1; i <= n; i++)
+    {
+        if (((unsigned char)s[i] & 0xC0) != 0x80)
+            n = -1;
+        else
+            v = v << 6 | ((unsigned char)s[i] & 0x3F);
+    }
+    if (n < 0 || v > 0x10FFFF)
+    {
+        *cp = c;
+        return 1;
+    }
+    *cp = v;
+    return n + 1;
+}
+
+static struct glyph *glyph_get(int cp)
+{
+    struct glyph *g = &glyphs[(unsigned)cp % GLYPHS];
+    if (g->filled && g->cp == cp)
+        return g;
+    free(g->alpha);
+    int adv, lsb;
+    stbtt_GetCodepointHMetrics(&font, cp, &adv, &lsb);
+    *g = (struct glyph){ .cp = cp, .adv = (int)(adv * font_scale + 0.5f), .filled = true };
+    g->alpha = stbtt_GetCodepointBitmap(&font, font_scale, font_scale, cp, &g->w, &g->h, &g->xo, &g->yo);
+    return g;
+}
+
+// how wide a code point is
+static int advance(int cp)
+{
+    return font_ready() ? glyph_get(cp)->adv : VUI_FONT_W;
+}
+
+static void draw_glyph(vui_window *win, int x, int y, const struct glyph *g, uint32_t colour)
+{
+    if (g->alpha == NULL)
+        return;
+    int gx = x + g->xo, gy = y + BASELINE + g->yo;
+    for (int r = 0; r < g->h; r++)
+    {
+        int yy = gy + r;
+        if (yy < win->cy0 || yy >= win->cy1)
+            continue;
+        for (int c = 0; c < g->w; c++)
+        {
+            int xx = gx + c, a = g->alpha[r * g->w + c];
+            if (a == 0 || xx < win->cx0 || xx >= win->cx1)
+                continue;
+            uint32_t *d = &win->px[yy * win->w + xx];
+            int ia = 255 - a;
+            *d = ((((colour >> 16 & 255) * a + (*d >> 16 & 255) * ia + 127) / 255) << 16)
+               | ((((colour >> 8 & 255) * a + (*d >> 8 & 255) * ia + 127) / 255) << 8)
+               | (((colour & 255) * a + (*d & 255) * ia + 127) / 255);
+        }
+    }
+}
+
+// n bytes of text at most
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour)
 {
     if (y + VUI_FONT_H <= win->cy0 || y >= win->cy1)
         return;
-    for (int i = 0; i < n && text[i]; i++, x += VUI_FONT_W)
+    for (const char *p = text; p < text + n && *p; )
     {
-        if (x + VUI_FONT_W <= win->cx0 || x >= win->cx1)
-            continue;
-        const uint8_t *glyph = &vel_font8x16[(uint8_t)text[i] * VUI_FONT_H];
-        for (int r = 0; r < VUI_FONT_H; r++)
+        int cp, len = utf8_next(p, &cp);
+        p += len;
+        if (x >= win->cx1)
+            break;
+        if (font_ready())
         {
-            int yy = y + r;
-            if (yy < win->cy0 || yy >= win->cy1)
-                continue;
-            for (int b = 0; b < VUI_FONT_W; b++)
+            struct glyph *g = glyph_get(cp);
+            draw_glyph(win, x, y, g, colour);
+            x += g->adv;
+            continue;
+        }
+        if (x + VUI_FONT_W > win->cx0)
+        {
+            const uint8_t *glyph = &vel_font8x16[(cp < 256 ? cp : '?') * VUI_FONT_H];
+            for (int r = 0; r < VUI_FONT_H; r++)
             {
-                int xx = x + b;
-                if ((glyph[r] & (0x80 >> b)) && xx >= win->cx0 && xx < win->cx1)
-                    win->px[yy * win->w + xx] = colour;
+                int yy = y + r;
+                if (yy < win->cy0 || yy >= win->cy1)
+                    continue;
+                for (int b = 0; b < VUI_FONT_W; b++)
+                {
+                    int xx = x + b;
+                    if ((glyph[r] & (0x80 >> b)) && xx >= win->cx0 && xx < win->cx1)
+                        win->px[yy * win->w + xx] = colour;
+                }
             }
         }
+        x += VUI_FONT_W;
     }
 }
 
@@ -141,9 +268,22 @@ void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour)
     vui_text_n(win, x, y, text, (int)strlen(text), colour);
 }
 
+// the width of the first n bytes
+static int text_width_n(const char *text, int n)
+{
+    int w = 0;
+    for (const char *p = text; p < text + n && *p; )
+    {
+        int cp;
+        p += utf8_next(p, &cp);
+        w += advance(cp);
+    }
+    return w;
+}
+
 int vui_text_width(const char *text)
 {
-    return (int)strlen(text) * VUI_FONT_W;
+    return text_width_n(text, (int)strlen(text));
 }
 
 // ---- the tree ----
@@ -701,19 +841,46 @@ struct textbox {
 
 #define FIELD_PAD 4
 
-static int textbox_visible(vui_widget *w) // characters that fit
+// the text's bytes: boundaries between characters (UTF-8; a byte that isn't valid is a character)
+static int tb_next(struct textbox *t, int i)
 {
-    return imax(1, (w->w - 2 * FIELD_PAD) / VUI_FONT_W);
+    int cp;
+    return i >= t->len ? t->len : imin(i + utf8_next(t->buf + i, &cp), t->len);
+}
+
+static int tb_prev(struct textbox *t, int i)
+{
+    if (i > 0)
+        i--;
+    while (i > 0 && ((unsigned char)t->buf[i] & 0xC0) == 0x80)
+        i--;
+    return i;
+}
+
+// the width of the character at byte i
+static int tb_adv(struct textbox *t, int i)
+{
+    int cp;
+    utf8_next(t->buf + i, &cp);
+    return t->password ? advance('*') : advance(cp);
+}
+
+static int tb_width(struct textbox *t, int from, int to)
+{
+    int w = 0;
+    for (int i = from; i < to; i = tb_next(t, i))
+        w += tb_adv(t, i);
+    return w;
 }
 
 static void textbox_scroll(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
-    int vis = textbox_visible(w);
+    int inner = w->w - 2 * FIELD_PAD - 2; // room for the cursor
     if (t->cur < t->scroll)
         t->scroll = t->cur;
-    if (t->cur - t->scroll > vis - 1)
-        t->scroll = t->cur - (vis - 1);
+    while (t->scroll < t->cur && tb_width(t, t->scroll, t->cur) > inner)
+        t->scroll = tb_next(t, t->scroll);
 }
 
 static void textbox_measure(vui_widget *w, int *pw, int *ph)
@@ -732,18 +899,19 @@ static void textbox_draw(vui_widget *w)
     struct textbox *t = (struct textbox *)w;
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
     vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
-    int x = w->x + FIELD_PAD, y = w->y + FIELD_PAD, n = imin(t->len - t->scroll, textbox_visible(w));
+    int x0 = w->x + FIELD_PAD, y = w->y + FIELD_PAD, x = x0, right = w->x + w->w - FIELD_PAD;
     int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
-    for (int i = 0; i < n; i++)
+    for (int i = t->scroll; i < t->len && x < right; i = tb_next(t, i))
     {
-        bool sel = t->scroll + i >= lo && t->scroll + i < hi;
+        int adv = tb_adv(t, i);
+        bool sel = i >= lo && i < hi;
         if (sel)
-            vui_fill(w->win, x + i * VUI_FONT_W, y, VUI_FONT_W, VUI_FONT_H, vui_theme.accent);
-        vui_text_n(w->win, x + i * VUI_FONT_W, y, t->password ? "*" : t->buf + t->scroll + i, 1,
-                   sel ? vui_theme.accent_fg : vui_theme.field_fg);
+            vui_fill(w->win, x, y, adv, VUI_FONT_H, vui_theme.accent);
+        vui_text_n(w->win, x, y, t->password ? "*" : t->buf + i, tb_next(t, i) - i, sel ? vui_theme.accent_fg : vui_theme.field_fg);
+        x += adv;
     }
     if (vui_has_focus(w))
-        vui_fill(w->win, x + (t->cur - t->scroll) * VUI_FONT_W, y, 1, VUI_FONT_H, vui_theme.field_fg);
+        vui_fill(w->win, x0 + tb_width(t, t->scroll, t->cur), y, 1, VUI_FONT_H, vui_theme.field_fg);
 }
 
 static void textbox_edited(vui_widget *w)
@@ -797,12 +965,20 @@ static void textbox_insert(struct textbox *t, const char *text, int n)
 static int textbox_column(vui_widget *w, int x) // the nearest gap between characters
 {
     struct textbox *t = (struct textbox *)w;
-    return imax(0, imin(t->scroll + (x - w->x - FIELD_PAD + VUI_FONT_W / 2) / VUI_FONT_W, t->len));
+    int at = x - w->x - FIELD_PAD, acc = 0, i = t->scroll;
+    for (; i < t->len; i = tb_next(t, i))
+    {
+        int adv = tb_adv(t, i);
+        if (at < acc + adv / 2)
+            break;
+        acc += adv;
+    }
+    return i;
 }
 
 static int textbox_event(vui_widget *w, const struct vui_event *e)
 {
-    // shortcut: ASCII only until M28d, no undo; the mouse selects by dragging, no word or line selection
+    // shortcut: no undo; the mouse selects by dragging, with no word or line selection
     struct textbox *t = (struct textbox *)w;
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
@@ -842,7 +1018,7 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
                     break;
             *line = '\0';
             for (char *c = clip; *c; c++)
-                if ((unsigned char)*c < 32 || (unsigned char)*c > 126)
+                if ((unsigned char)*c < 32 || *c == 127)
                     *c = ' ';
             if (clip[0] || t->anchor != t->cur)
             {
@@ -870,11 +1046,20 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
         }
         return 1;
     }
-    if (e->ch >= 32 && e->ch < 127 && !(e->mods & (VUI_CTRL | VUI_ALT)))
+    if (e->ch >= 32 && e->ch != 127 && !(e->ch >= 0x80 && e->ch < 0xA0) && !(e->mods & (VUI_CTRL | VUI_ALT)))
     {
+        char enc[4];
+        int n = e->ch < 0x80 ? 1 : e->ch < 0x800 ? 2 : e->ch < 0x10000 ? 3 : 4;
+        if (n == 1)
+            enc[0] = (char)e->ch;
+        else
+        {
+            enc[0] = (char)(n == 2 ? 0xC0 | e->ch >> 6 : n == 3 ? 0xE0 | e->ch >> 12 : 0xF0 | e->ch >> 18);
+            for (int i = 1; i < n; i++)
+                enc[i] = (char)(0x80 | (e->ch >> 6 * (n - 1 - i) & 0x3F));
+        }
         textbox_cut(t);
-        char c = (char)e->ch;
-        textbox_insert(t, &c, 1);
+        textbox_insert(t, enc, n);
         textbox_edited(w);
         return 1;
     }
@@ -885,7 +1070,7 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
         {
             if (t->cur == 0)
                 return 1;
-            textbox_delete(t, t->cur - 1, t->cur);
+            textbox_delete(t, tb_prev(t, t->cur), t->cur);
         }
         textbox_edited(w);
         return 1;
@@ -894,7 +1079,7 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
         {
             if (t->cur >= t->len)
                 return 1;
-            textbox_delete(t, t->cur, t->cur + 1);
+            textbox_delete(t, t->cur, tb_next(t, t->cur));
         }
         textbox_edited(w);
         return 1;
@@ -904,7 +1089,7 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
     case VUI_KEY_END:
     {
         int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
-        int to = e->key == VUI_KEY_LEFT ? imax(t->cur - 1, 0) : e->key == VUI_KEY_RIGHT ? imin(t->cur + 1, t->len)
+        int to = e->key == VUI_KEY_LEFT ? tb_prev(t, t->cur) : e->key == VUI_KEY_RIGHT ? tb_next(t, t->cur)
                : e->key == VUI_KEY_HOME ? 0 : t->len;
         if (!(e->mods & VUI_SHIFT) && lo != hi && (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT))
             to = e->key == VUI_KEY_LEFT ? lo : hi; // a selection collapses to its edge

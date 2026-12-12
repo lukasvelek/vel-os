@@ -16,7 +16,8 @@
 // vui_widget and has four operations (struct vui_ops): measure (preferred size), layout (place
 // the children), draw and event. Changing a widget invalidates the part of the window it covers;
 // vui_run (or vui_update) draws only that and presents only the rows it touches.
-// Coordinates are window pixels. The text is Flanterm's 8x16 font (bytes, no UTF-8).
+// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (DejaVu Sans, 14 pixels, lines of
+// VUI_FONT_H = 16) when /usr/share/fonts/DejaVuSans.ttf is there, else in Flanterm's 8x16 bitmap font (ASCII).
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -146,10 +147,10 @@ struct vui_theme {
 extern struct vui_theme vui_theme; // change it before building the widgets, or call vui_changed on them
 void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour);
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour); // 1 pixel outline
-void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left; n characters
-void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour);
+void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
+void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
-int vui_text_width(const char *text);
+int vui_text_width(const char *text);   // pixels
 
 // ---- the window and the event loop ----
 // Needs wm: NULL if the program was not started by it. A program's second and later windows (up to 8)

@@ -852,6 +852,14 @@ static int vui_client(void)
     vui_key(win, 45);
     vui_send(win, WM_KEY, 29, 0, 0);
     VCHECK(strcmp(vui_textbox_text(text), "") == 0);
+
+    // M28d: UTF-8 in a textbox: one key, two bytes, one character to delete
+    strcpy(k.text, "ě"); // e with a caron
+    k.a = 3;
+    vui_handle_event(win, &k);
+    VCHECK(strcmp(vui_textbox_text(text), "ě") == 0 && vui_text_width("ě") > 0);
+    vui_key(win, VUI_KEY_BACKSPACE);
+    VCHECK(strcmp(vui_textbox_text(text), "") == 0);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }

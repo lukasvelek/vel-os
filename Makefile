@@ -82,12 +82,16 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
 VUI_BINS := paint test term greeter panel
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
+VUI_STB := build/user/vui/stb.o
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -Iuser/vui -c $< -o $@
-$(VUI_LIB): $(VUI_OBJ)
+$(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@
+$(VUI_LIB): $(VUI_OBJ) $(VUI_STB)
 	rm -f $@
-	ar rcs $@ $<
+	ar rcs $@ $^
 $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 	cp $< $@
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB)
