@@ -8,6 +8,7 @@
 #include "drivers/console.h"
 #include "drivers/audio.h"
 #include "core/kprintf.h"
+#include "arch/x86_64/cpu.h"
 #include "drivers/pty.h"
 #include "drivers/tty.h"
 #include "core/process.h"
@@ -169,6 +170,21 @@ static int64_t fbcursor_write(struct file *f, const void *buf, uint64_t len)
     return r < 0 ? r : (int64_t)len;
 }
 
+// /dev/urandom and /dev/random (M31a): random_u64's bytes (RDRAND/RDSEED), never blocking; mbedTLS and
+// other ports read their entropy here
+static int64_t random_read(struct file *f, void *buf, uint64_t len)
+{
+    (void)f;
+    uint8_t *p = buf;
+    for (uint64_t i = 0; i < len; i += 8)
+    {
+        uint64_t v = random_u64();
+        memcpy(p + i, &v, len - i < 8 ? len - i : 8);
+    }
+    return len;
+}
+
+static const struct file_ops random_ops = { .read = random_read, .write = sink_write };
 static const struct file_ops fbmode_ops = { .read = fbmode_read, .write = fbmode_write };
 static const struct file_ops fbcursor_ops = { .read = null_read, .write = fbcursor_write };
 static int16_t input_dev_poll(struct file *f, int16_t events)
@@ -221,6 +237,8 @@ static struct dev_node nodes[] = {
     { .name = "dsp", .ops = &dsp_ops, .mode = 0600 },       // the sound: the console's user's
     { .name = "fbmode", .ops = &fbmode_ops, .mode = 0600 }, // the screen's resolution and pointer: its owner's
     { .name = "fbcursor", .ops = &fbcursor_ops, .mode = 0600 },
+    { .name = "urandom", .ops = &random_ops, .mode = 0666 },
+    { .name = "random", .ops = &random_ops, .mode = 0666 },
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 

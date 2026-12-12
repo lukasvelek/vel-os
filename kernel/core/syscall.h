@@ -97,6 +97,16 @@
 #define SYS_SENDMSG     81 // sendmsg(fd, struct sys_msghdr *, flags) -> bytes sent; AF_UNIX: files with SYS_SCM_RIGHTS
 #define SYS_RECVMSG     82 // recvmsg(fd, struct sys_msghdr *, flags) -> bytes; msg_controllen and msg_flags back
 #define SYS_CLOCK_SET   83 // clock_set(CLOCK_REALTIME, nanoseconds since 1970): root only
+#define SYS_EPOLL_CREATE 84 // epoll_create(flags): fd of a new epoll file (M30b)
+#define SYS_EPOLL_CTL   85 // epoll_ctl(epfd, SYS_EPOLL_ADD / _DEL / _MOD, fd, struct sys_epoll_event *)
+#define SYS_EPOLL_WAIT  86 // epoll_wait(epfd, struct sys_epoll_event *out, max, timeout ms or -1) -> entries; level-triggered
+#define SYS_EVENTFD     87 // eventfd(initial, flags: SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC) -> fd; reads and writes are 8 bytes
+#define SYS_SETSOCKOPT  88 // setsockopt(fd, level, name, value, len): Linux's numbers, int values
+#define SYS_GETSOCKOPT  89 // getsockopt(fd, level, name, value, int *len)
+#define SYS_ACCEPT4     90 // accept4(fd, addr or NULL, addrlen or NULL, flags: SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)
+#define SYS_EPOLL_ADD   1
+#define SYS_EPOLL_DEL   2
+#define SYS_EPOLL_MOD   3
 #define SYS_PAGE_PHYS   76 // page_phys(addr) -> the physical address of the page at addr, read in first (root only: for make test)
 
 #define SYS_STAT_FILE       1
@@ -108,6 +118,8 @@
 #define SYS_STAT_SOCKET     7
 #define SYS_STAT_SHM        8 // from SYS_SHM
 #define SYS_STAT_LINK       9 // a symlink (lstat, readdir)
+#define SYS_STAT_EPOLL      10
+#define SYS_STAT_EVENTFD    11
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
 #define SYS_TCGETS      0x5401     // struct sys_termios *
@@ -380,6 +392,12 @@ struct sys_cmsghdr {
 struct sys_pollfd {
     int32_t fd;         // < 0: skipped
     int16_t events, revents;
+};
+
+// Linux's struct epoll_event on x86_64 (packed): events are SYS_POLLIN, SYS_POLLOUT, SYS_POLLERR and SYS_POLLHUP
+struct __attribute__((packed)) sys_epoll_event {
+    uint32_t events;
+    uint64_t data;
 };
 
 // Linux's struct input_event (time since boot)

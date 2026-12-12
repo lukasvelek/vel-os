@@ -21,8 +21,11 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
 int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, struct sys_sockaddr_in *from);
 int64_t socket_shutdown(struct file *f, int64_t how);
 int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out); // getpeername or getsockname
+// setsockopt or getsockopt with Linux's level and option numbers, on an int (len bytes at val, 4 or more for a get);
+// the options a program usually sets that lwIP lacks are accepted and ignored. 0 or -errno; a get puts the size in *len
+int64_t socket_option(struct file *f, bool set, int level, int name, void *val, uint32_t *len);
 
 // poll(2) on n entries, at most SOCKET_POLL_MAX (a kernel copy; revents are filled in); files[i]
 // is fds[i]'s open file, NULL if fds[i].fd is not open. Returns the number of entries with revents.
-#define SOCKET_POLL_MAX 64
+#define SOCKET_POLL_MAX 1024
 int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms);

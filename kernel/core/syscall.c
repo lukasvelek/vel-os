@@ -18,6 +18,7 @@
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "net/socket.h"
+#include "fs/epoll.h"
 #include "net/unix.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -25,7 +26,6 @@
 #include "mm/vmm.h"
 
 #define PATH_MAX VFS_PATH_MAX
-_Static_assert(FD_MAX <= 64, "cloexec has a bit per fd");
 
 _Static_assert(SYS_STAT_FILE == VFS_FILE && SYS_STAT_DIR == VFS_DIR, "dirent types are passed through");
 _Static_assert(sizeof(((struct sys_dirent *)0)->name) == VFS_NAME_MAX + 1, "dirent names are passed through");
@@ -162,7 +162,7 @@ static struct file *fd_swap(int64_t fd, struct file *f, bool cloexec)
     uint64_t flags = spin_lock_irqsave(&p->fd_lock);
     struct file *old = p->fds[fd];
     p->fds[fd] = f;
-    p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)(cloexec && f != NULL) << fd);
+    CLOEXEC_SET(p, fd, cloexec && f != NULL);
     spin_unlock_irqrestore(&p->fd_lock, flags);
     return old;
 }
@@ -184,7 +184,7 @@ static int64_t fd_install_from(struct file *f, bool cloexec, int64_t min)
         if (p->fds[fd] == NULL)
         {
             p->fds[fd] = f;
-            p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)cloexec << fd);
+            CLOEXEC_SET(p, fd, cloexec);
             spin_unlock_irqrestore(&p->fd_lock, flags);
             return fd;
         }
@@ -343,9 +343,9 @@ static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
             file_ref(f);
             return fd_install_from(f, cmd == F_DUPFD_CLOEXEC, (int64_t)arg);
         case F_GETFD:
-            return (p->cloexec >> fd) & 1 ? FD_CLOEXEC : 0;
+            return CLOEXEC_GET(p, fd) ? FD_CLOEXEC : 0;
         case F_SETFD:
-            p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)(arg & FD_CLOEXEC) << fd);
+            CLOEXEC_SET(p, fd, arg & FD_CLOEXEC);
             return 0;
         case F_GETFL:
             return f->flags;
@@ -778,8 +778,10 @@ static int64_t sys_listen(int64_t fd, int64_t backlog)
     return f == NULL ? err : unix_is(f) ? unix_listen(f, backlog) : socket_listen(f, backlog);
 }
 
-static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
+static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len, uint64_t flags)
 {
+    if (flags & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC))
+        return -EINVAL;
     int64_t err;
     AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
@@ -799,7 +801,92 @@ static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
         file_unref(conn);
         return err;
     }
-    return fd_install(conn, false);
+    conn->flags |= flags & SYS_SOCK_NONBLOCK;
+    return fd_install(conn, flags & SYS_SOCK_CLOEXEC);
+}
+
+static int64_t sys_epoll_create(uint64_t flags)
+{
+    if (flags & ~(uint64_t)SYS_SOCK_CLOEXEC)
+        return -EINVAL;
+    return fd_install(epoll_new(), flags & SYS_SOCK_CLOEXEC);
+}
+
+static int64_t sys_epoll_ctl(int64_t epfd, int64_t op, int64_t fd, uint64_t user_event)
+{
+    AUTO_FILE struct file *ep = fd_get(epfd);
+    AUTO_FILE struct file *target = fd_get(fd);
+    if (ep == NULL || target == NULL)
+        return -EBADF;
+    struct sys_epoll_event ev = { 0 };
+    if (op != SYS_EPOLL_DEL)
+    {
+        int64_t err = copy_from_user(&ev, user_event, sizeof(ev));
+        if (err < 0)
+            return err;
+    }
+    if (op != SYS_EPOLL_ADD && op != SYS_EPOLL_DEL && op != SYS_EPOLL_MOD)
+        return -EINVAL;
+    return epoll_control(ep, (int)op, (int)fd, target, ev.events, ev.data);
+}
+
+static struct file *epoll_lookup(int64_t fd)
+{
+    return fd_get(fd);
+}
+
+static int64_t sys_epoll_wait(int64_t epfd, uint64_t user_out, uint64_t max, int64_t timeout_ms)
+{
+    AUTO_FILE struct file *ep = fd_get(epfd);
+    if (ep == NULL)
+        return -EBADF;
+    if (max == 0 || max > 1024)
+        return -EINVAL;
+    if (!user_writable(user_out, max * sizeof(struct sys_epoll_event)))
+        return -EFAULT;
+    struct sys_epoll_event *out = kmalloc(max * sizeof(*out));
+    int64_t n = epoll_poll(ep, out, (uint32_t)max, timeout_ms, epoll_lookup);
+    if (n > 0 && copy_to_user(user_out, out, (size_t)n * sizeof(*out)) < 0)
+        n = -EFAULT;
+    kfree(out);
+    return n;
+}
+
+static int64_t sys_eventfd(uint64_t initial, uint64_t flags)
+{
+    if (flags & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC))
+        return -EINVAL;
+    return fd_install(eventfd_new(initial, flags & SYS_SOCK_NONBLOCK), flags & SYS_SOCK_CLOEXEC);
+}
+
+// setsockopt(fd, level, name, value, len) and getsockopt(..., int *len)
+static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, uint64_t user_val, uint64_t arg)
+{
+    int64_t err;
+    AUTO_FILE struct file *f = socket_get(fd, &err);
+    if (f == NULL)
+        return err;
+    if (unix_is(f))
+        return 0; // shortcut: AF_UNIX sockets take and ignore options
+    uint8_t val[16] = { 0 };
+    uint32_t len;
+    if (set)
+    {
+        len = (uint32_t)arg;
+        if (len > sizeof(val) || (err = copy_from_user(val, user_val, len)) < 0)
+            return len > sizeof(val) ? -EINVAL : err;
+        return socket_option(f, true, (int)level, (int)name, val, &len);
+    }
+    int32_t user_len;
+    if ((err = copy_from_user(&user_len, arg, sizeof(user_len))) < 0)
+        return err;
+    len = user_len < 0 ? 0 : (uint32_t)user_len > sizeof(val) ? sizeof(val) : (uint32_t)user_len;
+    if ((err = socket_option(f, false, (int)level, (int)name, val, &len)) < 0)
+        return err;
+    int32_t out_len = (int32_t)len;
+    if ((err = copy_to_user(user_val, val, len)) < 0 || (err = copy_to_user(arg, &out_len, sizeof(out_len))) < 0)
+        return err;
+    return 0;
 }
 
 static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t addr_len)
@@ -1063,21 +1150,29 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
 
 static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
 {
-    struct sys_pollfd fds[SOCKET_POLL_MAX];
-    struct file *files[SOCKET_POLL_MAX];
     if (n > SOCKET_POLL_MAX)
         return -EINVAL;
+    struct sys_pollfd *fds = kmalloc((n + 1) * sizeof(*fds));
+    struct file **files = kmalloc((n + 1) * sizeof(*files));
+    int64_t ready;
     if (n > 0 && copy_from_user(fds, user_fds, n * sizeof(fds[0])) < 0)
-        return -EFAULT;
-
-    for (uint64_t i = 0; i < n; i++)
-        files[i] = fds[i].fd >= 0 ? fd_get(fds[i].fd) : NULL;
-    int64_t ready = socket_poll(files, fds, n, timeout_ms);
-    for (uint64_t i = 0; i < n; i++)
-        if (files[i] != NULL)
-            file_unref(files[i]);
-    if (ready >= 0 && n > 0 && copy_to_user(user_fds, fds, n * sizeof(fds[0])) < 0)
-        return -EFAULT;
+    {
+        ready = -EFAULT;
+        n = 0;
+    }
+    else
+    {
+        for (uint64_t i = 0; i < n; i++)
+            files[i] = fds[i].fd >= 0 ? fd_get(fds[i].fd) : NULL;
+        ready = socket_poll(files, fds, n, timeout_ms);
+        for (uint64_t i = 0; i < n; i++)
+            if (files[i] != NULL)
+                file_unref(files[i]);
+        if (ready >= 0 && n > 0 && copy_to_user(user_fds, fds, n * sizeof(fds[0])) < 0)
+            ready = -EFAULT;
+    }
+    kfree(fds);
+    kfree(files);
     return ready;
 }
 
@@ -1363,7 +1458,14 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_CONNECT:     result = sys_connect_bind(a1, a2, a3, false); break;
         case SYS_BIND:        result = sys_connect_bind(a1, a2, a3, true); break;
         case SYS_LISTEN:      result = sys_listen(a1, a2); break;
-        case SYS_ACCEPT:      result = sys_accept(a1, a2, a3); break;
+        case SYS_ACCEPT:      result = sys_accept(a1, a2, a3, 0); break;
+        case SYS_ACCEPT4:     result = sys_accept(a1, a2, a3, a4); break;
+        case SYS_EPOLL_CREATE: result = sys_epoll_create(a1); break;
+        case SYS_EPOLL_CTL:   result = sys_epoll_ctl(a1, a2, a3, a4); break;
+        case SYS_EPOLL_WAIT:  result = sys_epoll_wait(a1, a2, a3, (int64_t)a4); break;
+        case SYS_EVENTFD:     result = sys_eventfd(a1, a2); break;
+        case SYS_SETSOCKOPT:  result = sys_sockopt(a1, true, a2, a3, a4, a5); break;
+        case SYS_GETSOCKOPT:  result = sys_sockopt(a1, false, a2, a3, a4, a5); break;
         case SYS_SENDTO:      result = sys_sendto(a1, a2, a3, a4, a5, a6); break;
         case SYS_RECVFROM:    result = sys_recvfrom(a1, a2, a3, a4, a5, a6); break;
         case SYS_SHUTDOWN:    result = sys_shutdown(a1, a2); break;

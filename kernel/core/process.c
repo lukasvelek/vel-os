@@ -492,7 +492,7 @@ int64_t process_fork(struct interrupt_frame *f)
         tty_ref(child->ctty);
     child->cred = parent->cred;
     child->umask = parent->umask;
-    child->cloexec = parent->cloexec;
+    memcpy(child->cloexec, parent->cloexec, sizeof(child->cloexec));
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     memcpy(child->actions, parent->actions, sizeof(child->actions));
     child->start_blocked = me()->blocked;
@@ -559,13 +559,13 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     thread_set_fs_base(0);
     for (int fd = 0; fd < FD_MAX; fd++)
     {
-        if ((p->cloexec >> fd) & 1)
+        if (CLOEXEC_GET(p, fd))
         {
             file_unref(p->fds[fd]);
             p->fds[fd] = NULL;
         }
     }
-    p->cloexec = 0;
+    memset(p->cloexec, 0, sizeof(p->cloexec));
 
     set_name(p, path);
     *f = frame; // syscall_entry returns into the new program

@@ -6,6 +6,8 @@ sysdep_supported_options = {
 	'glibc': true, # mlibc's posix code uses a few glibc and bsd extensions (Dl_info, getgrouplist)
 	'bsd': true,
 	'linux-reboot': true, # reboot(RB_POWER_OFF) for /bin/shutdown
+	'linux-epoll': true, # M30b
+	'linux-eventfd': true,
 }
 
 # ld.so reserves each library's address range with mmap, so libraries land at random places (ASLR),
@@ -35,7 +37,7 @@ if not no_headers
 		'access.h', 'socklen_t.h', 'socket.h', 'poll.h', 'resource.h', 'in.h', 'rlim_t.h',
 		'utsname.h', 'fd_set.h', 'sem.h', 'time.h', 'ipc.h', 'statvfs.h', 'fsblkcnt_t.h',
 		'fsfilcnt_t.h', 'shm.h', 'termios.h', 'msg.h', 'mqueue.h', 'utmp-defines.h', 'utmpx.h',
-		'sigset_t.h', 'aio.h', 'sched_param.h', 'reboot.h', 'ioctls.h', 'route.h',
+		'sigset_t.h', 'aio.h', 'sched_param.h', 'reboot.h', 'ioctls.h', 'route.h', 'epoll.h',
 	]
 	abi_files = []
 	foreach h : abi_headers

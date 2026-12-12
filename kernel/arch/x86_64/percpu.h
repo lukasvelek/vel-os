@@ -37,6 +37,16 @@ static inline struct cpu *this_cpu(void)
     return cpu;
 }
 
+
+// The thread running on this cpu, read with ONE instruction: this_cpu()->current is two loads, and a
+// preemption between them that moves the thread to another cpu leaves the first one's `current` (maybe the
+// idle thread, with no process). Found in M30a/M30b by the symbolized panic of a rare ubsan null use.
+static inline struct thread *cpu_current(void)
+{
+    struct thread *t;
+    __asm__ volatile ("movq %%gs:%c1, %0" : "=r"(t) : "i"(__builtin_offsetof(struct cpu, current)));
+    return t;
+}
 void cpu_init(struct cpu *cpu, uint32_t id); // loads this cpu's gdt/tss and points gs base at cpu
 void cpu_init_bsp(void);   // must be the first thing kmain does: locks and kprintf need this_cpu()
 #endif

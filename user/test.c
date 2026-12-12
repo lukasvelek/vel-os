@@ -9,6 +9,10 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <poll.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <netinet/tcp.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -589,7 +593,13 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 10, "readdir /dev lists 10 devices"); // and the pts directory
+    check(count == 12, "readdir /dev lists 12 devices"); // and the pts directory
+    unsigned char r1[16] = { 0 }, r2[16] = { 0 };
+    int rfd = open("/dev/urandom", O_RDONLY);
+    check(rfd >= 0 && read(rfd, r1, 16) == 16 && read(rfd, r2, 16) == 16 && memcmp(r1, r2, 16) != 0,
+          "/dev/urandom gives different bytes each time");
+    if (rfd >= 0)
+        close(rfd);
     if (dir != NULL)
         closedir(dir);
 
@@ -1597,8 +1607,61 @@ static void test_fd_lifetime(void)
     check(round_ok == 50, "a read asleep in one thread survives close and dup2 of its fd in another");
 }
 
+// M30b: epoll, eventfd, poll on more than 64 fds, setsockopt
+static void test_epoll(void)
+{
+    int p[2], ep = epoll_create1(0);
+    struct epoll_event ev = { .events = EPOLLIN, .data.u32 = 7 }, out[4];
+    check(ep >= 0 && pipe(p) == 0 && epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &ev) == 0, "epoll_create1 and EPOLL_CTL_ADD");
+    check(epoll_wait(ep, out, 4, 30) == 0, "epoll_wait times out with nothing ready");
+    write(p[1], "x", 1);
+    int n = epoll_wait(ep, out, 4, 1000);
+    check(n == 1 && out[0].data.u32 == 7 && (out[0].events & EPOLLIN), "epoll_wait reports a readable pipe with its data");
+
+    int efd = eventfd(0, EFD_NONBLOCK);
+    uint64_t v = 5;
+    ev = (struct epoll_event){ .events = EPOLLIN, .data.u32 = 9 };
+    check(efd >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) == 0, "eventfd in epoll");
+    uint64_t got = 0;
+    check(read(efd, &got, 8) < 0 && errno == EAGAIN, "a non-blocking eventfd read with a zero counter is EAGAIN");
+    check(write(efd, &v, 8) == 8, "eventfd write");
+    char c;
+    read(p[0], &c, 1); // the pipe is empty again
+    n = epoll_wait(ep, out, 4, 1000);
+    check(n == 1 && out[0].data.u32 == 9, "epoll_wait: only the eventfd is ready");
+    check(read(efd, &got, 8) == 8 && got == 5, "eventfd read returns the sum and resets it");
+
+    epoll_ctl(ep, EPOLL_CTL_DEL, efd, NULL);
+    close(efd);
+    close(p[0]); // closed without EPOLL_CTL_DEL: epoll forgets it
+    check(epoll_wait(ep, out, 4, 30) == 0, "a closed fd is dropped from the epoll set");
+    close(ep);
+
+    struct pollfd many[100];
+    int pipes[100][2], made = 0;
+    for (; made < 100; made++)
+        if (pipe(pipes[made]) < 0)
+            break;
+    for (int i = 0; i < made; i++)
+        many[i] = (struct pollfd){ .fd = pipes[i][0], .events = POLLIN };
+    write(pipes[made - 1][1], "z", 1);
+    n = poll(many, made, 100);
+    check(made == 100 && n == 1 && (many[99].revents & POLLIN), "poll on 100 fds (more than 64)");
+    for (int i = 0; i < made; i++)
+        close(pipes[i][0]), close(pipes[i][1]);
+
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1, err = -1;
+    socklen_t len = sizeof(err);
+    check(s >= 0 && setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) == 0
+              && setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) == 0
+              && getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0,
+          "setsockopt TCP_NODELAY and SO_REUSEADDR, getsockopt SO_ERROR");
+    close(s);
+}
+
 static void test_threads(void)
 {
+    test_epoll();
     test_fd_lifetime();
     pthread_t t[4];
     void *ret = NULL;

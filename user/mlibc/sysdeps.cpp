@@ -731,12 +731,77 @@ int Sysdeps<Listen>::operator()(int fd, int backlog) {
 }
 
 int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr, socklen_t *len, int flags) {
-	if (flags & ~SOCK_CLOEXEC)
-		return EINVAL; // shortcut: accept4 can't make a non-blocking socket; close-on-exec doesn't exist yet
-	long r = sc(SYS_ACCEPT, fd, addr, addr != nullptr ? len : nullptr);
+	if (flags & ~(SOCK_CLOEXEC | SOCK_NONBLOCK))
+		return EINVAL;
+	long r = sc(SYS_ACCEPT4, fd, addr, addr != nullptr ? len : nullptr, flags);
 	if (r < 0)
 		return (int)-r;
 	*newfd = (int)r;
+	return 0;
+}
+
+// M30b: calls a big program makes and that can be answered without the kernel's help (shortcuts, each)
+// shortcut: madvise is only a hint and DONTNEED/FREE do not give the pages back
+int Sysdeps<Madvise>::operator()(void *, size_t, int) {
+	return 0;
+}
+
+void Sysdeps<Yield>::operator()() {
+	sc(SYS_NANOSLEEP, 0, 0);
+}
+
+// shortcut: no file locks (see fcntl): flock grants every lock
+int Sysdeps<Flock>::operator()(int, int) {
+	return 0;
+}
+
+// shortcut: limits cannot be lowered or raised: setrlimit accepts and ignores
+int Sysdeps<SetRlimit>::operator()(int, const struct rlimit *) {
+	return 0;
+}
+
+// shortcut: no resource accounting, so everything reads zero
+int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
+	memset(usage, 0, sizeof(*usage));
+	return 0;
+}
+
+int Sysdeps<SetSockopt>::operator()(int fd, int layer, int number, const void *buffer, socklen_t size) {
+	return err(sc(SYS_SETSOCKOPT, fd, layer, number, buffer, size));
+}
+
+int Sysdeps<GetSockopt>::operator()(int fd, int layer, int number, void *__restrict buffer, socklen_t *__restrict size) {
+	return err(sc(SYS_GETSOCKOPT, fd, layer, number, buffer, size));
+}
+
+// epoll and eventfd (M30b): the kernel's struct sys_epoll_event is Linux's packed one, as mlibc's
+int Sysdeps<EpollCreate>::operator()(int flags, int *fd) {
+	long r = sc(SYS_EPOLL_CREATE, flags);
+	if (r < 0)
+		return (int)-r;
+	*fd = (int)r;
+	return 0;
+}
+
+int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event *ev) {
+	return err(sc(SYS_EPOLL_CTL, epfd, mode, fd, ev));
+}
+
+// shortcut: the signal mask argument is ignored (a signal still ends the wait with EINTR)
+int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int timeout, const sigset_t *sigmask, int *raised) {
+	(void)sigmask;
+	long r = sc(SYS_EPOLL_WAIT, epfd, ev, n, timeout);
+	if (r < 0)
+		return (int)-r;
+	*raised = (int)r;
+	return 0;
+}
+
+int Sysdeps<EventfdCreate>::operator()(unsigned int initval, int flags, int *fd) {
+	long r = sc(SYS_EVENTFD, initval, flags);
+	if (r < 0)
+		return (int)-r;
+	*fd = (int)r;
 	return 0;
 }
 

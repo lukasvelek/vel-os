@@ -9,7 +9,7 @@
 
 #define ARGS_MAX       16384       // most arguments (and, separately, environment strings) a program can start with
 #define ARGS_MAX_BYTES (256 * 1024) // their total size, NULs included
-#define FD_MAX         64          // a bit each in cloexec
+#define FD_MAX         1024        // a bit each in cloexec
 
 struct file;
 struct fpu_state;
@@ -48,7 +48,9 @@ struct process {
     struct uspace mem;
     spinlock_t fd_lock;         // guards fds: a thread's close or dup2 while another uses the file (M30a)
     struct file *fds[FD_MAX];
-    uint64_t cloexec;           // bit n: fd n closes at execve
+    uint64_t cloexec[FD_MAX / 64]; // bit n % 64 of word n / 64: fd n closes at execve
+#define CLOEXEC_GET(p, fd) (((p)->cloexec[(fd) / 64] >> ((fd) % 64)) & 1)
+#define CLOEXEC_SET(p, fd, on) ((p)->cloexec[(fd) / 64] = ((p)->cloexec[(fd) / 64] & ~(1ULL << ((fd) % 64))) | ((uint64_t)(on) << ((fd) % 64)))
     char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;

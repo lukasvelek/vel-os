@@ -9,6 +9,7 @@
 #include "core/process.h"
 #include "core/sched.h"
 #include "drivers/timer.h"
+#include "mm/heap.h"
 
 #define SLICE_MS 100 // how long a blocked call may take to notice a signal
 
@@ -138,6 +139,59 @@ int64_t socket_listen(struct file *f, int64_t backlog)
     return lwip_listen(sock(f), (int)backlog) == 0 ? 0 : lwip_error();
 }
 
+// Linux's option numbers to lwIP's. The options lwIP does not have are accepted and ignored (shortcut).
+int64_t socket_option(struct file *f, bool set, int level, int name, void *val, uint32_t *len)
+{
+    int lwip_level, lwip_name;
+    if (level == 1) // SOL_SOCKET
+    {
+        lwip_level = SOL_SOCKET;
+        switch (name)
+        {
+            case 2:  lwip_name = SO_REUSEADDR; break;
+            case 3:  lwip_name = SO_TYPE; break;
+            case 4:  lwip_name = SO_ERROR; break;
+            case 6:  lwip_name = SO_BROADCAST; break;
+            case 7:  lwip_name = SO_SNDBUF; break;
+            case 8:  lwip_name = SO_RCVBUF; break;
+            case 9:  lwip_name = SO_KEEPALIVE; break;
+            default: lwip_name = -1;
+        }
+    }
+    else if (level == 6) // IPPROTO_TCP
+    {
+        lwip_level = IPPROTO_TCP;
+        switch (name)
+        {
+            case 1:  lwip_name = TCP_NODELAY; break;
+            case 4:  lwip_name = TCP_KEEPIDLE; break;
+            case 5:  lwip_name = TCP_KEEPINTVL; break;
+            case 6:  lwip_name = TCP_KEEPCNT; break;
+            default: lwip_name = -1;
+        }
+    }
+    else
+        return -ENOPROTOOPT;
+    if (lwip_name < 0)
+    {
+        if (!set && *len >= 4)
+            memset(val, 0, *len = 4);
+        return 0;
+    }
+    int r;
+    if (set)
+        r = *len >= 4 ? lwip_setsockopt(sock(f), lwip_level, lwip_name, val, 4) : (errno = EINVAL, -1);
+    else
+    {
+        socklen_t n = *len < 4 ? *len : 4;
+        r = lwip_getsockopt(sock(f), lwip_level, lwip_name, val, &n);
+        *len = n;
+    }
+    if (r != 0 && errno == ENOPROTOOPT && set)
+        return 0; // lwIP was built without it
+    return r == 0 ? 0 : lwip_error();
+}
+
 struct file *socket_accept(struct file *f, struct sys_sockaddr_in *peer, int64_t *err)
 {
     for (;;)
@@ -232,8 +286,8 @@ int64_t socket_name(struct file *f, bool peer, struct sys_sockaddr_in *out)
 int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
 {
     kassert(n <= SOCKET_POLL_MAX);
-    struct pollfd socks[SOCKET_POLL_MAX]; // the sockets among fds, for lwip_poll
-    uint64_t index[SOCKET_POLL_MAX];      // socks[k] is fds[index[k]]
+    struct pollfd *socks = kmalloc(n * sizeof(*socks) + 16); // the sockets among fds, for lwip_poll
+    uint64_t *index = kmalloc(n * sizeof(*index) + 16);      // socks[k] is fds[index[k]]
     uint64_t nsocks = 0;
     int64_t ready = 0;
 
@@ -271,11 +325,19 @@ int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t
         else if (slice > 0)
             poll_wait(generation, now + slice * 1000000ULL);
         if (r < 0)
+        {
+            kfree(socks);
+            kfree(index);
             return lwip_error();
+        }
         if (r > 0 || ready > 0 || slice == 0)
             break;
         if (signal_pending())
+        {
+            kfree(socks);
+            kfree(index);
             return -EINTR;
+        }
     }
 
     for (uint64_t k = 0; k < nsocks; k++)
@@ -286,5 +348,7 @@ int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t
         fds[index[k]].revents = rev;
         ready += rev != 0;
     }
+    kfree(socks);
+    kfree(index);
     return ready;
 }

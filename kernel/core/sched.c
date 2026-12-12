@@ -407,43 +407,43 @@ void thread_yield(void)
 
 const char *thread_current_name(void)
 {
-    return this_cpu()->current->name;
+    return cpu_current()->name;
 }
 
 void thread_set_process(struct process *p)
 {
-    this_cpu()->current->process = p;
+    cpu_current()->process = p;
 }
 
 struct process *thread_current_process(void)
 {
-    return this_cpu()->current->process;
+    return cpu_current()->process;
 }
 
 void thread_exit(void)
 {
-    kassert(this_cpu()->current != &boot_thread);   // kmain's thread is static and can't be freed
+    kassert(cpu_current() != &boot_thread);   // kmain's thread is static and can't be freed
     cli();
-    this_cpu()->current->dead = true;
+    cpu_current()->dead = true;
     schedule();
     panic("exited thread %s was scheduled again", thread_current_name());
 }
 struct thread *thread_current(void)
 {
-    return this_cpu()->current;
+    return cpu_current();
 }
 
 void thread_set_cr3(uint64_t cr3)
 {
     uint64_t flags = irq_save(); // stay on this cpu while cr3 and the field disagree
-    this_cpu()->current->cr3 = cr3;
+    cpu_current()->cr3 = cr3;
     __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
     irq_restore(flags);
 }
 
 void wait_on(struct waitq *wq, spinlock_t *lock)
 {
-    struct thread *t = this_cpu()->current;
+    struct thread *t = cpu_current();
 
     spin_lock(&waitq_lock);
     if (t->wake_pending)
@@ -511,7 +511,7 @@ void thread_wake(struct thread *t)
 
 void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline)
 {
-    struct thread *t = this_cpu()->current; // interrupts are off: the caller holds lock
+    struct thread *t = cpu_current(); // interrupts are off: the caller holds lock
 
     spin_lock(&waitq_lock);
     t->wake_at = deadline;
@@ -550,7 +550,7 @@ void sched_wake_expired(uint64_t now)
 int *thread_errno(void)
 {
     uint64_t flags = irq_save(); // stay on this cpu while reading its current thread
-    int *e = &this_cpu()->current->errno_value;
+    int *e = &cpu_current()->errno_value;
     irq_restore(flags);
     return e;
 }
@@ -558,14 +558,14 @@ int *thread_errno(void)
 void thread_set_fs_base(uint64_t base)
 {
     uint64_t flags = irq_save(); // the field and the msr must agree when we're switched out
-    this_cpu()->current->fs_base = base;
+    cpu_current()->fs_base = base;
     wrmsr(MSR_FS_BASE, base);
     irq_restore(flags);
 }
 
 uint64_t thread_fs_base(void)
 {
-    return this_cpu()->current->fs_base;
+    return cpu_current()->fs_base;
 }
 
 void mutex_lock(struct mutex *m)

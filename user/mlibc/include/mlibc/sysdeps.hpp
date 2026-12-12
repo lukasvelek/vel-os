@@ -111,7 +111,18 @@ struct VelosSysdepTags :
 	MsgSend,
 	MsgRecv,
 	Socketpair,
-	Poll
+	Poll,
+	SetSockopt,
+	GetSockopt,
+	EpollCreate,
+	EpollCtl,
+	EpollPwait,
+	EventfdCreate,
+	Madvise,
+	Yield,
+	Flock,
+	SetRlimit,
+	GetRusage
 {};
 
 template<typename Tag>
