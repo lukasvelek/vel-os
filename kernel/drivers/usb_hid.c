@@ -147,9 +147,10 @@ static void pointer_report(void *arg, uint32_t len)
     int32_t x = get(h->report, len, h->x, !h->absolute), y = get(h->report, len, h->y, !h->absolute);
     if (h->absolute) // shortcut: scaled to screen pixels: Linux says the range by ioctl, which we lack
     {
-        struct limine_framebuffer *fb = console_framebuffer();
-        x = (int64_t)x * fb->width / ((int64_t)h->max_x + 1);
-        y = (int64_t)y * fb->height / ((int64_t)h->max_y + 1);
+        uint32_t width, height;
+        screen_visible(&width, &height); // a smaller mode (fbmode) is the whole tablet
+        x = (int64_t)x * width / ((int64_t)h->max_x + 1);
+        y = (int64_t)y * height / ((int64_t)h->max_y + 1);
     }
     input_mouse(get(h->report, len, h->buttons, false) & 7, h->absolute, x, y, h->wheel.size ? get(h->report, len, h->wheel, true) : 0);
 }

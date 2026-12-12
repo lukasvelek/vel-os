@@ -91,7 +91,7 @@ static int greeter(char *user, size_t size)
 static int session(struct passwd *pw)
 {
     // the console's user gets the screen, the raw input devices and the sound (root's, 0600, at boot)
-    static const char *const devices[] = { "/dev/fb0", "/dev/input", "/dev/dsp" };
+    static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input", "/dev/dsp" };
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
         chown(devices[i], pw->pw_uid, pw->pw_gid);
 

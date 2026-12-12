@@ -53,10 +53,13 @@
 // WM_REQ_MAXIMIZE: this window fills the screen below the panel (`width` = 1), or goes back (0). wm
 //   asks for the size with WM_RESIZE; the user can do it with the bar's middle box or a double click.
 // WM_REQ_MINIMIZE: (panel only) hides the window `width` (the id of a WM_WINDOW event); WM_REQ_RAISE shows it.
+// WM_REQ_RESOLUTION: (M28e) the screen shows `text` ("1024x768"): not bigger than the boot mode, and
+//   only with virtio-gpu. Windows keep their places where they fit; the panel and maximized windows
+//   get WM_RESIZE. The mode goes back to the boot one when wm exits.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
 //   unknown name changes nothing.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
-       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE };
+       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -211,6 +214,7 @@ static inline int wm_layout(const char *name)     { return wm_send(WM_REQ_LAYOUT
 static inline int wm_cursor(uint32_t shape)       { return wm_send(WM_REQ_CURSOR, shape, NULL); }
 static inline int wm_maximize(int on)             { return wm_send(WM_REQ_MAXIMIZE, on != 0, NULL); }
 static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMIZE, id, NULL); }
+static inline int wm_resolution(const char *mode) { return wm_send(WM_REQ_RESOLUTION, 0, mode); }
 
 static inline int wm_event(struct wm_event *e)
 {

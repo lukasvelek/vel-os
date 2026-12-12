@@ -19,3 +19,14 @@ void screen_panic_flush(void);
 // Rows [y0, y1) of the screen changed (virtio_gpu.c sends them to the host; nothing without one).
 // Any context.
 void screen_changed(uint32_t y0, uint32_t y1);
+
+// virtio-gpu only (M28e); 0, or a negative errno (-ENODEV: there is no virtio-gpu)
+// Shows width x height pixels of the top left of the screen (not bigger than the boot mode: the console
+// and /dev/fb0 keep the boot framebuffer's memory). With wait false it is only asked for.
+int screen_set_mode(uint32_t width, uint32_t height, bool wait);
+void screen_visible(uint32_t *width, uint32_t *height); // what is shown now (the boot mode without a virtio-gpu)
+// The pointer as the host draws it: a 64x64 image (0xAARRGGBB, straight alpha) with its hot spot, and
+// where the hot spot is (visible false hides it). The image is sent by the flush thread within 16 ms.
+int screen_cursor_image(int32_t hot_x, int32_t hot_y, const uint32_t *pixels);
+int screen_cursor_move(int32_t x, int32_t y, bool visible);
+#define CURSOR_SIZE 64

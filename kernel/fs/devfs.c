@@ -7,6 +7,7 @@
 #include "drivers/input.h"
 #include "drivers/console.h"
 #include "drivers/audio.h"
+#include "core/kprintf.h"
 #include "drivers/pty.h"
 #include "drivers/tty.h"
 #include "core/process.h"
@@ -56,6 +57,7 @@ static int64_t fb_read(struct file *f, void *buf, uint64_t len)
 }
 
 static struct { uint32_t width, height, pitch, bpp; } fb_info; // /dev/fbinfo, for programs that draw on fb0
+static uint32_t full_w, full_h; // the boot mode: fb_info.width and height may be smaller (fbmode)
 
 static int64_t fb_write(struct file *f, const void *buf, uint64_t len)
 {
@@ -73,6 +75,13 @@ static void fb_close(struct file *f)
 {
     (void)f;
     console_pause(false);
+    screen_cursor_move(0, 0, false); // the console has no pointer
+    if (fb_info.width != full_w || fb_info.height != full_h) // the mode lasts as long as the screen is a program's
+    {
+        screen_set_mode(full_w, full_h, false);
+        fb_info.width = full_w;
+        fb_info.height = full_h;
+    }
 }
 
 static const struct file_ops null_ops = { .read = null_read, .write = sink_write };
@@ -105,6 +114,63 @@ static void input_dev_close(struct file *f)
 }
 
 static const struct file_ops fbinfo_ops = { .read = fbinfo_read, .write = sink_write };
+
+// /dev/fbmode (M28e): reads "WIDTHxHEIGHT BOOTWIDTHxBOOTHEIGHT\n" (the part of the screen shown, and the boot mode); writing one smaller than
+// the boot mode changes it (virtio-gpu only), and fbinfo follows. Back to the boot mode when fb0 closes.
+static int64_t fbmode_read(struct file *f, void *buf, uint64_t len)
+{
+    char text[24];
+    int n = ksnprintf(text, sizeof(text), "%ux%u %ux%u\n", fb_info.width, fb_info.height, full_w, full_h);
+    if (f->offset >= (uint64_t)n)
+        return 0;
+    uint64_t k = len < (uint64_t)n - f->offset ? len : (uint64_t)n - f->offset;
+    memcpy(buf, text + f->offset, k);
+    f->offset += k;
+    return k;
+}
+
+static int64_t fbmode_write(struct file *f, const void *buf, uint64_t len)
+{
+    (void)f;
+    char text[24];
+    if (len == 0 || len >= sizeof(text))
+        return -EINVAL;
+    memcpy(text, buf, len);
+    text[len] = '\0';
+    uint32_t w = 0, h = 0;
+    char *p = text;
+    for (; *p >= '0' && *p <= '9' && w < 100000; p++)
+        w = w * 10 + (*p - '0');
+    if (*p++ != 'x')
+        return -EINVAL;
+    for (; *p >= '0' && *p <= '9' && h < 100000; p++)
+        h = h * 10 + (*p - '0');
+    int r = screen_set_mode(w, h, true);
+    if (r < 0)
+        return r;
+    fb_info.width = w;
+    fb_info.height = h;
+    return len;
+}
+
+// /dev/fbcursor: 12 bytes {int32 x, y, visible} move or show the host's pointer; 8 + 64 * 64 * 4 bytes
+// {int32 hot_x, hot_y; uint32 pixels[64 * 64]} give it an image (ARGB)
+static int64_t fbcursor_write(struct file *f, const void *buf, uint64_t len)
+{
+    (void)f;
+    const int32_t *v = buf;
+    int r;
+    if (len == 12)
+        r = screen_cursor_move(v[0], v[1], v[2] != 0);
+    else if (len == 8 + CURSOR_SIZE * CURSOR_SIZE * 4)
+        r = screen_cursor_image(v[0], v[1], (const uint32_t *)(v + 2));
+    else
+        return -EINVAL;
+    return r < 0 ? r : (int64_t)len;
+}
+
+static const struct file_ops fbmode_ops = { .read = fbmode_read, .write = fbmode_write };
+static const struct file_ops fbcursor_ops = { .read = null_read, .write = fbcursor_write };
 static int16_t input_dev_poll(struct file *f, int16_t events)
 {
     (void)f;
@@ -153,6 +219,8 @@ static struct dev_node nodes[] = {
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
     { .name = "input", .ops = &input_ops, .mode = 0600 },   // every key typed: no keyloggers
     { .name = "dsp", .ops = &dsp_ops, .mode = 0600 },       // the sound: the console's user's
+    { .name = "fbmode", .ops = &fbmode_ops, .mode = 0600 }, // the screen's resolution and pointer: its owner's
+    { .name = "fbcursor", .ops = &fbcursor_ops, .mode = 0600 },
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
@@ -203,6 +271,8 @@ struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pit
     dir.dev = devno;
     fb_bytes = fb;
     fb_info = (typeof(fb_info)){ width, height, pitch, bpp };
+    full_w = width;
+    full_h = height;
     for (size_t i = 0; i < NODE_COUNT; i++)
         nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode, .dev = devno,
                                       .ino = i + 2, .nlink = 1 };

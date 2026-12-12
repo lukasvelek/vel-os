@@ -589,7 +589,7 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 8, "readdir /dev lists 8 devices"); // and the pts directory
+    check(count == 10, "readdir /dev lists 10 devices"); // and the pts directory
     if (dir != NULL)
         closedir(dir);
 
@@ -711,6 +711,33 @@ static int wm_two_client(void)
     wm_close_window(&second); // wm sees the end and drops the window
     printf(a == 32 * 24 && b == 32 * 24 ? "wm-two: ok\n" : "wm-two: %ld and %ld pixels, expected 768 each\n", a, b);
     return !(a == 32 * 24 && b == 32 * 24);
+}
+
+// the screen's "WxH BOOTWxBOOTH" from /dev/fbmode, or "" without a virtio-gpu's answer
+static void read_fbmode(char *text, size_t size)
+{
+    int fd = open("/dev/fbmode", O_RDONLY);
+    long n = fd >= 0 ? read(fd, text, size - 1) : -1;
+    text[n > 0 ? n : 0] = '\0';
+    if (fd >= 0)
+        close(fd);
+}
+
+// test --wm-mode, run by wm (M28e): asking for a smaller screen mode changes what /dev/fbmode says
+static int wm_mode_client(void)
+{
+    size_t size;
+    uint32_t *pixels = wm_pixels(&size);
+    char text[48] = "";
+    if (pixels == NULL || wm_present(32, 24) < 0 || wm_resolution("1024x768") < 0)
+        return printf("wm-mode: no window\n"), 1;
+    for (int tries = 0; tries < 40 && strncmp(text, "1024x768 ", 9) != 0; tries++)
+    {
+        usleep(50000);
+        read_fbmode(text, sizeof(text));
+    }
+    printf(strncmp(text, "1024x768 ", 9) == 0 ? "wm-mode: ok\n" : "wm-mode: %s\n", text);
+    return strncmp(text, "1024x768 ", 9) != 0;
 }
 
 // ---- M26g: libvui ----
@@ -944,6 +971,14 @@ static void test_graphics(void)
     char *two[] = { "/bin/wm", "/bin/test", "--wm-client", "1", "+", "/bin/test", "--wm-client", "2", NULL };
     status = run_capture(two, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-client: ok\nwm-client: ok\n") == 0, "wm: two windows side by side");
+    printf("%s", out);
+    char *mode[] = { "/bin/wm", "/bin/test", "--wm-mode", NULL };
+    status = run_capture(mode, out, sizeof(out));
+    char after[48];
+    usleep(300000); // the kernel puts the boot mode back when wm closes the screen
+    read_fbmode(after, sizeof(after));
+    check(exited_with(status, 0) && strcmp(out, "wm-mode: ok\n") == 0 && strncmp(after, "1024x768 ", 9) != 0,
+          "wm: a smaller screen mode (virtio-gpu), and the boot mode back when wm ends");
     printf("%s", out);
     char *twoin[] = { "/bin/wm", "/bin/test", "--wm-two", NULL };
     status = run_capture(twoin, out, sizeof(out));
@@ -2482,6 +2517,8 @@ int main(int argc, char **argv)
         return pty_child();
     if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
         return wm_client(atoi(argv[2]));
+    if (argc == 2 && strcmp(argv[1], "--wm-mode") == 0)
+        return wm_mode_client();
     if (argc == 2 && strcmp(argv[1], "--wm-two") == 0)
         return wm_two_client();
     if (argc == 2 && strcmp(argv[1], "--wm-max") == 0)

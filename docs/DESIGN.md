@@ -107,7 +107,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M28b | Done | Window management | Resize by dragging an edge, maximize/minimize/restore, Alt+Tab, cursor shapes (a request; wm draws the sprite), a `WM_RESIZE` event with libvui re-measuring, re-laying out and redrawing; every window's shm buffer is sized for the full screen up front, so a resize only changes the size in the protocol (no fd passing yet) | A window resizes, maximizes and minimizes, Alt+Tab switches windows, and the terminal reflows when resized |
 | M28c | Done | Several windows & clipboard | wm over AF_UNIX (M26e) so new windows' shm fds can be passed; several windows per program, with libvui's `the_window` global replaced by a window list; a plain-text clipboard held in wm (copy and paste requests) used by libvui's textbox | One program opens two windows, and text copied in one program pastes in another |
 | M28d | Done | Fonts | TrueType (libschrift or stb_truetype) behind libvui's text functions, with a font shipped in `root/`; widths measured from the font, not fixed at 8 pixels; the terminal keeps the bitmap font | Labels and textboxes render in TrueType |
-| M28e | Planned | virtio-gpu | virtio-gpu with its own resources, a resolution change (wm re-creates its buffers), a hardware cursor | A setting changes the resolution without a reboot, and moving the cursor no longer redraws the screen |
+| M28e | Done | virtio-gpu | virtio-gpu with its own resources, a resolution change (wm re-creates its buffers), a hardware cursor | A setting changes the resolution without a reboot, and moving the cursor no longer redraws the screen |
 | M28f | Planned | Apps | Small libvui programs, each with an entry in `/usr/share/apps`, in this order: text editor, file manager, image viewer, task manager (process list from `/proc`), settings (resolution, layout, volume) | Each opens from the panel and does its job |
 | M28g | Planned | Package store | A graphical front end over M25's `vpkg`: list, install, remove | A package installs from the store and its app then shows up in the panel |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
@@ -1191,6 +1191,22 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   keys and Backspace step over whole characters. wm's bars and the terminal keep the bitmap font.
   Checked: `make test` (a two-byte character types and is deleted as one) and by hand in QEMU (Czech
   `ěščřžý` typed with the `cz` layout shows in the greeter's field). The font is 740 KB in the repo.
+- **M28e, virtio-gpu.** Two new devices. `/dev/fbmode` reads `WxH BOOTWxBOOTH` and a write of `WxH`
+  changes what the host shows: virtio-gpu's scanout is set to the top left rectangle of the same resource, so
+  the console and `/dev/fb0` keep the boot framebuffer's memory and pitch, and `/dev/fbinfo` and the tablet's
+  scaling follow the new size. It lasts while a program has `fb0` open: the boot mode comes back when wm
+  exits. `/dev/fbcursor` drives the host's pointer through the cursor queue (queue 1): a 12-byte write
+  moves or hides it, an 8 + 16 KiB write gives it a 64x64 ARGB image and a hot spot (its own resource,
+  with a four-page backing). All control commands come from the flush thread, which the others ask
+  (a mode, a new image); moves use the cursor queue directly and, when the device is busy, the flush
+  thread repeats the last position. wm renders its shapes (arrow, text, resize arrows) as cursor images
+  and stops drawing the pointer itself, so moving it no longer redraws rows; if either device is
+  missing or refuses, it draws the pointer as before. `WM_REQ_RESOLUTION` (`wm_resolution("1024x768")`)
+  asks wm for a mode; the panel and maximized windows get `WM_RESIZE`, and the others are kept on
+  the screen. Windows' buffers are sized for the boot mode, so any smaller mode fits. Checked: `make
+  test` (the mode changes and comes back; the kernel log says `hardware cursor`) and by eye (the
+  software pointer is gone from the screen). Not checked: a visible pointer (QEMU's screendump leaves the
+  host cursor out), a real GPU.
 
 ### Automated testing (from M11)
 
@@ -1396,6 +1412,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vui/vui.c:1059` | one window per program (wm gives one buffer); M28 |
 | `user/layout.h:4` | no dead keys (Czech ´ and ˇ type nothing), caps lock changes only a-z, AltGr has just the Czech symbols below; add more when someone needs them |
 | `user/vui/vui.c:150` | no kerning, whole-pixel glyph advances and one font size (14 px); wm's title bars and the terminal still use the 8x16 bitmap font |
+| `kernel/drivers/virtio_gpu.c:48` | only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory); a bigger one needs a new framebuffer and a console that can move |
 | `user/wm.c:299` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
 | `user/vui/vui.c:1055` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:131` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |

@@ -73,6 +73,9 @@ static uint32_t size_w, size_h;            // and the window's size then
 static int bar_click_idx = -1;             // the last click on a bar, for double clicks
 static long long bar_click_ms;
 static int shape;                          // the pointer's shape now
+static uint32_t max_w, max_h;              // the screen's size at the start: a window's buffer is that big
+static int cursorfd = -1;                  // /dev/fbcursor: the host draws the pointer
+static bool hw_cursor;
 static int grab = -1;                     // the client a pressed button went down over: gets the pointer until it is up
 static int pointer_in = -1;               // the client the pointer was last reported to
 static int dirty_lo = 0, dirty_hi = 1 << 30; // rows to draw again: everything, at first
@@ -105,6 +108,7 @@ static const struct { const char *const *rows; int hx, hy; bool outline; } shape
 #define ARROW_H 17
 
 static long long now_ms(void);
+static void set_resolution(const char *mode);
 
 static void dirty(int y0, int y1)
 {
@@ -182,6 +186,8 @@ static void draw_window(struct client *c, bool top)
 
 static void draw_pointer(void)
 {
+    if (hw_cursor)
+        return;
     const char *const *rows = shapes[shape].rows;
     int hx = shapes[shape].hx, hy = shapes[shape].hy;
     bool outline = shapes[shape].outline;
@@ -381,7 +387,7 @@ static int open_channel(int idx, int fds[4])
 {
     struct client *c = &clients[idx];
     int ev[2], rq[2], ak[2];
-    size_t size = (size_t)screen.width * screen.height * 4;
+    size_t size = (size_t)max_w * max_h * 4; // whatever mode the screen is in
     int shm = RAW1(SYS_SHM, size);
     // shortcut: what failed halfway stays open; wm opens few windows, and they are the user's own
     if (shm < 0 || pipe2(ev, O_CLOEXEC) < 0 || pipe2(rq, O_CLOEXEC) < 0 || pipe2(ak, O_CLOEXEC) < 0)
@@ -653,6 +659,9 @@ static void read_requests(int idx)
                 if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0)
                     minimize_window(r.width);
                 break;
+            case WM_REQ_RESOLUTION:
+                set_resolution(r.text);
+                break;
             case WM_REQ_LAYOUT:
                 if (layout_find(r.text) >= 0)
                     layout = layout_find(r.text);
@@ -732,20 +741,111 @@ static int cursor_wanted(void)
     return mode == 1 ? SHAPE_WE : mode == 2 ? SHAPE_NS : mode == 3 ? SHAPE_NWSE : SHAPE_ARROW;
 }
 
+// the shape as the host's 64x64 ARGB pointer: X black with a white outline (the arrow has its own white)
+static bool upload_cursor(int which)
+{
+    static int32_t image[2 + 64 * 64];
+    uint32_t *pixels = (uint32_t *)&image[2];
+    memset(image, 0, sizeof(image));
+    const char *const *rows = shapes[which].rows;
+    image[0] = shapes[which].hx;
+    image[1] = shapes[which].hy;
+    for (int pass = 0; pass < 2; pass++)
+        for (int r = 0; rows[r] && r < 62; r++)
+            for (int i = 0; rows[r][i] && i < 62; i++)
+            {
+                char ch = rows[r][i];
+                if (pass == 0 && shapes[which].outline && ch == 'X')
+                {
+                    for (int dy = 0; dy < 3; dy++)
+                        for (int dx = 0; dx < 3; dx++)
+                            pixels[(r + dy) * 64 + i + dx] = 0xFFFFFFFF; // the pixel's own place is at +1, +1: see below
+                }
+                else if (pass == 1 && (ch == 'X' || (ch == '.' && !shapes[which].outline)))
+                    pixels[(r + 1) * 64 + i + 1] = ch == 'X' ? 0xFF000000 : 0xFFFFFFFF;
+            }
+    image[0] += 1; // everything is drawn one pixel in, to leave room for the outline
+    image[1] += 1;
+    return write(cursorfd, image, sizeof(image)) == (ssize_t)sizeof(image);
+}
+
 static void update_cursor(void)
 {
     int want = cursor_wanted();
     if (want != shape)
     {
-        dirty(py - 8, py + ARROW_H + 3);
+        if (!hw_cursor)
+            dirty(py - 8, py + ARROW_H + 3);
         shape = want;
+        if (hw_cursor && !upload_cursor(want))
+        {
+            hw_cursor = false; // the device stopped taking images: draw it ourselves
+            dirty(0, screen.height);
+        }
     }
+}
+
+// the host's pointer to the pointer's place
+static void move_hw_cursor(void)
+{
+    int32_t v[3] = { px, py, 1 };
+    if (hw_cursor && write(cursorfd, v, sizeof(v)) != (ssize_t)sizeof(v))
+    {
+        hw_cursor = false;
+        dirty(0, screen.height);
+    }
+}
+
+// WM_REQ_RESOLUTION: asks the kernel, then tells everyone
+static void set_resolution(const char *mode)
+{
+    int fd = open("/dev/fbmode", O_WRONLY);
+    if (fd < 0)
+        return;
+    int r = write(fd, mode, strlen(mode));
+    close(fd);
+    int info = open("/dev/fbinfo", O_RDONLY);
+    if (r < 0 || info < 0 || read(info, &screen, sizeof(screen)) != sizeof(screen))
+    {
+        if (info >= 0)
+            close(info);
+        return;
+    }
+    close(info);
+    px = px >= (int)screen.width ? (int)screen.width - 1 : px;
+    py = py >= (int)screen.height ? (int)screen.height - 1 : py;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+    {
+        struct client *c = &clients[i];
+        if (c->pid == 0 || c->w == 0)
+            continue;
+        if (c->panel)
+            tell(c, WM_RESIZE, screen.width, c->h, 0);
+        else if (c->maximized)
+            tell(c, WM_RESIZE, screen.width, screen.height - top_edge() - BAR, 0);
+        else
+        {
+            if (c->x + (int)c->w > (int)screen.width)
+                c->x = (int)screen.width - (int)c->w;
+            if (c->x < 0)
+                c->x = 0;
+            if (c->y + (int)c->h > (int)screen.height)
+                c->y = (int)screen.height - (int)c->h;
+            if (c->y < top_edge() + BAR)
+                c->y = top_edge() + BAR;
+        }
+    }
+    dirty(0, screen.height);
+    move_hw_cursor();
 }
 
 static void pointer_moved(int old_y)
 {
-    dirty(old_y - 8, old_y + ARROW_H + 3);
-    dirty(py - 8, py + ARROW_H + 3);
+    if (!hw_cursor)
+    {
+        dirty(old_y - 8, old_y + ARROW_H + 3);
+        dirty(py - 8, py + ARROW_H + 3);
+    }
     if (sizing >= 0)
     {
         struct client *c = &clients[sizing];
@@ -979,6 +1079,7 @@ static bool handle_input(void)
                 px = px < 0 ? 0 : px >= (int)screen.width ? (int)screen.width - 1 : px;
                 py = py < 0 ? 0 : py >= (int)screen.height ? (int)screen.height - 1 : py;
                 pointer_moved(old_y);
+                move_hw_cursor();
                 moved = true;
             }
         }
@@ -1011,6 +1112,8 @@ int main(int argc, char **argv)
         return 1;
     }
     close(info);
+    max_w = screen.width;
+    max_h = screen.height;
     fb = open("/dev/fb0", O_WRONLY | O_CLOEXEC);
     input = open("/dev/input", O_RDONLY | O_CLOEXEC);
     back = malloc((size_t)screen.width * screen.height * 4);
@@ -1044,6 +1147,9 @@ int main(int argc, char **argv)
         fclose(km);
     px = screen.width * 3 / 4; // not under the first window, which is in the middle
     py = screen.height * 3 / 4;
+    cursorfd = open("/dev/fbcursor", O_WRONLY | O_CLOEXEC);
+    hw_cursor = cursorfd >= 0 && upload_cursor(SHAPE_ARROW); // virtio-gpu draws it on the host
+    move_hw_cursor();
 
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
