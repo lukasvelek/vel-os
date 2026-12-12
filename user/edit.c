@@ -292,6 +292,16 @@ static void on_save_as(vui_widget *w, void *ctx)
     vui_file_dialog("Save As", true, ".", save, NULL);
 }
 
+// a file dragged here from the file manager opens (M32b)
+static void on_drop(vui_window *win, int x, int y, void *ctx)
+{
+    (void)win, (void)x, (void)y, (void)ctx;
+    char *path = vui_drop_payload();
+    if (path[0])
+        load(path, (void *)1);
+    free(path);
+}
+
 int main(int argc, char **argv)
 {
     vui_window *win = vui_window_new("Editor", 0, 0);
@@ -313,6 +323,7 @@ int main(int argc, char **argv)
     area->w.cursor = 1;
     if (argc > 1)
         load(argv[1], NULL);
+    vui_on_drop(win, on_drop, NULL);
     vui_focus(&area->w);
     return vui_run(win);
 }

@@ -54,6 +54,7 @@ struct client {
     uint32_t w, h;      // 0: no window yet
     bool panel;         // the panel: no bar, at (0, 0), on top of everything
     bool minimized, maximized;
+    bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
     bool lock;          // the lock screen (M32c): the only window shown and given input while wm is locked
     int sx, sy;         // maximized: where and how big the window was
     uint32_t sw, sh;
@@ -67,6 +68,9 @@ static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to fro
 static int panel_idx = -1;
 static bool locked;                      // M32c: only the lock screen is drawn and gets input
 static int lock_idx = -1;                // the client wm started as the lock screen; -1 while it is being restarted
+static int popup_idx = -1;                // at most one popup
+static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ_DRAG) is on: its payload is in a file it wrote
+static char drag_label[64];
 static bool relock;                      // it died while locked: start another
 static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
@@ -223,8 +227,20 @@ static void redraw(void)
         draw_window(&clients[order[i]], i == norder - 1);
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx]);
+    if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0)
+    {
+        struct client *p = &clients[popup_idx];
+        fill(p->x - 1, p->y - 1, p->x + (int)p->w + 1, p->y + (int)p->h + 1, 0x303030);
+        draw_picture(p);
+    }
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
         draw_picture(&clients[lock_idx]);
+    if (drag_src >= 0 && !locked) // the label of what is being dragged, by the pointer
+    {
+        int len = (int)strlen(drag_label) * 8;
+        fill(px + 10, py + 10, px + 14 + len, py + 30, 0x303030);
+        draw_text(px + 12, py + 12, drag_label, screen.width, 0xFFFFFF);
+    }
     draw_pointer();
 
     // devices have no pwrite
@@ -331,6 +347,14 @@ static void forget(int idx)
     c->pid = 0;
     c->w = 0;
     c->lock = false;
+    c->popup = false;
+    if (idx == popup_idx)
+    {
+        popup_idx = -1;
+        dirty(0, screen.height);
+    }
+    if (idx == drag_src)
+        drag_src = -1;
     if (idx == lock_idx)
     {
         lock_idx = -1; // it exited without WM_REQ_UNLOCK (it was killed): still locked, start another
@@ -552,6 +576,9 @@ static int spawn_line(const char *line)
 // M32c: the lock screen is `lock`, started by wm (so nothing else can claim the part); false if it can't start
 static bool start_lock(void)
 {
+    if (popup_idx >= 0)
+        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0);
+    drag_src = -1;
     int idx = spawn_line("lock");
     if (idx < 0)
         return false;
@@ -566,6 +593,14 @@ static bool start_lock(void)
 // only one, else a step below the one before
 static void place(struct client *c)
 {
+    if (c->popup)
+    {
+        c->x = px + (int)c->w > (int)screen.width ? (int)screen.width - (int)c->w : px;
+        c->y = py + (int)c->h > (int)screen.height ? (int)screen.height - (int)c->h : py;
+        c->x = c->x < 0 ? 0 : c->x;
+        c->y = c->y < 0 ? 0 : c->y;
+        return;
+    }
     if (c->lock)
     {
         c->x = ((int)screen.width - (int)c->w) / 2;
@@ -629,7 +664,7 @@ static void present(int idx, const struct wm_request *r)
         if (first && c->panel)
             for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
                 tell_panel(order[i], true);
-        else if (first)
+        else if (first && !c->popup)
         {
             raise_window(idx);
             tell_panel(idx, true);
@@ -706,6 +741,23 @@ static void read_requests(int idx)
             case WM_REQ_LAYOUT:
                 if (layout_find(r.text) >= 0)
                     layout = layout_find(r.text);
+                break;
+            case WM_REQ_POPUP:
+                if (c->w == 0 && !c->panel && !c->lock && idx != popup_idx)
+                {
+                    if (popup_idx >= 0)
+                        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0);
+                    popup_idx = idx;
+                    c->popup = true;
+                }
+                break;
+            case WM_REQ_DRAG:
+                if (grab == idx && (buttons & 1) && !locked) // only while its left button is down
+                {
+                    drag_src = idx;
+                    snprintf(drag_label, sizeof(drag_label), "%s", r.text);
+                    dirty(py - 8, py + 40);
+                }
                 break;
             case WM_REQ_UNLOCK:
                 if (idx == lock_idx && locked)
@@ -897,6 +949,11 @@ static void set_resolution(const char *mode)
 
 static void pointer_moved(int old_y)
 {
+    if (drag_src >= 0) // the label follows the pointer
+    {
+        dirty(old_y - 8, old_y + 40);
+        dirty(py - 8, py + 40);
+    }
     if (!hw_cursor)
     {
         dirty(old_y - 8, old_y + ARROW_H + 3);
@@ -934,6 +991,15 @@ static void pointer_moved(int old_y)
 // it (a double click maximizes), or on its edge resizes it
 static void click(bool left)
 {
+    if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0) // M32b
+    {
+        if (in_picture(&clients[popup_idx], px, py))
+        {
+            grab = popup_idx;
+            return;
+        }
+        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0); // a click elsewhere: the click goes on
+    }
     if (over_panel(px, py))
     {
         grab = panel_idx;
@@ -992,7 +1058,8 @@ static void click(bool left)
 // the wheel turned: to the window under the pointer
 static void scroll(int notches)
 {
-    int t = over_panel(px, py) ? panel_idx : window_at(px, py);
+    int t = !locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py) ? popup_idx
+            : over_panel(px, py) ? panel_idx : window_at(px, py);
     if (t >= 0 && py >= clients[t].y)
         tell(&clients[t], WM_SCROLL, notches, px - clients[t].x, py - clients[t].y);
 }
@@ -1003,6 +1070,8 @@ static void report_pointer(void)
     int t = -1;
     if (grab >= 0) // also for the release: it is cleared after this
         t = grab;
+    else if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
+        t = popup_idx;
     else if (over_panel(px, py))
         t = panel_idx;
     else if (dragging < 0 && sizing < 0 && top() >= 0 && window_at(px, py) == top() && in_picture(&clients[top()], px, py))
@@ -1059,6 +1128,22 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
+// M32b: the left button went up: a drag ends. The window under the pointer, if it is not the one the drag started in, gets WM_DROP.
+static void finish_drag(void)
+{
+    if (drag_src < 0)
+        return;
+    int src = drag_src, t = -1;
+    drag_src = -1;
+    dirty(py - 8, py + 40);
+    if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
+        t = popup_idx;
+    else if (!over_panel(px, py))
+        t = window_at(px, py);
+    if (t >= 0 && t != src && in_picture(&clients[t], px, py))
+        send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
+}
+
 // M32c: the seconds of no input after which wm locks, from the file ~/.config/lock-idle (0 or no file: never).
 // shortcut: read again at most every 5 s; the greeter's wm (root, no such file) never locks
 static long long last_input_ms;
@@ -1124,6 +1209,8 @@ static bool handle_input(void)
                 if (e->value)
                     click(e->code == SYS_BTN_LEFT);
                 if (e->code == SYS_BTN_LEFT && !e->value)
+                    finish_drag();
+                if (e->code == SYS_BTN_LEFT && !e->value)
                     dragging = sizing = -1;
                 clicked = true;
             }
@@ -1139,6 +1226,12 @@ static bool handle_input(void)
                 {
                     if (e->value == 1 && !locked)
                         start_lock();
+                    continue;
+                }
+                if (e->code == 1 && popup_idx >= 0 && !locked) // Escape closes a popup (M32b)
+                {
+                    if (e->value == 1)
+                        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0);
                     continue;
                 }
                 if (e->code == KEY_SYSRQ)

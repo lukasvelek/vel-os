@@ -60,10 +60,18 @@
 //   the idle time in ~/.config/lock-idle) when the password was right: wm shows the desktop and the other
 //   windows again. While wm is locked only that program is drawn and gets the keys and the pointer, and if it
 //   dies without this request wm starts it again.
+// WM_REQ_POPUP: (M32b) before the first present: this window is a popup (a menu): no bar, shown at the pointer
+//   (kept on the screen), above the other windows and the panel, and it gets the pointer while it is over it.
+//   A click anywhere else, or Escape, sends it WM_CLOSE (the click goes on to what is under it). One at a time:
+//   a new popup closes the old.
+// WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
+//   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
+//   When the button goes up over another window, that window gets WM_DROP (a, b = position in it); over nothing,
+//   or over the window itself, nothing happens.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
 //   unknown name changes nothing.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
-       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK };
+       WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -72,7 +80,7 @@ struct wm_request {
     char text[64];                  // TITLE and SPAWN: NUL-terminated (longer ones are cut)
 };
 
-enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE };
+enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE, WM_DROP };
 struct wm_event {
     uint32_t type;
     int32_t a, b, c; // WM_KEY: a = Linux key code, b = 1 pressed, 0 released; a held key repeats as presses.
@@ -82,6 +90,7 @@ struct wm_event {
                      //   (-1, -1) with no buttons: the pointer left the window
                      // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit)
                      // WM_FOCUS: a = 1 the window is on top and gets the keys, 0 it lost them
+                     // WM_DROP: a drag ended over the window: a, b = position in it
                      // WM_SCROLL: the wheel turned over the window: a = notches (positive up), b, c = position in the window
                      // WM_RESIZE: wm wants the window to be a x b pixels (the user dragged an edge, or maximized
                      //   it): redraw at that size and present it (a program that ignores this keeps its size)
@@ -220,6 +229,8 @@ static inline int wm_maximize(int on)             { return wm_send(WM_REQ_MAXIMI
 static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMIZE, id, NULL); }
 static inline int wm_resolution(const char *mode) { return wm_send(WM_REQ_RESOLUTION, 0, mode); }
 static inline int wm_unlock(void)                 { return wm_send(WM_REQ_UNLOCK, 0, NULL); }
+static inline int wm_popup(void)                  { return wm_send(WM_REQ_POPUP, 0, NULL); }
+static inline int wm_drag(const char *label)      { return wm_send(WM_REQ_DRAG, 0, label); }
 
 static inline int wm_event(struct wm_event *e)
 {

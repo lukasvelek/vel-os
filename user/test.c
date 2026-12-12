@@ -861,6 +861,106 @@ static void test_trash(void)
     free(old_home);
 }
 
+// test --wm-dnd, run by wm (M32b): a drag from one window ends over another (WM_DROP with the position in it), and a
+// popup appears at the pointer, gets the pointer, and is closed by a click elsewhere and by Escape
+static void dnd_abs(int x, int y)
+{
+    struct sys_input_event e[3] = { { .type = 3, .code = 0, .value = x }, { .type = 3, .code = 1, .value = y }, { .type = 0 } };
+    write(lock_input, e, sizeof(e));
+}
+
+static void dnd_button(int down)
+{
+    lock_key(0x110, down);
+    usleep(100000);
+}
+
+// the first event of this type on window w within ms; false if none
+static bool dnd_wait(const struct wm_window *w, int type, int ms, struct wm_event *out)
+{
+    struct pollfd p = { .fd = w->events, .events = POLLIN };
+    for (struct wm_event e; poll(&p, 1, ms) > 0;)
+        while (wm_window_event(w, &e))
+            if (e.type == (uint32_t)type)
+            {
+                *out = e;
+                return true;
+            }
+    return false;
+}
+
+static int wm_dnd_client(void)
+{
+    struct wm_window one = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, two, pop;
+    size_t size1, size2, size3;
+    uint32_t *p1 = wm_window_pixels(&one, &size1);
+    lock_input = open("/dev/input", O_WRONLY);
+    int info = open("/dev/fbinfo", O_RDONLY);
+    uint32_t screen[4] = { 0 };
+    if (info >= 0)
+        read(info, screen, sizeof(screen));
+    if (p1 == NULL || lock_input < 0 || screen[0] < 600 || wm_open_window(&two) < 0)
+        return printf("wm-dnd: no windows or input\n"), 1;
+    uint32_t *p2 = wm_window_pixels(&two, &size2);
+    for (int i = 0; i < 32 * 24; i++)
+        p1[i] = p2[i] = WM_TEST_COLOUR + 14;
+    wm_window_present_rows(&one, 32, 24, 0, 0); // the first window is centred, the second at (70, 68)
+    wm_window_present_rows(&two, 32, 24, 0, 0);
+    usleep(200000);
+    struct wm_event e;
+    dnd_abs(screen[0] / 2, screen[1] / 2);
+    usleep(100000);
+    dnd_button(1);
+    wm_window_send(&one, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(80, 80);
+    usleep(100000);
+    dnd_button(0);
+    bool dropped = dnd_wait(&two, WM_DROP, 1000, &e);
+    int dx = e.a, dy = e.b;
+    bool stray = dnd_wait(&one, WM_DROP, 200, &e);
+
+    // a popup: at the pointer, the pointer reaches it, a click elsewhere closes it
+    dnd_abs(200, 200);
+    usleep(100000);
+    if (wm_open_window(&pop) < 0)
+        return printf("wm-dnd: no popup window\n"), 1;
+    uint32_t *p3 = wm_window_pixels(&pop, &size3);
+    for (int i = 0; i < 32 * 24; i++)
+        p3[i] = WM_TEST_COLOUR + 15;
+    wm_window_send(&pop, WM_REQ_POPUP, 0, NULL);
+    wm_window_present_rows(&pop, 32, 24, 0, 0);
+    usleep(200000);
+    dnd_abs(205, 207);
+    bool moved = dnd_wait(&pop, WM_POINTER, 1000, &e) && e.a == 5 && e.b == 7;
+    long on_screen = count_on_screen(WM_TEST_COLOUR + 15);
+    dnd_abs(600, 400);
+    usleep(100000);
+    dnd_button(1);
+    bool closed = dnd_wait(&pop, WM_CLOSE, 1000, &e);
+    dnd_button(0);
+    wm_close_window(&pop);
+
+    // Escape closes one too
+    dnd_abs(300, 300);
+    usleep(100000);
+    struct wm_window pop2;
+    wm_open_window(&pop2);
+    uint32_t *p4 = wm_window_pixels(&pop2, &size3);
+    for (int i = 0; i < 32 * 24; i++)
+        p4[i] = WM_TEST_COLOUR + 15;
+    wm_window_send(&pop2, WM_REQ_POPUP, 0, NULL);
+    wm_window_present_rows(&pop2, 32, 24, 0, 0);
+    usleep(200000);
+    lock_tap(1);
+    bool escaped = dnd_wait(&pop2, WM_CLOSE, 1000, &e);
+
+    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen == 32 * 24 && closed && escaped;
+    printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray,
+           moved, on_screen, closed, escaped);
+    return !ok;
+}
+
 // the screen's "WxH BOOTWxBOOTH" from /dev/fbmode, or "" without a virtio-gpu's answer
 static void read_fbmode(char *text, size_t size)
 {
@@ -1207,6 +1307,10 @@ static void test_graphics(void)
     status = run_capture(idlewm, out, sizeof(out));
     unsetenv("HOME");
     check(exited_with(status, 0) && strcmp(out, "wm-idle: ok\n") == 0, "wm: the screen locks after the idle time in ~/.config/lock-idle");
+    printf("%s", out);
+    char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
+    status = run_capture(dndwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window; a popup is at the pointer and closes on a click elsewhere or Escape");
     printf("%s", out);
     char *vui[] = { "/bin/wm", "/bin/test", "--vui-client", NULL };
     status = run_capture(vui, out, sizeof(out));
@@ -2998,6 +3102,8 @@ int main(int argc, char **argv)
         return wm_mode_client();
     if (argc == 2 && strcmp(argv[1], "--wm-idle") == 0)
         return wm_idle_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
+        return wm_dnd_client();
     if (argc == 2 && strcmp(argv[1], "--wm-lock") == 0)
         return wm_lock_client();
     if (argc == 2 && strcmp(argv[1], "--wm-two") == 0)

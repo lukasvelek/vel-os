@@ -132,8 +132,8 @@ const char *vui_association(const char *path);
 int vui_open_file(const char *path);
 // Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
 vui_window *vui_message_box(const char *title, const char *text); // the text and an OK button
-// A menu: a window of the items; a click on one calls cb with its index (once) and closes it; Escape or the close
-// box call nothing. It is not a popup: wm places it like any window.
+// A menu: a popup (wm's WM_REQ_POPUP: no bar, at the pointer, above the windows) of the items; a click on one calls cb
+// with its index (once) and closes it; a click elsewhere or Escape closes it and calls nothing.
 typedef void (*vui_menu_cb)(int index, void *ctx);
 vui_window *vui_menu(const char *title, const char *const *items, int count, vui_menu_cb cb, void *ctx);
 // A file dialog: a list of `dir`'s entries and a name box. Open or Save, a double click on a file or Enter in
@@ -188,6 +188,16 @@ typedef void (*vui_key_cb)(vui_window *win, const struct vui_event *e, void *ctx
 void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx);
 // wm events vui doesn't handle itself (the ones it doesn't know: the panel's WM_WINDOW)
 typedef void (*vui_event_cb)(vui_window *win, const struct wm_event *e, void *ctx);
+// Drag and drop between windows (M32b, wm's WM_REQ_DRAG and WM_DROP). A program starts a drag while the left button is
+// down in its window: the label follows the pointer, and the window the button goes up over (another one) gets the drop
+// callback with the position in it; vui_drop_payload then reads what was dragged (malloc'd; strings only).
+typedef void (*vui_drop_cb)(vui_window *win, int x, int y, void *ctx);
+void vui_drag_start(vui_window *win, const char *label, const char *payload);
+char *vui_drop_payload(void);
+void vui_on_drop(vui_window *win, vui_drop_cb cb, void *ctx);
+// a list's row dragged out of it (the pointer moved 6 pixels with the button down on it): cb gets the row's index
+typedef void (*vui_list_drag_cb)(vui_widget *list, int index, void *ctx);
+void vui_list_on_drag(vui_widget *list, vui_list_drag_cb cb, void *ctx);
 void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx);
 // this window is the desktop's panel (WM_REQ_PANEL in wm.h): call it before the first vui_update
 void vui_window_panel(vui_window *win);

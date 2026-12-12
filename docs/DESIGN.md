@@ -777,17 +777,27 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   Ctrl+C copies the picture it shows and paint's Ctrl+V pastes it at the top left. The editor's Open and
   Save As use the dialog (and a failed one shows a message box). `make test` checks the image round trip,
   the table, a message box and a dialog driven by keys (name, Enter, the callback's path).
-  Menus and trash (added later): `vui_menu(title, items, count, cb, ctx)` is a small window with a list;
-  a click or Enter calls `cb` with the item's index and closes it, Escape calls nothing. It is not a
-  popup (wm has none: it has a title bar and is placed by wm, not at the pointer) and has no sub-menus,
-  separators or shortcuts. The file manager's Actions button opens one: move the selected entry to
-  the trash, empty the trash, show it (`user/trash.h`: `~/.trash`, a rename, so within one filesystem;
-  a taken name gets .1, .2; emptying deletes folders recursively). No restore: nothing remembers where a
-  file came from. `make test` checks the trash functions and a menu driven by keys.
-  Not done: popup and context menus (right click), menu bars, tabs, scroll areas, tooltips, drag and
-  drop between windows (wm requests), MIME types on the clipboard, notifications, panel applets
-  (volume, network, battery), a trash restore, and a dialog that is modal, shows file types or asks
-  before overwriting. The Actions button and a double click in the file manager were not tried by hand.
+  Menus and trash (added later): `vui_menu(title, items, count, cb, ctx)` is a **popup**: wm's
+  `WM_REQ_POPUP` (before the first present) makes the window bar-less, shown at the pointer (kept on
+  the screen), above the other windows and the panel, and it gets the pointer; a click anywhere else
+  (which goes on to what is under it) or Escape sends it `WM_CLOSE`; one popup at a time. A click or
+  Enter on an item calls `cb` with its index and closes it. No sub-menus, separators or shortcuts. The
+  file manager's Actions button opens one: move the selected entry to the trash, empty the trash, show
+  it (`user/trash.h`: `~/.trash`, a rename, so within one filesystem; a taken name gets .1, .2;
+  emptying deletes folders recursively). No restore: nothing remembers where a file came from.
+  **Drag and drop**: `WM_REQ_DRAG` (while the left button is down in the sender's window) makes a label follow the
+  pointer; when the button goes up over another window it gets `WM_DROP` with the position in it. The
+  payload is a string in `/tmp/drag-<uid>` (`vui_drag_start`, `vui_drop_payload`, `vui_on_drop`); a
+  list can report a row dragged out (`vui_list_on_drag`). The file manager drags a file's path and the
+  editor opens what is dropped on it. `make test` checks the trash functions, a menu driven by keys,
+  and, with a wm fed pointer events through `/dev/input`, a drop landing at the right place in the
+  other window (and not in the first), a popup at the pointer receiving it, and a popup closed by a
+  click elsewhere and by Escape.
+  Not done: right-click menus on lists, menu bars, tabs, scroll areas, tooltips, MIME types on the
+  clipboard, notifications, panel applets (volume, network, battery), a trash restore, drags of
+  folders and of text, a drag cursor change, and a dialog that is modal, shows file types or asks
+  before overwriting. The Actions button, the drag from the file manager and a double click there
+  were not tried by hand; the payload file round trip is not in `make test`.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
   `dark`; per-user config) is read when a libvui window is created, and every window checks the file's

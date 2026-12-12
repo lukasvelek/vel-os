@@ -100,6 +100,20 @@ static void on_action(int item, void *ctx)
         show();
 }
 
+static vui_window *files_win;
+
+// a row dragged out of the list: the file's path is the payload (the editor opens a dropped file)
+static void on_drag_row(vui_widget *w, int i, void *ctx)
+{
+    (void)ctx;
+    const char *name = vui_list_item(w, i);
+    char path[PATH_MAX * 2 + 2];
+    if (name[strlen(name) - 1] == '/')
+        return; // shortcut: files only, not folders
+    snprintf(path, sizeof(path), "%s/%s", strcmp(cwd, "/") == 0 ? "" : cwd, name);
+    vui_drag_start(files_win, name, path);
+}
+
 static void on_actions(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
@@ -122,6 +136,8 @@ int main(void)
     path_label = vui_label(bar, "");
     list = vui_list(root, 16, NULL, NULL);
     vui_list_on_activate(list, on_open, NULL);
+    files_win = win;
+    vui_list_on_drag(list, on_drag_row, NULL);
     show();
     return vui_run(win);
 }

@@ -66,6 +66,8 @@ struct vui_window {
     vui_key_cb on_key;
     void *key_ctx;
     vui_event_cb on_event;
+    vui_drop_cb on_drop;
+    void *drop_ctx;
     void *event_ctx;
     struct timer timers[MAX_TIMERS];
     int next_timer;
@@ -1180,6 +1182,10 @@ struct list {
     int n, cap, rows, selected, top;
     vui_callback on_select, on_activate;
     void *ctx, *activate_ctx;
+    vui_list_drag_cb on_drag;   // M32b: the pointer moved with the button down on a row
+    void *drag_ctx;
+    bool pressed;
+    int down_x, down_y;
 };
 
 #define ROW_H (VUI_FONT_H + 2)
@@ -1244,8 +1250,20 @@ static int list_event(vui_widget *w, const struct vui_event *e)
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         list_pick(w, l->top + (e->y - w->y - 1) / ROW_H);
+        l->pressed = true;
+        l->down_x = e->x;
+        l->down_y = e->y;
         if (e->clicks == 2 && l->selected >= 0 && l->on_activate)
             l->on_activate(w, l->activate_ctx);
+        return 1;
+    }
+    if (e->type == VUI_POINTER_UP)
+        l->pressed = false;
+    if (e->type == VUI_POINTER_MOVE && l->pressed && l->on_drag && (abs(e->x - l->down_x) >= 6 || abs(e->y - l->down_y) >= 6))
+    {
+        l->pressed = false;
+        if (l->selected >= 0)
+            l->on_drag(w, l->selected, l->drag_ctx);
         return 1;
     }
     if (e->type == VUI_SCROLL && l->n > l->rows)
@@ -1726,6 +1744,10 @@ void vui_handle_event(vui_window *win, const struct wm_event *e)
                 break;
         break;
     }
+    case WM_DROP:
+        if (win->on_drop)
+            win->on_drop(win, e->a, e->b, win->drop_ctx);
+        break;
     case WM_RESIZE:
         if (e->a > 0 && e->b > 0 && (size_t)e->a * e->b * 4 <= win->size && (e->a != win->w || e->b != win->h))
         {
@@ -2216,8 +2238,7 @@ void vui_theme_set(const char *name)
 }
 
 // ---- menus (M32b) ----
-// shortcut: a menu is a small window with a list (wm has no popups: it has a title bar and is placed by wm, not at
-// the pointer), and has no sub-menus, separators, accelerators or checkmarks
+// A menu is a popup window (wm: WM_REQ_POPUP) holding a list; it has no sub-menus, separators, accelerators or checkmarks.
 struct menu
 {
     vui_window *win;
@@ -2250,6 +2271,7 @@ vui_window *vui_menu(const char *title, const char *const *items, int count, vui
         free(m);
         return NULL;
     }
+    wm_window_send(&m->win->wm, WM_REQ_POPUP, 0, NULL); // before the first present: wm shows it at the pointer, no bar
     m->cb = cb;
     m->ctx = ctx;
     vui_widget *list = vui_list(vui_root(m->win), count < 12 ? count : 12, menu_pick, m);
@@ -2258,4 +2280,53 @@ vui_window *vui_menu(const char *title, const char *const *items, int count, vui
     vui_list_on_activate(list, menu_pick, m);
     vui_on_key(m->win, menu_key, NULL);
     return m->win;
+}
+
+// ---- drag and drop (M32b) ----
+// The payload of a drag is a string in the file /tmp/drag-<uid> (the label wm shows is only a short name for it).
+// shortcut: strings only (a file's path, some text), at most 4 KiB, and anyone who can read the user's files sees it
+
+static void drag_path(char *path, size_t n)
+{
+    snprintf(path, n, "/tmp/drag-%d", (int)getuid());
+}
+
+void vui_drag_start(vui_window *win, const char *label, const char *payload)
+{
+    char path[64];
+    drag_path(path, sizeof(path));
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return;
+    size_t n = strlen(payload);
+    if (write(fd, payload, n < 4096 ? n : 4096) < 0)
+        n = 0;
+    close(fd);
+    if (n > 0)
+        wm_window_send(&win->wm, WM_REQ_DRAG, 0, label);
+}
+
+char *vui_drop_payload(void)
+{
+    char path[64];
+    drag_path(path, sizeof(path));
+    char *text = xcalloc(4097);
+    int fd = open(path, O_RDONLY);
+    long n = fd >= 0 ? read(fd, text, 4096) : 0;
+    if (fd >= 0)
+        close(fd);
+    text[n > 0 ? n : 0] = '\0';
+    return text;
+}
+
+void vui_on_drop(vui_window *win, vui_drop_cb cb, void *ctx)
+{
+    win->on_drop = cb;
+    win->drop_ctx = ctx;
+}
+
+void vui_list_on_drag(vui_widget *list, vui_list_drag_cb cb, void *ctx)
+{
+    ((struct list *)list)->on_drag = cb;
+    ((struct list *)list)->drag_ctx = ctx;
 }
