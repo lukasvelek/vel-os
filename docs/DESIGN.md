@@ -852,9 +852,15 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   **Desktop colour and autostart** (M32c): wm reads `~/.config/wallpaper` (a hex colour, default 204060, read
   again every 5 s) and `~/.config/autostart` (one command line per line, `#` comments, started after the
   session's programs); Settings has four colour buttons. Checked by a wm run with both files set (colour
-  pixels on screen, the autostarted program's file). Not done: a wallpaper picture, the scale factor, the
+  pixels on screen, the autostarted program's file). Not done: a wallpaper picture and the scale factor;
   autostart has no editor.
-**Time zone and network address** (M32c): Settings has UTC, Prague, London and New York buttons that write a POSIX  TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) to `~/.config/timezone`; the panel reads it every 5 s and sets `TZ` for  itself, so its clock follows (programs started later by wm do not: `/etc/localtime` stays the system's zone).  A new file `/proc/net/status` (`net_format_status`) lists each card as `name address/prefix gateway` or `name none`;  the panel shows the first address, and re-reads the volume every 5 s so its label follows Settings. `make test`  checks a TZ string's rules for New York and Prague in summer and the status line. There is still no page to  set an address by hand: DHCP only.
+  **Time zone and network address** (M32c): Settings has UTC, Prague, London and New York buttons that write a POSIX
+  TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) to `~/.config/timezone`; the panel reads it every 5 s and sets `TZ` for
+  itself, so its clock follows (programs started later by wm do not: `/etc/localtime` stays the system's zone).
+  A new file `/proc/net/status` (`net_format_status`) lists each card as `name address/prefix gateway` or `name none`;
+  the panel shows the first address, and re-reads the volume every 5 s so its label follows Settings. `make test`
+  checks a TZ string's rules for New York and Prague in summer and the status line. There is still no page to
+  set an address by hand: DHCP only.
 
 ### How M25 works
 
