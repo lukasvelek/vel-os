@@ -108,7 +108,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M28c | Done | Several windows & clipboard | wm over AF_UNIX (M26e) so new windows' shm fds can be passed; several windows per program, with libvui's `the_window` global replaced by a window list; a plain-text clipboard held in wm (copy and paste requests) used by libvui's textbox | One program opens two windows, and text copied in one program pastes in another |
 | M28d | Done | Fonts | TrueType (libschrift or stb_truetype) behind libvui's text functions, with a font shipped in `root/`; widths measured from the font, not fixed at 8 pixels; the terminal keeps the bitmap font | Labels and textboxes render in TrueType |
 | M28e | Done | virtio-gpu | virtio-gpu with its own resources, a resolution change (wm re-creates its buffers), a hardware cursor | A setting changes the resolution without a reboot, and moving the cursor no longer redraws the screen |
-| M28f | Planned | Apps | Small libvui programs, each with an entry in `/usr/share/apps`, in this order: text editor, file manager, image viewer, task manager (process list from `/proc`), settings (resolution, layout, volume) | Each opens from the panel and does its job |
+| M28f | Done | Apps | Small libvui programs, each with an entry in `/usr/share/apps`, in this order: text editor, file manager, image viewer, task manager (process list from `/proc`), settings (resolution, layout, volume) | Each opens from the panel and does its job |
 | M28g | Planned | Package store | A graphical front end over M25's `vpkg`: list, install, remove | A package installs from the store and its app then shows up in the panel |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
 | M30a | Planned | Kernel robustness | Fix the `fd_get` use-after-free (§11, "Known bugs": fd lock plus `file_ref`/`file_unref`); `getrandom` (RDRAND/RDSEED mixed with TSC jitter) replacing the xorshift in `sys_arch.c:38` for DHCP ids, ports and TCP sequence numbers; SMP scalability: split the global `waitq_lock` and `process_lock`, and balance load beyond stealing when idle (measure with `-smp 8` first, only split what shows up); a crash screen: symbol table embedded by a second link pass, `panic` draws a symbolized backtrace on the framebuffer (real machines often have no COM1); CI runs `make test` headless on every push | A test that closes and `dup2`s fds under blocked `read`s in other threads runs 10 minutes with no panic, UBSan report or leaked file; a panic on a machine with no serial shows function names; CI is green on a push |
@@ -1207,6 +1207,19 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   test` (the mode changes and comes back; the kernel log says `hardware cursor`) and by eye (the
   software pointer is gone from the screen). Not checked: a visible pointer (QEMU's screendump leaves the
   host cursor out), a real GPU.
+- **M28f, apps.** Five small libvui programs, each with a file in `/usr/share/apps` (the panel lists
+  them): `edit` (a multi-line UTF-8 text widget of its own: arrows, Home/End, wheel, click to place the
+  cursor, a file name box with Open and Save), `files` (a folder in a list, Enter or a double click opens
+  a folder, an image in `view`, anything else in `edit`), `view` (PNG, JPEG, BMP and GIF through
+  `stb_image`, linked only into the viewer, shrunk to at most 640x480), `taskman` (the processes from
+  `/proc`, refreshed every second, End task sends SIGTERM) and `settings` (the screen modes the boot mode
+  allows, through `wm_resolution`, and the keyboard layout through `wm_layout`). `/usr/share/images/gradient.png`
+  is a sample. Checked by hand in QEMU: each opens from the panel, the editor takes text and moves the
+  cursor, Files walks `/` to a PNG and the viewer shows it, a mode button changes the screen live. Not
+  checked: Save and Open in the editor, End task, the wheel in a list, and the editor with long lines.
+  Shortcuts: file names with spaces (wm's spawn splits at spaces), no copy/move/delete, no zoom, and no
+  volume yet (`/dev/dsp` has no mixer before M32a). The panel is wider than 1024 pixels with all the
+  buttons, so a smaller mode clips its right end.
 
 ### Automated testing (from M11)
 

@@ -876,6 +876,8 @@ static int tb_width(struct textbox *t, int from, int to)
 static void textbox_scroll(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
+    if (w->w == 0)
+        return; // not laid out yet: layout scrolls
     int inner = w->w - 2 * FIELD_PAD - 2; // room for the cursor
     if (t->cur < t->scroll)
         t->scroll = t->cur;

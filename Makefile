@@ -81,7 +81,7 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test term greeter panel
+VUI_BINS := paint test term greeter panel edit files view taskman settings
 VUI_STB := build/user/vui/stb.o
 $(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
 	@mkdir -p $(dir $@)
@@ -97,6 +97,13 @@ $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB)
 $(VUI_BINS:%=build/root/bin/%): $(VUI_LIB)
 $(VUI_BINS:%=build/user/%.o): $(SYSROOT)/include/velos/vui.h
+# the image viewer: stb_image, built without warnings, into the viewer only
+build/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@
+build/root/bin/view: LINK_EXTRA += build/user/vui/stbi.o
+build/root/bin/view: build/user/vui/stbi.o
+build/user/view.o: USER_CFLAGS += -Iuser/vui
 
 # M27: term draws with Flanterm, the kernel console's terminal library (kernel/lib/flanterm, vendored: its
 # warnings are not ours to fix), in a wm window
