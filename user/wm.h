@@ -33,21 +33,35 @@
 //   the window. With y0 < y1 only rows [y0, y1) changed since the last present of the same size,
 //   and wm copies and redraws just those. wm copies the rows, then acks; the client must not draw
 //   until the ack (wm_present waits for it).
-// WM_REQ_TITLE: the window's title, shown in its bar. No ack.
-enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE };
+// WM_REQ_TITLE: the window's title, shown in its bar. No ack. (The first 31 characters.)
+// The others are for the desktop session (M27) and get no ack either:
+// WM_REQ_PANEL: before the first present: this window is the panel. wm docks it at the top of the
+//   screen, without a bar, always on top; it gets the pointer while the pointer is over it, and
+//   WM_WINDOW events about the other programs' windows. Only one program can be the panel.
+// WM_REQ_SPAWN: starts a program (`text`: its name and arguments, separated by spaces; a name
+//   without a slash is looked up in /bin) with a window of its own, as the user wm runs as.
+// WM_REQ_RAISE: (panel only) raises and focuses the window `width` (the id of a WM_WINDOW event).
+// WM_REQ_QUIT: (panel only) ends wm with exit status `width`: 0 for a log out; init acts on
+//   WM_EXIT_REBOOT and WM_EXIT_SHUTDOWN as they say.
+enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT };
+enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
     uint32_t type;
-    uint32_t width, height, y0, y1; // WM_REQ_PRESENT
-    char title[32];                 // WM_REQ_TITLE, NUL-terminated (longer ones are cut)
+    uint32_t width, height, y0, y1; // WM_REQ_PRESENT (width is also RAISE's id and QUIT's status)
+    char text[64];                  // TITLE and SPAWN: NUL-terminated (longer ones are cut)
 };
 
-enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS };
+enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW };
 struct wm_event {
     uint32_t type;
     int32_t a, b, c; // WM_KEY: a = Linux key code, b = 1 pressed, 0 released
-                     // WM_POINTER: a, b = position in the window, c = buttons (bit 0 left, 1 right, 2 middle)
+                     // WM_POINTER: a, b = position in the window, c = buttons (bit 0 left, 1 right, 2 middle);
+                     //   (-1, -1) with no buttons: the pointer left the window
                      // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit)
                      // WM_FOCUS: a = 1 the window is on top and gets the keys, 0 it lost them
+                     // WM_WINDOW (to the panel): window a opened or changed (b = 1) or is gone (b = 0);
+                     //   c = 1 if it has the keys; text is its title
+    char text[24];
 };
 
 // maps the window buffer and stores its size in bytes; NULL if wm did not start us
@@ -76,13 +90,20 @@ static inline int wm_present(uint32_t width, uint32_t height)
     return wm_present_rows(width, height, 0, 0);
 }
 
-static inline int wm_set_title(const char *title)
+// a request that has no ack: a number and a text
+static inline int wm_send(uint32_t type, uint32_t number, const char *text)
 {
-    struct wm_request r = { .type = WM_REQ_TITLE };
-    for (int i = 0; i < (int)sizeof(r.title) - 1 && title[i]; i++)
-        r.title[i] = title[i];
+    struct wm_request r = { .type = type, .width = number };
+    for (int i = 0; text && i < (int)sizeof(r.text) - 1 && text[i]; i++)
+        r.text[i] = text[i];
     return write(WM_FD_REQUESTS, &r, sizeof(r)) == sizeof(r) ? 0 : -1;
 }
+
+static inline int wm_set_title(const char *title) { return wm_send(WM_REQ_TITLE, 0, title); }
+static inline int wm_panel(void)                  { return wm_send(WM_REQ_PANEL, 0, NULL); }
+static inline int wm_spawn(const char *command)   { return wm_send(WM_REQ_SPAWN, 0, command); }
+static inline int wm_raise(uint32_t id)           { return wm_send(WM_REQ_RAISE, id, NULL); }
+static inline int wm_quit(uint32_t status)        { return wm_send(WM_REQ_QUIT, status, NULL); }
 
 // 1 and *e if an event was waiting, else 0
 static inline int wm_event(struct wm_event *e)

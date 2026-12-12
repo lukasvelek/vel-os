@@ -159,11 +159,13 @@ void panic(const char *fmt, ...)
     print_lock = (spinlock_t)SPINLOCK_INIT_LEVEL(LOCK_LEAF);
     // (each kprintf starts its buffer afresh, so nothing half-printed is left to reset)
 
+    console_panic(); // a program may have the screen (wm): the message goes over it
     va_start(args, fmt);
     kprintf("\n*** KERNEL PANIC: ");
     vkprintf(fmt, args);
     kprintf(" ***\n");
     va_end(args);
+    screen_panic_flush();
 
     if (panic_exits_qemu)
         qemu_exit(false);

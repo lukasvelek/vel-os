@@ -42,7 +42,7 @@ struct vui_event {
     int x, y;    // pointer events: the position in the window
     int button;  // pointer events: 0 left, 1 right, 2 middle
     int key;     // VUI_KEY: the Linux key code
-    int ch;      // VUI_KEY: the character it types (US layout) or 0
+    int ch;      // VUI_KEY: the character it types (US layout) or 0, whatever Ctrl and Alt are doing
     int mods;    // VUI_SHIFT | VUI_CTRL | VUI_ALT
 };
 
@@ -66,7 +66,8 @@ struct vui_ops {
 };
 
 enum { VUI_FOCUSABLE = 1, // Tab stops here and a click gives it the keys
-       VUI_EXPAND = 2 };  // takes the space left over in its box (shared with other expanding widgets)
+       VUI_EXPAND = 2,    // takes the space left over in its box (shared with other expanding widgets)
+       VUI_WANTS_TAB = 4 }; // Tab and Shift+Tab are keys for it while it has the focus, not a move of the focus
 
 struct vui_widget {
     const struct vui_ops *ops;
@@ -137,6 +138,7 @@ void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t col
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour); // 1 pixel outline
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left; n characters
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour);
+void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
 int vui_text_width(const char *text);
 
 // ---- the window and the event loop ----
@@ -149,6 +151,11 @@ void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx); // the close bo
 // keys no widget used (Escape, for one), with the same fields as VUI_KEY
 typedef void (*vui_key_cb)(vui_window *win, const struct vui_event *e, void *ctx);
 void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx);
+// wm events vui doesn't handle itself (the ones it doesn't know: the panel's WM_WINDOW)
+typedef void (*vui_event_cb)(vui_window *win, const struct wm_event *e, void *ctx);
+void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx);
+// this window is the desktop's panel (WM_REQ_PANEL in wm.h): call it before the first vui_update
+void vui_window_panel(vui_window *win);
 
 // timers and descriptors, so that programs never write their own loop. Callbacks run from vui_run.
 int vui_timer(vui_window *win, int ms, bool repeat, vui_window_cb cb, void *ctx); // returns an id, or -1 when full

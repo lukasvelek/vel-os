@@ -44,6 +44,7 @@ static struct {
 static spinlock_t dirty_lock = SPINLOCK_INIT_LEVEL(LOCK_LEAF); // taken in kprintf (console_write)
 static uint32_t dirty_lo = UINT32_MAX, dirty_hi; // rows [lo, hi) to send
 static bool running;
+static bool panicking; // panic(): interrupts are off and the other cpus stopped, so poll, and take no lock
 
 void screen_changed(uint32_t y0, uint32_t y1)
 {
@@ -78,13 +79,19 @@ static bool command(uint32_t len)
     desc[0] = (struct virtq_desc){ gpu.ring_phys + OFF_CMD, len, VIRTQ_DESC_NEXT, 1 };
     desc[1] = (struct virtq_desc){ gpu.ring_phys + OFF_RESP, sizeof(struct hdr), VIRTQ_DESC_WRITE, 0 };
 
-    uint64_t flags = spin_lock_irqsave(&gpu.lock);
+    uint64_t flags = panicking ? 0 : spin_lock_irqsave(&gpu.lock); // a stopped cpu may hold it
     gpu.done = false;
     virtq_avail_ring(gpu.ring)[gpu.avail_idx % QSIZE] = 0;
     __atomic_thread_fence(__ATOMIC_SEQ_CST); // descriptors visible before the index
     *virtq_avail_idx(gpu.ring) = ++gpu.avail_idx;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     *gpu.notify = 0; // queue 0
+    if (panicking)
+    {
+        for (uint64_t spin = 0; spin < 100000000 && *virtq_used_idx(gpu.ring) != gpu.avail_idx; spin++)
+            __asm__ volatile("pause");
+        return resp->type == RESP_OK_NODATA;
+    }
     while (!gpu.done)
         wait_on(&gpu.wq, &gpu.lock);
     spin_unlock_irqrestore(&gpu.lock, flags);
@@ -118,6 +125,19 @@ static void flush_thread(void *arg)
             || !CMD(struct flush, { .type = CMD_RESOURCE_FLUSH }, r, RESOURCE, 0))
             kprintf("virtio-gpu: the device refused an update\n");
     }
+}
+
+// panic: sends the whole screen to the host now. The flush thread is stopped with the other cpus;
+// the console text was just drawn (shortcut: a command that the stopped cpu left half done may make
+// this one fail, and then the host keeps showing the old picture)
+void screen_panic_flush(void)
+{
+    if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE))
+        return;
+    panicking = true;
+    struct rect r = { 0, 0, gpu.pitch / 4, gpu.height };
+    CMD(struct transfer, { .type = CMD_TRANSFER_TO_HOST_2D }, r, 0, RESOURCE, 0);
+    CMD(struct flush, { .type = CMD_RESOURCE_FLUSH }, r, RESOURCE, 0);
 }
 
 static int gpu_probe(struct pci_device *pd)

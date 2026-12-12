@@ -43,6 +43,14 @@ void console_pause(bool pause)
     }
 }
 
+// panic: whatever has the screen (wm, or any program with /dev/fb0 open) loses it, so that the message
+// is drawn: the next console_write draws the whole grid again, over the program's picture
+void console_panic(void)
+{
+    __atomic_store_n(&pauses, 0, __ATOMIC_SEQ_CST);
+    stale = true;
+}
+
 // called by kprintf, holding its lock
 void console_write(const char *buf, size_t len)
 {

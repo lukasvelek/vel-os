@@ -102,7 +102,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M26e | Done | Local sockets | AF_UNIX stream sockets (paths in the VFS) with `SCM_RIGHTS` (see §7, "How M26e works") | A client connects to a running server over AF_UNIX and receives an shm fd |
 | M26f | Done | System services | USB hot plug (port change events, hubs' status endpoints, stall recovery); a small `/proc` (process list, `meminfo`, `mounts`); hashed passwords (sha512-crypt or yescrypt behind `auth.h`, before the M27 greeter); DNS server from DHCP written to `resolv.conf`, clock sync with lwIP's SNTP, `clock_settime`, a time zone for `date` (see §7, "How M26f works") | A mouse plugged in after boot works; `ps` reads `/proc`; `/etc/shadow` holds no plain-text password; `date` prints the local time after an SNTP sync |
 | M26g | Done | UI library (`libvui`) | A client-side widget toolkit over the wm protocol, static `libvui.a` in `user/vui/`, installed as `<velos/vui.h>`; wm stays a pixel compositor and each app draws its own widgets into its shm buffer. A retained widget tree where every widget, built-in or the app's own, is a struct with `measure`/`layout`/`draw`/`event` ops; `vui_window_new`, vbox/hbox layout, label, button, textbox (also as a password field), checkbox, list, and `canvas` (raw pixels and events, for paint-style apps); callbacks such as `vui_button(parent, text, on_click, ctx)`; `vui_run` as the event loop (blocks in `poll` on the events fd, hit-tests pointer events, sends keys to the focused widget, Tab moves focus, redraws only invalidated widgets, then presents), with `vui_timer` and `vui_watch_fd` so apps never write their own loop; the 8x16 bitmap font Flanterm already has and a small colour theme (TrueType comes in M28); in wm: titles (`WM_REQ_TITLE`) and a `WM_FOCUS` event, with requests made tagged so later ones fit (see §7, "How M26g works") | `paint` is rebuilt on libvui with a Clear button, without a `usleep` loop; `make test` drives a test client with synthetic events and checks that a click calls the button's callback, typed keys reach the focused textbox, Tab moves focus and only the invalidated rows are presented |
-| M27 | Planned | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
+| M27 | Done | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
 | M28 | Planned | Complete window manager & apps | Several windows per program, titles, resize, maximize/minimize, Alt+Tab, clipboard, cursor shapes; scroll wheel, USB key repeat, double-click, keyboard layouts (Czech first); fonts (libschrift or stb_truetype, behind M26g's text functions), and in libvui a `WM_RESIZE` event and several windows per program (each window's shm fd passed over M26e's AF_UNIX); virtio-gpu with its own resources (resolution change, hardware cursor); file manager, text editor, settings (resolution, layout, volume), image viewer, task manager (process list via `/proc` or a syscall), package store (a graphical front end over M25's `vpkg`) | Everyday use (files, editing, settings, installing apps) works from the desktop alone |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
 | Later | Planned | | IPv6 (lwIP has it), TLS (mbedTLS, for `fetch https://`; see §11), SSH port (needs the M26f hashed passwords), SMP scalability (the global `waitq_lock` and `process_lock`, load balancing beyond stealing when idle) | |
@@ -1060,6 +1060,29 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   under AddressSanitizer and UBSan, with a longer script (list, checkbox, canvas drag outside the
   canvas, timers, a watched descriptor, the close box).
 
+### How M27 works
+
+- **init runs a session loop.** `init` starts `wm greeter` as root; the greeter checks the name and
+  password with `auth.h` and writes the user name to a pipe (its fd is an argument). init then runs
+  `wm panel + term` as that user. When the session's wm exits, init goes back to the greeter; the wm
+  exit status is the answer (10 reboots, 11 shuts down). If wm or the greeter fails to start, init
+  falls back to the text `/bin/login`. The Limine entry with `cmdline: text` (read from the new
+  `/proc/cmdline`) skips the desktop; `default_entry` is the normal entry.
+- **wm grew a panel and spawn.** New requests `WM_REQ_PANEL` (the window docks along the top and is
+  not placed like a window), `WM_REQ_SPAWN` (wm starts a program), `WM_REQ_RAISE`, `WM_REQ_QUIT` (with
+  an exit status); new event `WM_WINDOW` tells the panel when a window opens, closes or changes title
+  or focus. wm also sends a pointer-leave event, so a hover clears.
+- **panel** has a button per file in `/usr/share/apps` (`Name=` and `Exec=` lines), a button per open
+  window (the focused one marked `>`), a clock, and Log out, Restart and Shut down.
+- **term** is Flanterm running in user space inside a libvui custom widget (`vui_blit`), with
+  `/bin/sh` on a pty; it exits when the shell does.
+- **A panic redraws the console.** `panic()` calls `console_panic()`, which draws the text console
+  over what wm left on the framebuffer, then `screen_panic_flush()` pushes it to virtio-gpu by
+  polling, without locks, since the other cpus are stopped.
+- **Testing.** Checked by booting the image in QEMU: the greeter, a login, a typed `ls` in the
+  terminal, Paint launched from the panel, and Log out back to the greeter. `make test` has no new
+  M27 checks.
+
 ### Automated testing (from M11)
 
 `make test` boots the test disk image headless in QEMU with a test `init`. The test init
@@ -1263,7 +1286,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vui/vui.c:715` | the textbox is ASCII only, with no selection, clipboard or undo; M28 brings the clipboard |
 | `user/vui/vui.c:1059` | one window per program (wm gives one buffer); M28 |
 | `user/vui/vui.c:1175` | US key layout only, and no key repeat (wm sends one press); layouts and repeat come in M28 |
-| `user/vui/vui.c:1201` | wm sends pointer events only over a window, so a pointer that leaves it never clears a hover (a button stays highlighted); wm should say when it leaves |
+| `kernel/drivers/virtio_gpu.c:131` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
 
 ## 11. Suggested additions
 

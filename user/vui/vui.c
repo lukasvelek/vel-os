@@ -50,6 +50,8 @@ struct vui_window {
     void *close_ctx;
     vui_key_cb on_key;
     void *key_ctx;
+    vui_event_cb on_event;
+    void *event_ctx;
     struct timer timers[MAX_TIMERS];
     int next_timer;
     struct watch watches[MAX_WATCHES];
@@ -87,6 +89,14 @@ void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t col
     for (int yy = y0; yy < y1; yy++)
         for (int xx = x0; xx < x1; xx++)
             win->px[yy * win->w + xx] = colour;
+}
+
+void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height)
+{
+    int x0 = imax(imax(x, win->cx0), 0), x1 = imin(imin(x + width, win->cx1), win->w);
+    int y0 = imax(y, win->cy0), y1 = imin(imin(y + height, win->cy1), win->h);
+    for (int yy = y0; yy < y1 && x0 < x1; yy++)
+        memcpy(&win->px[yy * win->w + x0], &pixels[(yy - y) * width + (x0 - x)], (x1 - x0) * 4);
 }
 
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour)
@@ -801,6 +811,7 @@ const char *vui_textbox_text(vui_widget *tb)
 void vui_textbox_set_text(vui_widget *tb, const char *text)
 {
     struct textbox *t = (struct textbox *)tb;
+    memset(t->buf, 0, t->len + 1); // what was there may have been a password
     t->len = 0;
     textbox_grow(t, (int)strlen(text));
     t->len = (int)strlen(text);
@@ -998,11 +1009,7 @@ static void canvas_measure(vui_widget *w, int *pw, int *ph)
 static void canvas_draw(vui_widget *w)
 {
     struct canvas *c = (struct canvas *)w;
-    vui_window *win = w->win;
-    int x0 = imax(imax(w->x, win->cx0), 0), x1 = imin(imin(w->x + c->cw, w->x + w->w), win->cx1);
-    int y0 = imax(w->y, win->cy0), y1 = imin(imin(w->y + c->ch, w->y + w->h), win->cy1);
-    for (int y = y0; y < y1 && x0 < x1; y++)
-        memcpy(&win->px[y * win->w + x0], &c->px[(y - w->y) * c->cw + (x0 - w->x)], (x1 - x0) * 4);
+    vui_blit(w->win, w->x, w->y, c->px, c->cw, c->ch);
 }
 
 static int canvas_event(vui_widget *w, const struct vui_event *e)
@@ -1105,6 +1112,18 @@ void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx)
     win->key_ctx = ctx;
 }
 
+void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx)
+{
+    win->on_event = cb;
+    win->event_ctx = ctx;
+}
+
+void vui_window_panel(vui_window *win)
+{
+    (void)win;
+    wm_panel();
+}
+
 void vui_quit(vui_window *win)
 {
     win->quit = true;
@@ -1198,8 +1217,7 @@ static int key_char(int code, bool shift, bool caps)
 
 static void set_hover(vui_window *win, vui_widget *w)
 {
-    // shortcut: wm sends pointer events only over a window, so a pointer that leaves it never clears
-    // the hover; wm should tell the window (M28)
+    // wm sends a pointer at (-1, -1) when the pointer leaves the window: nothing is under it then
     if (win->hover == w)
         return;
     if (win->hover && win->hover->ops->event)
@@ -1274,13 +1292,13 @@ static void on_key(vui_window *win, int code, bool pressed)
         return;
     if (code == 96)
         code = VUI_KEY_ENTER; // the keypad's
-    if (code == VUI_KEY_TAB)
+    if (code == VUI_KEY_TAB && !(win->focus && (win->focus->flags & VUI_WANTS_TAB)))
     {
         move_focus(win, win->mods & VUI_SHIFT ? -1 : 1);
         return;
     }
     struct vui_event e = { .type = VUI_KEY, .key = code, .mods = win->mods };
-    e.ch = win->mods & (VUI_CTRL | VUI_ALT) ? 0 : key_char(code, win->mods & VUI_SHIFT, win->caps);
+    e.ch = key_char(code, win->mods & VUI_SHIFT, win->caps);
     if (!deliver(win->focus, &e) && win->on_key)
         win->on_key(win, &e, win->key_ctx);
 }
@@ -1305,6 +1323,10 @@ void vui_handle_event(vui_window *win, const struct wm_event *e)
             win->on_close(win, win->close_ctx);
         else
             win->quit = true;
+        break;
+    default:
+        if (win->on_event)
+            win->on_event(win, e, win->event_ctx);
         break;
     }
 }

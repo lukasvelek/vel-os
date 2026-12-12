@@ -1,0 +1,159 @@
+// panel (M27): the desktop's bar, a wm client docked at the top of the screen (WM_REQ_PANEL). From
+// left to right: a button for each program in /usr/share/apps (a file per program with Name= and
+// Exec= lines; Exec is what WM_REQ_SPAWN starts), a button for each open window (wm sends them as
+// WM_WINDOW events; a click raises it), the clock, and Log out, Restart and Shut down, which end
+// wm with the status init acts on (wm.h, WM_REQ_QUIT).
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <velos/vui.h>
+#include "wm.h"
+
+#define MAX_APPS 8
+#define MAX_WINDOWS 16
+#define TITLE_SHOWN 16 // characters of a window's title on its button
+
+static vui_window *win;
+static vui_widget *window_box, *clock_label;
+
+static struct {
+    bool open;
+    bool focused;
+    char title[24];
+} windows[MAX_WINDOWS];
+
+static void on_app(vui_widget *w, void *exec)
+{
+    (void)w;
+    wm_spawn(exec);
+}
+
+static void on_window(vui_widget *w, void *id)
+{
+    (void)w;
+    wm_raise((uint32_t)(long)id);
+}
+
+static void on_quit(vui_widget *w, void *status)
+{
+    (void)w;
+    wm_quit((uint32_t)(long)status);
+}
+
+// one button per open window; the focused one is marked
+static void show_windows(void)
+{
+    while (window_box->first)
+        vui_destroy(window_box->first);
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].open)
+        {
+            char text[TITLE_SHOWN + 4];
+            snprintf(text, sizeof(text), windows[i].focused ? "> %.*s" : "%.*s", TITLE_SHOWN, windows[i].title);
+            vui_button(window_box, text, on_window, (void *)(long)i);
+        }
+}
+
+static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    if (e->type != WM_WINDOW || e->a < 0 || e->a >= MAX_WINDOWS)
+        return;
+    windows[e->a].open = e->b != 0;
+    windows[e->a].focused = e->c != 0;
+    snprintf(windows[e->a].title, sizeof(windows[e->a].title), "%s", e->text);
+    show_windows();
+}
+
+static void tick(vui_window *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    time_t now = time(NULL);
+    struct tm tm;
+    static char shown[8];
+    char text[8];
+    localtime_r(&now, &tm);
+    strftime(text, sizeof(text), "%H:%M", &tm);
+    if (strcmp(text, shown) != 0) // redraw once a minute, not every tick
+    {
+        strcpy(shown, text);
+        vui_label_set_text(clock_label, text);
+    }
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+// the buttons for /usr/share/apps
+static void add_apps(vui_widget *bar)
+{
+    char *names[MAX_APPS];
+    int n = 0;
+    DIR *dir = opendir("/usr/share/apps");
+    for (struct dirent *d; dir && (d = readdir(dir)) != NULL && n < MAX_APPS;)
+        if (d->d_name[0] != '.')
+            names[n++] = strdup(d->d_name);
+    if (dir)
+        closedir(dir);
+    qsort(names, n, sizeof(names[0]), by_name);
+    for (int i = 0; i < n; i++)
+    {
+        char path[300], line[128], label[32] = "", *exec = NULL;
+        snprintf(path, sizeof(path), "/usr/share/apps/%s", names[i]);
+        FILE *f = fopen(path, "r");
+        while (f && fgets(line, sizeof(line), f))
+        {
+            line[strcspn(line, "\n")] = '\0';
+            if (strncmp(line, "Name=", 5) == 0)
+                snprintf(label, sizeof(label), "%s", line + 5);
+            else if (strncmp(line, "Exec=", 5) == 0 && exec == NULL)
+                exec = strdup(line + 5);
+        }
+        if (f)
+            fclose(f);
+        if (exec)
+            vui_button(bar, label[0] ? label : names[i], on_app, exec);
+        free(names[i]);
+    }
+}
+
+int main(void)
+{
+    struct { uint32_t width, height, pitch, bpp; } screen;
+    int info = open("/dev/fbinfo", O_RDONLY);
+    if (info < 0 || read(info, &screen, sizeof(screen)) != sizeof(screen))
+    {
+        fprintf(stderr, "panel: no framebuffer\n");
+        return 1;
+    }
+    close(info);
+    win = vui_window_new("panel", screen.width, 0);
+    if (win == NULL)
+    {
+        fprintf(stderr, "panel: run me from wm\n");
+        return 1;
+    }
+    vui_window_panel(win);
+    vui_box_set(vui_root(win), 0, 0);
+    vui_widget *bar = vui_hbox(vui_root(win));
+    vui_box_set(bar, 4, 6);
+    add_apps(bar);
+    window_box = vui_hbox(bar);
+    vui_box_set(window_box, 0, 6);
+    vui_expand(window_box);
+    clock_label = vui_label(bar, "00:00");
+    vui_button(bar, "Log out", on_quit, (void *)0L);
+    vui_button(bar, "Restart", on_quit, (void *)(long)WM_EXIT_REBOOT);
+    vui_button(bar, "Shut down", on_quit, (void *)(long)WM_EXIT_SHUTDOWN);
+    vui_on_event(win, on_wm_event, NULL);
+    tick(win, NULL);
+    vui_timer(win, 1000, true, tick, NULL);
+    return vui_run(win) < 0;
+}

@@ -3,8 +3,11 @@
 // separated by "+" (the VEL OS shell has no quotes):
 //   wm paint + doom -iwad /doom/doom.wad
 // Click a window to raise it; drag its title bar (it shows the title the program set, or its name) to
-// move it; its red box asks it to close.
+// move it; its red box asks it to close. A program can start others (WM_REQ_SPAWN) and one can be
+// the panel (WM_REQ_PANEL): docked at the top, always on top, told about every window. That is
+// the desktop session (M27): `wm panel term`, started by init for the user who logged in.
 // Keys go to the top window. Ctrl+Alt+Backspace quits; wm also ends when its last program does.
+// Exit status: 0, or what the panel asked for (WM_REQ_QUIT), or 1 if wm could not start.
 #define _GNU_SOURCE // pipe2
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +24,8 @@
 #include "vui/font8x16.h"
 #include "wm.h"
 
-#define MAX_CLIENTS 8
+#define MAX_CLIENTS 16
+#define MAX_WORDS 8 // the words of a spawned program's command line
 #define BAR    18 // title bar height
 #define CLOSE  12 // the close box, in the bar's right end
 #define KEY_LEFTCTRL 29
@@ -38,18 +42,25 @@ struct client {
     char title[32];     // shown in its bar
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
+    bool panel;         // the panel: no bar, at (0, 0), on top of everything
     uint8_t partial[sizeof(struct wm_request)]; // a request read in part
     size_t npartial;
 };
 
 static struct client clients[MAX_CLIENTS];
-static int order[MAX_CLIENTS], norder;   // windows, back to front: the last has the keyboard
+static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
+static int panel_idx = -1;
+static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
 static uint32_t *back;                    // what we draw, then copy to fb0
 static int fb, input;
 static int px, py, buttons;               // the pointer
 static int dragging = -1, drag_dx, drag_dy; // a client whose window follows the pointer
+static int grab = -1;                     // the client a pressed button went down over: gets the pointer until it is up
+static int pointer_in = -1;               // the client the pointer was last reported to
 static int dirty_lo = 0, dirty_hi = 1 << 30; // rows to draw again: everything, at first
+static int exit_status;
+static bool quit;
 
 static const char *const arrow[] = {
     "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X", "X......X", "X.......X", "X........X",
@@ -68,7 +79,13 @@ static void dirty(int y0, int y1)
 
 static void dirty_window(struct client *c)
 {
-    dirty(c->y - BAR, c->y + (int)c->h);
+    dirty(c->y - (c->panel ? 0 : BAR), c->y + (int)c->h);
+}
+
+// where windows may start: below the panel
+static int top_edge(void)
+{
+    return panel_idx >= 0 ? (int)clients[panel_idx].h : 0;
 }
 
 // ---- drawing, clipped to the screen and to rows [lo, hi) ----
@@ -99,17 +116,23 @@ static void draw_text(int x, int y, const char *s, int x_end, uint32_t color)
         }
 }
 
+// c's picture, clipped, at its place on the screen
+static void draw_picture(struct client *c)
+{
+    int right = c->x + (int)c->w;
+    int x0 = c->x < 0 ? 0 : c->x, x1 = right > (int)screen.width ? (int)screen.width : right;
+    int y0 = c->y < lo ? lo : c->y, y1 = c->y + (int)c->h > hi ? hi : c->y + (int)c->h;
+    for (int y = y0; y < y1 && x0 < x1; y++)
+        memcpy(&back[y * screen.width + x0], &c->frame[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
+}
+
 static void draw_window(struct client *c, bool top)
 {
     int right = c->x + (int)c->w;
     fill(c->x, c->y - BAR, right, c->y, top ? 0x3070C0 : 0x707070);
     draw_text(c->x + 4, c->y - BAR + 1, c->title, right - CLOSE - 6, 0xFFFFFF);
     fill(right - CLOSE - 3, c->y - BAR + 3, right - 3, c->y - BAR + 3 + CLOSE, 0xD03030);
-
-    int x0 = c->x < 0 ? 0 : c->x, x1 = right > (int)screen.width ? (int)screen.width : right;
-    int y0 = c->y < lo ? lo : c->y, y1 = c->y + (int)c->h > hi ? hi : c->y + (int)c->h;
-    for (int y = y0; y < y1 && x0 < x1; y++)
-        memcpy(&back[y * screen.width + x0], &c->frame[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
+    draw_picture(c);
 }
 
 static void draw_pointer(void)
@@ -132,6 +155,8 @@ static void redraw(void)
     fill(0, lo, screen.width, hi, 0x204060);
     for (int i = 0; i < norder; i++)
         draw_window(&clients[order[i]], i == norder - 1);
+    if (panel_idx >= 0 && clients[panel_idx].w > 0)
+        draw_picture(&clients[panel_idx]);
     draw_pointer();
 
     // devices have no pwrite
@@ -151,13 +176,26 @@ static void redraw(void)
 
 // ---- clients ----
 
-static void send(struct client *c, uint32_t type, int a, int b, int d)
+static void send_event(struct client *c, uint32_t type, int a, int b, int d, const char *text)
 {
-    struct wm_event e = { type, a, b, d };
+    struct wm_event e = { .type = type, .a = a, .b = b, .c = d };
+    if (text)
+        snprintf(e.text, sizeof(e.text), "%s", text);
     write(c->events, &e, sizeof(e)); // full: it isn't reading, so it loses the event
 }
 
-static int focused = -1; // the window last told it has the keys
+static void send(struct client *c, uint32_t type, int a, int b, int d)
+{
+    send_event(c, type, a, b, d, NULL);
+}
+
+// tells the panel about window idx: open (or changed), or gone
+static void tell_panel(int idx, bool open)
+{
+    if (panel_idx < 0 || clients[panel_idx].pid == 0 || idx == panel_idx)
+        return;
+    send_event(&clients[panel_idx], WM_WINDOW, idx, open, idx == focused, clients[idx].title);
+}
 
 // tells the window that lost the top, and the one that got it (WM_FOCUS)
 static void update_focus(void)
@@ -165,11 +203,16 @@ static void update_focus(void)
     int t = norder > 0 ? order[norder - 1] : -1;
     if (t == focused)
         return;
-    if (focused >= 0 && clients[focused].pid != 0)
-        send(&clients[focused], WM_FOCUS, 0, 0, 0);
+    int old = focused;
+    if (old >= 0 && clients[old].pid != 0)
+        send(&clients[old], WM_FOCUS, 0, 0, 0);
     focused = t;
     if (t >= 0)
         send(&clients[t], WM_FOCUS, 1, 0, 0);
+    if (old >= 0 && clients[old].pid != 0)
+        tell_panel(old, true);
+    if (t >= 0)
+        tell_panel(t, true);
 }
 
 static void raise_window(int idx)
@@ -190,7 +233,7 @@ static void forget(int idx)
 {
     struct client *c = &clients[idx];
     if (c->w > 0)
-        dirty(c->y - BAR, c->y + (int)c->h);
+        dirty_window(c);
     int j = 0;
     for (int i = 0; i < norder; i++)
         if (order[i] != idx)
@@ -200,12 +243,24 @@ static void forget(int idx)
     norder = j;
     if (dragging == idx)
         dragging = -1;
+    if (grab == idx)
+        grab = -1;
+    if (pointer_in == idx)
+        pointer_in = -1;
     close(c->events);
     close(c->requests);
     close(c->acks);
     munmap(c->pixels, c->size);
     free(c->frame);
     c->pid = 0;
+    c->w = 0;
+    if (idx == panel_idx)
+    {
+        panel_idx = -1;
+        dirty(0, screen.height);
+    }
+    else
+        tell_panel(idx, false);
     update_focus(); // after pid = 0: a window that is gone is told nothing
 }
 
@@ -267,10 +322,53 @@ static int spawn(int idx, char **argv)
     fcntl(rq[0], F_SETFL, O_NONBLOCK);
     fcntl(ak[1], F_SETFL, O_NONBLOCK); // a client that doesn't read its acks only loses them
     *c = (struct client){ .pid = pid, .events = ev[1], .requests = rq[0], .acks = ak[1], .pixels = c->pixels, .size = c->size,
-                          .x = 40 + 40 * idx, .y = 40 + BAR + 40 * idx };
+                          .x = 40 + 30 * idx, .y = 40 + BAR + 30 * idx };
     const char *name = strrchr(argv[0], '/');
     snprintf(c->title, sizeof(c->title), "%s", name ? name + 1 : argv[0]);
     return 0;
+}
+
+// WM_REQ_SPAWN: a program named by a line of words
+static void spawn_line(const char *line)
+{
+    static char copy[64];
+    char *argv[MAX_WORDS + 1];
+    int n = 0;
+    snprintf(copy, sizeof(copy), "%s", line);
+    for (char *p = strtok(copy, " "); p && n < MAX_WORDS; p = strtok(NULL, " "))
+        argv[n++] = p;
+    argv[n] = NULL;
+    if (n == 0)
+        return;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].pid == 0)
+        {
+            if (spawn(i, argv) < 0)
+                fprintf(stderr, "wm: cannot start %s\n", argv[0]);
+            return;
+        }
+    fprintf(stderr, "wm: too many programs\n");
+}
+
+// where a window's picture goes the first time it is shown: the middle of the screen if it is the
+// only one, else a step below the one before
+static void place(struct client *c)
+{
+    int edge = top_edge() + BAR;
+    if (norder == 0)
+    {
+        c->x = ((int)screen.width - (int)c->w) / 2;
+        c->y = edge + ((int)screen.height - edge - (int)c->h) / 2;
+    }
+    else
+    {
+        c->x = 40 + 30 * (norder % 8);
+        c->y = edge + 20 + 30 * (norder % 8);
+    }
+    if (c->x < 0)
+        c->x = 0;
+    if (c->y < edge)
+        c->y = edge;
 }
 
 static void present(int idx, const struct wm_request *r)
@@ -304,12 +402,20 @@ static void present(int idx, const struct wm_request *r)
         bool first = c->w == 0;
         c->w = r->width;
         c->h = r->height;
+        if (first && !c->panel)
+            place(c);
         if (same)
             dirty(c->y + (int)y0, c->y + (int)y1);
         else
             dirty_window(c);
-        if (first)
+        if (first && c->panel)
+            for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
+                tell_panel(order[i], true);
+        else if (first)
+        {
             raise_window(idx);
+            tell_panel(idx, true);
+        }
     }
 ack:
     write(c->acks, "", 1); // the buffer is the client's again
@@ -335,18 +441,51 @@ static void read_requests(int idx)
         {
             struct wm_request r;
             memcpy(&r, buf + done, sizeof(r));
-            if (r.type == WM_REQ_PRESENT)
-                present(idx, &r);
-            else if (r.type == WM_REQ_TITLE)
+            r.text[sizeof(r.text) - 1] = '\0'; // a client's string may lack the NUL
+            switch (r.type)
             {
-                snprintf(c->title, sizeof(c->title), "%.31s", r.title); // a client's string may lack the NUL
-                if (c->w > 0)
+            case WM_REQ_PRESENT:
+                present(idx, &r);
+                break;
+            case WM_REQ_TITLE:
+                snprintf(c->title, sizeof(c->title), "%s", r.text);
+                if (c->w > 0 && !c->panel)
+                {
                     dirty(c->y - BAR, c->y);
+                    tell_panel(idx, true);
+                }
+                break;
+            case WM_REQ_PANEL:
+                if (panel_idx < 0 && c->w == 0)
+                {
+                    panel_idx = idx;
+                    c->panel = true;
+                    c->x = c->y = 0;
+                }
+                break;
+            case WM_REQ_SPAWN:
+                spawn_line(r.text);
+                break;
+            case WM_REQ_RAISE:
+                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && clients[r.width].w > 0
+                    && !clients[r.width].panel)
+                    raise_window(r.width);
+                break;
+            case WM_REQ_QUIT:
+                if (idx == panel_idx)
+                {
+                    exit_status = (int)r.width;
+                    quit = true;
+                }
+                break;
+            default:
+                break; // a request from a newer client: ignored (and not acked)
             }
-            // anything else: a request from a newer client, ignored (and not acked)
         }
         c->npartial = have - done;
         memcpy(c->partial, buf + done, c->npartial);
+        if (clients[idx].pid == 0)
+            return;
     }
 }
 
@@ -355,6 +494,14 @@ static void read_requests(int idx)
 static int top(void)
 {
     return norder > 0 ? order[norder - 1] : -1;
+}
+
+static bool over_panel(int x, int y)
+{
+    if (panel_idx < 0 || clients[panel_idx].w == 0)
+        return false;
+    struct client *c = &clients[panel_idx];
+    return x >= 0 && x < (int)c->w && y >= 0 && y < (int)c->h;
 }
 
 // the topmost window whose frame (bar or picture) holds the pointer, or -1
@@ -379,19 +526,30 @@ static void pointer_moved(int old_y)
         dirty_window(c);
         c->x = px - drag_dx;
         c->y = py - drag_dy;
+        if (c->y < top_edge() + BAR) // never under the panel
+            c->y = top_edge() + BAR;
         dirty_window(c);
     }
 }
 
-static void click(void)
+// a button went down at the pointer: the panel or a window's picture gets the pointer until it is
+// up; a left click also raises a window and, on its bar, drags it or closes it
+static void click(bool left)
 {
+    if (over_panel(px, py))
+    {
+        grab = panel_idx;
+        return;
+    }
     int idx = window_at(px, py);
     if (idx < 0)
         return;
     struct client *c = &clients[idx];
-    if (idx != top())
+    if (left && idx != top())
         raise_window(idx);
-    if (py < c->y) // the bar
+    if (py >= c->y)
+        grab = idx;
+    else if (left)
     {
         if (px >= c->x + (int)c->w - CLOSE - 3)
             send(c, WM_CLOSE, 0, 0, 0);
@@ -402,6 +560,23 @@ static void click(void)
             drag_dy = py - c->y;
         }
     }
+}
+
+// the pointer's new place and buttons, to whoever should have them
+static void report_pointer(void)
+{
+    int t = -1;
+    if (grab >= 0) // also for the release: it is cleared after this
+        t = grab;
+    else if (over_panel(px, py))
+        t = panel_idx;
+    else if (dragging < 0 && top() >= 0 && window_at(px, py) == top() && py >= clients[top()].y)
+        t = top();
+    if (pointer_in >= 0 && pointer_in != t && clients[pointer_in].pid != 0)
+        send(&clients[pointer_in], WM_POINTER, -1, -1, 0); // it left that window
+    pointer_in = t;
+    if (t >= 0)
+        send(&clients[t], WM_POINTER, px - clients[t].x, py - clients[t].y, buttons);
 }
 
 // returns false to quit
@@ -427,8 +602,8 @@ static bool handle_input(void)
             {
                 int bit = 1 << (e->code - SYS_BTN_LEFT);
                 buttons = e->value ? buttons | bit : buttons & ~bit;
-                if (e->code == SYS_BTN_LEFT && e->value)
-                    click();
+                if (e->value)
+                    click(e->code == SYS_BTN_LEFT);
                 if (e->code == SYS_BTN_LEFT && !e->value)
                     dragging = -1;
                 clicked = true;
@@ -444,12 +619,11 @@ static bool handle_input(void)
                 if (top() >= 0)
                     send(&clients[top()], WM_KEY, e->code, e->value != 0, 0);
             }
-            else if (e->type == SYS_EV_SYN && (moved || clicked) && top() >= 0)
+            else if (e->type == SYS_EV_SYN && (moved || clicked))
             {
-                // the top window follows the pointer while it is over its picture or a button is held
-                struct client *c = &clients[top()];
-                if (dragging < 0 && (buttons || window_at(px, py) == top()) && py >= c->y)
-                    send(c, WM_POINTER, px - c->x, py - c->y, buttons);
+                report_pointer();
+                if (buttons == 0)
+                    grab = -1;
                 moved = clicked = false;
             }
 
@@ -508,7 +682,7 @@ int main(int argc, char **argv)
 
     for (;;)
     {
-        if (!handle_input())
+        if (!handle_input() || quit)
             break;
         int alive = 0;
         for (int i = 0; i < MAX_CLIENTS; i++)
@@ -519,7 +693,7 @@ int main(int argc, char **argv)
             }
         while (waitpid(-1, NULL, WNOHANG) > 0)
             ;
-        if (alive == 0)
+        if (alive == 0 || quit)
             break;
         redraw();
 
@@ -537,5 +711,5 @@ int main(int argc, char **argv)
             kill(clients[i].pid, SIGKILL);
     while (wait(NULL) > 0)
         ;
-    return 0;
+    return exit_status;
 }

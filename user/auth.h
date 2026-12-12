@@ -9,7 +9,7 @@
 
 // prints prompt to stderr and reads one line into buf, without the newline; echo off for
 // passwords when stdin is a terminal. Ctrl-D (end of input) exits with 1.
-static void ask(const char *prompt, char *buf, size_t size, int echo)
+__attribute__((unused)) static void ask(const char *prompt, char *buf, size_t size, int echo) // (the greeter does not use it)
 {
     struct termios saved, t;
     int tty = tcgetattr(STDIN_FILENO, &saved) == 0;

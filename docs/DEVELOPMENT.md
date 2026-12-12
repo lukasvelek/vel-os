@@ -1,6 +1,6 @@
 # VEL OS – Developer Guide
 
-Status: covers M0–M26g · Last updated: 2026-12-12
+Status: covers M0–M27 · Last updated: 2026-12-12
 
 This guide is the *how*: setting up, building, debugging and the rules the code
 follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
@@ -100,7 +100,7 @@ mode kills only that process (`[name killed: ...]`) and the kernel keeps going.
 ## 4. Source tree
 
 ```
-boot/limine.conf          boot menu entry
+boot/limine.conf          boot menu: desktop (default) and a `text` entry
 kernel/
   core/                   kmain + boot self-tests, kprintf/panic, spinlocks,
                           scheduler (threads), processes, syscalls

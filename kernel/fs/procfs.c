@@ -15,7 +15,7 @@
 
 #define TEXT_MAX 4096
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, PID_DIR, PID_STATUS };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, PID_DIR, PID_STATUS };
 
 struct proc_node {
     struct vnode vn;
@@ -25,7 +25,7 @@ struct proc_node {
 
 static const struct vnode_ops dir_ops, file_ops;
 static uint32_t devno;
-static struct proc_node root, net, meminfo, mounts, resolv;
+static struct proc_node root, net, meminfo, mounts, resolv, cmdline;
 
 static struct proc_node *node_of(struct vnode *v)
 {
@@ -92,6 +92,8 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
         return &meminfo.vn;
     if (name_is(name, len, "mounts"))
         return &mounts.vn;
+    if (name_is(name, len, "cmdline"))
+        return &cmdline.vn;
     if (name_is(name, len, "net"))
         return &net.vn;
     if (name_is(name, len, "self")) // the caller's own directory (not listed, as on Linux it is a link)
@@ -111,14 +113,14 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
 static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
 {
     struct proc_node *d = node_of(dir);
-    static const char *const fixed[] = { "meminfo", "mounts", "net" };
+    static const char *const fixed[] = { "meminfo", "mounts", "net", "cmdline" };
     const char *name = NULL;
     uint32_t type = VFS_FILE;
     if (d->kind == NET)
         name = index == 0 ? "resolv.conf" : NULL;
     else if (d->kind == PID_DIR)
         name = index == 0 ? "status" : NULL;
-    else if (index < 3)
+    else if (index < 4)
     {
         name = fixed[index];
         type = index == 2 ? VFS_DIR : VFS_FILE;
@@ -129,10 +131,10 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
         // by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds
         struct process_info *all;
         int n = snapshot(&all);
-        if (index - 3 < (uint64_t)n)
-            ksnprintf(out->name, sizeof(out->name), "%ld", all[index - 3].pid);
+        if (index - 4 < (uint64_t)n)
+            ksnprintf(out->name, sizeof(out->name), "%ld", all[index - 4].pid);
         kfree(all);
-        if (index - 3 >= (uint64_t)n)
+        if (index - 4 >= (uint64_t)n)
             return -1;
         out->type = VFS_DIR;
         return 0;
@@ -155,6 +157,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
             return vfs_format_mounts(buf, size);
         case RESOLV:
             return net_format_resolv(buf, size);
+        case CMDLINE:
+            return ksnprintf(buf, size, "%s\n", kernel_cmdline());
         case PID_STATUS: {
             struct process_info p;
             if (!find(n->pid, &p))
@@ -193,5 +197,6 @@ struct vnode *procfs_init(void)
     node_init(&meminfo, MEMINFO, 0, 3);
     node_init(&mounts, MOUNTS, 0, 4);
     node_init(&resolv, RESOLV, 0, 5);
+    node_init(&cmdline, CMDLINE, 0, 6);
     return &root.vn;
 }

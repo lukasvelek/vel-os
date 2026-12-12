@@ -665,7 +665,7 @@ static void vui_click(vui_widget *w, void *ctx)
 
 static void vui_send(vui_window *win, int type, int a, int b, int c)
 {
-    struct wm_event e = { type, a, b, c };
+    struct wm_event e = { .type = (uint32_t)type, .a = a, .b = b, .c = c };
     vui_handle_event(win, &e);
 }
 

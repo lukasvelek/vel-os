@@ -321,6 +321,12 @@ static bool cmdline_has(const char *word)
     return false;
 }
 
+// the whole command line, for /proc/cmdline
+const char *kernel_cmdline(void)
+{
+    return cmdline_request.response != NULL && cmdline_request.response->cmdline != NULL ? cmdline_request.response->cmdline : "";
+}
+
 // make test: the test machine has one disk per driver, each with a GPT partition (Makefile).
 // Writes a pattern to each partition's first sector, syncs (the cache writes back, M26c) and reads
 // it back with the driver's own read, past the cache, so it really went to the disk; then puts the

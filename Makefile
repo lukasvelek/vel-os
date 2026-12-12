@@ -72,7 +72,7 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test
+CRYPT_BINS := login sudo test greeter
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -81,7 +81,7 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test
+VUI_BINS := paint test term greeter panel
 $(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -Iuser/vui -c $< -o $@
@@ -93,6 +93,19 @@ $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB)
 $(VUI_BINS:%=build/root/bin/%): $(VUI_LIB)
 $(VUI_BINS:%=build/user/%.o): $(SYSROOT)/include/velos/vui.h
+
+# M27: term draws with Flanterm, the kernel console's terminal library (kernel/lib/flanterm, vendored: its
+# warnings are not ours to fix), in a wm window
+FLANTERM_OBJS := build/user/flanterm/flanterm.o build/user/flanterm/fb.o
+build/user/flanterm/%.o: kernel/lib/flanterm/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -Ikernel/lib/flanterm -c $< -o $@
+build/user/flanterm/%.o: kernel/lib/flanterm/flanterm_backends/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -w -Ikernel/lib/flanterm -c $< -o $@
+build/user/term.o: USER_CFLAGS += -Ikernel/lib/flanterm
+build/root/bin/term: LINK_EXTRA += $(FLANTERM_OBJS)
+build/root/bin/term: $(FLANTERM_OBJS)
 
 # vpkg (M25) also links Monocypher (vendored in user/monocypher: ed25519 and SHA-512) and the zlib
 # port's libz.a (gzip)
