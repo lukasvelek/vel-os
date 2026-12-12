@@ -29,7 +29,7 @@ static void show(void)
     DIR *dir = opendir(".");
     for (struct dirent *d; dir && (d = readdir(dir)) != NULL && n < 512;)
     {
-        if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
+        if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0 || strncmp(d->d_name, ".index", 6) == 0)
             continue;
         struct stat st;
         bool is_dir = stat(d->d_name, &st) == 0 && S_ISDIR(st.st_mode);
@@ -74,7 +74,7 @@ static void on_open(vui_widget *w, void *ctx)
     vui_open_file(path);
 }
 
-// the Actions menu (M32b): trash the selected entry, empty the trash, or look at it
+// the Actions menu (M32b): trash the selected entry, empty the trash, look at it, or restore an entry from it
 static void on_action(int item, void *ctx)
 {
     (void)ctx;
@@ -94,6 +94,16 @@ static void on_action(int item, void *ctx)
     {
         if (trash_empty() < 0)
             vui_message_box("Trash", "Some of the trash could not be deleted.");
+        show();
+    }
+    else if (item == 3) // the selected entry of the trash folder goes back
+    {
+        int i = vui_list_selected(list);
+        char name[PATH_MAX];
+        if (i < 0 || snprintf(name, sizeof(name), "%s", vui_list_item(list, i)) < 0)
+            return;
+        if (trash_dir(dir, sizeof(dir)) < 0 || strcmp(cwd, dir) != 0 || trash_restore(name) < 0)
+            vui_message_box("Trash", "Open the trash, select an entry that was moved there, and make sure its old place is free.");
         show();
     }
     else if (trash_dir(dir, sizeof(dir)) == 0 && chdir(dir) == 0)
@@ -117,8 +127,8 @@ static void on_drag_row(vui_widget *w, int i, void *ctx)
 static void on_actions(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    static const char *const items[] = { "Move to the trash", "Empty the trash", "Show the trash" };
-    vui_menu("Actions", items, 3, on_action, NULL);
+    static const char *const items[] = { "Move to the trash", "Empty the trash", "Show the trash", "Restore from the trash" };
+    vui_menu("Actions", items, 4, on_action, NULL);
 }
 
 int main(void)

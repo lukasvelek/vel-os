@@ -871,8 +871,15 @@ static void test_trash(void)
     mkdir("/tmp/th/d", 0700);
     close(open("/tmp/th/d/f", O_WRONLY | O_CREAT, 0600));
     check(trash_move("/tmp/th/d/") == 0 && stat("/tmp/th/.trash/d/f", &st) == 0, "trash: a folder goes with what is in it");
+    rmdir("/tmp/th/d");
     check(trash_move("/tmp/th/none") == -1, "trash: a missing file fails");
-    check(trash_empty() == 0 && stat("/tmp/th/.trash/a", &st) == -1 && stat("/tmp/th/.trash/d", &st) == -1, "trash: emptying deletes files and folders");
+    // restore: a second "a" is in the trash as a.1; its origin is free, so it goes back; a taken origin fails
+    check(trash_restore("a.1") == 0 && stat("/tmp/th/a", &st) == 0 && stat("/tmp/th/.trash/a.1", &st) == -1, "trash: restore puts a file back where it was");
+    check(trash_restore("a.1") == -1 && trash_restore("none") == -1, "trash: restoring twice or a stranger fails");
+    check(trash_restore("d/") == 0 && stat("/tmp/th/d/f", &st) == 0, "trash: restore puts a folder back");
+    check(trash_move("/tmp/th/d") == 0 && trash_restore("a") == -1 && stat("/tmp/th/.trash/a", &st) == 0, "trash: restore does not overwrite");
+    unlink("/tmp/th/a");
+    check(trash_empty() == 0 && stat("/tmp/th/.trash/a", &st) == -1 && stat("/tmp/th/.trash/d", &st) == -1 && stat("/tmp/th/.trash/.index", &st) == -1, "trash: emptying deletes files and folders");
     rmdir("/tmp/th/.trash");
     rmdir("/tmp/th");
     if (old_home)
