@@ -1,5 +1,5 @@
-// File manager (M28f): the folder's entries in a list; a double click or Enter opens a folder, an image in
-// the viewer, anything else in the editor. Up goes to the parent.
+// File manager (M28f): the folder's entries in a list; a double click or Enter opens a folder, anything else in the program
+// its extension is associated with (M32b, /usr/share/associations; edit by default). Up goes to the parent.
 // shortcut: names with spaces cannot be passed on (wm's spawn splits at spaces); no copy, move or delete yet.
 #include <dirent.h>
 #include <limits.h>
@@ -52,11 +52,6 @@ static void on_up(vui_widget *w, void *ctx)
         show();
 }
 
-static bool has_suffix(const char *s, const char *suffix)
-{
-    size_t n = strlen(s), m = strlen(suffix);
-    return n >= m && strcasecmp(s + n - m, suffix) == 0;
-}
 
 static void on_open(vui_widget *w, void *ctx)
 {
@@ -64,7 +59,7 @@ static void on_open(vui_widget *w, void *ctx)
     int i = vui_list_selected(w);
     if (i < 0)
         return;
-    char name[PATH_MAX], cmd[PATH_MAX * 2 + 16];
+    char name[PATH_MAX], path[PATH_MAX * 2 + 2];
     snprintf(name, sizeof(name), "%s", vui_list_item(w, i));
     size_t n = strlen(name);
     if (n > 0 && name[n - 1] == '/')
@@ -74,10 +69,8 @@ static void on_open(vui_widget *w, void *ctx)
             show();
         return;
     }
-    bool image = has_suffix(name, ".png") || has_suffix(name, ".jpg") || has_suffix(name, ".jpeg")
-                 || has_suffix(name, ".bmp") || has_suffix(name, ".gif");
-    snprintf(cmd, sizeof(cmd), "%s %s/%s", image ? "view" : "edit", strcmp(cwd, "/") == 0 ? "" : cwd, name);
-    wm_spawn(cmd);
+    snprintf(path, sizeof(path), "%s/%s", strcmp(cwd, "/") == 0 ? "" : cwd, name);
+    vui_open_file(path);
 }
 
 int main(void)

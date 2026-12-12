@@ -1,13 +1,18 @@
-// Image viewer (M28f): view FILE shows a PNG, JPEG, BMP or GIF, scaled down to fit the window.
+// Image viewer (M28f): view FILE shows a PNG, JPEG, BMP or GIF, scaled down to fit the window; Ctrl+C copies it.
 #include <stdio.h>
 #include <stdlib.h>
 #include <velos/vui.h>
 #include "stb_image.h"
 
+static uint32_t *shown; // the scaled pixels on the canvas
+static int shown_w, shown_h;
+
 static void on_close_key(vui_window *win, const struct vui_event *e, void *ctx)
 {
     (void)ctx;
-    if (e->key == VUI_KEY_ESC)
+    if ((e->mods & VUI_CTRL) && e->ch == 'c' && shown) // copy the image (M32b)
+        vui_clipboard_set_image(shown, shown_w, shown_h);
+    else if (e->key == VUI_KEY_ESC)
         vui_quit(win);
 }
 
@@ -39,6 +44,7 @@ int main(int argc, char **argv)
             px[y * pw + x] = p[0] << 16 | p[1] << 8 | p[2]; // (alpha is ignored)
         }
     stbi_image_free(img);
+    shown = px, shown_w = pw, shown_h = ph;
     vui_on_key(win, on_close_key, NULL);
     return vui_run(win);
 }

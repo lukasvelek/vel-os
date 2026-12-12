@@ -1,10 +1,13 @@
 // libvui (M26g): see vui.h. One file: the window and event loop, drawing, and the built-in widgets.
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -1908,4 +1911,231 @@ int vui_run(vui_window *main)
             }
     }
     return 0;
+}
+
+// ---- desktop integration (M32b) ----
+
+// The image clipboard: /tmp/clipboard-image-<uid>, two ints (width, height) and the pixels.
+// shortcut: separate from the text clipboard (copying one doesn't clear the other), at most 16 Mpixels
+void vui_clipboard_set_image(const uint32_t *pixels, int width, int height)
+{
+    char path[64];
+    snprintf(path, sizeof(path), "/tmp/clipboard-image-%d", (int)getuid());
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return;
+    int size[2] = { width, height };
+    if (write(fd, size, sizeof(size)) != sizeof(size))
+        width = 0;
+    for (size_t done = 0, n = (size_t)width * height * 4; done < n;)
+    {
+        long w = write(fd, (const char *)pixels + done, n - done);
+        if (w <= 0)
+            break;
+        done += w;
+    }
+    close(fd);
+}
+
+uint32_t *vui_clipboard_get_image(int *width, int *height)
+{
+    char path[64];
+    snprintf(path, sizeof(path), "/tmp/clipboard-image-%d", (int)getuid());
+    int fd = open(path, O_RDONLY), size[2];
+    if (fd < 0)
+        return NULL;
+    uint32_t *px = NULL;
+    if (read(fd, size, sizeof(size)) == sizeof(size) && size[0] > 0 && size[1] > 0 && (long)size[0] * size[1] <= 16L << 20)
+    {
+        size_t n = (size_t)size[0] * size[1] * 4, done = 0;
+        px = xcalloc(n);
+        while (done < n)
+        {
+            long r = read(fd, (char *)px + done, n - done);
+            if (r <= 0)
+                break;
+            done += r;
+        }
+        if (done < n)
+        {
+            free(px);
+            px = NULL;
+        }
+        *width = size[0];
+        *height = size[1];
+    }
+    close(fd);
+    return px;
+}
+
+// the program for a file: the line "extension program" of /usr/share/associations that matches its extension, else edit
+const char *vui_association(const char *path)
+{
+    static char program[64];
+    const char *ext = strrchr(path, '.');
+    strcpy(program, "edit");
+    FILE *f = ext && !strchr(ext, '/') ? fopen("/usr/share/associations", "r") : NULL;
+    char line[128], name[64], prog[64];
+    while (f && fgets(line, sizeof(line), f))
+        if (line[0] != '#' && sscanf(line, "%63s %63s", name, prog) == 2 && strcasecmp(name, ext + 1) == 0)
+        {
+            strcpy(program, prog);
+            break;
+        }
+    if (f)
+        fclose(f);
+    return program;
+}
+
+// shortcut: wm's spawn splits its command at spaces, so a path with one can't be opened
+int vui_open_file(const char *path)
+{
+    char cmd[PATH_MAX + 80];
+    snprintf(cmd, sizeof(cmd), "%s %s", vui_association(path), path);
+    return wm_spawn(cmd);
+}
+
+static void message_ok(vui_widget *w, void *ctx)
+{
+    (void)w;
+    vui_quit(ctx);
+}
+
+vui_window *vui_message_box(const char *title, const char *text)
+{
+    vui_window *win = vui_window_new(title, 0, 0);
+    if (win)
+    {
+        vui_label(vui_root(win), text);
+        vui_button(vui_root(win), "OK", message_ok, win);
+    }
+    return win;
+}
+
+struct dialog
+{
+    vui_window *win;
+    vui_widget *list, *path, *name;
+    char dir[PATH_MAX];
+    bool save;
+    vui_path_cb cb;
+    void *ctx;
+};
+
+static int dialog_cmp(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static void dialog_show(struct dialog *d)
+{
+    vui_label_set_text(d->path, d->dir);
+    vui_list_clear(d->list);
+    vui_list_add(d->list, "../");
+    char *names[512]; // shortcut: the first 512 entries
+    int n = 0;
+    DIR *dir = opendir(d->dir);
+    for (struct dirent *e; dir && (e = readdir(dir)) && n < 512;)
+    {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        char full[PATH_MAX + 260];
+        struct stat st;
+        snprintf(full, sizeof(full), "%s/%s", d->dir, e->d_name);
+        bool is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+        names[n] = xcalloc(strlen(e->d_name) + 2);
+        sprintf(names[n++], "%s%s", e->d_name, is_dir ? "/" : "");
+    }
+    if (dir)
+        closedir(dir);
+    qsort(names, n, sizeof(names[0]), dialog_cmp);
+    for (int i = 0; i < n; i++)
+    {
+        vui_list_add(d->list, names[i]);
+        free(names[i]);
+    }
+}
+
+static void dialog_choose(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct dialog *d = ctx;
+    const char *name = vui_textbox_text(d->name);
+    if (name[0] == '\0')
+        return;
+    char path[PATH_MAX + 260];
+    if (name[0] == '/')
+        snprintf(path, sizeof(path), "%s", name);
+    else
+        snprintf(path, sizeof(path), "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
+    d->cb(path, d->ctx);
+    vui_quit(d->win);
+}
+
+static void dialog_cancel(vui_widget *w, void *ctx)
+{
+    (void)w;
+    vui_quit(((struct dialog *)ctx)->win);
+}
+
+static void dialog_select(vui_widget *w, void *ctx)
+{
+    struct dialog *d = ctx;
+    int i = vui_list_selected(w);
+    const char *item = i >= 0 ? vui_list_item(w, i) : "/";
+    if (item[strlen(item) - 1] != '/')
+        vui_textbox_set_text(d->name, item);
+}
+
+static void dialog_activate(vui_widget *w, void *ctx)
+{
+    struct dialog *d = ctx;
+    int i = vui_list_selected(w);
+    if (i < 0)
+        return;
+    const char *item = vui_list_item(w, i);
+    if (item[strlen(item) - 1] != '/')
+    {
+        vui_textbox_set_text(d->name, item);
+        dialog_choose(w, d);
+        return;
+    }
+    char next[PATH_MAX + 260], resolved[PATH_MAX];
+    snprintf(next, sizeof(next), "%s/%s", d->dir, item);
+    if (realpath(next, resolved))
+    {
+        snprintf(d->dir, sizeof(d->dir), "%s", resolved);
+        dialog_show(d);
+    }
+}
+
+// shortcut: the state is not freed when the dialog closes (a few hundred bytes), and it is not modal:
+// the window it was opened from still takes input
+vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx)
+{
+    struct dialog *d = xcalloc(sizeof(*d));
+    d->win = vui_window_new(title, 0, 0);
+    if (d->win == NULL)
+    {
+        free(d);
+        return NULL;
+    }
+    d->save = save;
+    d->cb = cb;
+    d->ctx = ctx;
+    if (!dir || !realpath(dir, d->dir))
+        strcpy(d->dir, "/");
+    vui_widget *root = vui_root(d->win);
+    d->path = vui_label(root, "");
+    d->list = vui_list(root, 10, dialog_select, d);
+    vui_list_on_activate(d->list, dialog_activate, d);
+    vui_widget *row = vui_hbox(root);
+    d->name = vui_textbox(row, 24);
+    vui_expand(d->name);
+    vui_textbox_on_enter(d->name, dialog_choose, d);
+    vui_button(row, save ? "Save" : "Open", dialog_choose, d);
+    vui_button(row, "Cancel", dialog_cancel, d);
+    dialog_show(d);
+    vui_focus(d->name);
+    return d->win;
 }

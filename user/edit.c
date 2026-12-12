@@ -1,5 +1,5 @@
 // Text editor (M28f): edit [FILE]. A multi-line text widget (UTF-8, arrows, Home/End, Enter, Backspace,
-// Delete, Tab, wheel, a click places the cursor) with the file's name in a box and Open and Save buttons.
+// Delete, Tab, wheel, a click places the cursor) with the file's name in a box and Open, Save and Save As buttons (the dialogs of M32b).
 // shortcut: the whole text is one buffer, no selection or undo, and lines do not wrap.
 #include <stdio.h>
 #include <stdlib.h>
@@ -244,26 +244,52 @@ static void area_destroy(vui_widget *w) { free(((struct area *)w)->buf); }
 
 static const struct vui_ops area_ops = { area_measure, NULL, area_draw, area_event, area_destroy };
 
-static void on_open(vui_widget *w, void *ctx)
+static void load(const char *path, void *ctx)
 {
-    (void)w, (void)ctx;
-    FILE *f = fopen(vui_textbox_text(name_box), "r");
-    if (f == NULL)
+    FILE *f = fopen(path, "r");
+    if (f == NULL) // from the dialog (ctx set) a failure is reported; at start a new file is fine
+    {
+        if (ctx)
+            vui_message_box("Open", "Cannot open that file.");
         return;
+    }
+    vui_textbox_set_text(name_box, path);
     area->len = fread(area->buf, 1, area->cap - 1, f); // shortcut: the first 64 KiB of a file
     fclose(f);
     area->cur = area->top = 0;
     vui_invalidate(&area->w);
 }
 
+static void save(const char *path, void *ctx)
+{
+    (void)ctx;
+    FILE *f = fopen(path, "w");
+    if (f == NULL)
+    {
+        vui_message_box("Save", "Cannot write that file.");
+        return;
+    }
+    vui_textbox_set_text(name_box, path);
+    fwrite(area->buf, 1, area->len, f);
+    fclose(f);
+}
+
+static void on_open(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    vui_file_dialog("Open", false, ".", load, (void *)1);
+}
+
 static void on_save(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    FILE *f = fopen(vui_textbox_text(name_box), "w");
-    if (f == NULL)
-        return;
-    fwrite(area->buf, 1, area->len, f);
-    fclose(f);
+    save(vui_textbox_text(name_box), NULL);
+}
+
+static void on_save_as(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    vui_file_dialog("Save As", true, ".", save, NULL);
 }
 
 int main(int argc, char **argv)
@@ -278,6 +304,7 @@ int main(int argc, char **argv)
     vui_textbox_set_text(name_box, argc > 1 ? argv[1] : "note.txt");
     vui_button(bar, "Open", on_open, NULL);
     vui_button(bar, "Save", on_save, NULL);
+    vui_button(bar, "Save As", on_save_as, NULL);
     area = calloc(1, sizeof(*area));
     area->cap = 65536;
     area->buf = malloc(area->cap);
@@ -285,7 +312,7 @@ int main(int argc, char **argv)
     area->w.flags |= VUI_FOCUSABLE | VUI_EXPAND | VUI_WANTS_TAB;
     area->w.cursor = 1;
     if (argc > 1)
-        on_open(NULL, NULL);
+        load(argv[1], NULL);
     vui_focus(&area->w);
     return vui_run(win);
 }

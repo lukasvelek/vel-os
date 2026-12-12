@@ -787,6 +787,14 @@ static void vui_key(vui_window *win, int code)
 // callback, typed keys reach the focused textbox, Tab moves the focus, and only the rows of what
 // changed are presented: wm shows a marker we left in a row that was presented and not one in a
 // row that was not
+static char dialog_path[256];
+
+static void dialog_done(const char *path, void *ctx)
+{
+    (void)ctx;
+    snprintf(dialog_path, sizeof(dialog_path), "%s", path);
+}
+
 static int vui_client(void)
 {
     int bad = 0;
@@ -898,6 +906,25 @@ static int vui_client(void)
     VCHECK(strcmp(vui_textbox_text(text), "ě") == 0 && vui_text_width("ě") > 0);
     vui_key(win, VUI_KEY_BACKSPACE);
     VCHECK(strcmp(vui_textbox_text(text), "") == 0);
+    // M32b: an image on the clipboard, file associations and the file dialog
+    uint32_t pic[6] = { 1, 2, 3, 0xFF0000, 5, 6 };
+    int iw = 0, ih = 0;
+    vui_clipboard_set_image(pic, 3, 2);
+    uint32_t *got = vui_clipboard_get_image(&iw, &ih);
+    VCHECK(got && iw == 3 && ih == 2 && memcmp(got, pic, sizeof(pic)) == 0);
+    free(got);
+    VCHECK(strcmp(vui_association("/tmp/a.PNG"), "view") == 0 && strcmp(vui_association("/x/b.txt"), "edit") == 0
+           && strcmp(vui_association("/x/noext"), "edit") == 0 && strcmp(vui_association("/a.d/noext"), "edit") == 0);
+    VCHECK(vui_message_box("note", "hello") != NULL);
+    dialog_path[0] = '\0';
+    vui_window *dlg = vui_file_dialog("Save As", true, "/tmp", dialog_done, NULL);
+    VCHECK(dlg != NULL && vui_update(dlg) == 0);
+    if (dlg)
+    {
+        vui_key(dlg, 16); // q
+        vui_key(dlg, VUI_KEY_ENTER);
+        VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
+    }
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }

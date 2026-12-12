@@ -122,6 +122,21 @@ void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx);
 void vui_clipboard_set(const char *text);
 char *vui_clipboard_get(void);
 
+// Desktop integration (M32b).
+// An image on the clipboard too (0x00RRGGBB rows); get returns malloc'd pixels, or NULL if there is none.
+void vui_clipboard_set_image(const uint32_t *pixels, int width, int height);
+uint32_t *vui_clipboard_get_image(int *width, int *height);
+// File associations: the program for a file by its extension, from /usr/share/associations; "edit" if none matches.
+// vui_open_file starts it with the file through wm (0, or -1).
+const char *vui_association(const char *path);
+int vui_open_file(const char *path);
+// Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
+vui_window *vui_message_box(const char *title, const char *text); // the text and an OK button
+// A file dialog: a list of `dir`'s entries and a name box. Open or Save, a double click on a file or Enter in
+// the name calls cb with the full path (once), then the dialog closes; Cancel and the close box call nothing.
+typedef void (*vui_path_cb)(const char *path, void *ctx);
+vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx);
+
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
 void vui_list_clear(vui_widget *list);

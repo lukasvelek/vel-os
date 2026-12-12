@@ -116,7 +116,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M31a | Partly done | TLS & HTTPS | mbedTLS port; `fetch https://` (port 443); CA bundle at `/etc/ssl/certs/ca-certificates.crt` shipped in the image and refreshed by a vpkg package; the right clock for certificate dates (RTC, M26f's SNTP); libcurl on top of mbedTLS, and `git` rebuilt with it (today `NO_CURL`/`NO_OPENSSL`); `vpkg` may use an `https://` mirror (the ed25519 signatures stay the trust root) | `fetch https://example.com` prints the page; a wrong host name, an expired certificate and an untrusted root are each refused; `git clone https://…` works |
 | M31b | Partly done | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
 | M32a | Partly done | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
-| M32b | Planned | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
+| M32b | Partly done | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
 | M32c | Planned | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
 | M33a | Planned | Laptop input & buttons | I2C-HID touchpads and keyboards through ACPI (Intel LPSS/DesignWare I2C), PS/2 touchpads (Synaptics/ELAN) as a fallback; tap to click and two-finger scroll; backlight (ACPI `_BCM`, Intel PWM); lid switch, Fn and brightness keys; the battery applet from M29. Needs the real laptop M19 is waiting for: write against it, not against QEMU | The laptop's own touchpad moves the cursor and scrolls, the lid closes into suspend, brightness keys work |
 | M33b | Planned | Wi-Fi | Pick the chipset from the laptop that exists (USB dongles with Realtek or MediaTek chips are the easy start; Intel `iwlwifi` is the hardest); a small `wlan` layer under `struct nic` (scan, association, WPA2-PSK, then WPA3-SAE), firmware blobs in `/lib/firmware` (check redistribution licences), `wpa_supplicant` ported or a minimal WPA2 supplicant; an applet to choose a network | The settings panel joins a WPA2 network and `fetch https://` works over it |
@@ -765,6 +765,23 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   listened to or recorded (the test checks timing, not the samples), the SDL change itself (the SDL
   port isn't built in the test environment: written, not compiled), DOOM plus a media player (no
   player yet), and a sound-server socket the session's user can't be raced to in `/tmp`.
+
+- **How M32b works (partly done; `user/vui/vui.c`, "desktop integration").** libvui gained
+  `vui_file_dialog(title, save, dir, cb, ctx)`: a window with the folder's entries, a name box and Open or
+  Save and Cancel; a double click on a file or Enter in the name calls `cb` with the full path and closes
+  it (it keeps its own directory, so the program's working directory doesn't move). `vui_message_box`
+  is a text and an OK button. File associations are the table `/usr/share/associations` (lines
+  "extension program", the file manager's old hard-coded image list, now data; `edit` when nothing
+  matches); `vui_open_file` starts the program through wm, and the file manager uses it. The clipboard
+  holds an image besides the text (`/tmp/clipboard-image-<uid>`: width, height, pixels): the viewer's
+  Ctrl+C copies the picture it shows and paint's Ctrl+V pastes it at the top left. The editor's Open and
+  Save As use the dialog (and a failed one shows a message box). `make test` checks the image round trip,
+  the table, a message box and a dialog driven by keys (name, Enter, the callback's path).
+  Not done: menus and context menus, tabs, scroll areas, tooltips, drag and drop between windows
+  (wm requests), MIME types on the clipboard, trash in the file manager, notifications, panel
+  applets (volume, network, battery), and a dialog that is modal, shows file types or asks before
+  overwriting. A double click in the file manager was not tried by hand (the association lookup and
+  the spawn call are what it runs).
 
 ### How M25 works
 
