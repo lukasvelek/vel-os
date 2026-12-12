@@ -814,6 +814,11 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   is modal, shows file types or asks before overwriting. The Actions button, the drag from the file
   manager, the panel applet and a double click in the file manager were not tried by hand; the drag
   payload file round trip is not in `make test`.
+  **Desktop colour and autostart** (M32c): wm reads `~/.config/wallpaper` (a hex colour, default 204060, read
+  again every 5 s) and `~/.config/autostart` (one command line per line, `#` comments, started after the
+  session's programs); Settings has four colour buttons. Checked by a wm run with both files set (colour
+  pixels on screen, the autostarted program's file). Not done: a wallpaper picture, the scale factor, the
+  time zone (`/etc/localtime` is system wide and root's) and network settings; autostart has no editor.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
   `dark`; per-user config) is read when a libvui window is created, and every window checks the file's

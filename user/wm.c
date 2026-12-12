@@ -73,6 +73,7 @@ static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ
 static char drag_label[64];
 static char note[48];                    // M32b: the notification on the screen, if any
 static long long note_until;
+static uint32_t wallpaper = 0x204060; // the desktop colour: read_wallpaper
 static bool relock;                      // it died while locked: start another
 static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
@@ -224,7 +225,7 @@ static void redraw(void)
     if (lo >= hi)
         return;
 
-    fill(0, lo, screen.width, hi, locked ? 0x000000 : 0x204060);
+    fill(0, lo, screen.width, hi, locked ? 0x000000 : wallpaper);
     for (int i = 0; !locked && i < norder; i++)
         draw_window(&clients[order[i]], i == norder - 1);
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
@@ -1165,6 +1166,44 @@ static void finish_drag(void)
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
 }
 
+// M32c: the desktop colour is the hex number in ~/.config/wallpaper (default 204060), read again every 5 s with the
+// idle time. shortcut: a plain colour; a picture would need a decoder in wm
+
+static void read_wallpaper(void)
+{
+    char path[PATH_MAX + 32];
+    const char *home = getenv("HOME");
+    FILE *f = home && snprintf(path, sizeof(path), "%s/.config/wallpaper", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
+    unsigned c = 0x204060;
+    if (f)
+    {
+        if (fscanf(f, "%x", &c) != 1)
+            c = 0x204060;
+        fclose(f);
+    }
+    if (c != wallpaper)
+    {
+        wallpaper = c & 0xFFFFFF;
+        dirty(0, screen.height);
+    }
+}
+
+// M32c: ~/.config/autostart, one command line per line, started with the session (after its programs)
+static void run_autostart(void)
+{
+    char path[PATH_MAX + 32], line[64];
+    const char *home = getenv("HOME");
+    FILE *f = home && snprintf(path, sizeof(path), "%s/.config/autostart", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
+    while (f && fgets(line, sizeof(line), f))
+    {
+        line[strcspn(line, "\n")] = '\0';
+        if (line[0] && line[0] != '#')
+            spawn_line(line);
+    }
+    if (f)
+        fclose(f);
+}
+
 // M32c: the seconds of no input after which wm locks, from the file ~/.config/lock-idle (0 or no file: never).
 // shortcut: read again at most every 5 s; the greeter's wm (root, no such file) never locks
 static long long last_input_ms;
@@ -1177,6 +1216,7 @@ static int idle_seconds(void)
     if (now - read_at >= 5000)
     {
         read_at = now;
+        read_wallpaper();
         char path[PATH_MAX + 32];
         const char *home = getenv("HOME");
         FILE *f = home && snprintf(path, sizeof(path), "%s/.config/lock-idle", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
@@ -1377,6 +1417,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
             fprintf(stderr, "wm: cannot start %s\n", programs[i][0]);
+    run_autostart();
 
     for (;;)
     {

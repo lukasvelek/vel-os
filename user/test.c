@@ -807,6 +807,27 @@ static int wm_lock_client(void)
     return !ok;
 }
 
+// test --wm-conf, run by wm with ~/.config/wallpaper and autostart set (M32c): the desktop has the colour and the
+// autostart line's program ran
+static int wm_conf_client(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL || size < 32 * 24 * 4)
+        return printf("wm-conf: no window\n"), 1;
+    for (int i = 0; i < 32 * 24; i++)
+        px[i] = WM_TEST_COLOUR + 14;
+    wm_present(32, 24);
+    long bg = 0;
+    for (int i = 0; i < 20 && bg < 1000; i++)
+    {
+        usleep(300000);
+        bg = count_on_screen(0x123456);
+    }
+    printf(bg >= 1000 && access("/tmp/autostarted", F_OK) == 0 ? "wm-conf: ok\n" : "wm-conf: colour pixels %ld\n", bg);
+    return !(bg >= 1000 && access("/tmp/autostarted", F_OK) == 0);
+}
+
 // test --wm-idle, run by wm with ~/.config/lock-idle set to 2 (M32c): with no input the screen locks by itself
 static int wm_idle_client(void)
 {
@@ -1378,6 +1399,20 @@ static void test_graphics(void)
     status = run_capture(idlewm, out, sizeof(out));
     unsetenv("HOME");
     check(exited_with(status, 0) && strcmp(out, "wm-idle: ok\n") == 0, "wm: the screen locks after the idle time in ~/.config/lock-idle");
+    printf("%s", out);
+    mkdir("/tmp/confhome", 0700);
+    mkdir("/tmp/confhome/.config", 0700);
+    FILE *conf = fopen("/tmp/confhome/.config/wallpaper", "w");
+    if (conf)
+        fputs("123456\n", conf), fclose(conf);
+    conf = fopen("/tmp/confhome/.config/autostart", "w");
+    if (conf)
+        fputs("# a comment\n/bin/test --autostarted\n", conf), fclose(conf);
+    setenv("HOME", "/tmp/confhome", 1);
+    char *confwm[] = { "/bin/wm", "/bin/test", "--wm-conf", NULL };
+    status = run_capture(confwm, out, sizeof(out));
+    unsetenv("HOME");
+    check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop has the colour in ~/.config/wallpaper; ~/.config/autostart programs start");
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
@@ -3174,6 +3209,13 @@ int main(int argc, char **argv)
         return wm_client(atoi(argv[2]));
     if (argc == 2 && strcmp(argv[1], "--wm-mode") == 0)
         return wm_mode_client();
+    if (argc == 2 && strcmp(argv[1], "--autostarted") == 0)
+    {
+        close(creat("/tmp/autostarted", 0600));
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--wm-conf") == 0)
+        return wm_conf_client();
     if (argc == 2 && strcmp(argv[1], "--wm-idle") == 0)
         return wm_idle_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)

@@ -1,4 +1,4 @@
-// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme (M32c) and
+// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme and desktop colour (M32c) and
 // the master volume (the sound server, M32a).
 #include "sound.h"
 #include <stdio.h>
@@ -8,6 +8,22 @@
 #include <sys/stat.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
+
+static void write_config(const char *name, const char *text)
+{
+    char path[PATH_MAX + 32];
+    const char *home = getenv("HOME");
+    if (!home || snprintf(path, sizeof(path), "%s/.config", home) >= (int)sizeof(path))
+        return;
+    mkdir(path, 0700);
+    if (strlen(path) + strlen(name) + 2 > sizeof(path))
+        return;
+    strcat(path, "/");
+    strcat(path, name);
+    FILE *f = fopen(path, "w");
+    if (f)
+        fprintf(f, "%s\n", text), fclose(f);
+}
 
 static void on_mode(vui_widget *w, void *mode)
 {
@@ -33,15 +49,15 @@ static void on_volume(vui_widget *w, void *percent)
 static void on_lock_idle(vui_widget *w, void *seconds)
 {
     (void)w;
-    char path[PATH_MAX + 32];
-    const char *home = getenv("HOME");
-    if (!home || snprintf(path, sizeof(path), "%s/.config", home) >= (int)sizeof(path))
-        return;
-    mkdir(path, 0700);
-    strcat(path, "/lock-idle");
-    FILE *f = fopen(path, "w");
-    if (f)
-        fprintf(f, "%s\n", (char *)seconds), fclose(f);
+    write_config("lock-idle", seconds);
+}
+
+
+// the desktop colour (M32c): ~/.config/wallpaper, read by wm within 5 s
+static void on_wallpaper(vui_widget *w, void *hex)
+{
+    (void)w;
+    write_config("wallpaper", hex);
 }
 
 static void on_theme(vui_widget *w, void *name)
@@ -80,6 +96,12 @@ int main(void)
     row = vui_hbox(root);
     vui_button(row, "Light", on_theme, "light");
     vui_button(row, "Dark", on_theme, "dark");
+    vui_label(root, "Desktop colour:");
+    row = vui_hbox(root);
+    vui_button(row, "Blue", on_wallpaper, "204060");
+    vui_button(row, "Green", on_wallpaper, "205040");
+    vui_button(row, "Grey", on_wallpaper, "505050");
+    vui_button(row, "Black", on_wallpaper, "000000");
     vui_label(root, "Lock the screen after (Ctrl+Alt+L locks now):");
     row = vui_hbox(root);
     vui_button(row, "Never", on_lock_idle, "0");
