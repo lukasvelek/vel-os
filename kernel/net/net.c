@@ -65,6 +65,32 @@ size_t net_format_resolv(char *buf, size_t size)
     return n;
 }
 
+// /proc/net/status: a line per card, "name address/prefix gateway", or "name none" before DHCP answers
+size_t net_format_status(char *buf, size_t size)
+{
+    size_t n = 0;
+    if (size > 0)
+        buf[0] = '\0';
+    LOCK_TCPIP_CORE();
+    for (int i = 0; i < ncards; i++)
+    {
+        struct netif *f = &cards[i]->netif;
+        char name[8], addr[16], gw[16];
+        ksnprintf(name, sizeof(name), "%c%c%u", f->name[0], f->name[1], f->num);
+        if (ip4_addr_isany_val(*netif_ip4_addr(f)))
+            n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s none\n", name);
+        else
+        {
+            ip4addr_ntoa_r(netif_ip4_addr(f), addr, sizeof(addr));
+            ip4addr_ntoa_r(netif_ip4_gw(f), gw, sizeof(gw));
+            n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s/%d %s\n", name, addr,
+                           __builtin_popcount(ip4_addr_get_u32(netif_ip4_netmask(f))), gw);
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+    return n;
+}
+
 static err_t card_output(struct netif *n, struct pbuf *p)
 {
     struct card *c = n->state;

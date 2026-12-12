@@ -4,6 +4,7 @@
 // WM_WINDOW events; a click raises it, or hides it if it has the keys; a hidden one is in parentheses), the clock, and Log out, Restart and Shut down, which end
 // wm with the status init acts on (wm.h, WM_REQ_QUIT). A volume applet sits before the clock.
 #include <dirent.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +20,8 @@
 #define TITLE_SHOWN 16 // characters of a window's title on its button
 
 static vui_window *win;
-static vui_widget *apps_box, *window_box, *clock_label, *volume_label;
+static vui_widget *apps_box, *window_box, *clock_label, *volume_label, *net_label;
+static char clock_shown[8];
 static time_t apps_mtime;
 
 static struct {
@@ -30,13 +32,7 @@ static struct {
 
 // the volume applet (M32b): - and + change the master volume of the sound server by 10 and say so in a notification.
 // shortcut: the label is read when the panel starts and after a click, not when Settings changes it
-static void show_volume(void)
-{
-    int v = sound_master();
-    char text[24];
-    snprintf(text, sizeof(text), v < 0 ? "vol --" : "vol %d%%", v);
-    vui_label_set_text(volume_label, text);
-}
+static void refresh(void);
 
 static void on_volume(vui_widget *w, void *step)
 {
@@ -50,7 +46,61 @@ static void on_volume(vui_widget *w, void *step)
         snprintf(text, sizeof(text), "Volume %d%%", v);
         wm_notify(text);
     }
-    show_volume();
+    refresh();
+}
+
+// every 5 s (M32c): the volume and the network address in the labels, and the time zone from ~/.config/timezone (a
+// POSIX TZ string, e.g. CET-1CEST,M3.5.0,M10.5.0/3). shortcut: only the panel's own clock follows the zone; programs
+// started later by wm don't
+static void set_label(vui_widget *label, char *shown, size_t size, const char *text)
+{
+    if (strcmp(shown, text) != 0)
+    {
+        snprintf(shown, size, "%s", text);
+        vui_label_set_text(label, text);
+    }
+}
+
+static void refresh(void)
+{
+    static char vol[24], net[32], zone[64];
+    int v = sound_master();
+    char text[32];
+    snprintf(text, sizeof(text), v < 0 ? "vol --" : "vol %d%%", v);
+    set_label(volume_label, vol, sizeof(vol), text);
+
+    FILE *f = fopen("/proc/net/status", "r");
+    char line[96], name[8], addr[24];
+    snprintf(text, sizeof(text), "net --");
+    while (f && fgets(line, sizeof(line), f))
+        if (sscanf(line, "%7s %23[0-9.]/", name, addr) == 2)
+        {
+            snprintf(text, sizeof(text), "%s", addr);
+            break;
+        }
+    if (f)
+        fclose(f);
+    set_label(net_label, net, sizeof(net), text);
+
+    char path[PATH_MAX + 32], tz[64] = "";
+    const char *home = getenv("HOME");
+    f = home && snprintf(path, sizeof(path), "%s/.config/timezone", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
+    if (f)
+    {
+        if (fgets(tz, sizeof(tz), f))
+            tz[strcspn(tz, "\n")] = '\0';
+        fclose(f);
+    }
+    if (strcmp(tz, zone) != 0)
+    {
+        snprintf(zone, sizeof(zone), "%s", tz);
+        if (tz[0])
+            setenv("TZ", tz, 1);
+        else
+            unsetenv("TZ");
+        tzset();
+        clock_shown[0] = '\0'; // the clock redraws with the new zone
+    }
 }
 
 static void on_app(vui_widget *w, void *exec)
@@ -109,6 +159,9 @@ static void tick(vui_window *w, void *ctx)
 {
     (void)w;
     (void)ctx;
+    static int ticks;
+    if (ticks++ % 5 == 0)
+        refresh();
     struct stat st;
     if (stat("/usr/share/apps", &st) == 0 && st.st_mtime != apps_mtime) // a package added or removed one
     {
@@ -120,13 +173,13 @@ static void tick(vui_window *w, void *ctx)
     }
     time_t now = time(NULL);
     struct tm tm;
-    static char shown[8];
+
     char text[8];
     localtime_r(&now, &tm);
     strftime(text, sizeof(text), "%H:%M", &tm);
-    if (strcmp(text, shown) != 0) // redraw once a minute, not every tick
+    if (strcmp(text, clock_shown) != 0) // redraw once a minute, not every tick
     {
-        strcpy(shown, text);
+        strcpy(clock_shown, text);
         vui_label_set_text(clock_label, text);
     }
 }
@@ -197,7 +250,8 @@ int main(void)
     volume_label = vui_label(bar, "vol 100%");
     vui_button(bar, "-", on_volume, (void *)-10L);
     vui_button(bar, "+", on_volume, (void *)10L);
-    show_volume();
+    net_label = vui_label(bar, "net --");
+    refresh();
     clock_label = vui_label(bar, "00:00");
     vui_button(bar, "Log out", on_quit, (void *)0L);
     vui_button(bar, "Restart", on_quit, (void *)(long)WM_EXIT_REBOOT);

@@ -24,3 +24,4 @@ int net_configured(void); // cards that got an address so far
 // "nameserver a.b.c.d" lines for the DNS servers DHCP gave (resolv.conf's format) into buf, NUL
 // terminated; the length they need (/proc/net/resolv.conf, M26f)
 size_t net_format_resolv(char *buf, size_t size);
+size_t net_format_status(char *buf, size_t size); // /proc/net/status

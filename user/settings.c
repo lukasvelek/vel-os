@@ -1,4 +1,4 @@
-// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme and desktop colour (M32c) and
+// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme, desktop colour and time zone (M32c) and
 // the master volume (the sound server, M32a).
 #include "sound.h"
 #include <stdio.h>
@@ -60,6 +60,13 @@ static void on_wallpaper(vui_widget *w, void *hex)
     write_config("wallpaper", hex);
 }
 
+// the time zone (M32c): ~/.config/timezone, a POSIX TZ string; the panel's clock follows it within 5 s
+static void on_zone(vui_widget *w, void *tz)
+{
+    (void)w;
+    write_config("timezone", tz);
+}
+
 static void on_theme(vui_widget *w, void *name)
 {
     (void)w;
@@ -102,6 +109,12 @@ int main(void)
     vui_button(row, "Green", on_wallpaper, "205040");
     vui_button(row, "Grey", on_wallpaper, "505050");
     vui_button(row, "Black", on_wallpaper, "000000");
+    vui_label(root, "Time zone (the panel's clock):");
+    row = vui_hbox(root);
+    vui_button(row, "UTC", on_zone, "UTC0");
+    vui_button(row, "Prague", on_zone, "CET-1CEST,M3.5.0,M10.5.0/3");
+    vui_button(row, "London", on_zone, "GMT0BST,M3.5.0/1,M10.5.0");
+    vui_button(row, "New York", on_zone, "EST5EDT,M3.2.0,M11.1.0");
     vui_label(root, "Lock the screen after (Ctrl+Alt+L locks now):");
     row = vui_hbox(root);
     vui_button(row, "Never", on_lock_idle, "0");

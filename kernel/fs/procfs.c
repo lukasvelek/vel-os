@@ -15,7 +15,7 @@
 
 #define TEXT_MAX 4096
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, PID_DIR, PID_STATUS };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, PID_DIR, PID_STATUS };
 
 struct proc_node {
     struct vnode vn;
@@ -25,7 +25,7 @@ struct proc_node {
 
 static const struct vnode_ops dir_ops, file_ops;
 static uint32_t devno;
-static struct proc_node root, net, meminfo, mounts, resolv, cmdline;
+static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus;
 
 static struct proc_node *node_of(struct vnode *v)
 {
@@ -85,7 +85,7 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
 {
     struct proc_node *d = node_of(dir);
     if (d->kind == NET)
-        return name_is(name, len, "resolv.conf") ? &resolv.vn : NULL;
+        return name_is(name, len, "resolv.conf") ? &resolv.vn : name_is(name, len, "status") ? &netstatus.vn : NULL;
     if (d->kind == PID_DIR)
         return name_is(name, len, "status") ? pid_node(PID_STATUS, d->pid) : NULL;
     if (name_is(name, len, "meminfo"))
@@ -117,7 +117,7 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
     const char *name = NULL;
     uint32_t type = VFS_FILE;
     if (d->kind == NET)
-        name = index == 0 ? "resolv.conf" : NULL;
+        name = index == 0 ? "resolv.conf" : index == 1 ? "status" : NULL;
     else if (d->kind == PID_DIR)
         name = index == 0 ? "status" : NULL;
     else if (index < 4)
@@ -155,6 +155,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
                              pmm_free_pages() * (PAGE_SIZE / 1024));
         case MOUNTS:
             return vfs_format_mounts(buf, size);
+        case NETSTATUS:
+            return net_format_status(buf, size);
         case RESOLV:
             return net_format_resolv(buf, size);
         case CMDLINE:
@@ -198,5 +200,6 @@ struct vnode *procfs_init(void)
     node_init(&mounts, MOUNTS, 0, 4);
     node_init(&resolv, RESOLV, 0, 5);
     node_init(&cmdline, CMDLINE, 0, 6);
+    node_init(&netstatus, NETSTATUS, 0, 7);
     return &root.vn;
 }

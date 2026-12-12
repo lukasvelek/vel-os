@@ -2033,6 +2033,21 @@ static void test_time(void)
     check(exited_with(status, 0) && (strstr(out, " CET 20") != NULL || strstr(out, " CEST 20") != NULL),
           "date prints the local time (Europe/Prague, /etc/localtime)");
     printf("%s", out);
+    // a POSIX TZ string (what ~/.config/timezone holds, M32c): 1 July 2024 12:00 UTC in New York and Prague
+    time_t noon = 1719835200;
+    struct tm tzm;
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    localtime_r(&noon, &tzm);
+    int ny = tzm.tm_hour;
+    setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+    tzset();
+    localtime_r(&noon, &tzm);
+    int cz = tzm.tm_hour;
+    printf("tz: new york %d prague %d\n", ny, cz);
+    check(ny == 8 && cz == 14, "TZ as a POSIX string sets the zone with its summer time rules");
+    unsetenv("TZ");
+    tzset();
 }
 
 // ---- threads (M26b) ----
@@ -2828,6 +2843,10 @@ static void test_services(void)
     check(readlink("/etc/resolv.conf", target, sizeof(target) - 1) > 0 && strcmp(target, "/proc/net/resolv.conf") == 0
           && read_file("/etc/resolv.conf", out, sizeof(out)) > 0 && strcmp(out, "nameserver 10.0.2.3\n") == 0,
           "resolv.conf holds the DNS server DHCP gave");
+
+    // the card's address from DHCP, as the panel reads it
+    check(read_file("/proc/net/status", out, sizeof(out)) > 0 && strncmp(out, "en1 10.0.2.15/24 10.0.2.2", 25) == 0,
+          "/proc/net/status lists a card with its address and gateway");
 
     // hashed passwords
     char hash[SHA512_CRYPT_MAX];
