@@ -165,11 +165,39 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 	return err(sc(SYS_MUNMAP, pointer, size));
 }
 
+// shortcut: the path of each directory opened with O_DIRECTORY is kept (as given, so a later chdir breaks a relative one) so openat can work
+// relative to it; the other *at calls still refuse a directory fd. Replace with a kernel openat when a program needs the rest.
+static char dir_paths[64][256];
+
+// path relative to a directory fd we opened -> a path from the current directory (or ENOSYS for any other directory fd)
+static int resolve_at(int dirfd, const char **path, char *buf, size_t size) {
+	if ((*path)[0] == '/' || dirfd == AT_FDCWD)
+		return 0;
+	if (dirfd < 0 || dirfd >= 64 || dir_paths[dirfd][0] == 0)
+		return ENOSYS;
+	size_t n = strlen(dir_paths[dirfd]);
+	if (n + strlen(*path) + 2 > size)
+		return ENAMETOOLONG;
+	memcpy(buf, dir_paths[dirfd], n);
+	buf[n] = '/';
+	memcpy(buf + n + 1, *path, strlen(*path) + 1);
+	*path = buf;
+	return 0;
+}
+
 int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd) {
 	long r = sc(SYS_OPEN, path, flags, mode);
 	if (r < 0)
 		return (int)-r;
 	*fd = (int)r;
+	if ((flags & O_DIRECTORY) && r < 64) {
+		size_t i = 0;
+		while (path[i] && i < sizeof(dir_paths[r]) - 1) {
+			dir_paths[r][i] = path[i];
+			i++;
+		}
+		dir_paths[r][i] = 0;
+	}
 	return 0;
 }
 
@@ -198,8 +226,9 @@ int Sysdeps<Rmdir>::operator()(const char *path) {
 }
 
 int Sysdeps<Unlinkat>::operator()(int dirfd, const char *path, int flags) {
-	if (path[0] != '/' && dirfd != AT_FDCWD)
-		return ENOSYS; // relative to a directory fd
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
 	return err(sc(SYS_UNLINK, path, flags));
 }
 
@@ -589,8 +618,9 @@ int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int) {
 }
 
 int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
-	if (path[0] != '/' && dirfd != AT_FDCWD)
-		return ENOSYS; // relative to a directory fd
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
 	return sysdep<Open>(path, flags, mode, fd);
 }
 

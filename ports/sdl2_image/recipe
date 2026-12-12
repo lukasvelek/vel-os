@@ -1,0 +1,21 @@
+# SDL_image 2 for SDL ports: a static library, /usr/lib/libSDL2_image.a, and its header in /usr/include/SDL2.
+# PNG and JPEG through the stb_image copy inside it, plus BMP, GIF, TGA, PCX, PNM, XPM, QOI (not WebP, TIFF,
+# AVIF, JPEG XL: they need their own libraries; the libpng, libjpeg-turbo and libwebp ports could back them
+# later). SDL is the sdl2 port's.
+version=2.8.4-1
+depends=sdl2
+desc="SDL_image 2, a static library for loading pictures"
+url=https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.4/SDL2_image-2.8.4.tar.gz
+sha256=f7c06a8783952cfe960adccdd3d8472b63ab31475b4390d10cfdcc1aea61238f
+
+build() {
+	rm -rf obj
+	mkdir -p obj $DESTDIR/usr/lib $DESTDIR/usr/include/SDL2
+	sdl=$DESTDIR/../../sdl2/root/usr/include/SDL2
+	flags="-O2 -w -fPIE -I$sdl -I$tree/include -I$tree/src -DUSE_STBIMAGE -DLOAD_PNG -DLOAD_JPG -DLOAD_BMP -DLOAD_GIF -DLOAD_TGA
+		-DLOAD_PCX -DLOAD_PNM -DLOAD_XPM -DLOAD_QOI -DLOAD_LBM -DLOAD_XV"
+	ls $tree/src/*.c | xargs -P$JOBS -n1 sh -c 'velos-cc $0 -c "$1" -o obj/$(basename "$1" .c).o' "$flags"
+	rm -f $DESTDIR/usr/lib/libSDL2_image.a
+	ar rcs $DESTDIR/usr/lib/libSDL2_image.a obj/*.o
+	cp $tree/include/SDL_image.h $DESTDIR/usr/include/SDL2/
+}

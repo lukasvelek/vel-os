@@ -1,0 +1,18 @@
+# SDL_net 2 for SDL ports: a static library, /usr/lib/libSDL2_net.a, and its header in /usr/include/SDL2.
+# TCP and UDP sockets and the host name lookup, over the C library's sockets. SDL is the sdl2 port's.
+version=2.2.0-1
+depends=sdl2
+desc="SDL_net 2, a static library for networking"
+url=https://github.com/libsdl-org/SDL_net/releases/download/release-2.2.0/SDL2_net-2.2.0.tar.gz
+sha256=4e4a891988316271974ff4e9585ed1ef729a123d22c08bd473129179dc857feb
+
+build() {
+	rm -rf obj
+	mkdir -p obj $DESTDIR/usr/lib $DESTDIR/usr/include/SDL2
+	sdl=$DESTDIR/../../sdl2/root/usr/include/SDL2
+	flags="-O2 -w -fPIE -I$sdl -I$tree -I$tree/include"
+	ls $tree/SDLnet*.c | xargs -P$JOBS -n1 sh -c 'velos-cc $0 -c "$1" -o obj/$(basename "$1" .c).o' "$flags"
+	rm -f $DESTDIR/usr/lib/libSDL2_net.a
+	ar rcs $DESTDIR/usr/lib/libSDL2_net.a obj/*.o
+	cp $tree/SDL_net.h $DESTDIR/usr/include/SDL2/
+}

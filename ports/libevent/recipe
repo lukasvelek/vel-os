@@ -1,0 +1,13 @@
+# libevent, the event library tmux is built on: /usr/lib/libevent.a and headers. Static, no TLS.
+version=2.1.12-1
+desc="libevent, an event notification library (static)"
+url=https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz
+sha256=92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-shared --disable-openssl --disable-samples
+		--disable-libevent-regress --disable-debug-mode"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	make install DESTDIR=$DESTDIR
+}

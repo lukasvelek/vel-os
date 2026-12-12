@@ -1,0 +1,14 @@
+# GNU tar. No translations, no ACLs or xattrs, compression through the gzip, xz and zstd packages' programs.
+version=1.35-1
+desc="GNU tar"
+url=https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz
+sha256=4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-nls --without-posix-acls --without-selinux --without-xattrs
+		--disable-largefile"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { FORCE_UNSAFE_CONFIGURE=1 $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/tar src/tar
+}

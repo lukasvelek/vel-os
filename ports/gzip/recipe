@@ -1,0 +1,16 @@
+# gzip, gunzip and zcat (one program, two links in the package: here copies are made by the install step).
+version=1.13-1
+desc="gzip, the GNU compressor"
+url=https://ftp.gnu.org/gnu/gzip/gzip-1.13.tar.xz
+sha256=7454eb6935db17c6655576c2e1b0fabefd38b4d0936e0f87f48cd062ce91a057
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-nls"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { FORCE_UNSAFE_CONFIGURE=1 $tree/configure $args && echo "$args" > configured; }
+	make version.h && make -j$JOBS
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/gzip gzip
+	printf '#!/bin/sh\nexec gzip -d "$@"\n' > $DESTDIR/usr/bin/gunzip
+	printf '#!/bin/sh\nexec gzip -dc "$@"\n' > $DESTDIR/usr/bin/zcat
+	chmod 755 $DESTDIR/usr/bin/gunzip $DESTDIR/usr/bin/zcat
+}

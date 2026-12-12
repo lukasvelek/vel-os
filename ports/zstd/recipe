@@ -1,0 +1,12 @@
+# zstd, the compressor: the program (no library package yet), without threads or legacy formats.
+version=1.5.6-1
+desc="zstd, a fast compressor"
+url=https://github.com/facebook/zstd/releases/download/v1.5.6/zstd-1.5.6.tar.gz
+sha256=8c29e06cf42aacc1eafc4077ae2ec6c6fcb96a626157e0593d5e82a34fd403c1
+
+build() {
+	[ -f Makefile ] || cp -r $tree/. . # zstd builds in its source tree: a copy
+	make -j$JOBS -C programs zstd-small CC=velos-cc HAVE_PTHREAD=0 HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/zstd programs/zstd-small
+}

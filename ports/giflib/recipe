@@ -1,0 +1,13 @@
+# giflib: /usr/lib/libgif.a and gif_lib.h (static).
+version=5.2.2-1
+desc="giflib, the GIF library (static)"
+url=https://downloads.sourceforge.net/giflib/giflib-5.2.2.tar.gz
+sha256=be7ffbd057cadebe2aa144542fd90c6838c6a083b5e8a9048b8ee3b66b29d5fb
+
+build() {
+	[ -f Makefile ] || cp -r $tree/. . # its Makefile builds in the source tree
+	make -j$JOBS libgif.a CC=velos-cc
+	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include
+	cp libgif.a $DESTDIR/usr/lib/
+	cp gif_lib.h $DESTDIR/usr/include/
+}

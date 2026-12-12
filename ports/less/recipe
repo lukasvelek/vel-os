@@ -1,0 +1,14 @@
+# less, the pager, on the ncurses port.
+version=668-1
+desc="less, a pager"
+url=https://ftp.gnu.org/gnu/less/less-668.tar.gz
+sha256=2819f55564d86d542abbecafd82ff61e819a3eec967faa36cd3e68f1596a44b8
+
+build() {
+	nc=$DESTDIR/../../ncurses/root/usr
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc CPPFLAGS=-I$nc/include LDFLAGS=-L$nc/lib LIBS=-lncursesw --with-regex=posix"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS less
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/less less
+}

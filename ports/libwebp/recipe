@@ -1,0 +1,14 @@
+# libwebp: /usr/lib/libwebp.a, libsharpyuv.a and headers (static; the decoder and encoder, no tools).
+version=1.4.0-1
+desc="libwebp, the WebP library (static)"
+url=https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.4.0.tar.gz
+sha256=61f873ec69e3be1b99535634340d5bde750b2e4447caa1db9f61be3fd49ab1e5
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-shared --disable-threading --disable-libwebpmux
+		--disable-libwebpdemux --disable-libwebpdecoder --disable-gl --disable-sdl --disable-png --disable-jpeg
+		--disable-tiff --disable-gif --disable-wic --enable-everything=no"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	make install-libLTLIBRARIES install-includeHEADERS install-libwebpHEADERS DESTDIR=$DESTDIR 2>/dev/null || make install DESTDIR=$DESTDIR
+}

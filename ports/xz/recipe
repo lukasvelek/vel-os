@@ -1,0 +1,14 @@
+# xz, the LZMA compressor (the program only; no library package yet).
+version=5.6.4-1
+desc="xz, an LZMA compressor"
+url=https://github.com/tukaani-project/xz/releases/download/v5.6.4/xz-5.6.4.tar.xz
+sha256=829ccfe79d769748f7557e7a4429a64d06858e27e1e362e25d01ab7b931d9c95
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-nls --disable-shared --disable-threads --disable-doc
+		--disable-lzmadec --disable-lzmainfo --disable-scripts --disable-xzdec"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/xz src/xz/xz
+}

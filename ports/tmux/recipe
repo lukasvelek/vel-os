@@ -1,0 +1,18 @@
+# tmux, the terminal multiplexer, on the libevent and ncurses ports. Needs ptys (M26d) and sockets (M26e).
+version=3.5a-1
+desc="tmux, a terminal multiplexer"
+url=https://github.com/tmux/tmux/releases/download/3.5a/tmux-3.5a.tar.gz
+sha256=16216bd0877170dfcc64157085ba9013610b12b082548c7c9542cc0103198951
+
+build() {
+	# mlibc has no locales (setlocale fails for C.UTF-8) and tmux refuses to start without one: VEL OS is UTF-8 throughout
+	sed -i 's|errx(1, "need UTF-8 locale (LC_CTYPE) but have %s", s);|(void)s;|' $tree/tmux.c
+	nc=$DESTDIR/../../ncurses/root/usr
+	ev=$DESTDIR/../../libevent/root/usr
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc YACC=true LIBEVENT_CFLAGS=-I$ev/include LIBEVENT_LIBS=-L$ev/lib\ -levent
+		LIBNCURSES_CFLAGS=-I$nc/include LIBNCURSES_LIBS=-L$nc/lib\ -lncursesw CPPFLAGS=-I$nc/include"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { eval $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/tmux tmux
+}

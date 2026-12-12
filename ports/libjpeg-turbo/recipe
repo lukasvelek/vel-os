@@ -1,0 +1,20 @@
+# libjpeg-turbo: /usr/lib/libjpeg.a and headers (static, no SIMD: the NASM sources are left out).
+version=3.0.4-1
+desc="libjpeg-turbo, the JPEG library (static)"
+url=https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.0.4/libjpeg-turbo-3.0.4.tar.gz
+sha256=99130559e7d62e8d695f2c0eaeef912c5828d5b84a0537dcb24c9678c9d5b76b
+
+build() {
+	cat > toolchain.cmake <<EOT
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER $(command -v velos-cc))
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+EOT
+	cmake -G "Unix Makefiles" -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake -DCMAKE_INSTALL_PREFIX=/usr -DENABLE_SHARED=0 \
+		-DENABLE_STATIC=1 -DWITH_SIMD=0 -DWITH_TURBOJPEG=0 -DWITH_JAVA=0 -DCMAKE_BUILD_TYPE=Release $tree
+	make -j$JOBS jpeg-static
+	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include
+	cp libjpeg.a $DESTDIR/usr/lib/
+	cp $tree/jpeglib.h $tree/jmorecfg.h $tree/jerror.h jconfig.h $DESTDIR/usr/include/
+}
