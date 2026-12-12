@@ -165,6 +165,7 @@ void panic(const char *fmt, ...)
     vkprintf(fmt, args);
     kprintf(" ***\n");
     va_end(args);
+    symbols_backtrace((uint64_t)__builtin_frame_address(0));
     screen_panic_flush();
 
     if (panic_exits_qemu)

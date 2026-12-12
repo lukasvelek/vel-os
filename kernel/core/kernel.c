@@ -525,6 +525,8 @@ __attribute__((no_stack_protector)) void kmain(void)
     cpu_init_bsp(); // before anything else: locks (and so kprintf/panic) need this_cpu()
     __stack_chk_guard = random_u64() & ~0xFFULL; // a zero byte stops string functions running past it
 
+    if (executable_file_request.response != NULL) // before anything can panic
+        symbols_init(executable_file_request.response->executable_file->address, executable_file_request.response->executable_file->size);
     serial_init(); // first, so we can report problems even without a screen
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))

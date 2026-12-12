@@ -333,7 +333,8 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
 static struct process *process_alloc(const char *name)
 {
     struct process *p = kmalloc(sizeof(*p));
-    *p = (struct process){ .child_exited = WAITQ_INIT, .threads_left = WAITQ_INIT, .nthreads = 1 };
+    *p = (struct process){ .child_exited = WAITQ_INIT, .threads_left = WAITQ_INIT, .nthreads = 1,
+                              .fd_lock = SPINLOCK_INIT };
     set_name(p, name);
     return p;
 }
@@ -496,6 +497,7 @@ int64_t process_fork(struct interrupt_frame *f)
     memcpy(child->actions, parent->actions, sizeof(child->actions));
     child->start_blocked = me()->blocked;
     uspace_copy(&child->mem, &parent->mem);
+    uint64_t fd_flags = spin_lock_irqsave(&parent->fd_lock);
     for (int fd = 0; fd < FD_MAX; fd++)
     {
         if (parent->fds[fd] != NULL)
@@ -504,6 +506,7 @@ int64_t process_fork(struct interrupt_frame *f)
             child->fds[fd] = parent->fds[fd];
         }
     }
+    spin_unlock_irqrestore(&parent->fd_lock, fd_flags);
 
     child->start_frame = kmalloc(sizeof(*f));
     *child->start_frame = *f;

@@ -42,10 +42,11 @@ struct process {
     // written by any cpu with __atomic:
     uint64_t pending;           // bit n: signal n was sent to the process and no thread took it yet
     // shortcut: only touched by the process's threads, which don't lock them against each other
-    // (actions, fds, cwd, cred); give them a lock when programs share fds across threads heavily
+    // (actions, cwd, cred); give them a lock when programs share fds across threads heavily
     struct sys_sigaction actions[NSIG];
     uint64_t start_blocked;     // the signal mask its first thread starts with (fork)
     struct uspace mem;
+    spinlock_t fd_lock;         // guards fds: a thread's close or dup2 while another uses the file (M30a)
     struct file *fds[FD_MAX];
     uint64_t cloexec;           // bit n: fd n closes at execve
     char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)

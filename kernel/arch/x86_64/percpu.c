@@ -13,7 +13,7 @@
 static struct cpu bsp;   // the CPU we booted on; smp_init allocates the others
 
 bool smep_enabled, smap_enabled;
-static bool rdrand_supported;
+static bool rdrand_supported, rdseed_supported;
 
 static void cpuid(uint32_t leaf, uint32_t r[4])
 {
@@ -31,6 +31,7 @@ static void protection_init(void)
     cpuid(1, r);
     rdrand_supported = r[2] & (1u << 30);
     cpuid(7, r);
+    rdseed_supported = r[1] & (1u << 18);
     smep_enabled = r[1] & (1u << 7);
     smap_enabled = r[1] & (1u << 20);
 
@@ -51,7 +52,18 @@ uint64_t random_u64(void)
         uint8_t ok;
         __asm__ volatile ("rdrand %0; setc %1" : "=r"(v), "=qm"(ok));
         if (ok)
+        {
+            // RDSEED (when the cpu has it) is mixed in: two independent hardware sources, so one
+            // being weak does not make the result guessable
+            for (int k = 0; rdseed_supported && k < 10; k++)
+            {
+                uint64_t s;
+                __asm__ volatile ("rdseed %0; setc %1" : "=r"(s), "=qm"(ok));
+                if (ok)
+                    return v ^ s;
+            }
             return v;
+        }
     }
 
     // shortcut: without RDRAND this is the timestamp counter through splitmix64, which an

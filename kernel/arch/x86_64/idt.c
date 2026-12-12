@@ -183,6 +183,7 @@ void isr_handler(struct interrupt_frame *f)
     }
 
     kprintf("RIP=%lx CS=%lx RFLAGS=%lx RSP=%lx SS=%lx\n", f->rip, f->cs, f->rflags, f->rsp, f->ss);
+    symbols_print(f->rip);
     kprintf("RAX=%lx RBX=%lx RCX=%lx RDX=%lx\n", f->rax, f->rbx, f->rcx, f->rdx);
     kprintf("RSI=%lx RDI=%lx RBP=%lx\n", f->rsi, f->rdi, f->rbp);
     kprintf("R8=%lx R9=%lx R10=%lx R11=%lx\n", f->r8, f->r9, f->r10, f->r11);

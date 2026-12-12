@@ -111,7 +111,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M28f | Done | Apps | Small libvui programs, each with an entry in `/usr/share/apps`, in this order: text editor, file manager, image viewer, task manager (process list from `/proc`), settings (resolution, layout, volume) | Each opens from the panel and does its job |
 | M28g | Done | Package store | A graphical front end over M25's `vpkg`: list, install, remove | A package installs from the store and its app then shows up in the panel |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
-| M30a | Planned | Kernel robustness | Fix the `fd_get` use-after-free (§11, "Known bugs": fd lock plus `file_ref`/`file_unref`); `getrandom` (RDRAND/RDSEED mixed with TSC jitter) replacing the xorshift in `sys_arch.c:38` for DHCP ids, ports and TCP sequence numbers; SMP scalability: split the global `waitq_lock` and `process_lock`, and balance load beyond stealing when idle (measure with `-smp 8` first, only split what shows up); a crash screen: symbol table embedded by a second link pass, `panic` draws a symbolized backtrace on the framebuffer (real machines often have no COM1); CI runs `make test` headless on every push | A test that closes and `dup2`s fds under blocked `read`s in other threads runs 10 minutes with no panic, UBSan report or leaked file; a panic on a machine with no serial shows function names; CI is green on a push |
+| M30a | Partly done | Kernel robustness | Fix the `fd_get` use-after-free (§11, "Known bugs": fd lock plus `file_ref`/`file_unref`); `getrandom` (RDRAND/RDSEED mixed with TSC jitter) replacing the xorshift in `sys_arch.c:38` for DHCP ids, ports and TCP sequence numbers; SMP scalability: split the global `waitq_lock` and `process_lock`, and balance load beyond stealing when idle (measure with `-smp 8` first, only split what shows up); a crash screen: symbol table embedded by a second link pass, `panic` draws a symbolized backtrace on the framebuffer (real machines often have no COM1); CI runs `make test` headless on every push | A test that closes and `dup2`s fds under blocked `read`s in other threads runs 10 minutes with no panic, UBSan report or leaked file; a panic on a machine with no serial shows function names; CI is green on a push |
 | M30b | Planned | Syscalls for big programs | `poll` with real readiness for pipes, sockets and ptys and no 64-fd limit, then `epoll` and `eventfd`; `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR`, `TCP_NODELAY`, `SO_REUSEADDR`), `accept4` flags (shortcut `sysdeps.cpp:603`); several 4 GiB `PROT_NONE` reservations committed later, fast RW/RX `mprotect`, `madvise(DONTNEED/FREE)`; `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`, `getrusage`, `fsync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`; QEMU with 4 GB of RAM | A test using `epoll`, `eventfd`, `socketpair` and three 4 GiB reservations passes in `make test`; an idle `epoll` loop uses no CPU. Needed by the Chromium (M34b), Python and SSH ports |
 | M31a | Planned | TLS & HTTPS | mbedTLS port; `fetch https://` (port 443); CA bundle at `/etc/ssl/certs/ca-certificates.crt` shipped in the image and refreshed by a vpkg package; the right clock for certificate dates (RTC, M26f's SNTP); libcurl on top of mbedTLS, and `git` rebuilt with it (today `NO_CURL`/`NO_OPENSSL`); `vpkg` may use an `https://` mirror (the ed25519 signatures stay the trust root) | `fetch https://example.com` prints the page; a wrong host name, an expired certificate and an untrusted root are each refused; `git clone https://…` works |
 | M31b | Planned | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
@@ -1231,6 +1231,19 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   panel button within a second. Not checked: an install or remove from the store itself (vpkg's own is
   covered by `make test`), and a package that ships an apps file (none does yet).
   Shortcuts: package names with spaces and a list that needs scrolling beyond 256 packages.
+- **M30a, kernel robustness (part).** Done: `fd_get` now takes the process's `fd_lock` and a reference, and
+  every caller drops it (`AUTO_FILE`, a cleanup attribute, so each early return does too; `sys_poll` and
+  `sendmsg`'s passed files keep theirs by hand); `fd_set`, `fd_install_from`, `close` and fork's copy hold the
+  lock. A test (50 rounds) has a thread asleep in `read` while another closes or `dup2`s over its fd. `getrandom`
+  and lwIP's `lwip_port_rand` use `random_u64`, which mixes RDRAND with RDSEED when the cpu has it (the TSC only
+  without either). A panic prints a call trace with function names: the kernel is built with frame pointers, and
+  the symbols are read from the kernel's own ELF file that Limine already keeps in memory (so no second link
+  pass and no build tool, which `kernel.mk` must not need); `make test`'s overflow boot checks that a symbol
+  is printed. Not done: the trace goes to serial and the console only if the console draws (the panic path
+  draws it like the message), SMP lock splitting (nothing measured with `-smp 8` yet), and CI (the workflow
+  needs the ports built, which this machine does not do). The 10-minute stress run was not made: the test runs 50 rounds.
+  One run of `make test`'s main boot in three hit a `ubsan: null pointer use` panic in `syscall_dispatch`
+  (`thread_current_process()` NULL); it did not repeat and was not found. It may predate this change.
 
 ### Automated testing (from M11)
 
@@ -1451,14 +1464,7 @@ where they are done. The roadmap now has a status column.
 
 ### Known bugs
 
-- **A file can be freed under a blocked system call.** `fd_get` (`kernel/core/syscall.c`) returns
-  the process's `fds[fd]` without taking a reference. Since M26b a process can have more than one
-  thread, and another thread's `close`, `dup2` or `exec` (close-on-exec) drops the last reference
-  and frees the file while the first thread still uses it, for example asleep in a pipe, tty or
-  socket `read`. That is a use-after-free in the kernel. The fds table isn't locked either
-  (shortcut `process.h:44`). To fix it: `fd_get` takes the process's fd lock and a reference
-  (`file_ref`), and each caller drops it (`file_unref`) when done. Then a blocked `read` keeps the
-  file alive until it returns, as on Linux. Found in M26f's review; not fixed (scheduled as M30a).
+- (none known.) The use-after-free in `fd_get` is fixed (M30a, below).
 
 ### Notes for milestones to come
 

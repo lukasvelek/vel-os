@@ -1561,8 +1561,45 @@ static int main_thread_exits(void)
     pthread_exit(NULL); // the process goes on with the other thread, which exits with 7
 }
 
+// M30a: a thread asleep in read() keeps its file when another thread closes or dup2s over the fd
+static void *read_one(void *arg)
+{
+    char c = 0;
+    long n = read((int)(long)arg, &c, 1);
+    return (void *)(n == 1 && c == 'x' ? 1L : 0L);
+}
+
+static void test_fd_lifetime(void)
+{
+    int round_ok = 0;
+    for (int round = 0; round < 50; round++)
+    {
+        int p[2];
+        pthread_t t;
+        void *ret = NULL;
+        if (pipe(p) < 0 || pthread_create(&t, NULL, read_one, (void *)(long)p[0]) != 0)
+            break;
+        usleep(2000); // the thread is asleep in read
+        int null = open("/dev/null", O_RDONLY);
+        if (round % 2)
+            dup2(null, p[0]); // drops the fd's reference to the pipe's read end
+        else
+            close(p[0]);
+        close(null);
+        usleep(2000);
+        write(p[1], "x", 1); // the pipe must still be alive for the reader
+        pthread_join(t, &ret);
+        close(p[1]);
+        if (round % 2)
+            close(p[0]);
+        round_ok += ret == (void *)1;
+    }
+    check(round_ok == 50, "a read asleep in one thread survives close and dup2 of its fd in another");
+}
+
 static void test_threads(void)
 {
+    test_fd_lifetime();
     pthread_t t[4];
     void *ret = NULL;
     check(pthread_create(&t[0], NULL, add_many, (void *)42) == 0 && pthread_join(t[0], &ret) == 0 && ret == (void *)42,

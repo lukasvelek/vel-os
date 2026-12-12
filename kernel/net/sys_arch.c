@@ -35,16 +35,10 @@ void *lwip_port_calloc(size_t count, size_t size)
     return p;
 }
 
-// shortcut: TSC-seeded xorshift, guessable; DHCP ids, ports and TCP sequence numbers need no more until TLS (later)
+// DHCP ids, ports and TCP sequence numbers: RDRAND/RDSEED (percpu.c; the timestamp counter without them)
 uint32_t lwip_port_rand(void)
 {
-    static uint64_t state; // unlocked: a race only mixes two values
-    uint64_t x = state ^ rdtsc();
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    state = x;
-    return (uint32_t)(x >> 32);
+    return (uint32_t)random_u64();
 }
 
 // ---- SYS_ARCH_PROTECT: one lock for lwIP's short critical sections; it may nest ----

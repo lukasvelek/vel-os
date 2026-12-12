@@ -133,37 +133,63 @@ static int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
 
 // ---- file descriptors ----
 
+// The file at fd with a reference of the caller's (drop it with file_unref, or declare it AUTO_FILE): a
+// close, dup2 or exec on another thread then cannot free it under a read that is asleep (M30a).
 static struct file *fd_get(int64_t fd)
 {
     if (fd < 0 || fd >= FD_MAX)
         return NULL;
-    return thread_current_process()->fds[fd];
+    struct process *p = thread_current_process();
+    uint64_t flags = spin_lock_irqsave(&p->fd_lock);
+    struct file *f = p->fds[fd];
+    if (f != NULL)
+        file_ref(f);
+    spin_unlock_irqrestore(&p->fd_lock, flags);
+    return f;
 }
 
-// puts f (which it takes over) at fd, closing what was there
-static void fd_set(int64_t fd, struct file *f, bool cloexec)
+static void file_put(struct file **f)
+{
+    if (*f != NULL)
+        file_unref(*f);
+}
+#define AUTO_FILE __attribute__((cleanup(file_put)))
+
+// puts f (which it takes over) at fd, closing what was there; the old one, or NULL
+static struct file *fd_swap(int64_t fd, struct file *f, bool cloexec)
 {
     struct process *p = thread_current_process();
-    if (p->fds[fd] != NULL)
-        file_unref(p->fds[fd]);
+    uint64_t flags = spin_lock_irqsave(&p->fd_lock);
+    struct file *old = p->fds[fd];
     p->fds[fd] = f;
     p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)(cloexec && f != NULL) << fd);
+    spin_unlock_irqrestore(&p->fd_lock, flags);
+    return old;
+}
+
+static void fd_set(int64_t fd, struct file *f, bool cloexec)
+{
+    struct file *old = fd_swap(fd, f, cloexec);
+    if (old != NULL)
+        file_unref(old);
 }
 
 // lowest free fd at or above min for f, which it takes over; -EMFILE (and f closed) if there is none
 static int64_t fd_install_from(struct file *f, bool cloexec, int64_t min)
 {
-    struct file **fds = thread_current_process()->fds;
-
+    struct process *p = thread_current_process();
+    uint64_t flags = spin_lock_irqsave(&p->fd_lock);
     for (int64_t fd = min; fd < FD_MAX; fd++)
     {
-        if (fds[fd] == NULL)
+        if (p->fds[fd] == NULL)
         {
-            fd_set(fd, f, cloexec);
+            p->fds[fd] = f;
+            p->cloexec = (p->cloexec & ~(1ULL << fd)) | ((uint64_t)cloexec << fd);
+            spin_unlock_irqrestore(&p->fd_lock, flags);
             return fd;
         }
     }
-
+    spin_unlock_irqrestore(&p->fd_lock, flags);
     file_unref(f);
     return -EMFILE;
 }
@@ -175,7 +201,7 @@ static int64_t fd_install(struct file *f, bool cloexec)
 
 static int64_t sys_read(int64_t fd, uint64_t buf, uint64_t len)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (!user_writable(buf, len))
@@ -188,7 +214,7 @@ static int64_t sys_read(int64_t fd, uint64_t buf, uint64_t len)
 
 static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (!user_readable(buf, len))
@@ -202,7 +228,7 @@ static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len)
 // pread and pwrite: at offset, without moving the file's own
 static int64_t sys_pread_pwrite(int64_t fd, uint64_t buf, uint64_t len, int64_t offset, bool write)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (f->vnode == NULL)
@@ -236,9 +262,12 @@ static int64_t sys_open(uint64_t user_path, uint64_t flags, uint64_t mode)
 
 static int64_t sys_close(int64_t fd)
 {
-    if (fd_get(fd) == NULL)
+    if (fd < 0 || fd >= FD_MAX)
         return -EBADF;
-    fd_set(fd, NULL, false);
+    struct file *old = fd_swap(fd, NULL, false);
+    if (old == NULL)
+        return -EBADF;
+    file_unref(old);
     return 0;
 }
 
@@ -276,7 +305,7 @@ static int64_t sys_pipe(uint64_t user_fds, uint64_t flags)
 
 static int64_t sys_dup(int64_t fd)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     file_ref(f);
@@ -285,7 +314,7 @@ static int64_t sys_dup(int64_t fd)
 
 static int64_t sys_dup2(int64_t old, int64_t new, uint64_t flags)
 {
-    struct file *f = fd_get(old);
+    AUTO_FILE struct file *f = fd_get(old);
     if (f == NULL || new < 0 || new >= FD_MAX)
         return -EBADF;
     if (flags & ~(uint64_t)O_CLOEXEC)
@@ -301,7 +330,7 @@ static int64_t sys_dup2(int64_t old, int64_t new, uint64_t flags)
 static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
 {
     struct process *p = thread_current_process();
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
 
@@ -340,7 +369,7 @@ static void fill_stat(struct sys_stat *st, uint32_t type, const struct vnode *v)
 
 static int64_t sys_fstat(int64_t fd, uint64_t out)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
 
@@ -527,7 +556,7 @@ static int64_t sys_unlink(uint64_t user_path, uint64_t flags)
 
 static int64_t sys_ftruncate(int64_t fd, int64_t size)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (f->type != SYS_STAT_FILE || (f->flags & O_ACCMODE) == O_RDONLY || size < 0)
@@ -541,7 +570,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
     if (flags & MAP_ANONYMOUS)
         return uspace_mmap(mem, addr, len, prot, flags, NULL, 0, false, NULL);
 
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (f->type == SYS_STAT_SHM)
@@ -563,7 +592,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
 
 static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (f->vnode == NULL) // pipes and the console
@@ -592,7 +621,7 @@ static int64_t sys_seek(int64_t fd, int64_t offset, uint64_t whence)
 
 static int64_t sys_readdir(int64_t fd, uint64_t out)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     struct vfs_dirent d;
 
     if (f == NULL)
@@ -623,8 +652,10 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
 
 static struct file *socket_get(int64_t fd, int64_t *err)
 {
-    struct file *f = fd_get(fd);
+    struct file *f = fd_get(fd); // the caller's reference: declare the result AUTO_FILE
     *err = f == NULL ? -EBADF : f->type != SYS_STAT_SOCKET ? -ENOTSOCK : 0;
+    if (*err != 0 && f != NULL)
+        file_unref(f);
     return *err == 0 ? f : NULL;
 }
 
@@ -725,7 +756,7 @@ static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bo
 {
     struct sys_sockaddr_in addr;
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f != NULL && unix_is(f))
     {
         char path[PATH_MAX];
@@ -743,14 +774,14 @@ static int64_t sys_connect_bind(int64_t fd, uint64_t user_addr, uint64_t len, bo
 static int64_t sys_listen(int64_t fd, int64_t backlog)
 {
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     return f == NULL ? err : unix_is(f) ? unix_listen(f, backlog) : socket_listen(f, backlog);
 }
 
 static int64_t sys_accept(int64_t fd, uint64_t user_addr, uint64_t user_len)
 {
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
         return err;
     if (user_addr != 0 && !addr_writable(user_addr, user_len))
@@ -775,7 +806,7 @@ static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags
 {
     struct sys_sockaddr_in addr;
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
         return err;
     if (!user_readable(buf, len))
@@ -798,7 +829,7 @@ static int64_t sys_sendto(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags
 static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t user_addr, uint64_t user_len)
 {
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
         return err;
     if (!user_writable(buf, len) || (user_addr != 0 && !addr_writable(user_addr, user_len)))
@@ -829,7 +860,7 @@ static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t fla
 static int64_t sys_shutdown(int64_t fd, int64_t how)
 {
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     return f == NULL ? err : unix_is(f) ? unix_shutdown(f, how) : socket_shutdown(f, how);
 }
 
@@ -837,7 +868,7 @@ static int64_t sys_sockname(int64_t fd, uint64_t user_addr, uint64_t user_len, b
 {
     struct sys_sockaddr_in addr;
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f != NULL && unix_is(f))
     {
         char path[UNIX_PATH_MAX];
@@ -868,7 +899,7 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
     struct sys_msghdr m;
     struct sys_iovec iov[MSG_IOV_MAX];
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
         return err;
     if ((err = copy_msg_from_user(&m, iov, user_msg)) < 0)
@@ -911,12 +942,12 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
                     // shortcut: AF_UNIX sockets can't be sent: one in its own ring (or a chain of
                     // them) would never be closed, or close recursively; Linux has a cycle collector
                     else if (unix_is(sf))
-                        err = -EINVAL;
-                    else
                     {
-                        file_ref(sf);
-                        files[nfiles++] = sf;
+                        file_unref(sf);
+                        err = -EINVAL;
                     }
+                    else
+                        files[nfiles++] = sf; // fd_get's reference goes with it
                 }
             }
             off += (h.len + 7) & ~7ULL;
@@ -957,7 +988,7 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
     struct sys_msghdr m;
     struct sys_iovec iov[MSG_IOV_MAX];
     int64_t err;
-    struct file *f = socket_get(fd, &err);
+    AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
         return err;
     if ((err = copy_msg_from_user(&m, iov, user_msg)) < 0)
@@ -1042,6 +1073,9 @@ static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
     for (uint64_t i = 0; i < n; i++)
         files[i] = fds[i].fd >= 0 ? fd_get(fds[i].fd) : NULL;
     int64_t ready = socket_poll(files, fds, n, timeout_ms);
+    for (uint64_t i = 0; i < n; i++)
+        if (files[i] != NULL)
+            file_unref(files[i]);
     if (ready >= 0 && n > 0 && copy_to_user(user_fds, fds, n * sizeof(fds[0])) < 0)
         return -EFAULT;
     return ready;
@@ -1183,7 +1217,7 @@ static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t time
 
 static int64_t sys_ioctl(int64_t fd, uint64_t request, uint64_t arg)
 {
-    struct file *f = fd_get(fd);
+    AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
     if (f->ops->ioctl == NULL)

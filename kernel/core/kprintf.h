@@ -6,6 +6,10 @@
 
 void kprintf(const char *fmt, ...);
 void vkprintf(const char *fmt, va_list args);
+// A panic's call trace with function names, from the kernel's own ELF file (symbols.c)
+void symbols_init(const void *elf, uint64_t size);
+void symbols_print(uint64_t addr);        // one line: the address and the function it is in
+void symbols_backtrace(uint64_t rbp);     // the frames above frame pointer rbp
 // kprintf's formats into buf (always NUL-terminated); the length the whole text has, as snprintf
 size_t ksnprintf(char *buf, size_t size, const char *fmt, ...);
 __attribute__((noreturn)) void panic(const char *fmt, ...);

@@ -5,7 +5,7 @@ CC  := clang
 LD  := ld.lld
 
 CFLAGS := --target=x86_64-unknown-none -std=gnu17 -O2 -g -Wall -Wextra \
-          -ffreestanding -fno-stack-check -fno-PIC \
+          -ffreestanding -fno-stack-check -fno-PIC -fno-omit-frame-pointer \
           -mno-red-zone -mcmodel=kernel -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
           -fstack-protector-strong -mstack-protector-guard=global -fsanitize=undefined \
           -Ikernel/include -Ikernel -Ikernel/lib/uacpi/include \

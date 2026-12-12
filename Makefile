@@ -360,6 +360,7 @@ test: build/test.img build/overflow-limine.conf $(DISKS)
 	@mcopy -o -i $<@@1048576 build/overflow-limine.conf ::/boot/limine/limine.conf
 	$(call run_headless,60,make test (the stack overflow),3)
 	@grep -q 'kernel stack overflow' build/serial.log || { echo "make test: a kernel stack overflow did not panic cleanly"; exit 1; }
+	@grep -A1 'call trace:' build/serial.log | grep -q '+0x' || { echo "make test: the panic has no symbolized call trace"; exit 1; }
 	@echo "make test: passed"
 
 # M22, VEL OS rebuilds its own kernel and boots it. The first boot runs /bin/selfhost: VEL OS's
