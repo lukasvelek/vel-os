@@ -687,6 +687,32 @@ static int wm_max_client(void)
     return 0;
 }
 
+// test --wm-two, run by wm (M28c): a program opens a second window (wm_open_window, descriptors over
+// AF_UNIX) and both show on the screen
+static int wm_two_client(void)
+{
+    size_t size1, size2;
+    struct wm_window second;
+    uint32_t *p1 = wm_pixels(&size1);
+    if (p1 == NULL || wm_open_window(&second) < 0)
+        return printf("wm-two: no second window\n"), 1;
+    uint32_t *p2 = wm_window_pixels(&second, &size2);
+    if (p2 == NULL || size1 < 32 * 24 * 4 || size2 < 32 * 24 * 4)
+        return printf("wm-two: no buffers\n"), 1;
+    for (int i = 0; i < 32 * 24; i++)
+    {
+        p1[i] = WM_TEST_COLOUR + 10;
+        p2[i] = WM_TEST_COLOUR + 11;
+    }
+    if (wm_present(32, 24) < 0 || wm_window_present_rows(&second, 32, 24, 0, 0) < 0)
+        return printf("wm-two: present failed\n"), 1;
+    usleep(300000);
+    long a = count_on_screen(WM_TEST_COLOUR + 10), b = count_on_screen(WM_TEST_COLOUR + 11);
+    wm_close_window(&second); // wm sees the end and drops the window
+    printf(a == 32 * 24 && b == 32 * 24 ? "wm-two: ok\n" : "wm-two: %ld and %ld pixels, expected 768 each\n", a, b);
+    return !(a == 32 * 24 && b == 32 * 24);
+}
+
 // ---- M26g: libvui ----
 
 static int vui_clicks;
@@ -801,6 +827,31 @@ static int vui_client(void)
     // M28b: a resize lays everything out again and presents the whole window at the new size
     vui_send(win, WM_RESIZE, 300, 200, 0);
     VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 == 0 && y1 == 200 && root->w == 300 && root->h == 200);
+
+    // M28c: a second window of the program, and the clipboard through a textbox
+    vui_window *second = vui_window_new("second", 0, 0);
+    VCHECK(second != NULL && vui_update(second) == 0);
+    if (second)
+        vui_window_close(second);
+    vui_textbox_set_text(text, "hello");
+    vui_focus(text);
+    vui_send(win, WM_KEY, 29, 1, 0); // Ctrl+A, Ctrl+C
+    vui_key(win, 30);
+    vui_key(win, 46);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    char *clip = vui_clipboard_get();
+    VCHECK(strcmp(clip, "hello") == 0);
+    free(clip);
+    vui_key(win, 107); // End: the selection is gone, the cursor at the end
+    vui_send(win, WM_KEY, 29, 1, 0); // Ctrl+V
+    vui_key(win, 47);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "hellohello") == 0);
+    vui_send(win, WM_KEY, 29, 1, 0); // Ctrl+A, Ctrl+X: cut, and the clipboard has it
+    vui_key(win, 30);
+    vui_key(win, 45);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "") == 0);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }
@@ -885,6 +936,10 @@ static void test_graphics(void)
     char *two[] = { "/bin/wm", "/bin/test", "--wm-client", "1", "+", "/bin/test", "--wm-client", "2", NULL };
     status = run_capture(two, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-client: ok\nwm-client: ok\n") == 0, "wm: two windows side by side");
+    printf("%s", out);
+    char *twoin[] = { "/bin/wm", "/bin/test", "--wm-two", NULL };
+    status = run_capture(twoin, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-two: ok\n") == 0, "wm: a program opens a second window (descriptors over AF_UNIX)");
     printf("%s", out);
     char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
     status = run_capture(max, out, sizeof(out));
@@ -2419,6 +2474,8 @@ int main(int argc, char **argv)
         return pty_child();
     if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
         return wm_client(atoi(argv[2]));
+    if (argc == 2 && strcmp(argv[1], "--wm-two") == 0)
+        return wm_two_client();
     if (argc == 2 && strcmp(argv[1], "--wm-max") == 0)
         return wm_max_client();
     if (argc == 2 && strcmp(argv[1], "--vui-client") == 0)

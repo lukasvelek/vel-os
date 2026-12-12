@@ -19,6 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <time.h>
@@ -234,7 +237,7 @@ static void send_event(struct client *c, uint32_t type, int a, int b, int d, con
     write(c->events, &e, sizeof(e)); // full: it isn't reading, so it loses the event
 }
 
-static void send(struct client *c, uint32_t type, int a, int b, int d)
+static void tell(struct client *c, uint32_t type, int a, int b, int d)
 {
     send_event(c, type, a, b, d, NULL);
 }
@@ -255,10 +258,10 @@ static void update_focus(void)
         return;
     int old = focused;
     if (old >= 0 && clients[old].pid != 0)
-        send(&clients[old], WM_FOCUS, 0, 0, 0);
+        tell(&clients[old], WM_FOCUS, 0, 0, 0);
     focused = t;
     if (t >= 0)
-        send(&clients[t], WM_FOCUS, 1, 0, 0);
+        tell(&clients[t], WM_FOCUS, 1, 0, 0);
     if (old >= 0 && clients[old].pid != 0)
         tell_panel(old, true);
     if (t >= 0)
@@ -360,44 +363,64 @@ static void maximize(int idx, bool on)
         c->sx = c->x; c->sy = c->y; c->sw = c->w; c->sh = c->h;
         c->x = 0;
         c->y = top_edge() + BAR;
-        send(c, WM_RESIZE, screen.width, screen.height - c->y, 0);
+        tell(c, WM_RESIZE, screen.width, screen.height - c->y, 0);
     }
     else
     {
         c->x = c->sx;
         c->y = c->sy;
-        send(c, WM_RESIZE, c->sw, c->sh, 0);
+        tell(c, WM_RESIZE, c->sw, c->sh, 0);
     }
     dirty_window(c);
     update_cursor();
 }
 
-// starts argv (NULL-terminated) with a window buffer; -1 on failure
-static int spawn(int idx, char **argv)
+// a window's buffer and pipes: the program's ends go in fds[] (pixels, events, requests, acks), ours
+// in clients[idx], whose pid is -1 (a window of a program that wm doesn't wait for) until spawn says
+static int open_channel(int idx, int fds[4])
 {
     struct client *c = &clients[idx];
     int ev[2], rq[2], ak[2];
-    c->size = (size_t)screen.width * screen.height * 4;
-    int shm = RAW1(SYS_SHM, c->size);
-    // shortcut: what failed halfway stays open; wm starts few programs, once
+    size_t size = (size_t)screen.width * screen.height * 4;
+    int shm = RAW1(SYS_SHM, size);
+    // shortcut: what failed halfway stays open; wm opens few windows, and they are the user's own
     if (shm < 0 || pipe2(ev, O_CLOEXEC) < 0 || pipe2(rq, O_CLOEXEC) < 0 || pipe2(ak, O_CLOEXEC) < 0)
         return -1;
     fcntl(shm, F_SETFD, FD_CLOEXEC);
-    c->pixels = mmap(NULL, c->size, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
-    if (c->pixels == MAP_FAILED)
+    uint32_t *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
+    if (pixels == MAP_FAILED)
         return -1;
+    fcntl(ev[1], F_SETFL, O_NONBLOCK);
+    fcntl(rq[0], F_SETFL, O_NONBLOCK);
+    fcntl(ak[1], F_SETFL, O_NONBLOCK); // a client that doesn't read its acks only loses them
+    *c = (struct client){ .pid = -1, .events = ev[1], .requests = rq[0], .acks = ak[1], .pixels = pixels, .size = size,
+                          .x = 40 + 30 * idx, .y = 40 + BAR + 30 * idx };
+    snprintf(c->title, sizeof(c->title), "window");
+    fds[0] = shm;
+    fds[1] = ev[0];
+    fds[2] = rq[1];
+    fds[3] = ak[0];
+    return 0;
+}
 
+// starts argv (NULL-terminated) with a window buffer; -1 on failure
+static int spawn(int idx, char **argv)
+{
+    int fds[4];
+    if (open_channel(idx, fds) < 0)
+        return -1;
     int pid = fork();
     if (pid == 0)
     {
         // out of the way first, so no dup2 below overwrites one we still need
-        int fds[] = { fcntl(shm, F_DUPFD, 10), fcntl(ev[0], F_DUPFD, 10), fcntl(rq[1], F_DUPFD, 10),
-                      fcntl(ak[0], F_DUPFD, 10) };
+        int moved[4];
         for (int i = 0; i < 4; i++)
-            if (fds[i] < 0 || dup2(fds[i], WM_FD_PIXELS + i) < 0)
+            moved[i] = fcntl(fds[i], F_DUPFD, 10);
+        for (int i = 0; i < 4; i++)
+            if (moved[i] < 0 || dup2(moved[i], WM_FD_PIXELS + i) < 0)
                 _exit(126);
         for (int i = 0; i < 4; i++)
-            close(fds[i]);
+            close(moved[i]);
 
         if (strchr(argv[0], '/') == NULL) // our own search path: login doesn't set PATH
         {
@@ -413,27 +436,67 @@ static int spawn(int idx, char **argv)
         fprintf(stderr, "wm: cannot run %s\n", argv[0]);
         _exit(127);
     }
-
-    close(shm);
-    close(ev[0]);
-    close(rq[1]);
-    close(ak[0]);
+    for (int i = 0; i < 4; i++)
+        close(fds[i]);
+    struct client *c = &clients[idx];
     if (pid < 0)
     {
-        close(ev[1]);
-        close(rq[0]);
-        close(ak[1]);
+        close(c->events);
+        close(c->requests);
+        close(c->acks);
         munmap(c->pixels, c->size);
+        c->pid = 0;
         return -1;
     }
-    fcntl(ev[1], F_SETFL, O_NONBLOCK);
-    fcntl(rq[0], F_SETFL, O_NONBLOCK);
-    fcntl(ak[1], F_SETFL, O_NONBLOCK); // a client that doesn't read its acks only loses them
-    *c = (struct client){ .pid = pid, .events = ev[1], .requests = rq[0], .acks = ak[1], .pixels = c->pixels, .size = c->size,
-                          .x = 40 + 30 * idx, .y = 40 + BAR + 30 * idx };
+    c->pid = pid;
     const char *name = strrchr(argv[0], '/');
     snprintf(c->title, sizeof(c->title), "%s", name ? name + 1 : argv[0]);
     return 0;
+}
+
+// the listening socket for more windows (M28c): its path is in $WM_SOCKET for the programs
+static int listener = -1;
+static char socket_path[48];
+
+// one descriptor with a byte (SCM_RIGHTS)
+static int send_fd(int s, int fd)
+{
+    char byte = 'F';
+    struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    memset(&u, 0, sizeof(u));
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+    struct cmsghdr *h = CMSG_FIRSTHDR(&msg);
+    h->cmsg_level = SOL_SOCKET;
+    h->cmsg_type = SCM_RIGHTS;
+    h->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(h), &fd, sizeof(int));
+    return sendmsg(s, &msg, 0) == 1 ? 0 : -1;
+}
+
+// a program connected: it gets the four descriptors of a new window (wm_open_window), or nothing if
+// there are too many
+static void accept_window(void)
+{
+    int conn = accept(listener, NULL, NULL);
+    if (conn < 0)
+        return;
+    for (int idx = 0; idx < MAX_CLIENTS; idx++)
+        if (clients[idx].pid == 0)
+        {
+            int fds[4];
+            if (open_channel(idx, fds) < 0)
+                break;
+            bool ok = true;
+            for (int i = 0; i < 4; i++)
+                ok = ok && send_fd(conn, fds[i]) == 0;
+            for (int i = 0; i < 4; i++)
+                close(fds[i]);
+            if (!ok)
+                forget(idx);
+            break;
+        }
+    close(conn);
 }
 
 // WM_REQ_SPAWN: a program named by a line of words
@@ -694,7 +757,7 @@ static void pointer_moved(int old_y)
         {
             asked_w = nw;
             asked_h = nh;
-            send(c, WM_RESIZE, nw, nh, 0);
+            tell(c, WM_RESIZE, nw, nh, 0);
         }
     }
     update_cursor();
@@ -737,7 +800,7 @@ static void click(bool left)
     {
         int right = c->x + (int)c->w;
         if (px >= right - CLOSE - 3)
-            send(c, WM_CLOSE, 0, 0, 0);
+            tell(c, WM_CLOSE, 0, 0, 0);
         else if (px >= right - 2 * CLOSE - 6)
             maximize(idx, !c->maximized);
         else if (px >= right - 3 * CLOSE - 9)
@@ -775,7 +838,7 @@ static void scroll(int notches)
 {
     int t = over_panel(px, py) ? panel_idx : window_at(px, py);
     if (t >= 0 && py >= clients[t].y)
-        send(&clients[t], WM_SCROLL, notches, px - clients[t].x, py - clients[t].y);
+        tell(&clients[t], WM_SCROLL, notches, px - clients[t].x, py - clients[t].y);
 }
 
 // the pointer's new place and buttons, to whoever should have them
@@ -789,10 +852,10 @@ static void report_pointer(void)
     else if (dragging < 0 && sizing < 0 && top() >= 0 && window_at(px, py) == top() && in_picture(&clients[top()], px, py))
         t = top();
     if (pointer_in >= 0 && pointer_in != t && clients[pointer_in].pid != 0)
-        send(&clients[pointer_in], WM_POINTER, -1, -1, 0); // it left that window
+        tell(&clients[pointer_in], WM_POINTER, -1, -1, 0); // it left that window
     pointer_in = t;
     if (t >= 0)
-        send(&clients[t], WM_POINTER, px - clients[t].x, py - clients[t].y, buttons);
+        tell(&clients[t], WM_POINTER, px - clients[t].x, py - clients[t].y, buttons);
 }
 
 static long long now_ms(void)
@@ -957,6 +1020,22 @@ int main(int argc, char **argv)
         return 1;
     }
     signal(SIGPIPE, SIG_IGN); // a client that exited: its read() of 0 says so
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(socket_path, sizeof(socket_path), "/tmp/wm-%d.sock", (int)getpid());
+    strcpy(addr.sun_path, socket_path);
+    listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    unlink(socket_path);
+    if (listener >= 0 && bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(listener, 4) == 0)
+    {
+        chmod(socket_path, 0600); // only whoever runs wm
+        setenv("WM_SOCKET", socket_path, 1);
+    }
+    else
+    {
+        if (listener >= 0)
+            close(listener);
+        listener = -1; // programs then have one window each
+    }
     FILE *km = fopen("/etc/keymap", "r"); // one word, a layout's name
     char name[16] = "";
     if (km && fscanf(km, "%15s", name) == 1 && layout_find(name) >= 0)
@@ -988,18 +1067,25 @@ int main(int argc, char **argv)
         redraw();
 
         // sleep until there is input or a request (or a client closed its end)
-        struct pollfd fds[1 + MAX_CLIENTS] = { { .fd = input, .events = POLLIN } };
+        struct pollfd fds[2 + MAX_CLIENTS] = { { .fd = input, .events = POLLIN } };
         int n = 1;
+        if (listener >= 0)
+            fds[n++] = (struct pollfd){ .fd = listener, .events = POLLIN };
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (clients[i].pid != 0)
                 fds[n++] = (struct pollfd){ .fd = clients[i].requests, .events = POLLIN };
         poll(fds, n, repeat_tick()); // EINTR (a child exited) just goes round again
+        if (listener >= 0 && (fds[1].revents & POLLIN))
+            accept_window();
     }
 
     for (int i = 0; i < MAX_CLIENTS; i++)
         if (clients[i].pid != 0)
-            kill(clients[i].pid, SIGKILL);
+            if (clients[i].pid > 0)
+                kill(clients[i].pid, SIGKILL);
     while (wait(NULL) > 0)
         ;
+    if (listener >= 0)
+        unlink(socket_path);
     return exit_status;
 }

@@ -116,6 +116,11 @@ void vui_textbox_set_text(vui_widget *tb, const char *text);
 void vui_textbox_on_enter(vui_widget *tb, vui_callback cb, void *ctx);
 void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx);
 
+// The text clipboard the textboxes use (Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A): a file in /tmp that all of a
+// user's programs share. get returns a malloc'd string (empty if there is none).
+void vui_clipboard_set(const char *text);
+char *vui_clipboard_get(void);
+
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
 void vui_list_clear(vui_widget *list);
@@ -147,7 +152,8 @@ void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, 
 int vui_text_width(const char *text);
 
 // ---- the window and the event loop ----
-// Needs wm: NULL if the program was not started by it (or for a second window: a program has one).
+// Needs wm: NULL if the program was not started by it. A program's second and later windows (up to 8)
+// come from wm over $WM_SOCKET (wm.h, wm_open_window); NULL if wm refuses.
 // A width or height of 0 is what the widgets want. At most the screen's size. The window opens
 // at the first vui_update (vui_run does it).
 vui_window *vui_window_new(const char *title, int width, int height);
@@ -168,10 +174,12 @@ void vui_timer_cancel(vui_window *win, int id);
 int vui_watch_fd(vui_window *win, int fd, void (*cb)(vui_window *win, int fd, void *ctx), void *ctx); // 0, or -1 when full
 void vui_unwatch_fd(vui_window *win, int fd);
 
-int vui_run(vui_window *win);   // lays out, draws and presents what changed, sleeps in poll until the
+int vui_run(vui_window *win);   // for all the program's windows: lays out, draws and presents what changed, sleeps in poll until the
                                 // next event, descriptor or timer; returns 0 after vui_quit or the
                                 // close box, -1 if wm went away
-void vui_quit(vui_window *win);
+void vui_quit(vui_window *win);   // the window asks to close: vui_run returns if it is the one it runs for, and
+                                  // closes any other window of the program
+void vui_window_close(vui_window *win); // closes a window now (not the one given to vui_run); the pointer is gone after
 
 // A window can be resized by the user (wm sends WM_RESIZE): the widgets are laid out again at the new
 // size and a box's expanding widgets take the difference; nothing is smaller than 1 pixel and

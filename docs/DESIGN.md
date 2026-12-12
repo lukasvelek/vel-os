@@ -105,13 +105,30 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M27 | Done | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
 | M28a | Done | Input | Scroll wheel (USB HID and virtio-input to a new wm event); key repeat done in wm so every client gets it; double-click in libvui; keyboard layouts as a flat table (US, then Czech, no dead keys) chosen by a setting | Holding a key repeats it in the terminal, the wheel scrolls a libvui list, and Czech characters type in a textbox |
 | M28b | Done | Window management | Resize by dragging an edge, maximize/minimize/restore, Alt+Tab, cursor shapes (a request; wm draws the sprite), a `WM_RESIZE` event with libvui re-measuring, re-laying out and redrawing; every window's shm buffer is sized for the full screen up front, so a resize only changes the size in the protocol (no fd passing yet) | A window resizes, maximizes and minimizes, Alt+Tab switches windows, and the terminal reflows when resized |
-| M28c | Planned | Several windows & clipboard | wm over AF_UNIX (M26e) so new windows' shm fds can be passed; several windows per program, with libvui's `the_window` global replaced by a window list; a plain-text clipboard held in wm (copy and paste requests) used by libvui's textbox | One program opens two windows, and text copied in one program pastes in another |
+| M28c | Done | Several windows & clipboard | wm over AF_UNIX (M26e) so new windows' shm fds can be passed; several windows per program, with libvui's `the_window` global replaced by a window list; a plain-text clipboard held in wm (copy and paste requests) used by libvui's textbox | One program opens two windows, and text copied in one program pastes in another |
 | M28d | Planned | Fonts | TrueType (libschrift or stb_truetype) behind libvui's text functions, with a font shipped in `root/`; widths measured from the font, not fixed at 8 pixels; the terminal keeps the bitmap font | Labels and textboxes render in TrueType |
 | M28e | Planned | virtio-gpu | virtio-gpu with its own resources, a resolution change (wm re-creates its buffers), a hardware cursor | A setting changes the resolution without a reboot, and moving the cursor no longer redraws the screen |
 | M28f | Planned | Apps | Small libvui programs, each with an entry in `/usr/share/apps`, in this order: text editor, file manager, image viewer, task manager (process list from `/proc`), settings (resolution, layout, volume) | Each opens from the panel and does its job |
 | M28g | Planned | Package store | A graphical front end over M25's `vpkg`: list, install, remove | A package installs from the store and its app then shows up in the panel |
 | M29 | Planned | Installer & laptops | Install to disk with its own ESP; ACPI battery and S3 sleep; IOMMU (VT-d) DMA protection; CPU frequency scaling; getting online: USB CDC-ECM and RNDIS Ethernet (also phone tethering) on the existing bulk transfers as a `struct nic`, and Realtek r8169 for desktops; filesystem recovery: port `e2fsck` and run it at boot when `s_state` isn't clean | Installs to and boots from a real laptop's disk and survives suspend/resume; gets online through a USB Ethernet adapter or a phone; boots cleanly after the power is cut |
-| Later | Planned | | IPv6 (lwIP has it), TLS (mbedTLS, for `fetch https://`; see §11), SSH port (needs the M26f hashed passwords), SMP scalability (the global `waitq_lock` and `process_lock`, load balancing beyond stealing when idle) | |
+| M30a | Planned | Kernel robustness | Fix the `fd_get` use-after-free (§11, "Known bugs": fd lock plus `file_ref`/`file_unref`); `getrandom` (RDRAND/RDSEED mixed with TSC jitter) replacing the xorshift in `sys_arch.c:38` for DHCP ids, ports and TCP sequence numbers; SMP scalability: split the global `waitq_lock` and `process_lock`, and balance load beyond stealing when idle (measure with `-smp 8` first, only split what shows up); a crash screen: symbol table embedded by a second link pass, `panic` draws a symbolized backtrace on the framebuffer (real machines often have no COM1); CI runs `make test` headless on every push | A test that closes and `dup2`s fds under blocked `read`s in other threads runs 10 minutes with no panic, UBSan report or leaked file; a panic on a machine with no serial shows function names; CI is green on a push |
+| M30b | Planned | Syscalls for big programs | `poll` with real readiness for pipes, sockets and ptys and no 64-fd limit, then `epoll` and `eventfd`; `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR`, `TCP_NODELAY`, `SO_REUSEADDR`), `accept4` flags (shortcut `sysdeps.cpp:603`); several 4 GiB `PROT_NONE` reservations committed later, fast RW/RX `mprotect`, `madvise(DONTNEED/FREE)`; `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`, `getrusage`, `fsync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`; QEMU with 4 GB of RAM | A test using `epoll`, `eventfd`, `socketpair` and three 4 GiB reservations passes in `make test`; an idle `epoll` loop uses no CPU. Needed by the Chromium (M34b), Python and SSH ports |
+| M31a | Planned | TLS & HTTPS | mbedTLS port; `fetch https://` (port 443); CA bundle at `/etc/ssl/certs/ca-certificates.crt` shipped in the image and refreshed by a vpkg package; the right clock for certificate dates (RTC, M26f's SNTP); libcurl on top of mbedTLS, and `git` rebuilt with it (today `NO_CURL`/`NO_OPENSSL`); `vpkg` may use an `https://` mirror (the ed25519 signatures stay the trust root) | `fetch https://example.com` prints the page; a wrong host name, an expired certificate and an untrusted root are each refused; `git clone https://…` works |
+| M31b | Planned | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
+| M32a | Planned | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
+| M32b | Planned | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
+| M32c | Planned | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
+| M33a | Planned | Laptop input & buttons | I2C-HID touchpads and keyboards through ACPI (Intel LPSS/DesignWare I2C), PS/2 touchpads (Synaptics/ELAN) as a fallback; tap to click and two-finger scroll; backlight (ACPI `_BCM`, Intel PWM); lid switch, Fn and brightness keys; the battery applet from M29. Needs the real laptop M19 is waiting for: write against it, not against QEMU | The laptop's own touchpad moves the cursor and scrolls, the lid closes into suspend, brightness keys work |
+| M33b | Planned | Wi-Fi | Pick the chipset from the laptop that exists (USB dongles with Realtek or MediaTek chips are the easy start; Intel `iwlwifi` is the hardest); a small `wlan` layer under `struct nic` (scan, association, WPA2-PSK, then WPA3-SAE), firmware blobs in `/lib/firmware` (check redistribution licences), `wpa_supplicant` ported or a minimal WPA2 supplicant; an applet to choose a network | The settings panel joins a WPA2 network and `fetch https://` works over it |
+| M34a | Planned | Browser: NetSurf | NetSurf with a wm frontend (its core in C; no V8-class JS engine, Duktape only), libcurl+mbedTLS (M31a), TrueType (M28d), clipboard (M28c), file dialog (M32b) for downloads. It needs only M31a, M28c and M28d, so it can go before M32 and M33 | `https://en.wikipedia.org` articles render and links, forms and text copy work; pages that need modern JS are known not to |
+| M34b | Planned | Browser: Chromium headless | Cross-build `content_shell` from WSL with an mlibc sysroot (details in §11, "Chromium"); needs M30b and M31 (Chromium has BoringSSL, so only the syscalls); decision gate first: cost the build and the patch upkeep against WPE WebKit or Servo | `content_shell --headless --dump-dom http://example.com` prints the page's HTML |
+| M34c | Planned | Browser: Chromium windowed | An Ozone platform for wm (windows on `SYS_SHM`, `/dev/input`, cursors, clipboard), software rendering (`--disable-gpu`), sound through M32a, downloads through the file dialog; then the full `chrome` | A modern JS site (a web mail or map) is usable in a wm window with sound; links, tabs and typing work. A browser that stops getting Chromium's security releases is a risk: ship it only with a plan to follow them, else keep NetSurf as the default |
+| M35a | Planned | Ports: command line | `vim`, `nano`, `less`, `tmux`, `htop`, `tar`/`gzip`/`xz`/`zstd`, `rsync`, `wget`, `file`, `tree`, `man`; each a recipe in the ports tree and a `.vpkg` in `make repo` | `vpkg install tmux` gives a working session with a split and Ctrl-C |
+| M35b | Planned | Ports: languages | CPython 3 (threads, `dlopen`, `ssl` from M31a), then Rust (`std` for a VEL OS target on the LLVM already ported, `cargo` with https), Perl; Go and Node.js stay out until M30b/M34b have proven the syscalls | `python3 -c "import ssl, urllib.request"` fetches a page; a Rust "hello" and a crate with a dependency build on VEL OS |
+| M35c | Planned | Ports: SDL apps & games | SDL2_image, SDL2_ttf and SDL2_net, then Lite XL (an SDL and Lua editor, the first third-party GUI app), ioquake3 or Quake, OpenTTD, ScummVM, DOSBox-X, emulators (mGBA, FCEUX), LÖVE | Each starts from the panel or the store, with its icon, and plays with sound |
+| M35d | Planned | Ports: media & documents | libpng, libjpeg-turbo, libwebp and giflib (the image viewer of M28f uses them), FFmpeg with a player (mpv or its own over SDL; audio through M32a), MuPDF viewer, an archive manager | A PDF, a `.webp` and an `.mp4` open and play from the file manager |
+| M36 | Planned | Updates & trust | A `vupdate` that replaces the kernel and ESP files from a signed repo with A/B Limine entries and rollback when the new kernel doesn't reach the greeter; update notices in the store (M28g); Secure Boot (a signed Limine, a key enrolment); whole-disk encryption as a block layer between the cache and the partition, unlocked by a passphrase before `/` mounts | An update installs, boots, and a deliberately broken kernel falls back to the old one; a Secure Boot VM (OVMF with keys) boots only signed binaries; the disk shows no plain text when read from Linux |
+| Later | Planned | Unscheduled | Bluetooth (USB HCI, HID, then A2DP audio); GPU acceleration (virtio-gpu 3D, then Intel); a user-space toolkit port (Qt or GTK: huge, but it brings a catalogue of apps; X11/Wayland stay out, see §7); namespaces and seccomp-style filtering, so Chromium can run with its sandbox; input methods and non-Latin scripts; printing (CUPS); an aarch64 port | |
 
 ## 6. SMP plan
 
@@ -222,7 +239,7 @@ Item 3 came after M24: until then one run queue behind one `sched_lock` served e
 - **Packages first (M25).** The command-line part needs only M21 (shared libraries) and
   `fetch`, so nothing holds it back, and from then on new ports can reach a running system without
   a new image. An installed system (M29) has no other way to update itself. Signed indexes rather
-  than TLS keep it off the "Later" TLS work. How many ports it can offer grows with M26 (threads,
+  than TLS keep it off the TLS work (M31a). How many ports it can offer grows with M26 (threads,
   symlinks, ptys, AF_UNIX); the graphical store comes in M28, built on M26g's UI library.
 - **Installer and laptops last (M29).** What gets installed should be the finished system: it
   boots to the desktop (M27–M28), keeps hashed passwords (M26f) and updates itself with `vpkg`
@@ -230,6 +247,28 @@ Item 3 came after M24: until then one run queue behind one `sched_lock` served e
   timers, so it is written once against them; a USB Ethernet adapter or a phone is usually plugged
   in after boot (M26f's hot plug); and `e2fsck` at boot matters most once M26c's block cache writes
   back instead of through.
+- **After M29: the internet, then the apps (M30–M36).** Order by what blocks what:
+  - **M30 first.** The `fd_get` use-after-free and the weak random source are bugs in what
+    everything else stands on, and TLS, SSH and a browser all need `getrandom`; M30b's `epoll`,
+    `socketpair` and big `PROT_NONE` reservations are what Chromium, Python and SSH stop on.
+  - **M31 before any browser.** A browser that cannot do https is a toy. TLS also unblocks
+    `git clone`, a secure `vpkg` mirror and M36. IPv6 and SSH (31b) are independent of the rest.
+  - **Browser in two tiers (M34).** NetSurf (34a) needs only M31a, M28c and M28d, so it can be
+    pulled in front of M32 and M33 and gives a working browser early. Chromium (34b, 34c) is a
+    separate bet: a 100+ GB cross-build, patches to rebase on every release, and a security duty
+    to follow it. 34a ends with a decision gate: is NetSurf enough, or is the Chromium upkeep
+    worth it? Alternatives to cost are WPE WebKit and Servo.
+  - **Desktop services (M32) before big GUI ports.** The apps in M35 want a file dialog, a mixer
+    and file associations; without them each port patches in its own.
+  - **Laptop polish (M33) needs the hardware.** M19 is still open. Touchpad, backlight and Wi-Fi are
+    written against the real machine, not QEMU; if there is none, skip M33 and do M35/M36 first.
+  - **Ports (M35) are ordered by what they prove,** not by popularity: command-line tools shake out
+    ptys and signals, Python the threads and `dlopen`, SDL apps the graphics and audio, media the
+    sound server and codecs.
+  - **Updates and trust last (M36).** Updating a system makes sense once the system is finished and
+    https exists. Secure Boot and disk encryption want the installer (M29) to carry them.
+  - **Dependencies:** M30 → M31 → M34a; M30b → M34b → M34c; M28c + M28d → M34a; M32a → M34c, M35c, M35d;
+    M32b → M35; M29 + real hardware → M33; M31a + M29 → M36.
 
 ### Rules
 
@@ -1127,6 +1166,21 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   it. Checked: `make test` (a window asks for maximize and restore and gets `WM_RESIZE`; libvui
   re-lays out at a new size) and by hand in QEMU (maximize, drag the corner, minimize and restore
   from the panel, Alt+Tab).
+- **M28c, several windows and the clipboard.** wm listens on a socket, `/tmp/wm-<pid>.sock` (mode 0600),
+  and puts its path in `$WM_SOCKET` for the programs it starts. `wm_open_window()` (wm.h) connects, and
+  wm answers with the four descriptors of a new window, one message each with `SCM_RIGHTS`: the shm
+  buffer, the events pipe, the requests pipe and the acks pipe. Everything in wm.h now has a form that
+  takes a `struct wm_window` (`wm_window_present_rows`, `wm_window_send`, `wm_window_event`) and the old
+  names are the first window's (fds 3-6), so SDL's driver and old programs are unchanged. A window
+  opened this way has no process behind it for wm: it lives until the program closes its descriptors
+  (`wm_close_window`) or exits. libvui drops its one-window global: `vui_window_new` again makes the
+  program's next window (up to 8), `vui_run(win)` serves all of them (events, timers, watched
+  descriptors) and returns when `win` quits; the close box of another window closes just that window
+  (`vui_window_close` does it from code). The clipboard is a plain-text file, `/tmp/clipboard-<uid>`
+  (`vui_clipboard_set/get`); the textbox now has a selection (Shift with the arrows, dragging, Ctrl+A)
+  and Ctrl+C, Ctrl+X, Ctrl+V. Checked: `make test` (a program opens a second window and both are on
+  the screen; libvui opens and closes a second window and copies, pastes and cuts through a textbox).
+  Not checked: a real two-window app (the apps of M28f will be the first).
 
 ### Automated testing (from M11)
 
@@ -1303,7 +1357,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/net/socket.c:83` | SOCK_CLOEXEC is accepted and ignored, there is no close-on-exec yet |
 | `kernel/net/socket.c:163` | no SIGPIPE on a closed connection, as if MSG_NOSIGNAL was always set |
 | `kernel/net/socket.c:268` | with sockets among them, other files are only looked at between slices |
-| `kernel/net/sys_arch.c:38` | TSC-seeded xorshift, guessable; DHCP ids, ports and TCP sequence numbers need no more until TLS (later) |
+| `kernel/net/sys_arch.c:38` | TSC-seeded xorshift, guessable; DHCP ids, ports and TCP sequence numbers need no more until TLS (M30a replaces it with `getrandom`) |
 | `kernel/net/unix.c:162` | stream sockets only; SOCK_DGRAM and SOCK_SEQPACKET when a program needs them |
 | `kernel/net/unix.c:224` | AF_UNIX: no autobind (an abstract name) at listen; bind first |
 | `kernel/net/unix.c:269` | a full backlog refuses at once instead of waiting for room |
@@ -1332,6 +1386,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vui/vui.c:1059` | one window per program (wm gives one buffer); M28 |
 | `user/layout.h:4` | no dead keys (Czech ´ and ˇ type nothing), caps lock changes only a-z, AltGr has just the Czech symbols below; add more when someone needs them |
 | `user/vui/vui.c:737` | the textbox takes ASCII only until M28d makes it UTF-8, so Czech letters reach the terminal but not a textbox |
+| `user/wm.c:299` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
+| `user/vui/vui.c:1055` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:131` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
 
 ## 11. Suggested additions
@@ -1351,34 +1407,15 @@ where they are done. The roadmap now has a status column.
   socket `read`. That is a use-after-free in the kernel. The fds table isn't locked either
   (shortcut `process.h:44`). To fix it: `fd_get` takes the process's fd lock and a reference
   (`file_ref`), and each caller drops it (`file_unref`) when done. Then a blocked `read` keeps the
-  file alive until it returns, as on Linux. Found in M26f's review; not fixed.
+  file alive until it returns, as on Linux. Found in M26f's review; not fixed (scheduled as M30a).
 
-### Not on any milestone yet
+### Notes for milestones to come
 
-- **A crash screen with a symbolized backtrace.** Real machines often have no COM1, and reading a
-  panic now needs serial plus `addr2line`. Embed a symbol table (second link pass) and have
-  `panic` draw the backtrace on the framebuffer; this fits M27's "a panic redraws the console".
-- **Sound mixing, in M28.** `/dev/dsp` has one stream and two writers interleave. A desktop needs a
-  mixer, in a small user-space sound server or in the kernel. Shortcut: `SDL_velosaudio.c:6`.
-- **HTTPS for `fetch`.** `fetch` speaks only HTTP/1.0 on port 80 and refuses any URL that isn't
-  `http://`; nothing in the tree does TLS (git is built with `NO_CURL` and `NO_OPENSSL` too). It
-  needs: an mbedTLS port; `fetch` taking `https://` (port 443, the handshake over the socket it
-  already opens); a CA bundle in the image (`/etc/ssl/certs/ca-certificates.crt`); a strong random
-  source, since the TSC-seeded xorshift (shortcut `sys_arch.c:38`) is not enough for TLS (RDRAND/RDSEED
-  behind a `getrandom` syscall); and a right clock for certificate dates (the RTC, or M26f's SNTP).
-- **Chromium, as a milestone after M28.** Most of the work is in the kernel and mlibc, and
-  M26b (threads, futexes, high-resolution timers), M26c (shared and writable file mappings,
-  symlinks), M26e (AF_UNIX with `SCM_RIGHTS`, which Mojo IPC runs on) and M26f (`/proc/self`) are
-  prerequisites. Not on the roadmap yet:
-  - `poll` with real readiness for pipes and sockets and no 64-fd limit, ideally `epoll` and
-    `eventfd`: Chromium's message loop sleeps on fds, and "other files count as ready" makes it spin.
-  - `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR` for non-blocking connects, `TCP_NODELAY`,
-    `SO_REUSEADDR`); `accept4` with `SOCK_NONBLOCK`/`SOCK_CLOEXEC` (shortcut `sysdeps.cpp:603`).
-  - Memory: large cheap `PROT_NONE` reservations committed later (V8's pointer-compression cage
-    alone reserves 4 GiB per process), frequent RW/RX `mprotect` flips, `madvise(MADV_DONTNEED/FREE)`.
-    Check the mmap area fits several such reservations per process.
-  - Smaller calls: `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`,
-    `getrusage`, `fsync`/`fdatasync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`.
+- **Chromium (M34b, M34c).** The milestones are in §5; these are the technical notes. Most of the
+  work is in the kernel and mlibc, and M26b (threads, futexes, high-resolution timers), M26c
+  (shared and writable file mappings, symlinks), M26e (AF_UNIX with `SCM_RIGHTS`, which Mojo IPC
+  runs on) and M26f (`/proc/self`) are prerequisites. The syscall list is M30b. "Other files count
+  as ready" in `poll` makes Chromium's message loop spin, hence real readiness and `epoll`.
   - Fonts (`.ttf` files and a `fonts.conf`; Chromium bundles FreeType and fontconfig) and 4 GB of
     RAM in QEMU.
 
@@ -1399,7 +1436,7 @@ where they are done. The roadmap now has a status column.
 
 ### Process and docs
 
-- **CI.** Run `make test` headless on every push (about 2 minutes), with the ports' build
+- **CI** (scheduled in M30a). Run `make test` headless on every push (about 2 minutes), with the ports' build
   directory cached (LLVM alone takes about an hour).
 - **License (§12).** Everything vendored (Limine, lwIP, uACPI, mlibc, flanterm) is BSD or MIT, so
   BSD-2 or MIT fits. The image also ships GPL programs (git, make, DOOM): add a third-party license

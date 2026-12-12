@@ -13,6 +13,7 @@
 // shortcut: fixed tables of timers and watched descriptors (vui_timer and vui_watch_fd fail when full)
 #define MAX_TIMERS 16
 #define MAX_WATCHES 8
+#define MAX_WINDOWS 8 // a program's windows
 
 struct vui_theme vui_theme = {
     .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
@@ -36,6 +37,7 @@ struct watch {
 };
 
 struct vui_window {
+    struct wm_window wm;        // its four descriptors
     uint32_t *px;               // the buffer wm gave us; the window is w x h at its start
     size_t size;
     int w, h, req_w, req_h;
@@ -648,13 +650,51 @@ void vui_checkbox_set(vui_widget *checkbox, bool checked)
     }
 }
 
+// ---- clipboard ----
+// A text clipboard shared by the user's programs: the file /tmp/clipboard-<uid>, at most 64 KiB.
+// shortcut: no notification when it changes, and anyone who can read the user's files sees it
+
+#define CLIP_MAX 65536
+
+static void clip_path(char *path, size_t n)
+{
+    snprintf(path, n, "/tmp/clipboard-%d", (int)getuid());
+}
+
+void vui_clipboard_set(const char *text)
+{
+    char path[64];
+    clip_path(path, sizeof(path));
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return;
+    size_t n = strlen(text);
+    if (write(fd, text, n < CLIP_MAX ? n : CLIP_MAX) < 0)
+        n = 0;
+    close(fd);
+}
+
+char *vui_clipboard_get(void)
+{
+    char path[64];
+    clip_path(path, sizeof(path));
+    int fd = open(path, O_RDONLY);
+    char *text = xcalloc(CLIP_MAX + 1);
+    long n = fd >= 0 ? read(fd, text, CLIP_MAX) : 0;
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0)
+        text[0] = '\0';
+    return text;
+}
+
 // ---- textbox ----
 
 struct textbox {
     vui_widget base;
     char *buf;               // len characters, NUL-terminated, cap bytes
-    int len, cap, cur, scroll, columns;
-    bool password;
+    int len, cap, cur, anchor, scroll, columns; // the selection is between anchor and cur
+    bool password, dragging;
     vui_callback on_enter, on_change;
     void *enter_ctx, *change_ctx;
 };
@@ -693,11 +733,15 @@ static void textbox_draw(vui_widget *w)
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
     vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
     int x = w->x + FIELD_PAD, y = w->y + FIELD_PAD, n = imin(t->len - t->scroll, textbox_visible(w));
-    if (t->password)
-        for (int i = 0; i < n; i++)
-            vui_text_n(w->win, x + i * VUI_FONT_W, y, "*", 1, vui_theme.field_fg);
-    else
-        vui_text_n(w->win, x, y, t->buf + t->scroll, n, vui_theme.field_fg);
+    int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
+    for (int i = 0; i < n; i++)
+    {
+        bool sel = t->scroll + i >= lo && t->scroll + i < hi;
+        if (sel)
+            vui_fill(w->win, x + i * VUI_FONT_W, y, VUI_FONT_W, VUI_FONT_H, vui_theme.accent);
+        vui_text_n(w->win, x + i * VUI_FONT_W, y, t->password ? "*" : t->buf + t->scroll + i, 1,
+                   sel ? vui_theme.accent_fg : vui_theme.field_fg);
+    }
     if (vui_has_focus(w))
         vui_fill(w->win, x + (t->cur - t->scroll) * VUI_FONT_W, y, 1, VUI_FONT_H, vui_theme.field_fg);
 }
@@ -723,57 +767,154 @@ static void textbox_grow(struct textbox *t, int extra)
     t->cap = cap;
 }
 
+static void textbox_delete(struct textbox *t, int from, int to) // bytes [from, to)
+{
+    memmove(t->buf + from, t->buf + to, t->len - to + 1);
+    t->len -= to - from;
+    t->cur = t->anchor = from;
+}
+
+// removes the selection; true if there was one
+static bool textbox_cut(struct textbox *t)
+{
+    int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
+    if (lo == hi)
+        return false;
+    textbox_delete(t, lo, hi);
+    return true;
+}
+
+static void textbox_insert(struct textbox *t, const char *text, int n)
+{
+    textbox_grow(t, n);
+    memmove(t->buf + t->cur + n, t->buf + t->cur, t->len - t->cur + 1);
+    memcpy(t->buf + t->cur, text, n);
+    t->cur += n;
+    t->anchor = t->cur;
+    t->len += n;
+}
+
+static int textbox_column(vui_widget *w, int x) // the nearest gap between characters
+{
+    struct textbox *t = (struct textbox *)w;
+    return imax(0, imin(t->scroll + (x - w->x - FIELD_PAD + VUI_FONT_W / 2) / VUI_FONT_W, t->len));
+}
+
 static int textbox_event(vui_widget *w, const struct vui_event *e)
 {
-    // shortcut: ASCII only, no selection, clipboard or undo; M28 brings the clipboard
+    // shortcut: ASCII only until M28d, no undo; the mouse selects by dragging, no word or line selection
     struct textbox *t = (struct textbox *)w;
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
-        int col = (e->x - w->x - FIELD_PAD + VUI_FONT_W / 2) / VUI_FONT_W; // the nearest gap
-        t->cur = imax(0, imin(t->scroll + col, t->len));
+        t->cur = textbox_column(w, e->x);
+        if (!(e->mods & VUI_SHIFT))
+            t->anchor = t->cur;
+        t->dragging = true;
         textbox_scroll(w);
         vui_invalidate(w);
         return 1;
     }
+    if (e->type == VUI_POINTER_MOVE && t->dragging)
+    {
+        t->cur = textbox_column(w, e->x);
+        textbox_scroll(w);
+        vui_invalidate(w);
+        return 1;
+    }
+    if (e->type == VUI_POINTER_UP)
+        t->dragging = false;
     if (e->type != VUI_KEY)
         return 0;
+    if ((e->mods & VUI_CTRL) && (e->ch == 'a' || e->ch == 'c' || e->ch == 'x' || e->ch == 'v'))
+    {
+        if (e->ch == 'a')
+        {
+            t->anchor = 0;
+            t->cur = t->len;
+            vui_invalidate(w);
+        }
+        else if (e->ch == 'v')
+        {
+            char *clip = vui_clipboard_get();
+            char *line = clip;
+            for (; *line; line++)
+                if (*line == '\n' || *line == '\r') // one line
+                    break;
+            *line = '\0';
+            for (char *c = clip; *c; c++)
+                if ((unsigned char)*c < 32 || (unsigned char)*c > 126)
+                    *c = ' ';
+            if (clip[0] || t->anchor != t->cur)
+            {
+                textbox_cut(t);
+                textbox_insert(t, clip, (int)strlen(clip));
+                textbox_edited(w);
+            }
+            free(clip);
+        }
+        else if (!t->password) // copy or cut: not out of a password box
+        {
+            int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
+            if (lo != hi)
+            {
+                char *part = xstrdup(t->buf + lo);
+                part[hi - lo] = '\0';
+                vui_clipboard_set(part);
+                free(part);
+                if (e->ch == 'x')
+                {
+                    textbox_cut(t);
+                    textbox_edited(w);
+                }
+            }
+        }
+        return 1;
+    }
     if (e->ch >= 32 && e->ch < 127 && !(e->mods & (VUI_CTRL | VUI_ALT)))
     {
-        textbox_grow(t, 1);
-        memmove(t->buf + t->cur + 1, t->buf + t->cur, t->len - t->cur + 1);
-        t->buf[t->cur++] = (char)e->ch;
-        t->len++;
+        textbox_cut(t);
+        char c = (char)e->ch;
+        textbox_insert(t, &c, 1);
         textbox_edited(w);
         return 1;
     }
     switch (e->key)
     {
     case VUI_KEY_BACKSPACE:
-        if (t->cur > 0)
+        if (!textbox_cut(t))
         {
-            memmove(t->buf + t->cur - 1, t->buf + t->cur, t->len - t->cur + 1);
-            t->cur--;
-            t->len--;
-            textbox_edited(w);
+            if (t->cur == 0)
+                return 1;
+            textbox_delete(t, t->cur - 1, t->cur);
         }
+        textbox_edited(w);
         return 1;
     case VUI_KEY_DELETE:
-        if (t->cur < t->len)
+        if (!textbox_cut(t))
         {
-            memmove(t->buf + t->cur, t->buf + t->cur + 1, t->len - t->cur);
-            t->len--;
-            textbox_edited(w);
+            if (t->cur >= t->len)
+                return 1;
+            textbox_delete(t, t->cur, t->cur + 1);
         }
+        textbox_edited(w);
         return 1;
     case VUI_KEY_LEFT:
     case VUI_KEY_RIGHT:
     case VUI_KEY_HOME:
     case VUI_KEY_END:
-        t->cur = e->key == VUI_KEY_LEFT ? imax(t->cur - 1, 0) : e->key == VUI_KEY_RIGHT ? imin(t->cur + 1, t->len)
+    {
+        int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
+        int to = e->key == VUI_KEY_LEFT ? imax(t->cur - 1, 0) : e->key == VUI_KEY_RIGHT ? imin(t->cur + 1, t->len)
                : e->key == VUI_KEY_HOME ? 0 : t->len;
+        if (!(e->mods & VUI_SHIFT) && lo != hi && (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT))
+            to = e->key == VUI_KEY_LEFT ? lo : hi; // a selection collapses to its edge
+        t->cur = to;
+        if (!(e->mods & VUI_SHIFT))
+            t->anchor = to;
         textbox_scroll(w);
         vui_invalidate(w);
         return 1;
+    }
     case VUI_KEY_ENTER:
         if (t->on_enter == NULL)
             return 0;
@@ -820,7 +961,7 @@ void vui_textbox_set_text(vui_widget *tb, const char *text)
     textbox_grow(t, (int)strlen(text));
     t->len = (int)strlen(text);
     memcpy(t->buf, text, t->len + 1);
-    t->cur = t->len;
+    t->cur = t->anchor = t->len;
     t->scroll = 0;
     textbox_scroll(tb);
     vui_invalidate(tb);
@@ -1091,17 +1232,26 @@ void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int heig
 
 // ---- the window ----
 
-static vui_window *the_window; // shortcut: one window per program, as wm gives one buffer (M28)
+static vui_window *windows[MAX_WINDOWS]; // this program's windows
+static int nwindows;
+static bool first_taken;                 // the descriptors 3-6 are the first window's
 
 vui_window *vui_window_new(const char *title, int width, int height)
 {
     size_t size;
-    if (the_window || width < 0 || height < 0)
+    struct wm_window handle = wm_first();
+    if (nwindows == MAX_WINDOWS || width < 0 || height < 0 || (first_taken && wm_open_window(&handle) < 0))
         return NULL;
-    uint32_t *px = wm_pixels(&size);
+    uint32_t *px = wm_window_pixels(&handle, &size);
     if (px == NULL || (width > 0 && height > 0 && (size_t)width * height * 4 > size))
+    {
+        if (first_taken && px == NULL)
+            wm_close_window(&handle);
         return NULL;
+    }
+    first_taken = true;
     vui_window *win = xcalloc(sizeof(*win));
+    win->wm = handle;
     win->px = px;
     win->size = size;
     win->req_w = width;
@@ -1117,7 +1267,7 @@ vui_window *vui_window_new(const char *title, int width, int height)
     win->root->win = win;
     ((struct box *)win->root)->padding = 8;
     ((struct box *)win->root)->spacing = 6;
-    the_window = win;
+    windows[nwindows++] = win;
     return win;
 }
 
@@ -1125,7 +1275,7 @@ void vui_window_set_title(vui_window *win, const char *title)
 {
     snprintf(win->title, sizeof(win->title), "%s", title);
     if (win->opened)
-        wm_set_title(win->title);
+        wm_window_send(&win->wm, WM_REQ_TITLE, 0, win->title);
 }
 
 void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx)
@@ -1148,8 +1298,7 @@ void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx)
 
 void vui_window_panel(vui_window *win)
 {
-    (void)win;
-    wm_panel();
+    wm_window_send(&win->wm, WM_REQ_PANEL, 0, NULL);
 }
 
 void vui_quit(vui_window *win)
@@ -1205,7 +1354,7 @@ int vui_update(vui_window *win)
 
     if (!win->opened) // the first present opens the window, with all of it
     {
-        wm_set_title(win->title);
+        wm_window_send(&win->wm, WM_REQ_TITLE, 0, win->title);
         y0 = 0;
         y1 = win->h;
         win->opened = true;
@@ -1213,7 +1362,7 @@ int vui_update(vui_window *win)
     win->last_y0 = y0;
     win->last_y1 = y1;
     win->presents++;
-    return wm_present_rows(win->w, win->h, y0, y1) < 0 ? -1 : 0;
+    return wm_window_present_rows(&win->wm, win->w, win->h, y0, y1) < 0 ? -1 : 0;
 }
 
 // ---- input ----
@@ -1254,7 +1403,7 @@ static void set_hover(vui_window *win, vui_widget *w)
     if (want != win->cursor)
     {
         win->cursor = want;
-        wm_cursor(want);
+        wm_window_send(&win->wm, WM_REQ_CURSOR, want, NULL);
     }
     if (win->hover && win->hover->ops->event)
     {
@@ -1275,7 +1424,7 @@ static void on_pointer(vui_window *win, int x, int y, int buttons)
     vui_widget *target = win->grab ? win->grab : under;
     if (!win->grab)
         set_hover(win, under);
-    struct vui_event e = { .type = VUI_POINTER_MOVE, .x = x, .y = y };
+    struct vui_event e = { .type = VUI_POINTER_MOVE, .x = x, .y = y, .mods = win->mods };
     if (x != win->pointer_x || y != win->pointer_y || buttons == win->buttons)
         deliver(target, &e);
     win->pointer_x = x;
@@ -1461,7 +1610,7 @@ static int read_events(vui_window *win)
     struct wm_event e;
     for (;;)
     {
-        long n = read(WM_FD_EVENTS, &e, sizeof(e));
+        long n = read(win->wm.events, &e, sizeof(e));
         if (n == 0)
             return -1;
         if (n != (long)sizeof(e))
@@ -1470,49 +1619,106 @@ static int read_events(vui_window *win)
     }
 }
 
-int vui_run(vui_window *win)
+// closes a window of this program (not for the program's first, whose descriptors the program owns)
+void vui_window_close(vui_window *win)
 {
-    while (!win->quit)
-    {
-        if (vui_update(win) < 0)
-            return -1;
+    for (int i = 0; i < nwindows; i++)
+        if (windows[i] == win)
+        {
+            windows[i] = windows[--nwindows];
+            break;
+        }
+    munmap(win->px, win->size);
+    wm_close_window(&win->wm);
+    struct vui_widget *root = win->root;
+    win->root = NULL;
+    free_tree(root);
+    free(win);
+}
 
-        struct pollfd fds[1 + MAX_WATCHES] = { { .fd = WM_FD_EVENTS, .events = POLLIN } };
-        int watched[MAX_WATCHES], n = 1;
-        for (int i = 0; i < MAX_WATCHES; i++)
-            if (win->watches[i].fd >= 0)
+static bool alive(vui_window *win)
+{
+    for (int i = 0; i < nwindows; i++)
+        if (windows[i] == win)
+            return true;
+    return false;
+}
+
+int vui_run(vui_window *main)
+{
+    while (!main->quit)
+    {
+        // draw what changed; a window that asked to quit (its close box) is closed, unless it is the one we run for
+        for (int i = 0; i < nwindows; i++)
+        {
+            vui_window *w = windows[i];
+            if (w->quit && w != main)
             {
-                watched[n - 1] = i;
-                fds[n++] = (struct pollfd){ .fd = win->watches[i].fd, .events = POLLIN };
+                vui_window_close(w);
+                i--;
             }
+            else if (vui_update(w) < 0)
+                return -1;
+        }
+        if (main->quit)
+            break;
+
+        struct pollfd fds[MAX_WINDOWS * (1 + MAX_WATCHES)];
+        struct { vui_window *win; int watch; } who[MAX_WINDOWS * (1 + MAX_WATCHES)]; // watch -1: wm's events
+        int n = 0;
         long long next = -1, now = now_ms();
-        for (int i = 0; i < MAX_TIMERS; i++)
-            if (win->timers[i].id && (next < 0 || win->timers[i].due < next))
-                next = win->timers[i].due;
+        for (int i = 0; i < nwindows; i++)
+        {
+            vui_window *w = windows[i];
+            who[n] = (typeof(who[0])){ w, -1 };
+            fds[n++] = (struct pollfd){ .fd = w->wm.events, .events = POLLIN };
+            for (int k = 0; k < MAX_WATCHES; k++)
+                if (w->watches[k].fd >= 0)
+                {
+                    who[n] = (typeof(who[0])){ w, k };
+                    fds[n++] = (struct pollfd){ .fd = w->watches[k].fd, .events = POLLIN };
+                }
+            for (int k = 0; k < MAX_TIMERS; k++)
+                if (w->timers[k].id && (next < 0 || w->timers[k].due < next))
+                    next = w->timers[k].due;
+        }
         int timeout = next < 0 ? -1 : next <= now ? 0 : (int)(next - now);
         if (poll(fds, n, timeout) < 0 && errno != EINTR)
             return -1;
 
-        if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) && read_events(win) < 0)
-            return -1;
-        for (int k = 1; k < n; k++)
+        for (int k = 0; k < n; k++)
         {
-            struct watch w = win->watches[watched[k - 1]];
-            if ((fds[k].revents & (POLLIN | POLLHUP | POLLERR)) && w.fd == fds[k].fd) // a callback may have dropped it
-                w.cb(win, w.fd, w.ctx);
+            vui_window *w = who[k].win;
+            if (!(fds[k].revents & (POLLIN | POLLHUP | POLLERR)) || !alive(w))
+                continue;
+            if (who[k].watch < 0)
+            {
+                if (read_events(w) < 0)
+                    return -1;
+            }
+            else
+            {
+                struct watch wt = w->watches[who[k].watch];
+                if (wt.fd == fds[k].fd) // a callback may have dropped it
+                    wt.cb(w, wt.fd, wt.ctx);
+            }
         }
         now = now_ms();
-        for (int i = 0; i < MAX_TIMERS; i++)
-        {
-            struct timer t = win->timers[i];
-            if (t.id == 0 || t.due > now)
-                continue;
-            if (t.repeat)
-                win->timers[i].due = now + t.interval;
-            else
-                win->timers[i].id = 0;
-            t.cb(win, t.ctx);
-        }
+        vui_window *snapshot[MAX_WINDOWS];
+        int count = nwindows;
+        memcpy(snapshot, windows, sizeof(snapshot));
+        for (int j = 0; j < count; j++)
+            for (int i = 0; i < MAX_TIMERS && alive(snapshot[j]); i++)
+            {
+                struct timer t = snapshot[j]->timers[i];
+                if (t.id == 0 || t.due > now)
+                    continue;
+                if (t.repeat)
+                    snapshot[j]->timers[i].due = now + t.interval;
+                else
+                    snapshot[j]->timers[i].id = 0;
+                t.cb(snapshot[j], t.ctx);
+            }
     }
     return 0;
 }

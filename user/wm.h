@@ -5,6 +5,7 @@
 //   4  events from wm (struct wm_event)
 //   5  requests to wm (struct wm_request)
 //   6  acks from wm: a byte for each present, once wm has copied the picture (so it never tears)
+// More windows for the same program: wm_open_window (below).
 // A window is width x height pixels at the start of the buffer, rows of width * 4 bytes, each
 // pixel 0x00RRGGBB. Installed for ports as <velos/wm.h>; user/paint.c is a small example:
 //
@@ -19,8 +20,12 @@
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #define WM_FD_PIXELS   3
@@ -78,25 +83,112 @@ struct wm_event {
     char text[24];
 };
 
-// maps the window buffer and stores its size in bytes; NULL if wm did not start us
-static inline uint32_t *wm_pixels(size_t *size)
+// ---- windows ----
+// A window is four descriptors. The program's first one is fds 3-6 (wm_first); more come from wm
+// over a socket (wm_open_window, M28c). Each function below has a short form for the first window.
+struct wm_window { int pixels, events, requests, acks; };
+
+static inline struct wm_window wm_first(void)
+{
+    return (struct wm_window){ WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+}
+
+// maps the window buffer and stores its size in bytes; NULL if wm did not give us this window
+static inline uint32_t *wm_window_pixels(const struct wm_window *w, size_t *size)
 {
     struct stat st;
-    if (fstat(WM_FD_PIXELS, &st) < 0 || st.st_size <= 0)
+    if (fstat(w->pixels, &st) < 0 || st.st_size <= 0)
         return NULL;
-    void *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, WM_FD_PIXELS, 0);
-    if (p == MAP_FAILED || fcntl(WM_FD_EVENTS, F_SETFL, O_NONBLOCK) < 0)
+    void *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, w->pixels, 0);
+    if (p == MAP_FAILED || fcntl(w->events, F_SETFL, O_NONBLOCK) < 0)
         return NULL;
     *size = st.st_size;
     return p;
 }
 
 // only rows [y0, y1) changed since the last present of this size (everything if y0 >= y1)
-static inline int wm_present_rows(uint32_t width, uint32_t height, uint32_t y0, uint32_t y1)
+static inline int wm_window_present_rows(const struct wm_window *w, uint32_t width, uint32_t height, uint32_t y0, uint32_t y1)
 {
     struct wm_request r = { .type = WM_REQ_PRESENT, .width = width, .height = height, .y0 = y0, .y1 = y1 };
     char ack;
-    return write(WM_FD_REQUESTS, &r, sizeof(r)) == sizeof(r) && read(WM_FD_ACKS, &ack, 1) == 1 ? 0 : -1;
+    return write(w->requests, &r, sizeof(r)) == sizeof(r) && read(w->acks, &ack, 1) == 1 ? 0 : -1;
+}
+
+// a request that has no ack: a number and a text
+static inline int wm_window_send(const struct wm_window *w, uint32_t type, uint32_t number, const char *text)
+{
+    struct wm_request r = { .type = type, .width = number };
+    for (int i = 0; text && i < (int)sizeof(r.text) - 1 && text[i]; i++)
+        r.text[i] = text[i];
+    return write(w->requests, &r, sizeof(r)) == sizeof(r) ? 0 : -1;
+}
+
+// 1 and *e if an event was waiting, else 0
+static inline int wm_window_event(const struct wm_window *w, struct wm_event *e)
+{
+    return read(w->events, e, sizeof(*e)) == sizeof(*e);
+}
+
+// Another window for this program (M28c). wm listens on the socket named by $WM_SOCKET (it sets it
+// for the programs it starts) and answers a connection with the four descriptors, one message each,
+// SCM_RIGHTS. -1 if there is no wm, or too many windows. Close the four when done: wm sees that
+// and the window is gone.
+static inline int wm_open_window(struct wm_window *w)
+{
+    const char *path = getenv("WM_SOCKET");
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    if (path == NULL || strlen(path) >= sizeof(a.sun_path))
+        return -1;
+    strcpy(a.sun_path, path);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0), fds[4], n = 0;
+    if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof(a)) < 0)
+    {
+        if (s >= 0)
+            close(s);
+        return -1;
+    }
+    for (; n < 4; n++)
+    {
+        char byte;
+        struct iovec iov = { .iov_base = &byte, .iov_len = 1 };
+        union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+        struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+        struct cmsghdr *h;
+        if (recvmsg(s, &m, 0) != 1 || (h = CMSG_FIRSTHDR(&m)) == NULL || h->cmsg_type != SCM_RIGHTS)
+            break;
+        memcpy(&fds[n], CMSG_DATA(h), sizeof(int));
+    }
+    close(s);
+    if (n < 4)
+    {
+        while (n-- > 0)
+            close(fds[n]);
+        return -1;
+    }
+    *w = (struct wm_window){ fds[0], fds[1], fds[2], fds[3] };
+    return 0;
+}
+
+static inline void wm_close_window(struct wm_window *w)
+{
+    close(w->pixels);
+    close(w->events);
+    close(w->requests);
+    close(w->acks);
+    w->pixels = w->events = w->requests = w->acks = -1;
+}
+
+// ---- the first window ----
+static inline uint32_t *wm_pixels(size_t *size)
+{
+    struct wm_window w = wm_first();
+    return wm_window_pixels(&w, size);
+}
+
+static inline int wm_present_rows(uint32_t width, uint32_t height, uint32_t y0, uint32_t y1)
+{
+    struct wm_window w = wm_first();
+    return wm_window_present_rows(&w, width, height, y0, y1);
 }
 
 static inline int wm_present(uint32_t width, uint32_t height)
@@ -104,13 +196,10 @@ static inline int wm_present(uint32_t width, uint32_t height)
     return wm_present_rows(width, height, 0, 0);
 }
 
-// a request that has no ack: a number and a text
 static inline int wm_send(uint32_t type, uint32_t number, const char *text)
 {
-    struct wm_request r = { .type = type, .width = number };
-    for (int i = 0; text && i < (int)sizeof(r.text) - 1 && text[i]; i++)
-        r.text[i] = text[i];
-    return write(WM_FD_REQUESTS, &r, sizeof(r)) == sizeof(r) ? 0 : -1;
+    struct wm_window w = wm_first();
+    return wm_window_send(&w, type, number, text);
 }
 
 static inline int wm_set_title(const char *title) { return wm_send(WM_REQ_TITLE, 0, title); }
@@ -123,8 +212,8 @@ static inline int wm_cursor(uint32_t shape)       { return wm_send(WM_REQ_CURSOR
 static inline int wm_maximize(int on)             { return wm_send(WM_REQ_MAXIMIZE, on != 0, NULL); }
 static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMIZE, id, NULL); }
 
-// 1 and *e if an event was waiting, else 0
 static inline int wm_event(struct wm_event *e)
 {
-    return read(WM_FD_EVENTS, e, sizeof(*e)) == sizeof(*e);
+    struct wm_window w = wm_first();
+    return wm_window_event(&w, e);
 }
