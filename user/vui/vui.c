@@ -2214,3 +2214,48 @@ void vui_theme_set(const char *name)
     theme_seen = -1; // two changes in one clock tick have the same time
     theme_tick(NULL, NULL);
 }
+
+// ---- menus (M32b) ----
+// shortcut: a menu is a small window with a list (wm has no popups: it has a title bar and is placed by wm, not at
+// the pointer), and has no sub-menus, separators, accelerators or checkmarks
+struct menu
+{
+    vui_window *win;
+    vui_menu_cb cb;
+    void *ctx;
+};
+
+static void menu_pick(vui_widget *w, void *ctx)
+{
+    struct menu *m = ctx;
+    int i = vui_list_selected(w);
+    if (i >= 0)
+        m->cb(i, m->ctx);
+    vui_quit(m->win);
+}
+
+static void menu_key(vui_window *win, const struct vui_event *e, void *ctx)
+{
+    (void)ctx;
+    if (e->key == VUI_KEY_ESC)
+        vui_quit(win);
+}
+
+vui_window *vui_menu(const char *title, const char *const *items, int count, vui_menu_cb cb, void *ctx)
+{
+    struct menu *m = xcalloc(sizeof(*m)); // not freed: a few bytes a menu
+    m->win = vui_window_new(title, 0, 0);
+    if (m->win == NULL)
+    {
+        free(m);
+        return NULL;
+    }
+    m->cb = cb;
+    m->ctx = ctx;
+    vui_widget *list = vui_list(vui_root(m->win), count < 12 ? count : 12, menu_pick, m);
+    for (int i = 0; i < count; i++)
+        vui_list_add(list, items[i]);
+    vui_list_on_activate(list, menu_pick, m);
+    vui_on_key(m->win, menu_key, NULL);
+    return m->win;
+}

@@ -777,11 +777,17 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   Ctrl+C copies the picture it shows and paint's Ctrl+V pastes it at the top left. The editor's Open and
   Save As use the dialog (and a failed one shows a message box). `make test` checks the image round trip,
   the table, a message box and a dialog driven by keys (name, Enter, the callback's path).
-  Not done: menus and context menus, tabs, scroll areas, tooltips, drag and drop between windows
-  (wm requests), MIME types on the clipboard, trash in the file manager, notifications, panel
-  applets (volume, network, battery), and a dialog that is modal, shows file types or asks before
-  overwriting. A double click in the file manager was not tried by hand (the association lookup and
-  the spawn call are what it runs).
+  Menus and trash (added later): `vui_menu(title, items, count, cb, ctx)` is a small window with a list;
+  a click or Enter calls `cb` with the item's index and closes it, Escape calls nothing. It is not a
+  popup (wm has none: it has a title bar and is placed by wm, not at the pointer) and has no sub-menus,
+  separators or shortcuts. The file manager's Actions button opens one: move the selected entry to
+  the trash, empty the trash, show it (`user/trash.h`: `~/.trash`, a rename, so within one filesystem;
+  a taken name gets .1, .2; emptying deletes folders recursively). No restore: nothing remembers where a
+  file came from. `make test` checks the trash functions and a menu driven by keys.
+  Not done: popup and context menus (right click), menu bars, tabs, scroll areas, tooltips, drag and
+  drop between windows (wm requests), MIME types on the clipboard, notifications, panel applets
+  (volume, network, battery), a trash restore, and a dialog that is modal, shows file types or asks
+  before overwriting. The Actions button and a double click in the file manager were not tried by hand.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
   `dark`; per-user config) is read when a libvui window is created, and every window checks the file's

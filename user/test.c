@@ -33,6 +33,7 @@
 #include "raw_syscall.h"
 #include "png.h"
 #include "sound.h"
+#include "trash.h"
 #include "wm.h"
 #include <velos/vui.h>
 
@@ -832,6 +833,34 @@ static int wm_idle_client(void)
     return !(lost == 0 && back == 1);
 }
 
+// the trash (M32b): files move to ~/.trash, a taken name gets a number, emptying deletes folders too
+static void test_trash(void)
+{
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    mkdir("/tmp/th", 0700);
+    setenv("HOME", "/tmp/th", 1);
+    struct stat st;
+    for (int i = 0; i < 2; i++)
+    {
+        int fd = open("/tmp/th/a", O_WRONLY | O_CREAT, 0600);
+        close(fd);
+        check(trash_move("/tmp/th/a") == 0 && stat("/tmp/th/a", &st) == -1, "trash: a file moves out of its folder");
+    }
+    check(stat("/tmp/th/.trash/a", &st) == 0 && stat("/tmp/th/.trash/a.1", &st) == 0, "trash: a taken name gets .1");
+    mkdir("/tmp/th/d", 0700);
+    close(open("/tmp/th/d/f", O_WRONLY | O_CREAT, 0600));
+    check(trash_move("/tmp/th/d/") == 0 && stat("/tmp/th/.trash/d/f", &st) == 0, "trash: a folder goes with what is in it");
+    check(trash_move("/tmp/th/none") == -1, "trash: a missing file fails");
+    check(trash_empty() == 0 && stat("/tmp/th/.trash/a", &st) == -1 && stat("/tmp/th/.trash/d", &st) == -1, "trash: emptying deletes files and folders");
+    rmdir("/tmp/th/.trash");
+    rmdir("/tmp/th");
+    if (old_home)
+        setenv("HOME", old_home, 1);
+    else
+        unsetenv("HOME");
+    free(old_home);
+}
+
 // the screen's "WxH BOOTWxBOOTH" from /dev/fbmode, or "" without a virtio-gpu's answer
 static void read_fbmode(char *text, size_t size)
 {
@@ -896,6 +925,13 @@ static void vui_key(vui_window *win, int code)
 // changed are presented: wm shows a marker we left in a row that was presented and not one in a
 // row that was not
 static char dialog_path[256];
+static int menu_picked;
+
+static void menu_done(int index, void *ctx)
+{
+    (void)ctx;
+    menu_picked = index;
+}
 
 static void dialog_done(const char *path, void *ctx)
 {
@@ -1032,6 +1068,18 @@ static int vui_client(void)
         vui_key(dlg, 16); // q
         vui_key(dlg, VUI_KEY_ENTER);
         VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
+    }
+    // M32b: a menu: Down twice, Enter picks the second item once
+    static const char *const menu_items[] = { "one", "two", "three" };
+    menu_picked = -1;
+    vui_window *menu = vui_menu("Menu", menu_items, 3, menu_done, NULL);
+    VCHECK(menu != NULL && vui_update(menu) == 0);
+    if (menu)
+    {
+        vui_key(menu, 108);
+        vui_key(menu, 108);
+        vui_key(menu, VUI_KEY_ENTER);
+        VCHECK(menu_picked == 1);
     }
     // M32c: the theme is saved in ~/.config/theme and the window is drawn again
     setenv("HOME", "/tmp", 1);
@@ -2982,6 +3030,7 @@ int main(int argc, char **argv)
     test_audio();
     test_soundd();
     test_png();
+    test_trash();
     test_signals();
     test_signal_handlers();
     test_memory();

@@ -132,6 +132,10 @@ const char *vui_association(const char *path);
 int vui_open_file(const char *path);
 // Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
 vui_window *vui_message_box(const char *title, const char *text); // the text and an OK button
+// A menu: a window of the items; a click on one calls cb with its index (once) and closes it; Escape or the close
+// box call nothing. It is not a popup: wm places it like any window.
+typedef void (*vui_menu_cb)(int index, void *ctx);
+vui_window *vui_menu(const char *title, const char *const *items, int count, vui_menu_cb cb, void *ctx);
 // A file dialog: a list of `dir`'s entries and a name box. Open or Save, a double click on a file or Enter in
 // the name calls cb with the full path (once), then the dialog closes; Cancel and the close box call nothing.
 typedef void (*vui_path_cb)(const char *path, void *ctx);

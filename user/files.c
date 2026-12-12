@@ -1,6 +1,6 @@
 // File manager (M28f): the folder's entries in a list; a double click or Enter opens a folder, anything else in the program
 // its extension is associated with (M32b, /usr/share/associations; edit by default). Up goes to the parent.
-// shortcut: names with spaces cannot be passed on (wm's spawn splits at spaces); no copy, move or delete yet.
+// shortcut: names with spaces cannot be passed on (wm's spawn splits at spaces); no copy or move; delete is the trash (Actions).
 #include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
+#include "trash.h"
 
 static vui_widget *list, *path_label;
 static char cwd[PATH_MAX];
@@ -73,6 +74,39 @@ static void on_open(vui_widget *w, void *ctx)
     vui_open_file(path);
 }
 
+// the Actions menu (M32b): trash the selected entry, empty the trash, or look at it
+static void on_action(int item, void *ctx)
+{
+    (void)ctx;
+    char dir[PATH_MAX];
+    if (item == 0)
+    {
+        int i = vui_list_selected(list);
+        if (i < 0 || strcmp(vui_list_item(list, i), "../") == 0)
+            return;
+        char name[PATH_MAX];
+        snprintf(name, sizeof(name), "%s", vui_list_item(list, i));
+        if (trash_move(name) < 0)
+            vui_message_box("Trash", "Cannot move that to the trash.");
+        show();
+    }
+    else if (item == 1)
+    {
+        if (trash_empty() < 0)
+            vui_message_box("Trash", "Some of the trash could not be deleted.");
+        show();
+    }
+    else if (trash_dir(dir, sizeof(dir)) == 0 && chdir(dir) == 0)
+        show();
+}
+
+static void on_actions(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    static const char *const items[] = { "Move to the trash", "Empty the trash", "Show the trash" };
+    vui_menu("Actions", items, 3, on_action, NULL);
+}
+
 int main(void)
 {
     vui_window *win = vui_window_new("Files", 360, 0);
@@ -84,6 +118,7 @@ int main(void)
     vui_widget *root = vui_root(win);
     vui_widget *bar = vui_hbox(root);
     vui_button(bar, "Up", on_up, NULL);
+    vui_button(bar, "Actions", on_actions, NULL);
     path_label = vui_label(bar, "");
     list = vui_list(root, 16, NULL, NULL);
     vui_list_on_activate(list, on_open, NULL);
