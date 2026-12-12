@@ -1,5 +1,6 @@
-// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel) and the keyboard layout.
-// shortcut: no volume yet: /dev/dsp has no mixer until the sound server (M32a).
+// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout and
+// the master volume (the sound server, M32a).
+#include "sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <velos/vui.h>
@@ -15,6 +16,14 @@ static void on_layout(vui_widget *w, void *name)
 {
     (void)w;
     wm_layout(name);
+}
+
+static void on_volume(vui_widget *w, void *percent)
+{
+    (void)w;
+    int fd = sound_connect(); // shortcut: no slider widget in libvui yet, and the level isn't read back
+    if (fd >= 0)
+        sound_control(fd, SOUND_MASTER_VOLUME, atoi(percent)), close(fd);
 }
 
 int main(void)
@@ -43,5 +52,10 @@ int main(void)
     row = vui_hbox(root);
     for (int i = 0; i < 2; i++)
         vui_button(row, layouts[i], on_layout, (void *)layouts[i]);
+    vui_label(root, "Volume:");
+    row = vui_hbox(root);
+    static const char *const volumes[] = { "0", "25", "50", "75", "100" };
+    for (int i = 0; i < 5; i++)
+        vui_button(row, volumes[i], on_volume, (void *)volumes[i]);
     return vui_run(win);
 }

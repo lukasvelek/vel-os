@@ -31,6 +31,7 @@
 #include <shadow.h>
 #include "crypt.h"
 #include "raw_syscall.h"
+#include "sound.h"
 #include "wm.h"
 #include <velos/vui.h>
 
@@ -1064,6 +1065,73 @@ static void test_audio(void)
     int status;
     waitpid(pid, &status, 0);
     check(killed_by(status, SIGINT) && ms_since(&t0) < 1000, "/dev/dsp: a signal ends a waiting write");
+}
+
+// n clients of soundd each play 8 x 125 ms; the milliseconds they take, or -1 if one failed
+static long soundd_clients(const int16_t *tone, int n)
+{
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int kids[2];
+    for (int k = 0; k < n; k++)
+    {
+        kids[k] = fork();
+        if (kids[k] == 0)
+        {
+            int fd = sound_connect();
+            if (fd < 0 || sound_control(fd, SOUND_CLIENT_VOLUME, k ? 50 : 100) < 0)
+                _exit(1);
+            uint32_t header[2] = { SOUND_PCM, 48000 };
+            for (int i = 0; i < 8; i++)
+                if (write(fd, header, 8) != 8 || write(fd, tone, 48000) != 48000)
+                    _exit(1);
+            _exit(0);
+        }
+    }
+    int ok = 1;
+    for (int k = 0; k < n; k++)
+    {
+        int status;
+        waitpid(kids[k], &status, 0);
+        ok &= exited_with(status, 0);
+    }
+    return ok ? ms_since(&t0) : -1;
+}
+
+// the sound server (M32a): the streams of two clients are mixed, not interleaved
+static void test_soundd(void)
+{
+    static int16_t tone[24000]; // 125 ms
+    for (int i = 0; i < 24000; i++)
+        tone[i] = i / 2 % 128 < 64 ? 6000 : -6000;
+    unlink(SOUND_SOCKET);
+    int srv = fork();
+    if (srv == 0)
+    {
+        execl("/bin/soundd", "soundd", (char *)NULL);
+        _exit(127);
+    }
+    int ctl = -1;
+    for (int i = 0; i < 50 && (ctl = sound_connect()) < 0; i++)
+        usleep(100000);
+    check(ctl >= 0, "soundd: listens on /tmp/sound");
+
+    // two clients playing a second each at once take about as long as one (interleaved, twice as long)
+    long one = soundd_clients(tone, 1), two = soundd_clients(tone, 2);
+    check(one >= 300 && two >= 0 && two < one * 14 / 10, "soundd: two clients play at once, mixed");
+
+    // a bad frame ends the connection; the server and the master volume are unharmed
+    int bad = sound_connect();
+    uint32_t junk[2] = { 99, 0 };
+    char c;
+    check(bad >= 0 && write(bad, junk, 8) == 8 && read(bad, &c, 1) == 0, "soundd: a frame of an unknown type ends the connection");
+    close(bad);
+    check(sound_control(ctl, SOUND_MASTER_VOLUME, 50) == 0 && sound_control(ctl, SOUND_MASTER_VOLUME, 100) == 0 && kill(srv, 0) == 0,
+          "soundd: sets the master volume");
+    close(ctl);
+    kill(srv, SIGTERM);
+    waitpid(srv, NULL, 0);
+    unlink(SOUND_SOCKET);
 }
 
 // a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go
@@ -2731,6 +2799,7 @@ int main(int argc, char **argv)
     test_devices();
     test_graphics();
     test_audio();
+    test_soundd();
     test_signals();
     test_signal_handlers();
     test_memory();

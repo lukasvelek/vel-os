@@ -90,8 +90,8 @@ static int greeter(char *user, size_t size)
 // the user's session; what wm's exit status asked for (wm.h), or -1
 static int session(struct passwd *pw)
 {
-    // the console's user gets the screen, the raw input devices and the sound (root's, 0600, at boot)
-    static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input", "/dev/dsp" };
+    // the console's user gets the screen and the raw input devices (root's, 0600, at boot); sound goes through soundd
+    static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input" };
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
         chown(devices[i], pw->pw_uid, pw->pw_gid);
 
@@ -125,6 +125,13 @@ int main(void)
         while ((n = read(fd, buf, sizeof(buf))) > 0)
             write(STDOUT_FILENO, buf, n);
         close(fd);
+    }
+
+    // the sound server (M32a); it owns /dev/dsp, so the session's user gets no direct access to it
+    if (fork() == 0)
+    {
+        execl("/bin/soundd", "soundd", (char *)NULL);
+        _exit(127);
     }
 
     // the clock from the network (M26f), in the background: DHCP may not be done yet, and it

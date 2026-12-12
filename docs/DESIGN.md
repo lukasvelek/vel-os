@@ -115,7 +115,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M30b | Partly done | Syscalls for big programs | `poll` with real readiness for pipes, sockets and ptys and no 64-fd limit, then `epoll` and `eventfd`; `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR`, `TCP_NODELAY`, `SO_REUSEADDR`), `accept4` flags (shortcut `sysdeps.cpp:603`); several 4 GiB `PROT_NONE` reservations committed later, fast RW/RX `mprotect`, `madvise(DONTNEED/FREE)`; `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`, `getrusage`, `fsync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`; QEMU with 4 GB of RAM | A test using `epoll`, `eventfd`, `socketpair` and three 4 GiB reservations passes in `make test`; an idle `epoll` loop uses no CPU. Needed by the Chromium (M34b), Python and SSH ports |
 | M31a | Partly done | TLS & HTTPS | mbedTLS port; `fetch https://` (port 443); CA bundle at `/etc/ssl/certs/ca-certificates.crt` shipped in the image and refreshed by a vpkg package; the right clock for certificate dates (RTC, M26f's SNTP); libcurl on top of mbedTLS, and `git` rebuilt with it (today `NO_CURL`/`NO_OPENSSL`); `vpkg` may use an `https://` mirror (the ed25519 signatures stay the trust root) | `fetch https://example.com` prints the page; a wrong host name, an expired certificate and an untrusted root are each refused; `git clone https://…` works |
 | M31b | Partly done | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
-| M32a | Planned | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
+| M32a | Partly done | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
 | M32b | Planned | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
 | M32c | Planned | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
 | M33a | Planned | Laptop input & buttons | I2C-HID touchpads and keyboards through ACPI (Intel LPSS/DesignWare I2C), PS/2 touchpads (Synaptics/ELAN) as a fallback; tap to click and two-finger scroll; backlight (ACPI `_BCM`, Intel PWM); lid switch, Fn and brightness keys; the battery applet from M29. Needs the real laptop M19 is waiting for: write against it, not against QEMU | The laptop's own touchpad moves the cursor and scrolls, the lid closes into suspend, brightness keys work |
@@ -747,6 +747,24 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   about a second, a signal ending a waiting write) and `wm sdltest` now also plays a second at
   22050 Hz mono through SDL, whose callback must run at the card's pace. DOOM's sound effects were
   checked in a recording.
+
+- **The sound server (M32a, `user/soundd.c`, protocol in `user/sound.h`).** init starts `soundd` as
+  root; it owns `/dev/dsp` (the session no longer chowns it to the user) and listens on `/tmp/sound`
+  (AF_UNIX, mode 0666). A client sends frames of an 8-byte header (type, length) and a payload: PCM in
+  the card's format, a client volume or the master volume (percent). Each client has a 16 KiB buffer
+  and soundd stops reading a full one, so its write blocks at the card's pace. Every round soundd takes
+  up to 4 KiB from each client, adds them with their volumes, scales by the master volume, clips, and
+  writes the result to the card; it opens the card for the first sound and closes it after 200 ms
+  without any. A closed client's buffered audio still plays. The SDL driver connects to soundd and
+  falls back to `/dev/dsp` when it isn't running; `soundd master N` and Settings' volume buttons set
+  the master volume. `make test` runs soundd, plays a second from one client and from two at once (the
+  two take under 1.4 times as long, not twice), checks a bad frame ends the connection and the
+  master volume is accepted.
+  Not done: resampling (clients send 48 kHz stereo; SDL converts), SDL setting a per-client volume,
+  reading the volume back (Settings shows no level, only buttons), a mix whose output was never
+  listened to or recorded (the test checks timing, not the samples), the SDL change itself (the SDL
+  port isn't built in the test environment: written, not compiled), DOOM plus a media player (no
+  player yet), and a sound-server socket the session's user can't be raced to in `/tmp`.
 
 ### How M25 works
 

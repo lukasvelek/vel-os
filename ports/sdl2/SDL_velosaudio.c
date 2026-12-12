@@ -1,6 +1,7 @@
-// SDL's audio driver for VEL OS: /dev/dsp, 48 kHz 16-bit stereo (SDL converts to it). SDL's audio
-// thread runs the program's callback and PlayDevice writes each buffer; the write blocks while the
-// card's ring is full, which paces the thread. It takes the place of SDL's dummy audio driver
+// SDL's audio driver for VEL OS: the sound server soundd (M32a) if it runs, else /dev/dsp; 48 kHz
+// 16-bit stereo (SDL converts to it). SDL's audio thread runs the program's callback and PlayDevice
+// writes each buffer; the write blocks while the server's buffer or the card's ring is full, which
+// paces the thread. It takes the place of SDL's dummy audio driver
 // (SDL_AUDIO_DRIVER_DUMMY), whose file isn't built.
 #include "../../SDL_internal.h"
 #include "SDL_audio.h"
@@ -9,20 +10,25 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 struct SDL_PrivateAudioData
 {
     int fd;
+    int server;    // fd is a connection to soundd (user/sound.h): each buffer goes as an 8-byte header and the samples
+    Uint8 *frame;  // the header (type 0 = PCM, length) then the mixbuf
     Uint8 *mixbuf; // what the callback fills, spec.size bytes
 };
 
 static void VELOS_PlayDevice(SDL_AudioDevice *_this)
 {
     struct SDL_PrivateAudioData *h = _this->hidden;
-    Uint32 done = 0;
-    while (done < _this->spec.size) {
-        ssize_t n = write(h->fd, h->mixbuf + done, _this->spec.size - done);
+    Uint8 *p = h->server ? h->frame : h->mixbuf;
+    Uint32 size = _this->spec.size + (h->server ? 8 : 0), done = 0;
+    while (done < size) {
+        ssize_t n = write(h->fd, p + done, size - done);
         if (n < 0 && errno == EINTR) {
             continue;
         }
@@ -45,7 +51,17 @@ static int VELOS_OpenDevice(SDL_AudioDevice *_this, const char *devname)
     if (!_this->hidden) {
         return SDL_OutOfMemory();
     }
-    _this->hidden->fd = open("/dev/dsp", O_WRONLY | O_CLOEXEC);
+    // the sound server if it runs, else the card itself
+    struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = "/tmp/sound" };
+    _this->hidden->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (_this->hidden->fd >= 0 && connect(_this->hidden->fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        _this->hidden->server = 1;
+    } else {
+        if (_this->hidden->fd >= 0) {
+            close(_this->hidden->fd);
+        }
+        _this->hidden->fd = open("/dev/dsp", O_WRONLY | O_CLOEXEC);
+    }
     if (_this->hidden->fd < 0) {
         int err = errno;
         SDL_free(_this->hidden);
@@ -56,7 +72,8 @@ static int VELOS_OpenDevice(SDL_AudioDevice *_this, const char *devname)
     _this->spec.format = AUDIO_S16LSB;
     _this->spec.channels = 2;
     SDL_CalculateAudioSpec(&_this->spec);
-    _this->hidden->mixbuf = SDL_malloc(_this->spec.size);
+    _this->hidden->frame = SDL_malloc(8 + _this->spec.size);
+    _this->hidden->mixbuf = _this->hidden->frame ? _this->hidden->frame + 8 : NULL;
     if (!_this->hidden->mixbuf) {
         close(_this->hidden->fd);
         SDL_free(_this->hidden);
@@ -64,13 +81,15 @@ static int VELOS_OpenDevice(SDL_AudioDevice *_this, const char *devname)
         return SDL_OutOfMemory();
     }
     SDL_memset(_this->hidden->mixbuf, _this->spec.silence, _this->spec.size);
+    Uint32 header[2] = { 0, _this->spec.size }; // little-endian, like the CPU
+    SDL_memcpy(_this->hidden->frame, header, 8);
     return 0;
 }
 
 static void VELOS_CloseDevice(SDL_AudioDevice *_this)
 {
-    close(_this->hidden->fd); // the card still plays what it has
-    SDL_free(_this->hidden->mixbuf);
+    close(_this->hidden->fd); // the card (or soundd) still plays what it has
+    SDL_free(_this->hidden->frame);
     SDL_free(_this->hidden);
 }
 
