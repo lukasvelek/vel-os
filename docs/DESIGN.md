@@ -115,9 +115,9 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M30b | Partly done | Syscalls for big programs | `poll` with real readiness for pipes, sockets and ptys and no 64-fd limit, then `epoll` and `eventfd`; `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR`, `TCP_NODELAY`, `SO_REUSEADDR`), `accept4` flags (shortcut `sysdeps.cpp:603`); several 4 GiB `PROT_NONE` reservations committed later, fast RW/RX `mprotect`, `madvise(DONTNEED/FREE)`; `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`, `getrusage`, `fsync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`; QEMU with 4 GB of RAM | A test using `epoll`, `eventfd`, `socketpair` and three 4 GiB reservations passes in `make test`; an idle `epoll` loop uses no CPU. Needed by the Chromium (M34b), Python and SSH ports |
 | M31a | Partly done | TLS & HTTPS | mbedTLS port; `fetch https://` (port 443); CA bundle at `/etc/ssl/certs/ca-certificates.crt` shipped in the image and refreshed by a vpkg package; the right clock for certificate dates (RTC, M26f's SNTP); libcurl on top of mbedTLS, and `git` rebuilt with it (today `NO_CURL`/`NO_OPENSSL`); `vpkg` may use an `https://` mirror (the ed25519 signatures stay the trust root) | `fetch https://example.com` prints the page; a wrong host name, an expired certificate and an untrusted root are each refused; `git clone https://…` works |
 | M31b | Partly done | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
-| M32a | Partly done | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
-| M32b | Partly done | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
-| M32c | Partly done | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
+| M32a | Partly done | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | *Left:* the SDL driver change is never compiled (SDL is not built in the test image), resampling to the card's rate, and nobody has listened to the mix. Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
+| M32b | Partly done | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | *Left:* a rich clipboard with MIME types (text and images work), network and battery applets, a file-type filter in the file dialog, and a hand test of the Actions menu, drags and the panel volume buttons. Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
+| M32c | Partly done | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | *Left:* the scale factor, a wallpaper picture, the time zone, network settings. Done: themes, wallpaper colour, lock screen, Print Screen, `~/.config`, autostart. Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
 | M33a | Planned | Laptop input & buttons | I2C-HID touchpads and keyboards through ACPI (Intel LPSS/DesignWare I2C), PS/2 touchpads (Synaptics/ELAN) as a fallback; tap to click and two-finger scroll; backlight (ACPI `_BCM`, Intel PWM); lid switch, Fn and brightness keys; the battery applet from M29. Needs the real laptop M19 is waiting for: write against it, not against QEMU | The laptop's own touchpad moves the cursor and scrolls, the lid closes into suspend, brightness keys work |
 | M33b | Planned | Wi-Fi | Pick the chipset from the laptop that exists (USB dongles with Realtek or MediaTek chips are the easy start; Intel `iwlwifi` is the hardest); a small `wlan` layer under `struct nic` (scan, association, WPA2-PSK, then WPA3-SAE), firmware blobs in `/lib/firmware` (check redistribution licences), `wpa_supplicant` ported or a minimal WPA2 supplicant; an applet to choose a network | The settings panel joins a WPA2 network and `fetch https://` works over it |
 | M34a | Planned | Browser: NetSurf | NetSurf with a wm frontend (its core in C; no V8-class JS engine, Duktape only), libcurl+mbedTLS (M31a), TrueType (M28d), clipboard (M28c), file dialog (M32b) for downloads. It needs only M31a, M28c and M28d, so it can go before M32 and M33 | `https://en.wikipedia.org` articles render and links, forms and text copy work; pages that need modern JS are known not to |
@@ -784,7 +784,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   Enter on an item calls `cb` with its index and closes it. No sub-menus, separators or shortcuts. The
   file manager's Actions button opens one: move the selected entry to the trash, empty the trash, show
   it (`user/trash.h`: `~/.trash`, a rename, so within one filesystem; a taken name gets .1, .2;
-  emptying deletes folders recursively). No restore: nothing remembers where a file came from.
+  emptying deletes folders recursively; restore is below).
   **Drag and drop**: `WM_REQ_DRAG` (while the left button is down in the sender's window) makes a label follow the
   pointer; when the button goes up over another window it gets `WM_DROP` with the position in it. The
   payload is a string in `/tmp/drag-<uid>` (`vui_drag_start`, `vui_drop_payload`, `vui_on_drop`); a
@@ -820,11 +820,6 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   it chooses a file that exists, and the file manager asks before it empties the trash. `make test` covers the
   blocking, Yes and No, and the overwrite question.
 Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup at the pointer, so under the click) of a static item array; the editor's File menu (Open, Save, Save As) uses it. No sub-menus, accelerators or keyboard walk along the bar.
-  **Desktop colour and autostart** (M32c): wm reads `~/.config/wallpaper` (a hex colour, default 204060, read
-  again every 5 s) and `~/.config/autostart` (one command line per line, `#` comments, started after the
-  session's programs); Settings has four colour buttons. Checked by a wm run with both files set (colour
-  pixels on screen, the autostarted program's file). Not done: a wallpaper picture, the scale factor, the
-  time zone (`/etc/localtime` is system wide and root's) and network settings; autostart has no editor.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
   `dark`; per-user config) is read when a libvui window is created, and every window checks the file's
@@ -850,10 +845,15 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   test` runs a wm with a client that types Ctrl+Alt+L, checks the window lost the keys and is not
   on the screen, types a wrong and then the right root password, checks none of the typing reached
   the window and that it has the keys again, and a second wm whose idle time is 2 s.
-  Not done: the scale factor (the font and widget sizes are fixed pixels), wallpaper, time zone and
-  network in Settings, autostart entries, a lock
+  Not done: the scale factor (the font and widget sizes are fixed pixels), a wallpaper picture, time zone and
+  network in Settings, a lock
   screen on a pointer-only click path (the password box has the focus; the pointer is not tested), and
   locking on suspend or lid close (no power management yet).
+  **Desktop colour and autostart** (M32c): wm reads `~/.config/wallpaper` (a hex colour, default 204060, read
+  again every 5 s) and `~/.config/autostart` (one command line per line, `#` comments, started after the
+  session's programs); Settings has four colour buttons. Checked by a wm run with both files set (colour
+  pixels on screen, the autostarted program's file). Not done: a wallpaper picture, the scale factor, the
+  time zone (`/etc/localtime` is system wide and root's) and network settings; autostart has no editor.
 
 ### How M25 works
 
