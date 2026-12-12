@@ -71,7 +71,7 @@ void input_key_set1(uint8_t b)
     poll_notify();
 }
 
-void input_mouse(uint8_t buttons, bool absolute, int32_t x, int32_t y)
+void input_mouse(uint8_t buttons, bool absolute, int32_t x, int32_t y, int32_t wheel)
 {
     static const uint16_t codes[] = { SYS_BTN_LEFT, SYS_BTN_RIGHT, SYS_BTN_MIDDLE };
     static int32_t last_x = -1, last_y = -1;
@@ -92,6 +92,8 @@ void input_mouse(uint8_t buttons, bool absolute, int32_t x, int32_t y)
         if (y != 0)
             push(SYS_EV_REL, SYS_REL_Y, y);
     }
+    if (wheel != 0)
+        push(SYS_EV_REL, SYS_REL_WHEEL, wheel);
     for (int i = 0; i < 3; i++)
         if ((buttons ^ mouse_buttons) & 1u << i)
             push(SYS_EV_KEY, codes[i], (buttons >> i) & 1);

@@ -158,6 +158,7 @@
 #define SYS_EV_REL     2 // code: SYS_REL_*; value: how far
 #define SYS_REL_X      0
 #define SYS_REL_Y      1
+#define SYS_REL_WHEEL  8 // value: notches, positive away from the user (up)
 #define SYS_EV_ABS     3 // code: SYS_ABS_*; value: where, in screen pixels (Linux: device units)
 #define SYS_ABS_X      0
 #define SYS_ABS_Y      1

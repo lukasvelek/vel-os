@@ -79,6 +79,22 @@ static int term_event(vui_widget *w, const struct vui_event *e)
             return 0;
         if (e->mods & VUI_ALT)
             buf[n++] = '\x1b';
+        if (e->ch >= 0x80) // UTF-8
+        {
+            int c = e->ch;
+            if (c < 0x800)
+            {
+                buf[n++] = (char)(0xC0 | c >> 6);
+                buf[n++] = (char)(0x80 | (c & 0x3F));
+            }
+            else
+            {
+                buf[n++] = (char)(0xE0 | c >> 12);
+                buf[n++] = (char)(0x80 | (c >> 6 & 0x3F));
+                buf[n++] = (char)(0x80 | (c & 0x3F));
+            }
+            break;
+        }
         char ch = (char)e->ch;
         if ((e->mods & VUI_CTRL) && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '[' && ch <= '_')))
             ch &= 0x1f; // Ctrl-C is 3: the tty turns it into SIGINT

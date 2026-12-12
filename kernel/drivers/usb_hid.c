@@ -13,7 +13,7 @@
 // speak the report protocol, like QEMU's usb-tablet: their report descriptor says where the
 // buttons, X and Y are. Keys go to the tty like PS/2 ones (to /dev/input while it is open);
 // mouse reports to /dev/input.
-// shortcut: no key repeat (USB keyboards leave it to the host), no caps lock or keypad;
+// shortcut: no key repeat here (wm repeats keys for its clients), no caps lock or keypad;
 // add them when the shell needs them
 
 int usb_keyboards, usb_mice;
@@ -29,7 +29,7 @@ struct hid {
     uint8_t *report;
     uint8_t last[8];    // keyboard: the previous report, to tell new key presses
     // report-protocol pointers: where the fields are; size 0 = not there
-    struct field buttons, x, y;
+    struct field buttons, x, y, wheel;
     bool absolute;
     int32_t max_x, max_y;
 };
@@ -123,7 +123,7 @@ static void mouse_report(void *arg, uint32_t len)
 {
     struct hid *h = arg;
     if (len >= 3)
-        input_mouse(h->report[0], false, (int8_t)h->report[1], (int8_t)h->report[2]);
+        input_mouse(h->report[0], false, (int8_t)h->report[1], (int8_t)h->report[2], len >= 4 ? (int8_t)h->report[3] : 0);
 }
 
 // f's bits of the report (at most 32), sign-extended if signed
@@ -151,7 +151,7 @@ static void pointer_report(void *arg, uint32_t len)
         x = (int64_t)x * fb->width / ((int64_t)h->max_x + 1);
         y = (int64_t)y * fb->height / ((int64_t)h->max_y + 1);
     }
-    input_mouse(get(h->report, len, h->buttons, false) & 7, h->absolute, x, y);
+    input_mouse(get(h->report, len, h->buttons, false) & 7, h->absolute, x, y, h->wheel.size ? get(h->report, len, h->wheel, true) : 0);
 }
 
 // Finds buttons, X and Y in a report descriptor (HID 1.11, 6.2.2): only what simple pointers use.
@@ -185,6 +185,8 @@ static bool parse_pointer(struct hid *h, const uint8_t *d, uint32_t n)
                     struct field f = { bit + k * size, size };
                     if (page == 9 && usage == 1 && size == 1)
                         h->buttons = (struct field){ f.bit, count < 3 ? count : 3 };
+                    else if (page == 1 && usage == 0x38 && size <= 32 && (v & 4))
+                        h->wheel = f;
                     else if (page == 1 && (usage == 0x30 || usage == 0x31) && size <= 32)
                     {
                         *(usage == 0x30 ? &h->x : &h->y) = f;

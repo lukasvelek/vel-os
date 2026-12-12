@@ -103,7 +103,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M26f | Done | System services | USB hot plug (port change events, hubs' status endpoints, stall recovery); a small `/proc` (process list, `meminfo`, `mounts`); hashed passwords (sha512-crypt or yescrypt behind `auth.h`, before the M27 greeter); DNS server from DHCP written to `resolv.conf`, clock sync with lwIP's SNTP, `clock_settime`, a time zone for `date` (see §7, "How M26f works") | A mouse plugged in after boot works; `ps` reads `/proc`; `/etc/shadow` holds no plain-text password; `date` prints the local time after an SNTP sync |
 | M26g | Done | UI library (`libvui`) | A client-side widget toolkit over the wm protocol, static `libvui.a` in `user/vui/`, installed as `<velos/vui.h>`; wm stays a pixel compositor and each app draws its own widgets into its shm buffer. A retained widget tree where every widget, built-in or the app's own, is a struct with `measure`/`layout`/`draw`/`event` ops; `vui_window_new`, vbox/hbox layout, label, button, textbox (also as a password field), checkbox, list, and `canvas` (raw pixels and events, for paint-style apps); callbacks such as `vui_button(parent, text, on_click, ctx)`; `vui_run` as the event loop (blocks in `poll` on the events fd, hit-tests pointer events, sends keys to the focused widget, Tab moves focus, redraws only invalidated widgets, then presents), with `vui_timer` and `vui_watch_fd` so apps never write their own loop; the 8x16 bitmap font Flanterm already has and a small colour theme (TrueType comes in M28); in wm: titles (`WM_REQ_TITLE`) and a `WM_FOCUS` event, with requests made tagged so later ones fit (see §7, "How M26g works") | `paint` is rebuilt on libvui with a Clear button, without a `usleep` loop; `make test` drives a test client with synthetic events and checks that a click calls the button's callback, typed keys reach the focused textbox, Tab moves focus and only the invalidated rows are presented |
 | M27 | Done | Desktop session by default | Terminal emulator (flanterm in user space, drawing into a wm buffer, on a pty); graphical greeter started by init instead of `/bin/login` (reuses `auth.h`, then runs `wm panel term` as the user, restarted when wm exits); "text mode" Limine entry and fallback to the text login if wm fails; a panic redraws the console over wm; panel (app list from `/usr/share/apps`, clock, window buttons, log out / reboot / shut down); `WM_SPAWN` (later AF_UNIX) to start apps from inside the session | VEL OS boots to the greeter, the user logs in, opens a terminal and apps from the panel and shuts down, never seeing the text console |
-| M28a | Planned | Input | Scroll wheel (USB HID and virtio-input to a new wm event); key repeat done in wm so every client gets it; double-click in libvui; keyboard layouts as a flat table (US, then Czech, no dead keys) chosen by a setting | Holding a key repeats it in the terminal, the wheel scrolls a libvui list, and Czech characters type in a textbox |
+| M28a | Done | Input | Scroll wheel (USB HID and virtio-input to a new wm event); key repeat done in wm so every client gets it; double-click in libvui; keyboard layouts as a flat table (US, then Czech, no dead keys) chosen by a setting | Holding a key repeats it in the terminal, the wheel scrolls a libvui list, and Czech characters type in a textbox |
 | M28b | Planned | Window management | Resize by dragging an edge, maximize/minimize/restore, Alt+Tab, cursor shapes (a request; wm draws the sprite), a `WM_RESIZE` event with libvui re-measuring, re-laying out and redrawing; every window's shm buffer is sized for the full screen up front, so a resize only changes the size in the protocol (no fd passing yet) | A window resizes, maximizes and minimizes, Alt+Tab switches windows, and the terminal reflows when resized |
 | M28c | Planned | Several windows & clipboard | wm over AF_UNIX (M26e) so new windows' shm fds can be passed; several windows per program, with libvui's `the_window` global replaced by a window list; a plain-text clipboard held in wm (copy and paste requests) used by libvui's textbox | One program opens two windows, and text copied in one program pastes in another |
 | M28d | Planned | Fonts | TrueType (libschrift or stb_truetype) behind libvui's text functions, with a font shipped in `root/`; widths measured from the font, not fixed at 8 pixels; the terminal keeps the bitmap font | Labels and textboxes render in TrueType |
@@ -397,7 +397,7 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   buttons, dx, dy) queue for `/dev/mouse`, which returns whole reports and never blocks.
 - **Mass storage** (`drivers/usb_storage.c`): bulk-only transport, SCSI READ/WRITE(10) on
   LUN 0 through a bounce page; the disk is `usb0` (partitions `usb0p1`, ...).
-- **Not done:** hubs (M19 added them), hot plug and stall recovery (M26f added them), key repeat,
+- **Not done:** hubs (M19 added them), hot plug and stall recovery (M26f added them), key repeat (wm does it, M28a),
   32-bit-only controllers. PS/2 still works; with no i8042 (`-M q35,i8042=off`) its init no
   longer spins.
 - **Testing.** Every QEMU run gets `qemu-xhci` with `usb-kbd`, `usb-mouse` and `usb-storage`
@@ -1097,6 +1097,21 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   terminal, Paint launched from the panel, and Log out back to the greeter. `make test` has no new
   M27 checks.
 
+### How M28 works
+
+- **M28a, input.** The kernel reports the wheel as `REL_WHEEL` on `/dev/input` (boot mice with a
+  4th report byte, and report-protocol pointers like QEMU's usb-tablet through their descriptor).
+  wm turns it into `WM_SCROLL` for the window under the pointer, repeats a held key itself (after
+  400 ms, then every 35 ms, to the window that has the keys; modifiers never repeat), and types with
+  a layout: `user/layout.h` has US and Czech (QWERTZ, the diacritics on the number row, a few AltGr
+  symbols), and `WM_KEY` carries the UTF-8 text in `text` with `c = 1`. The layout is `/etc/keymap`
+  at start or `WM_REQ_LAYOUT`. libvui uses that text for `vui_event.ch` (a code point; its own US
+  table remains for events a program makes up), counts double clicks (`clicks` = 2 on the second
+  press within 400 ms and 4 pixels), scrolls lists with the wheel (`VUI_SCROLL`) and calls a list's
+  `vui_list_on_activate` on a double click or Enter. The terminal sends UTF-8 to its shell.
+  Checked: `make test` (libvui: layout text, double click, wheel) and by hand in QEMU (Czech `y` types
+  `z`, a held key repeats). The wheel was not checked end to end: no app has a list yet.
+
 ### Automated testing (from M11)
 
 `make test` boots the test disk image headless in QEMU with a test `init`. The test init
@@ -1207,7 +1222,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/drivers/pty.c:121` | what the master writes that doesn't fit the slave's input ring is dropped |
 | `kernel/drivers/tty.c:95` | no job control stops, so VSUSP (Ctrl-Z) does nothing; add SIGTSTP with stopped processes |
 | `kernel/drivers/tty.c:196` | VMIN above 1 is taken as 1 and VTIME is only a timeout for the first byte (VMIN 0); count bytes and the time between them if a program needs it |
-| `kernel/drivers/usb_hid.c:16` | no key repeat (USB keyboards leave it to the host), no caps lock or keypad; add them when the shell needs them |
+| `kernel/drivers/usb_hid.c:16` | no key repeat here (wm repeats keys for its clients), no caps lock or keypad; add them when the shell needs them |
 | `kernel/drivers/usb_hid.c:148` | scaled to screen pixels: Linux says the range by ioctl, which we lack |
 | `kernel/drivers/usb_hid.c:158` | devices with report IDs (several reports) are refused; parse them when one needs it |
 | `kernel/drivers/xhci.c:552` | an unclaimed device keeps its slot and pages |
@@ -1299,7 +1314,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vui/vui.c:138` | one dirty rectangle, the union of everything invalidated; a list of rectangles if a window often changes in far apart places |
 | `user/vui/vui.c:715` | the textbox is ASCII only, with no selection, clipboard or undo; M28 brings the clipboard |
 | `user/vui/vui.c:1059` | one window per program (wm gives one buffer); M28 |
-| `user/vui/vui.c:1175` | US key layout only, and no key repeat (wm sends one press); layouts and repeat come in M28 |
+| `user/layout.h:4` | no dead keys (Czech ´ and ˇ type nothing), caps lock changes only a-z, AltGr has just the Czech symbols below; add more when someone needs them |
+| `user/vui/vui.c:737` | the textbox takes ASCII only until M28d makes it UTF-8, so Czech letters reach the terminal but not a textbox |
 | `kernel/drivers/virtio_gpu.c:131` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
 
 ## 11. Suggested additions

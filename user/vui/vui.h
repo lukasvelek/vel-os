@@ -35,14 +35,17 @@ enum { VUI_KEY = 1,        // a key press (not releases, and not Tab: that moves
        VUI_POINTER_DOWN,   // a button went down over the widget (it then gets the pointer until the button is up)
        VUI_POINTER_UP,
        VUI_POINTER_MOVE,   // over the widget, or any move while it has the pointer
-       VUI_POINTER_LEAVE };
+       VUI_POINTER_LEAVE,
+       VUI_SCROLL };       // the wheel turned over the widget (or a child that didn't use it): `delta` notches, up positive
 enum { VUI_SHIFT = 1, VUI_CTRL = 2, VUI_ALT = 4 };
 struct vui_event {
     int type;
     int x, y;    // pointer events: the position in the window
     int button;  // pointer events: 0 left, 1 right, 2 middle
+    int clicks;  // VUI_POINTER_DOWN: 1, or 2 for the second press of a double click (close in time and place)
+    int delta;   // VUI_SCROLL
     int key;     // VUI_KEY: the Linux key code
-    int ch;      // VUI_KEY: the character it types (US layout) or 0, whatever Ctrl and Alt are doing
+    int ch;      // VUI_KEY: the character it types in wm's layout (a Unicode code point) or 0, whatever Ctrl and Alt are doing
     int mods;    // VUI_SHIFT | VUI_CTRL | VUI_ALT
 };
 
@@ -117,6 +120,7 @@ int vui_list_add(vui_widget *list, const char *text);   // returns its index
 void vui_list_clear(vui_widget *list);
 int vui_list_count(vui_widget *list);
 const char *vui_list_item(vui_widget *list, int index);
+void vui_list_on_activate(vui_widget *list, vui_callback cb, void *ctx); // double click or Enter on the selected row
 int vui_list_selected(vui_widget *list);                // -1: none
 void vui_list_select(vui_widget *list, int index);      // does not call on_select
 

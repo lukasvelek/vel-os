@@ -663,6 +663,15 @@ static void vui_click(vui_widget *w, void *ctx)
     vui_clicks++;
 }
 
+static int vui_activated;
+
+static void vui_activate(vui_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    vui_activated++;
+}
+
 static void vui_send(vui_window *win, int type, int a, int b, int c)
 {
     struct wm_event e = { .type = (uint32_t)type, .a = a, .b = b, .c = c };
@@ -690,6 +699,10 @@ static int vui_client(void)
     vui_widget *label = vui_label(root, "libvui");
     vui_widget *text = vui_textbox(root, 12);
     vui_widget *button = vui_button(root, "Click", vui_click, NULL);
+    vui_widget *list = vui_list(root, 3, NULL, NULL);
+    vui_list_on_activate(list, vui_activate, NULL);
+    for (int i = 0; i < 10; i++)
+        vui_list_add(list, "row");
     int y0, y1;
     VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 == 0 && y1 == root->h && vui_presents(win) == 1);
     VCHECK(vui_update(win) == 0 && vui_presents(win) == 1); // nothing changed: nothing presented
@@ -729,6 +742,26 @@ static int vui_client(void)
     vui_send(win, WM_POINTER, bx, by, 1); // down, then up somewhere else: no click
     vui_send(win, WM_POINTER, 1, 1, 0);
     VCHECK(vui_clicks == 1);
+
+    // M28a: a layout's text (wm sets c = 1 and says what the key types), double click, the wheel
+    VCHECK(vui_update(win) == 0);
+    vui_focus(text);
+    struct wm_event k = { .type = WM_KEY, .a = 21, .b = 1, .c = 1 }; // the key US calls y; a Czech layout types z
+    strcpy(k.text, "z");
+    vui_handle_event(win, &k);
+    k.text[0] = 0; // a key that types nothing
+    vui_handle_event(win, &k);
+    VCHECK(strcmp(vui_textbox_text(text), "velz") == 0);
+    int lx = list->x + 10, ly = list->y + 1 + 18 * 1 + 5; // row 1
+    vui_send(win, WM_POINTER, lx, ly, 1);
+    vui_send(win, WM_POINTER, lx, ly, 0);
+    VCHECK(vui_activated == 0 && vui_list_selected(list) == 1);
+    vui_send(win, WM_POINTER, lx, ly, 1); // the second press right after: a double click
+    vui_send(win, WM_POINTER, lx, ly, 0);
+    VCHECK(vui_activated == 1);
+    int before = vui_presents(win);
+    vui_send(win, WM_SCROLL, -1, lx, ly); // the wheel down: the list shows later rows
+    VCHECK(vui_update(win) == 0 && vui_presents(win) == before + 1);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }

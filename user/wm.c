@@ -6,7 +6,8 @@
 // move it; its red box asks it to close. A program can start others (WM_REQ_SPAWN) and one can be
 // the panel (WM_REQ_PANEL): docked at the top, always on top, told about every window. That is
 // the desktop session (M27): `wm panel term`, started by init for the user who logged in.
-// Keys go to the top window. Ctrl+Alt+Backspace quits; wm also ends when its last program does.
+// Keys go to the top window, with what they type in the keyboard layout (layout.h; /etc/keymap or
+// WM_REQ_LAYOUT) and repeated while held. Ctrl+Alt+Backspace quits; wm also ends when its last program does.
 // Exit status: 0, or what the panel asked for (WM_REQ_QUIT), or 1 if wm could not start.
 #define _GNU_SOURCE // pipe2
 #include <errno.h>
@@ -20,7 +21,9 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <time.h>
 #include "raw_syscall.h"
+#include "layout.h"
 #include "vui/font8x16.h"
 #include "wm.h"
 
@@ -60,6 +63,12 @@ static int grab = -1;                     // the client a pressed button went do
 static int pointer_in = -1;               // the client the pointer was last reported to
 static int dirty_lo = 0, dirty_hi = 1 << 30; // rows to draw again: everything, at first
 static int exit_status;
+static int layout;                        // index in layouts[]
+// the key held down, repeated after REPEAT_DELAY and then every REPEAT_RATE ms, to the window that has the keys
+#define REPEAT_DELAY 400
+#define REPEAT_RATE  35
+static int repeat_code, repeat_target = -1;
+static long long repeat_due;
 static bool quit;
 
 static const char *const arrow[] = {
@@ -471,6 +480,10 @@ static void read_requests(int idx)
                     && !clients[r.width].panel)
                     raise_window(r.width);
                 break;
+            case WM_REQ_LAYOUT:
+                if (layout_find(r.text) >= 0)
+                    layout = layout_find(r.text);
+                break;
             case WM_REQ_QUIT:
                 if (idx == panel_idx)
                 {
@@ -562,6 +575,14 @@ static void click(bool left)
     }
 }
 
+// the wheel turned: to the window under the pointer
+static void scroll(int notches)
+{
+    int t = over_panel(px, py) ? panel_idx : window_at(px, py);
+    if (t >= 0 && py >= clients[t].y)
+        send(&clients[t], WM_SCROLL, notches, px - clients[t].x, py - clients[t].y);
+}
+
 // the pointer's new place and buttons, to whoever should have them
 static void report_pointer(void)
 {
@@ -579,6 +600,50 @@ static void report_pointer(void)
         send(&clients[t], WM_POINTER, px - clients[t].x, py - clients[t].y, buttons);
 }
 
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int key_mods; // 1 shift, 2 caps lock, 4 AltGr
+
+// a key press or release to the top window, with its text
+static void send_key(int code, bool pressed)
+{
+    if (top() < 0)
+        return;
+    struct client *c = &clients[top()];
+    const char *text = pressed ? layout_text(layout, code, key_mods & 1, key_mods >> 1 & 1, key_mods >> 2 & 1) : "";
+    send_event(c, WM_KEY, code, pressed, 1, text);
+}
+
+// modifiers and Ctrl and Alt never repeat
+static bool repeats(int code)
+{
+    return code != 42 && code != 54 && code != 29 && code != 97 && code != 56 && code != 100 && code != 58;
+}
+
+// the held key's next repeat, if it is due; returns ms until the next one (-1: none)
+static int repeat_tick(void)
+{
+    if (repeat_code == 0)
+        return -1;
+    long long now = now_ms();
+    if (repeat_target != top())
+    {
+        repeat_code = 0;
+        return -1;
+    }
+    while (repeat_due <= now)
+    {
+        send_key(repeat_code, true);
+        repeat_due += REPEAT_RATE;
+    }
+    return (int)(repeat_due - now);
+}
+
 // returns false to quit
 static bool handle_input(void)
 {
@@ -594,6 +659,8 @@ static bool handle_input(void)
                 px += e->value;
             else if (e->type == SYS_EV_REL && e->code == SYS_REL_Y)
                 py += e->value;
+            else if (e->type == SYS_EV_REL && e->code == SYS_REL_WHEEL)
+                scroll(e->value);
             else if (e->type == SYS_EV_ABS && e->code == SYS_ABS_X) // a tablet (QEMU's usb-tablet)
                 px = e->value;
             else if (e->type == SYS_EV_ABS && e->code == SYS_ABS_Y)
@@ -616,8 +683,23 @@ static bool handle_input(void)
                     alt = e->value != 0;
                 if (ctrl && alt && e->code == KEY_BACKSPACE && e->value)
                     return false;
-                if (top() >= 0)
-                    send(&clients[top()], WM_KEY, e->code, e->value != 0, 0);
+                if (e->code == 42 || e->code == 54)
+                    key_mods = e->value ? key_mods | 1 : key_mods & ~1;
+                else if (e->code == 100)
+                    key_mods = e->value ? key_mods | 4 : key_mods & ~4;
+                else if (e->code == 58 && e->value == 1)
+                    key_mods ^= 2;
+                if (e->value == 2) // the kernel's own repeat, if a device sends it: wm repeats
+                    continue;
+                send_key(e->code, e->value != 0);
+                if (e->value && repeats(e->code) && top() >= 0)
+                {
+                    repeat_code = e->code;
+                    repeat_target = top();
+                    repeat_due = now_ms() + REPEAT_DELAY;
+                }
+                else if (!e->value && e->code == repeat_code)
+                    repeat_code = 0;
             }
             else if (e->type == SYS_EV_SYN && (moved || clicked))
             {
@@ -673,8 +755,14 @@ int main(int argc, char **argv)
         return 1;
     }
     signal(SIGPIPE, SIG_IGN); // a client that exited: its read() of 0 says so
-    px = screen.width / 2;
-    py = screen.height / 2;
+    FILE *km = fopen("/etc/keymap", "r"); // one word, a layout's name
+    char name[16] = "";
+    if (km && fscanf(km, "%15s", name) == 1 && layout_find(name) >= 0)
+        layout = layout_find(name);
+    if (km)
+        fclose(km);
+    px = screen.width * 3 / 4; // not under the first window, which is in the middle
+    py = screen.height * 3 / 4;
 
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
@@ -703,7 +791,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (clients[i].pid != 0)
                 fds[n++] = (struct pollfd){ .fd = clients[i].requests, .events = POLLIN };
-        poll(fds, n, -1); // EINTR (a child exited) just goes round again
+        poll(fds, n, repeat_tick()); // EINTR (a child exited) just goes round again
     }
 
     for (int i = 0; i < MAX_CLIENTS; i++)

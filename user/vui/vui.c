@@ -45,6 +45,8 @@ struct vui_window {
     int dx0, dy0, dx1, dy1;     // what needs redrawing; empty when dx0 >= dx1
     int cx0, cy0, cx1, cy1;     // drawing is clipped to this
     int mods, buttons, pointer_x, pointer_y;
+    long long last_down_ms;     // the last button press, for double clicks
+    int last_down_x, last_down_y, last_down_button;
     bool caps;
     vui_window_cb on_close;
     void *close_ctx;
@@ -840,8 +842,8 @@ struct list {
     vui_widget base;
     char **items;
     int n, cap, rows, selected, top;
-    vui_callback on_select;
-    void *ctx;
+    vui_callback on_select, on_activate;
+    void *ctx, *activate_ctx;
 };
 
 #define ROW_H (VUI_FONT_H + 2)
@@ -906,10 +908,28 @@ static int list_event(vui_widget *w, const struct vui_event *e)
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         list_pick(w, l->top + (e->y - w->y - 1) / ROW_H);
+        if (e->clicks == 2 && l->selected >= 0 && l->on_activate)
+            l->on_activate(w, l->activate_ctx);
+        return 1;
+    }
+    if (e->type == VUI_SCROLL && l->n > l->rows)
+    {
+        int top = l->top - e->delta * 3;
+        top = top < 0 ? 0 : top > l->n - l->rows ? l->n - l->rows : top;
+        if (top != l->top)
+        {
+            l->top = top;
+            vui_invalidate(w);
+        }
         return 1;
     }
     if (e->type != VUI_KEY)
         return 0;
+    if (e->key == VUI_KEY_ENTER && l->selected >= 0 && l->on_activate)
+    {
+        l->on_activate(w, l->activate_ctx);
+        return 1;
+    }
     int at = l->selected < 0 ? 0 : l->selected;
     switch (e->key)
     {
@@ -968,6 +988,12 @@ void vui_list_clear(vui_widget *list)
     l->selected = -1;
     l->top = 0;
     vui_changed(list);
+}
+
+void vui_list_on_activate(vui_widget *list, vui_callback cb, void *ctx)
+{
+    ((struct list *)list)->on_activate = cb;
+    ((struct list *)list)->activate_ctx = ctx;
 }
 
 int vui_list_count(vui_widget *list) { return ((struct list *)list)->n; }
@@ -1190,8 +1216,8 @@ int vui_update(vui_window *win)
 
 // ---- input ----
 
-// Linux key codes to US characters: each row starts at its first code.
-// shortcut: US layout only and no key repeat (wm sends one press); layouts come in M28
+// Linux key codes to US characters: each row starts at its first code. Only for events that don't
+// come from wm with a layout (WM_KEY's c = 0): a program's or a test's own.
 static int key_char(int code, bool shift, bool caps)
 {
     static const struct { int first; const char *lower, *upper; } rows[] = {
@@ -1214,6 +1240,8 @@ static int key_char(int code, bool shift, bool caps)
     }
     return 0;
 }
+
+static long long now_ms(void);
 
 static void set_hover(vui_window *win, vui_widget *w)
 {
@@ -1263,6 +1291,14 @@ static void on_pointer(vui_window *win, int x, int y, int buttons)
                     }
             }
             e.type = VUI_POINTER_DOWN;
+            long long now = now_ms();
+            bool again = now - win->last_down_ms < 400 && b == win->last_down_button
+                         && abs(x - win->last_down_x) <= 4 && abs(y - win->last_down_y) <= 4;
+            e.clicks = again && win->last_down_ms >= 0 ? 2 : 1;
+            win->last_down_ms = e.clicks == 2 ? -1 : now; // a third press starts over
+            win->last_down_x = x;
+            win->last_down_y = y;
+            win->last_down_button = b;
             deliver(win->grab, &e);
         }
         else
@@ -1279,7 +1315,24 @@ static void on_pointer(vui_window *win, int x, int y, int buttons)
     }
 }
 
-static void on_key(vui_window *win, int code, bool pressed)
+// the first code point of a UTF-8 string, 0 if empty or not valid
+static int utf8_first(const char *s)
+{
+    unsigned char c = (unsigned char)s[0];
+    int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
+    if (n < 0)
+        return 0;
+    int cp = n == 0 ? c : c & (0x3F >> n);
+    for (int i = 1; i <= n; i++)
+    {
+        if (((unsigned char)s[i] & 0xC0) != 0x80)
+            return 0;
+        cp = cp << 6 | ((unsigned char)s[i] & 0x3F);
+    }
+    return cp;
+}
+
+static void on_key(vui_window *win, int code, bool pressed, const struct wm_event *from)
 {
     switch (code)
     {
@@ -1298,7 +1351,7 @@ static void on_key(vui_window *win, int code, bool pressed)
         return;
     }
     struct vui_event e = { .type = VUI_KEY, .key = code, .mods = win->mods };
-    e.ch = key_char(code, win->mods & VUI_SHIFT, win->caps);
+    e.ch = from->c ? utf8_first(from->text) : key_char(code, win->mods & VUI_SHIFT, win->caps);
     if (!deliver(win->focus, &e) && win->on_key)
         win->on_key(win, &e, win->key_ctx);
 }
@@ -1308,11 +1361,19 @@ void vui_handle_event(vui_window *win, const struct wm_event *e)
     switch (e->type)
     {
     case WM_KEY:
-        on_key(win, e->a, e->b != 0);
+        on_key(win, e->a, e->b != 0, e);
         break;
     case WM_POINTER:
         on_pointer(win, e->a, e->b, e->c & 7);
         break;
+    case WM_SCROLL:
+    {
+        struct vui_event s = { .type = VUI_SCROLL, .x = e->b, .y = e->c, .delta = e->a };
+        for (vui_widget *w = hit(win->root, e->b, e->c); w; w = w->parent)
+            if (deliver(w, &s))
+                break;
+        break;
+    }
     case WM_FOCUS:
         win->active = e->a != 0;
         if (win->focus)
