@@ -137,6 +137,10 @@ vui_window *vui_message_box(const char *title, const char *text); // the text an
 typedef void (*vui_path_cb)(const char *path, void *ctx);
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_path_cb cb, void *ctx);
 
+// Themes (M32c): "light" or "dark", saved in ~/.config/theme. Every libvui program follows a change, its own
+// windows at once and the others within a second, without a restart.
+void vui_theme_set(const char *name);
+
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
 void vui_list_clear(vui_widget *list);

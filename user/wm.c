@@ -11,6 +11,7 @@
 // Exit status: 0, or what the panel asked for (WM_REQ_QUIT), or 1 if wm could not start.
 #define _GNU_SOURCE // pipe2
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -27,6 +28,7 @@
 #include <time.h>
 #include "raw_syscall.h"
 #include "layout.h"
+#include "png.h"
 #include "vui/font8x16.h"
 #include "wm.h"
 
@@ -38,6 +40,7 @@
 #define KEY_LEFTCTRL 29
 #define KEY_LEFTALT  56
 #define KEY_BACKSPACE 14
+#define KEY_SYSRQ 99 // Print Screen
 
 struct client {
     int pid;            // 0: slot free
@@ -1003,6 +1006,21 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
+// Print Screen (M32c): the screen as it is now (the picture wm last drew, with the pointer if wm draws it) to
+// ~/screenshot-TIME.png, or /tmp. shortcut: a second screenshot in the same second replaces the first, and
+// nothing says it was taken
+static void screenshot(void)
+{
+    char path[PATH_MAX + 48];
+    const char *home = getenv("HOME");
+    snprintf(path, sizeof(path), "%s/screenshot-%ld.png", home ? home : "/tmp", (long)time(NULL));
+    if (png_write(path, back, screen.width, screen.height) < 0 && home)
+    {
+        snprintf(path, sizeof(path), "/tmp/screenshot-%ld.png", (long)time(NULL));
+        png_write(path, back, screen.width, screen.height);
+    }
+}
+
 static bool handle_input(void)
 {
     static bool ctrl, alt, moved, clicked;
@@ -1041,6 +1059,12 @@ static bool handle_input(void)
                     alt = e->value != 0;
                 if (ctrl && alt && e->code == KEY_BACKSPACE && e->value)
                     return false;
+                if (e->code == KEY_SYSRQ)
+                {
+                    if (e->value == 1)
+                        screenshot();
+                    continue;
+                }
                 if (alt && e->code == 15) // Alt+Tab: the window at the bottom comes up, so they take turns
                 {
                     if (e->value == 1 && norder > 1)

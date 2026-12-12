@@ -22,6 +22,9 @@
 #define MAX_WATCHES 8
 #define MAX_WINDOWS 8 // a program's windows
 
+static bool theme_load(void);
+static void theme_tick(vui_window *win, void *ctx);
+
 struct vui_theme vui_theme = {
     .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
     .border = 0x606060, .field = 0xFFFFFF, .field_fg = 0x000000, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
@@ -1457,6 +1460,8 @@ vui_window *vui_window_new(const char *title, int width, int height)
     win->root->win = win;
     ((struct box *)win->root)->padding = 8;
     ((struct box *)win->root)->spacing = 6;
+    theme_load(); // M32c: the user's theme, and a check once a second for a change
+    vui_timer(win, 1000, true, theme_tick, NULL);
     windows[nwindows++] = win;
     return win;
 }
@@ -2138,4 +2143,74 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, vui_p
     dialog_show(d);
     vui_focus(d->name);
     return d->win;
+}
+
+// ---- themes (M32c) ----
+// The theme is the word in ~/.config/theme, "light" (the default) or "dark". Every window checks the file's
+// time once a second and every window of the program is drawn again when it changes, so a running app follows
+// Settings without a restart. shortcut: a poll (one stat a second per window) instead of a change notification;
+// no scale factor (the font and the widgets' sizes are fixed pixels).
+
+static const struct vui_theme theme_light = {
+    .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
+    .border = 0x606060, .field = 0xFFFFFF, .field_fg = 0x000000, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
+    .disabled = 0x808080,
+};
+static const struct vui_theme theme_dark = {
+    .bg = 0x202428, .fg = 0xE0E0E0, .button = 0x3A3F46, .button_hot = 0x4A5058, .button_down = 0x2A2E33,
+    .border = 0x808890, .field = 0x15181B, .field_fg = 0xF0F0F0, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
+    .disabled = 0x707070,
+};
+
+static long long theme_seen = -1; // the file's time when it was last read
+
+static bool theme_path(char *path, size_t n)
+{
+    const char *home = getenv("HOME");
+    return home && snprintf(path, n, "%s/.config/theme", home) < (int)n;
+}
+
+// the theme in the file now; false if it is unchanged since the last call (a missing file is the light theme)
+static bool theme_load(void)
+{
+
+    char path[PATH_MAX + 32], word[16] = "";
+    struct stat st;
+    long long stamp = 0;
+    if (theme_path(path, sizeof(path)) && stat(path, &st) == 0)
+    {
+        stamp = (long long)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
+        FILE *f = fopen(path, "r");
+        if (f)
+            fscanf(f, "%15s", word), fclose(f);
+    }
+    if (stamp == theme_seen)
+        return false;
+    theme_seen = stamp;
+    vui_theme = strcmp(word, "dark") == 0 ? theme_dark : theme_light;
+    return true;
+}
+
+static void theme_tick(vui_window *win, void *ctx)
+{
+    (void)win, (void)ctx;
+    if (!theme_load())
+        return;
+    for (int i = 0; i < nwindows; i++)
+        vui_invalidate(windows[i]->root);
+}
+
+void vui_theme_set(const char *name)
+{
+    char dir[PATH_MAX + 32], path[PATH_MAX + 32];
+    if (!theme_path(path, sizeof(path)))
+        return;
+    snprintf(dir, sizeof(dir), "%s", path);
+    *strrchr(dir, '/') = '\0';
+    mkdir(dir, 0700);
+    FILE *f = fopen(path, "w");
+    if (f)
+        fprintf(f, "%s\n", strcmp(name, "dark") == 0 ? "dark" : "light"), fclose(f);
+    theme_seen = -1; // two changes in one clock tick have the same time
+    theme_tick(NULL, NULL);
 }

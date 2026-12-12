@@ -31,6 +31,7 @@
 #include <shadow.h>
 #include "crypt.h"
 #include "raw_syscall.h"
+#include "png.h"
 #include "sound.h"
 #include "wm.h"
 #include <velos/vui.h>
@@ -925,6 +926,17 @@ static int vui_client(void)
         vui_key(dlg, VUI_KEY_ENTER);
         VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
     }
+    // M32c: the theme is saved in ~/.config/theme and the window is drawn again
+    setenv("HOME", "/tmp", 1);
+    int before_theme = vui_presents(win);
+    vui_theme_set("dark");
+    char word[16] = "";
+    FILE *tf = fopen("/tmp/.config/theme", "r");
+    if (tf)
+        fscanf(tf, "%15s", word), fclose(tf);
+    VCHECK(vui_theme.bg == 0x202428 && strcmp(word, "dark") == 0 && vui_update(win) == 0 && vui_presents(win) == before_theme + 1);
+    vui_theme_set("light");
+    VCHECK(vui_theme.bg == 0xE0E0E0);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }
@@ -1159,6 +1171,22 @@ static void test_soundd(void)
     kill(srv, SIGTERM);
     waitpid(srv, NULL, 0);
     unlink(SOUND_SOCKET);
+}
+
+// the PNG writer of wm's screenshots (M32c): the layout of a 3x2 file (the decoder check was done on the host)
+static void test_png(void)
+{
+    static const uint32_t px[6] = { 0xFF0000, 0x00FF00, 0x0000FF, 1, 2, 3 };
+    struct stat st;
+    uint8_t file[128];
+    check(png_write("/tmp/t.png", px, 3, 2) == 0 && stat("/tmp/t.png", &st) == 0 && st.st_size == 88, "png: a 3x2 picture is 88 bytes");
+    int fd = open("/tmp/t.png", O_RDONLY);
+    long n = fd >= 0 ? read(fd, file, sizeof(file)) : 0;
+    check(n == 88 && memcmp(file, "\x89PNG\r\n\x1a\n", 8) == 0 && memcmp(file + 12, "IHDR", 4) == 0 && file[19] == 3 && file[23] == 2
+              && memcmp(file + 80, "IEND", 4) == 0 && file[8 + 25 + 8 + 2 + 5 + 1] == 0xFF && file[8 + 25 + 8 + 2 + 5 + 3] == 0,
+          "png: signature, IHDR, the first pixel, IEND");
+    close(fd);
+    unlink("/tmp/t.png");
 }
 
 // a child that blocks reading a pipe nobody writes to; *unblock_fd lets it go
@@ -2827,6 +2855,7 @@ int main(int argc, char **argv)
     test_graphics();
     test_audio();
     test_soundd();
+    test_png();
     test_signals();
     test_signal_handlers();
     test_memory();

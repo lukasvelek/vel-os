@@ -117,7 +117,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M31b | Partly done | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
 | M32a | Partly done | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
 | M32b | Partly done | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
-| M32c | Planned | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
+| M32c | Partly done | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
 | M33a | Planned | Laptop input & buttons | I2C-HID touchpads and keyboards through ACPI (Intel LPSS/DesignWare I2C), PS/2 touchpads (Synaptics/ELAN) as a fallback; tap to click and two-finger scroll; backlight (ACPI `_BCM`, Intel PWM); lid switch, Fn and brightness keys; the battery applet from M29. Needs the real laptop M19 is waiting for: write against it, not against QEMU | The laptop's own touchpad moves the cursor and scrolls, the lid closes into suspend, brightness keys work |
 | M33b | Planned | Wi-Fi | Pick the chipset from the laptop that exists (USB dongles with Realtek or MediaTek chips are the easy start; Intel `iwlwifi` is the hardest); a small `wlan` layer under `struct nic` (scan, association, WPA2-PSK, then WPA3-SAE), firmware blobs in `/lib/firmware` (check redistribution licences), `wpa_supplicant` ported or a minimal WPA2 supplicant; an applet to choose a network | The settings panel joins a WPA2 network and `fetch https://` works over it |
 | M34a | Planned | Browser: NetSurf | NetSurf with a wm frontend (its core in C; no V8-class JS engine, Duktape only), libcurl+mbedTLS (M31a), TrueType (M28d), clipboard (M28c), file dialog (M32b) for downloads. It needs only M31a, M28c and M28d, so it can go before M32 and M33 | `https://en.wikipedia.org` articles render and links, forms and text copy work; pages that need modern JS are known not to |
@@ -782,6 +782,22 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   applets (volume, network, battery), and a dialog that is modal, shows file types or asks before
   overwriting. A double click in the file manager was not tried by hand (the association lookup and
   the spawn call are what it runs).
+
+- **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
+  `dark`; per-user config) is read when a libvui window is created, and every window checks the file's
+  time once a second and draws its program's windows again when it changed, so a running app follows
+  Settings' Light and Dark buttons without a restart (`vui_theme_set` applies it at once in the program
+  that sets it). Screenshots: Print Screen in wm writes the picture wm last drew (with the pointer when
+  wm draws it) to `~/screenshot-TIME.png` (or `/tmp`), through `user/png.h`, a PNG writer with stored
+  (uncompressed) deflate blocks, so a 1280x800 shot is about 3 MB. It is in wm because a separate
+  program opening `/dev/fb0` would reset the screen mode when it closed it. `make test` checks that
+  the theme changes and is saved, that the window is presented again, and the layout of a small PNG; a
+  PNG of 200x150 and one of 6x4 were decoded on the host with zlib (CRCs and Adler-32 checked).
+  Not done, and not started: the **lock screen** (it needs wm to give all input to one window and a
+  setuid password check, and cannot be tested without injecting input into wm, so it is left out
+  rather than shipped untested), the scale factor (the font and widget sizes are fixed pixels),
+  wallpaper, time zone and network in Settings, autostart entries, and the Print Screen key itself
+  (no test sends it to wm).
 
 ### How M25 works
 

@@ -1,4 +1,4 @@
-// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout and
+// Settings (M28f): the screen's resolution (virtio-gpu; wm asks the kernel), the keyboard layout, the theme (M32c) and
 // the master volume (the sound server, M32a).
 #include "sound.h"
 #include <stdio.h>
@@ -24,6 +24,12 @@ static void on_volume(vui_widget *w, void *percent)
     int fd = sound_connect(); // shortcut: no slider widget in libvui yet, and the level isn't read back
     if (fd >= 0)
         sound_control(fd, SOUND_MASTER_VOLUME, atoi(percent)), close(fd);
+}
+
+static void on_theme(vui_widget *w, void *name)
+{
+    (void)w;
+    vui_theme_set(name);
 }
 
 int main(void)
@@ -52,6 +58,10 @@ int main(void)
     row = vui_hbox(root);
     for (int i = 0; i < 2; i++)
         vui_button(row, layouts[i], on_layout, (void *)layouts[i]);
+    vui_label(root, "Theme:");
+    row = vui_hbox(root);
+    vui_button(row, "Light", on_theme, "light");
+    vui_button(row, "Dark", on_theme, "dark");
     vui_label(root, "Volume:");
     row = vui_hbox(root);
     static const char *const volumes[] = { "0", "25", "50", "75", "100" };
