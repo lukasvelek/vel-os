@@ -34,6 +34,9 @@ struct block_dev *block_find(const char *name);
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf);
 int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // writeback: on the disk within a second
 void block_sync(void); // every write so far is on its disk when this returns (unmount, fsync)
+// M36g: sectors [first, first + count) of disk are encrypted on the medium (AES-256-XTS, the sector number from first as tweak): the
+// cache holds them in plain text, decrypting as the driver reads and encrypting as it writes. One range.
+void block_crypt_range(struct block_dev *disk, uint64_t first, uint64_t count, const uint8_t key[64]);
 // Any byte range at off bytes into d, through the cache: whole sectors go straight to buf,
 // parts of sectors are read (and for a write patched and written back). 0, -EINVAL or -EIO
 int block_access(struct block_dev *d, uint64_t off, void *buf, uint64_t len, bool write);

@@ -26,3 +26,9 @@ cp -r "$out/good" "$out/bad-pkg"
 printf x >> "$out/bad-pkg/deplib-1.0-1.vpkg"
 cp -r "$out/good" "$out/bad-index"
 sed -i '/^name = deplib$/{n;s/.*/version = 1.0-2/}' "$out/bad-index/index"
+
+# update folders (M36b) with a made-up kernel; bad-pkg's has the kernel changed after signing
+echo "FETCHED KERNEL" > "$tmp/kernel"
+sh tools/update.sh "$key" "$out/good/update" "$tmp/kernel" 1000
+cp -r "$out/good/update" "$out/bad-pkg/update"
+printf x >> "$out/bad-pkg/update/kernel-1000"

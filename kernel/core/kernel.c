@@ -18,6 +18,7 @@
 #include "drivers/keyboard.h"
 #include "drivers/pci.h"
 #include "drivers/block.h"
+#include "drivers/crypt.h"
 #include "drivers/tty.h"
 #include "drivers/usb.h"
 #include "drivers/audio.h"
@@ -202,6 +203,13 @@ static void smp_stress_test(uint32_t cpu_count)
 
 // The disk Limine loaded the kernel from holds the filesystems: the kernel's own partition is
 // the ESP (FAT32, mounted on /boot), and the first ext2 partition on that disk is the root.
+// a root on an encrypted partition (M36g): unlock it, mount what is inside
+static struct vnode *ext2_mount_unlocked(struct block_dev *d)
+{
+    struct block_dev *plain = crypt_unlock(d);
+    return plain != NULL ? ext2_mount(plain) : NULL;
+}
+
 static void mount_filesystems(struct limine_framebuffer *fb)
 {
     if (executable_file_request.response == NULL)
@@ -218,7 +226,7 @@ static void mount_filesystems(struct limine_framebuffer *fb)
             continue;
         if (memcmp(d->guid, part, 16) == 0)
             esp = d;
-        else if (root == NULL && (root = ext2_mount(d)) != NULL)
+        else if (root == NULL && ((root = ext2_mount(d)) != NULL || (root = ext2_mount_unlocked(d)) != NULL))
         {
             root_dev = d;
             kprintf("%s mounted as /\n", d->name);
@@ -319,6 +327,28 @@ static bool cmdline_has(const char *word)
     }
 
     return false;
+}
+
+// the number in the command line's word "key=N" (key includes the '='), or 0
+static int cmdline_number(const char *key)
+{
+    const char *s = kernel_cmdline();
+    size_t len = strlen(key);
+    while (*s)
+    {
+        while (*s == ' ')
+            s++;
+        if (strncmp(s, key, len) == 0)
+        {
+            int v = 0;
+            for (const char *d = s + len; *d >= '0' && *d <= '9'; d++)
+                v = v * 10 + (*d - '0');
+            return v;
+        }
+        while (*s && *s != ' ')
+            s++;
+    }
+    return 0;
 }
 
 // the whole command line, for /proc/cmdline
@@ -544,6 +574,10 @@ __attribute__((no_stack_protector)) void kmain(void)
     kprintf("cpu protection: NX, write protection%s%s\n", smep_enabled ? ", SMEP" : "", smap_enabled ? ", SMAP" : "");
     if (cmdline_has("test") || cmdline_has("selfhost") || cmdline_has("overflow"))
         panic_exits_qemu = true; // a test run: a panic fails it at once instead of hanging
+    panic_reboot_secs = cmdline_number("panic=");
+#ifdef CRASH_AT_early // make test-rollback's kernel that dies before anything can count it (M36e)
+    panic("make test-rollback: crashing early on purpose");
+#endif
     kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
             fb->width, fb->height, (unsigned)fb->bpp, fb->address);
     
@@ -610,6 +644,9 @@ __attribute__((no_stack_protector)) void kmain(void)
     if (cmdline_has("selfhost"))
         run_selfhost();
 
+#ifdef CRASH_AT_init // ... and one that dies with the disks mounted, just before init
+    panic("make test-rollback: crashing before init on purpose");
+#endif
     char *init_argv[] = { "/bin/init", NULL };
     int64_t init = process_spawn(init_argv[0], init_argv);
     if (init < 0)

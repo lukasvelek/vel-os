@@ -17,6 +17,7 @@ __attribute__((noreturn)) void panic(const char *fmt, ...);
 // isa-debug-exit: QEMU exits with status 1 (pass) or 3 (fail). Only present under make test.
 __attribute__((noreturn)) void qemu_exit(bool pass);
 extern bool panic_exits_qemu; // set under make test: panic() then calls qemu_exit(false)
+extern int panic_reboot_secs; // `panic=N` on the command line (M36d): panic() restarts the machine after N seconds
 
 extern uint64_t __stack_chk_guard; // the stack canary (-fstack-protector), set once in kmain
 

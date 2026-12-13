@@ -4,11 +4,13 @@
 // WM_WINDOW events; a click raises it, or hides it if it has the keys; a hidden one is in parentheses), the clock, and Log out, Restart and Shut down, which end
 // wm with the status init acts on (wm.h, WM_REQ_QUIT). A volume applet sits before the clock.
 #include <dirent.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
@@ -153,6 +155,50 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
     show_windows();
 }
 
+// M36c: `vupdate check` runs in a child 40 s after login and every 6 hours; when it says a newer kernel is in the repository
+// (its answer is in /tmp/vupdate-<uid>/result) the panel says so once per version. shortcut: no retry after a failed check until
+// the next 6 hours
+static pid_t check_pid;
+static char noticed[16];
+
+static void check_updates(int ticks)
+{
+    int status;
+    if (check_pid > 0 && waitpid(check_pid, &status, WNOHANG) == check_pid)
+    {
+        check_pid = 0;
+        char path[64], line[64] = "";
+        snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
+        FILE *f = fopen(path, "r");
+        if (f)
+        {
+            if (fgets(line, sizeof(line), f) == NULL)
+                line[0] = '\0';
+            fclose(f);
+        }
+        char version[16];
+        if (sscanf(line, "update available: %15s", version) == 1 && strcmp(version, noticed) != 0)
+        {
+            snprintf(noticed, sizeof(noticed), "%s", version);
+            char text[40];
+            snprintf(text, sizeof(text), "System update %s available", version);
+            wm_notify(text);
+        }
+    }
+    if (check_pid <= 0 && (ticks == 40 || ticks % 21600 == 0))
+    {
+        check_pid = fork();
+        if (check_pid == 0)
+        {
+            int null = open("/dev/null", O_WRONLY);
+            dup2(null, STDOUT_FILENO);
+            dup2(null, STDERR_FILENO);
+            execl("/bin/vupdate", "vupdate", "check", (char *)NULL);
+            _exit(127);
+        }
+    }
+}
+
 static void add_apps(vui_widget *bar);
 
 static void tick(vui_window *w, void *ctx)
@@ -162,6 +208,7 @@ static void tick(vui_window *w, void *ctx)
     static int ticks;
     if (ticks++ % 5 == 0)
         refresh();
+    check_updates(ticks);
     struct stat st;
     if (stat("/usr/share/apps", &st) == 0 && st.st_mtime != apps_mtime) // a package added or removed one
     {

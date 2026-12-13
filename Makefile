@@ -182,6 +182,7 @@ $(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh 
 build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
 build/ports/nano/installed build/ports/less/installed: build/ports/ncurses/installed # built against the ncurses port
 build/ports/tmux/installed: build/ports/ncurses/installed build/ports/libevent/installed
+build/ports/htop/installed build/ports/vim/installed: build/ports/ncurses/installed
 build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
 build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
@@ -214,8 +215,9 @@ build/vpkg.pub: $(VPKG_KEY)
 	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
 
 .PHONY: repo
-repo: $(PACKAGES) $(VPKG_KEY)
+repo: $(PACKAGES) $(VPKG_KEY) build/kernel.elf
 	sh tools/repo.sh $(VPKG_KEY) build/repo $(PORTS:%=build/ports/%/pkg)
+	sh tools/update.sh $(VPKG_KEY) build/repo/update build/kernel.elf $$(git rev-list --count HEAD)
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -233,7 +235,7 @@ $(LIMINE)/limine:
 ESP_MB := 64
 ROOT_MB := 1024
 IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub $(SHARED_LIBS) \
-	$(ROOT_FILES) $(LIMINE)/limine
+	$(ROOT_FILES) $(LIMINE)/limine build/vboot.efi
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
@@ -267,8 +269,9 @@ define build_img
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
 	mkfs.fat -F 32 -n VELOS-ESP $@.esp > /dev/null
-	mmd -i $@.esp ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine
-	mcopy -i $@.esp $(LIMINE)/BOOTX64.EFI ::/EFI/BOOT/
+	mmd -i $@.esp ::/EFI ::/EFI/BOOT ::/EFI/vel ::/boot ::/boot/limine
+	mcopy -i $@.esp build/vboot.efi ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i $@.esp $(LIMINE)/BOOTX64.EFI ::/EFI/vel/limine.efi
 	mcopy -i $@.esp $(LIMINE)/limine-bios.sys ::/boot/limine/
 	mcopy -i $@.esp build/kernel.elf ::/boot/kernel
 	mcopy -i $@.esp $(1) ::/boot/limine/limine.conf
@@ -401,3 +404,27 @@ selfhost-test: build/selfhost.img build/test-limine.conf $(DISKS)
 
 clean:
 	rm -rf build
+
+# M36d: vboot, the UEFI stage before Limine (boot/vboot.c): a PE image from clang's Windows target, linked by lld-link
+build/vboot.efi: boot/vboot.c
+	@mkdir -p build
+	clang --target=x86_64-unknown-windows -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -fshort-wchar \
+		-O2 -Wall -Wextra -c $< -o build/vboot.o
+	lld-link /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:x64 /out:$@ build/vboot.o
+
+# M36e: a kernel that crashes on purpose, on trial, must be replaced by the old one without anyone at the machine.
+# Needs M36d's vboot for the early crash; the init crash is caught by it too.
+.PHONY: test-rollback
+test-rollback: build/vel-os.img build/kernel-crash-early.elf build/kernel-crash-init.elf
+	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-early.elf $(OVMF) early
+	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-init.elf $(OVMF) init
+
+# M36g: the root partition as an encrypted volume (tools/vcrypt.c, kernel/lib/vcrypt.h); the kernel unlocks it with
+# the passphrase from its command line (crypttest) and boots to init; the disk must show no plain text
+build/vcrypt: tools/vcrypt.c kernel/lib/aes.c kernel/lib/vcrypt.c kernel/lib/monocypher/monocypher.c
+	@mkdir -p build
+	cc -O2 -Ikernel/lib -o $@ $^
+
+.PHONY: test-crypt
+test-crypt: build/vel-os.img build/vcrypt
+	sh tools/crypt-test.sh build/vel-os.img $(OVMF) build/vcrypt

@@ -1,0 +1,21 @@
+# vim, tiny-feature build on the ncurses port: no GUI, no scripting languages. The cache values answer the tests configure
+# would run on the target (cross build).
+version=9.1.0000-1
+desc="vim, a text editor"
+url=https://github.com/vim/vim/archive/refs/tags/v9.1.0000.tar.gz
+sha256=8d2a74e358be9cf260174e15e2e29dba4773f2670718b5bf728db6f54b90e25d
+
+build() {
+	nc=$DESTDIR/../../ncurses/root/usr
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --with-features=normal --disable-gui --without-x --disable-nls
+		--disable-selinux --disable-acl --disable-gpm --disable-sysmouse --disable-canberra --with-tlib=ncursesw
+		vim_cv_toupper_broken=no vim_cv_terminfo=yes vim_cv_tgetent=zero vim_cv_getcwd_broken=no vim_cv_stat_ignores_slash=no
+		vim_cv_memmove_handles_overlap=yes vim_cv_memcpy_handles_overlap=yes vim_cv_bcopy_handles_overlap=yes
+		CPPFLAGS=-I$nc/include LDFLAGS=-L$nc/lib"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { eval $tree/src/configure $args && echo "$args" > configured; }
+	make -j$JOBS vim
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/share/vim/vim91
+	strip -o $DESTDIR/usr/bin/vim vim
+	cp -r $tree/runtime/. $DESTDIR/usr/share/vim/vim91/
+	ln -sf vim $DESTDIR/usr/bin/vi
+}

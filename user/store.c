@@ -14,7 +14,7 @@
 
 #define MAX_PKGS 256
 
-static vui_widget *list, *status;
+static vui_widget *list, *status, *system_status;
 static char names[MAX_PKGS][64];
 
 static bool installed(const char *name)
@@ -23,6 +23,24 @@ static bool installed(const char *name)
     struct stat st;
     snprintf(path, sizeof(path), "/var/lib/vpkg/%s", name);
     return stat(path, &st) == 0;
+}
+
+// M36c: what the panel's `vupdate check` found (/tmp/vupdate-<uid>/result): "update available: N" or "up to date: N"
+static const char *system_line(char *buf, size_t size)
+{
+    char path[64], line[64] = "";
+    snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
+    FILE *f = fopen(path, "r");
+    if (f == NULL || fgets(line, sizeof(line), f) == NULL)
+        snprintf(buf, size, "System: not checked yet");
+    else
+    {
+        line[strcspn(line, "\n")] = '\0';
+        snprintf(buf, size, "System: %s", line);
+    }
+    if (f)
+        fclose(f);
+    return buf;
 }
 
 // reads the index: blocks of `key = value` lines, a blank line after each package
@@ -61,6 +79,8 @@ static void refresh(vui_window *win, void *ctx)
     if (keep >= 0 && keep < n)
         vui_list_select(list, keep);
     vui_label_set_text(status, n ? "[x] installed" : "No index yet: Update Index fetches it.");
+    char sys[80];
+    vui_label_set_text(system_status, system_line(sys, sizeof(sys)));
 }
 
 static void run_vpkg(const char *verb, const char *name)
@@ -76,6 +96,12 @@ static void on_update(vui_widget *w, void *ctx)
     run_vpkg("update", NULL);
 }
 
+static void on_system_update(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    run_vpkg("system-update", NULL);
+}
+
 static void on_install(vui_widget *w, void *remove)
 {
     (void)w;
@@ -88,6 +114,11 @@ static void on_install(vui_widget *w, void *remove)
 static int run_in_terminal(char **args)
 {
     char *argv[8] = { "/bin/sudo", "/bin/vpkg" };
+    if (strcmp(args[0], "system-update") == 0) // M36c: the kernel update, not a package
+    {
+        argv[1] = "/bin/vupdate";
+        args[0] = "fetch";
+    }
     int n = 2;
     for (; args[n - 2] && n < 6; n++)
         argv[n] = args[n - 2];
@@ -118,7 +149,9 @@ int main(int argc, char **argv)
     vui_button(bar, "Install", on_install, NULL);
     vui_button(bar, "Remove", on_install, (void *)1);
     vui_button(bar, "Update Index", on_update, NULL);
+    vui_button(bar, "System Update", on_system_update, NULL);
     status = vui_label(root, "");
+    system_status = vui_label(root, "");
     refresh(win, NULL);
     vui_timer(win, 2000, true, refresh, NULL);
     return vui_run(win);

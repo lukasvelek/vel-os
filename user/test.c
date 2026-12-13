@@ -3273,6 +3273,48 @@ static void test_vpkg(void)
     write_file("/etc/vpkg.conf", conf);
 }
 
+// M36b: vupdate fetch downloads the update the repository's signed manifest names, and checks it before it writes
+static void test_vupdate_fetch(void)
+{
+    char out[256], text[64], old[64];
+    mkdir("/tmp/vf", 0755);
+    mkdir("/tmp/vf/boot", 0755);
+    mkdir("/tmp/vf/boot/limine", 0755);
+    write_file("/tmp/vf/boot/kernel", "OLDKERNEL");
+    write_file("/tmp/vf/boot/version", "1\n");
+    write_file("/tmp/vf/boot/limine/limine.conf", "timeout: 2\n");
+    setenv("VUPDATE_BOOT", "/tmp/vf/boot", 1);
+
+    char *bad[] = { "/bin/vupdate", "fetch", "http://10.0.2.100/test-repo/bad-pkg/update", NULL };
+    int status = run_capture(bad, out, sizeof(out));
+    read_file("/tmp/vf/boot/kernel", text, sizeof(text));
+    check(exited_with(status, 1) && strcmp(text, "OLDKERNEL") == 0, "vupdate fetch refuses a kernel changed after the manifest was signed");
+
+    char *look[] = { "/bin/vupdate", "check", "http://10.0.2.100/test-repo/good/update", NULL };
+    status = run_capture(look, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "update available: 1000") != NULL, "vupdate check reads the repository's update manifest");
+
+    use_repo("good"); // no argument: the repo line of /etc/vpkg.conf plus /update
+    char *plain[] = { "/bin/vupdate", "check", NULL }; // M36c: what the panel runs; the store reads its answer from the file
+    char path[64], result[64];
+    snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
+    status = run_capture(plain, out, sizeof(out));
+    read_file(path, result, sizeof(result));
+    check(exited_with(status, 0) && strcmp(result, "update available: 1000\n") == 0,
+          "vupdate check with no argument asks the configured repository and leaves its answer for the panel and the store");
+    char *good[] = { "/bin/vupdate", "fetch", NULL };
+    status = run_capture(good, out, sizeof(out));
+    read_file("/tmp/vf/boot/kernel", text, sizeof(text));
+    read_file("/tmp/vf/boot/kernel.old", old, sizeof(old));
+    check(exited_with(status, 0) && strcmp(text, "FETCHED KERNEL\n") == 0 && strcmp(old, "OLDKERNEL") == 0,
+          "vupdate fetch installs the repository's kernel and keeps the old one");
+
+    status = run_capture(good, out, sizeof(out));
+    check(exited_with(status, 1), "vupdate fetch refuses a version that is not newer (a replayed manifest)");
+    unsetenv("VUPDATE_BOOT");
+}
+
+
 // ---- M22: what compilers and make need ----
 
 // prints "open" if fd is open in a freshly exec'd program, else "closed" (test --fd FD)
@@ -3570,6 +3612,7 @@ int main(int argc, char **argv)
     test_shell();
     test_ports();
     test_vpkg();
+    test_vupdate_fetch();
     test_cli_ports();
     test_vupdate();
     test_posix();

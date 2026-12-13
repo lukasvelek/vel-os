@@ -1,0 +1,15 @@
+# htop, a process viewer, on the ncurses port; reads /proc (processes, memory, cpu). No sensors, no capabilities.
+version=3.3.0-1
+desc="htop, a process viewer"
+url=https://github.com/htop-dev/htop/releases/download/3.3.0/htop-3.3.0.tar.xz
+sha256=a69acf9b42ff592c4861010fce7d8006805f0d6ef0e8ee647a6ee6e59b743d5c
+
+build() {
+	nc=$DESTDIR/../../ncurses/root/usr
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-unicode --disable-hwloc --disable-sensors --disable-capabilities
+		--disable-delayacct HTOP_NCURSESW_CONFIG_SCRIPT=/bin/false CFLAGS=-I$nc/include LDFLAGS=-L$nc/lib CPPFLAGS=-I$nc/include LIBS=-lncursesw"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { eval $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/htop htop
+}

@@ -1,0 +1,15 @@
+# rsync, over ssh (the dropbear port's client) or a plain daemon socket. No compression libraries, no checksum libraries.
+version=3.3.0-1
+desc="rsync, file synchronisation"
+url=https://download.samba.org/pub/rsync/src/rsync-3.3.0.tar.gz
+sha256=7399e9a6708c32d678a72a63219e96f23be0be2336e50fd1348498d07041df90
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-openssl --disable-xxhash --disable-zstd --disable-lz4
+		--disable-md2man --disable-iconv --disable-acl-support --disable-xattr-support --disable-locale --with-included-popt
+		--with-included-zlib --with-rsyncd-conf=/etc/rsyncd.conf"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { eval $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS rsync
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/rsync rsync
+}

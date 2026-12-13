@@ -20,6 +20,7 @@ OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 # vendored code (not ours to edit) calls callbacks through pointers of a compatible-in-practice
 # type (lwIP: netif_poll as a tcpip_callback_fn); UBSan's other checks stay on for it
 build/kernel/lib/%.o: CFLAGS += -fno-sanitize=function
+build/kernel/lib/monocypher/%.o: CFLAGS += -w # vendored (Argon2id, XChaCha20-Poly1305 for M36g)
 
 build/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -33,3 +34,11 @@ build/kernel.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
 -include $(OBJS:.o=.d) # headers each object was built from (-MMD), so changing one rebuilds them
+
+# M36e: kernels that crash on purpose (make test-rollback): kernel.c built with -DCRASH_AT_early or -DCRASH_AT_init
+build/crash-%/kernel.o: kernel/core/kernel.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DCRASH_AT_$* -c $< -o $@
+
+build/kernel-crash-%.elf: $(OBJS) build/crash-%/kernel.o linker.ld
+	$(LD) $(LDFLAGS) $(filter-out build/kernel/core/kernel.o,$(OBJS)) build/crash-$*/kernel.o -o $@

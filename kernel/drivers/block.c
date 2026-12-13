@@ -8,6 +8,7 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
+#include "lib/aes.h"
 
 static spinlock_t list_lock = SPINLOCK_INIT;
 static struct block_dev *devices;
@@ -171,6 +172,32 @@ static uint32_t take_run(struct block_dev *d, uint64_t lba, uint32_t max, bool s
     return n;
 }
 
+// --- M36g: an encrypted range of one disk. The cache holds its sectors in plain text; they are decrypted as they come
+// in from the driver and encrypted on their way out. One range (the root volume). shortcut: a second encrypted
+// volume needs a list here.
+static struct { struct block_dev *disk; uint64_t first, count; struct xts xts; } crypt_range;
+
+void block_crypt_range(struct block_dev *disk, uint64_t first, uint64_t count, const uint8_t key[64])
+{
+    xts_set_key(&crypt_range.xts, key, 32);
+    crypt_range.first = first;
+    crypt_range.count = count;
+    crypt_range.disk = disk;
+}
+
+static bool in_crypt_range(struct block_dev *d, uint64_t lba)
+{
+    return d == crypt_range.disk && lba >= crypt_range.first && lba - crypt_range.first < crypt_range.count;
+}
+
+// en- or decrypts the n sectors at lba in data (in place)
+static void crypt_sectors(struct block_dev *d, uint64_t lba, uint32_t n, uint8_t *data, bool decrypt)
+{
+    for (uint32_t k = 0; k < n; k++)
+        if (in_crypt_range(d, lba + k))
+            xts_crypt(&crypt_range.xts, lba + k - crypt_range.first, data + (uint64_t)k * d->sector_size, d->sector_size, decrypt);
+}
+
 #define RUN_MAX (PAGE_SIZE / 512) // sectors in one driver command (the drivers take a page)
 
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
@@ -197,6 +224,8 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
         // a miss: the missing sectors after it come in the same command, into run[0]'s page
         uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, true, run);
         bool ok = d->read(d, lba + i, n, run[0]->data) == 0;
+        if (ok && crypt_range.disk != NULL)
+            crypt_sectors(d, lba + i, n, run[0]->data, true);
         for (uint32_t k = 0; k < n; k++)
         {
             if (ok && k > 0)
@@ -262,7 +291,20 @@ static void write_out(struct centry *e)
     uint8_t *page = n > 1 ? PHYS_TO_VIRT(phys) : e->data;
     for (uint32_t k = 0; k < n && n > 1; k++)
         memcpy(page + (uint64_t)k * ss, run[k]->data, ss);
-    bool ok = d->write(d, e->lba, n, page) == 0;
+    bool ok;
+    bool crypt = crypt_range.disk != NULL && (in_crypt_range(d, e->lba) || in_crypt_range(d, e->lba + n - 1));
+    uint64_t enc = crypt ? pmm_alloc() : 0;
+    if (crypt && enc == 0)
+        ok = false; // no page to encrypt into: not written, retried at the next flush; plain text never goes to an encrypted range
+    else if (crypt)
+    {
+        memcpy(PHYS_TO_VIRT(enc), page, (uint64_t)n * ss); // the cache keeps the plain text
+        crypt_sectors(d, e->lba, n, PHYS_TO_VIRT(enc), false);
+        ok = d->write(d, e->lba, n, PHYS_TO_VIRT(enc)) == 0;
+        pmm_free(enc);
+    }
+    else
+        ok = d->write(d, e->lba, n, page) == 0;
     if (phys != 0)
         pmm_free(phys);
     if (!ok)

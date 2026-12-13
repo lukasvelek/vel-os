@@ -6,6 +6,7 @@
 #include "drivers/console.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/smp.h"
+#include "arch/x86_64/acpi.h"
 
 static spinlock_t print_lock = SPINLOCK_INIT_LEVEL(LOCK_LEAF); // also protects console_buf
 
@@ -168,12 +169,21 @@ void panic(const char *fmt, ...)
     symbols_backtrace((uint64_t)__builtin_frame_address(0));
     screen_panic_flush();
 
+    if (panic_reboot_secs > 0) // M36d: `panic=N` on the kernel command line: look at the message for N seconds, then restart
+    {
+        // shortcut: a counted loop, about a second per 300 million turns on a 3 GHz cpu; the timer is off in a panic
+        for (volatile uint64_t i = 0; i < (uint64_t)panic_reboot_secs * 300000000ULL; i++)
+            ;
+        acpi_reboot();
+    }
+
     if (panic_exits_qemu)
         qemu_exit(false);
 
     halt();
 }
 bool panic_exits_qemu;
+int panic_reboot_secs;
 
 void qemu_exit(bool pass)
 {
