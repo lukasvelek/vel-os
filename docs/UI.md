@@ -1,0 +1,398 @@
+# vel-os UI design
+
+Dec 13, 2026 · @Lukas Velek
+
+## Overview
+
+The vel-os desktop puts things where macOS does, with a look of its own: muted slate grays, a little depth, and color only where it helps you find something.
+
+- **Layout like macOS.** A panel across the top has the vel menu, the focused app's menus and a clock. A floating dock sits at the bottom. Window controls are on the left of the title bar.
+- **Look of its own.** Cool slate grays instead of light vibrancy. Soft, desaturated control colors that show only on the focused window. Opaque surfaces with no blur.
+- **Easy on a software compositor.** `user/wm.c` draws every pixel on the CPU and copies only changed rows to `/dev/fb0`. Everything here is solid fills, 1px lines, rounded corners and one optional cheap shadow. There is no blur, no gradient and no translucency except the shadow.
+- **Dark only for now.** The Dark mode toggle in Settings is a placeholder until a light palette is designed.
+
+All sizes are in pixels at 1× scale. The Interface size setting multiplies them (see Settings).
+
+## Screen layout
+
+The screen has three layers, drawn bottom to top: the desktop, the windows, then the panel and the dock. Menus and the pointer go above everything.
+
+| Layer | Position | Size | Notes |
+| --- | --- | --- | --- |
+| Panel | Top edge, full width | Height 26 (25 + 1px bottom line) | Always on top. Windows can't be moved under it. |
+| Work area | Between the panel and the dock zone | Screen height − 26 − 64 | Maximized windows fill this exactly. |
+| Dock zone | Bottom 64px | Dock height 54, 10px from the bottom edge | Centered horizontally, width fits its icons. |
+| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. |
+
+- **New windows** open at the centre of the work area. Each next one is offset 24px right and down. It wraps back to the start when it would go past the work area.
+- **Window placement:** a title bar can't go above the panel's bottom line (y ≥ 26). At least 40px of every title bar stays on screen horizontally, so a window can always be dragged back.
+- **Hidden dock** (setting): the dock slides out of view and the work area grows to the bottom edge. Moving the pointer to the bottom 2px shows it again.
+- **Smallest supported screen:** 1024 × 768. At 800 × 600 the panel drops the app's menus and shows only the vel menu, the app name and the clock.
+
+## Color palette
+
+The whole palette has 30 colors: mostly slate grays, three soft control colors and four muted accents. Values are `0x00RRGGBB`, the pixel format `wm.h` already uses. Put them in one shared header (for example `<velos/theme.h>`) as named constants, so `wm`, the panel and apps match.
+
+### Surfaces
+
+| Token | Hex | Used for |
+| --- | --- | --- |
+| `DESKTOP` | `#2B3038` | Desktop background when there's no wallpaper |
+| `CHROME` | `#1F2329` | Panel, dock background, search fields |
+| `OUTLINE` | `#15181C` | 1px outline of windows, dock and menus, panel bottom line, tab dividers |
+| `WINDOW` | `#2F343C` | Window content background (default) |
+| `TITLE_FOCUSED` | `#363B44` | Title bar of the focused window |
+| `TITLE_UNFOCUSED` | `#2A2F36` | Title bar of other windows, sidebars, tab strip, status bars |
+| `TITLE_LINE` | `#2A2E35` | 1px line under a title bar |
+| `CONTENT_DARK` | `#1C1F24` | Terminal and editor text area, active tab |
+| `CURRENT_LINE` | `#252A31` | Editor's current-line highlight |
+| `MENU` | `#262A31` | Menu background |
+| `HOVER` | `#3B414B` | Menu item hover, selected sidebar item, pressed panel item |
+| `SEPARATOR` | `#353A42` | Menu separators |
+| `ROW_LINE` | `#383D46` | Lines between Settings rows |
+| `TILE` | `#353A43` | Dock icon tiles |
+| `TILE_PRESSED` | `#454B55` | Dock tile while pressed or while its menu is open |
+| `CONTROL_OFF` | `#4A505A` | Unfocused window controls, toggle and slider track when off |
+
+### Text and icons
+
+| Token | Hex | Used for |
+| --- | --- | --- |
+| `TEXT_STRONG` | `#ECEEF1` | Focused window title, app name in the panel, clock, headings |
+| `TEXT` | `#D4D7DC` | Body text, menu items, terminal and editor text |
+| `TEXT_SECONDARY` | `#A3A8B0` | Panel menus, status icons, date, labels |
+| `TEXT_MUTED` | `#7E848D` | Unfocused titles, shortcuts in menus, status bar, placeholders |
+| `TEXT_FAINT` | `#5C626B` | Editor line numbers |
+| `ICON` | `#C4C8CF` | Default dock and sidebar icons, toggle knob when off |
+| `DOT` | `#AEB3BB` | Running-app dot under the dock, unsaved-tab dot |
+
+### Window controls (focused window only)
+
+| Token | Hex | Glyph shown on hover |
+| --- | --- | --- |
+| `CLOSE` | `#C9706A` | × in `#5A2420` |
+| `MINIMIZE` | `#C9A55E` | – in `#5A4313` |
+| `MAXIMIZE` | `#7FA97A` | + in `#2D4A2A` |
+
+### Accents
+
+Accents mark small things only: states, icons and syntax. They never fill a large area.
+
+| Token | Hex | Used for |
+| --- | --- | --- |
+| `ACCENT` | `#8FA9C4` | Selection outline, slider fill, links, terminal prompt, editor types and keywords |
+| `ACCENT_ON` | `#6F8BA8` | Toggle track when on |
+| `SAND` | `#B9A27A` | Folder icons, editor preprocessor and control keywords |
+| `SAGE` | `#9DB89A` | Editor strings |
+
+### Shadow
+
+`SHADOW` = black at 35% alpha. It's the only blended color (see Shapes and depth).
+
+## Typography, shapes and depth
+
+The UI uses one sans-serif font at three sizes and one monospace font. Shapes come from four corner radii and one shadow.
+
+### Fonts
+
+| Role | Font | Size | Weight | Used for |
+| --- | --- | --- | --- | --- |
+| UI | Inter (or another open sans, OFL licensed) | 12px | Regular | Menus, panel, labels, body text |
+| UI strong | Same | 12px | Medium (500) | Window titles, app name in the panel, the vel menu |
+| Small | Same | 11px | Regular | Status bars, section labels in menus, badges |
+| Heading | Same | 15px | Medium | Section headings inside apps |
+| Mono | JetBrains Mono or DejaVu Sans Mono | 12px, line height 20px | Regular | Terminal, editor |
+
+- Render with M28's libschrift or stb\_truetype, with grayscale anti-aliasing blended onto the known background color. Cache each glyph per size.
+- **Until fonts land:** use one built-in 8×16 bitmap font (the one flanterm uses is fine) for everything. Layouts below leave enough height for it.
+- Text is always sentence case: "Show all windows", not "Show All Windows".
+- Menu and button labels use an ellipsis (…) when the action opens a dialog or needs confirmation, as in "Shut down…".
+
+### Corner radii
+
+| Element | Radius |
+| --- | --- |
+| Windows | 8 |
+| Menus | 8 |
+| Dock | 14 |
+| Dock tiles | 10 |
+| Menu item highlight, sidebar item, panel item highlight, search field, wallpaper thumbnails | 5 or 6 |
+| Window controls, dots, toggle knobs | Full circle |
+
+Draw rounded corners with a precomputed coverage mask per radius (a small table of alpha values for one corner, mirrored to the other three). Only the outer corner pixels need blending.
+
+### Spacing
+
+The base unit is 4px. Common gaps are 4, 8, 12 and 16. Padding inside windows is 12 to 18px. Space between related items (icons in the dock, controls in the title bar) is 7 to 9px.
+
+### Depth
+
+- Every floating surface (window, dock, menu) has a 1px `OUTLINE` border. That border alone already separates it from what's behind.
+- **Shadow** (optional, behind a setting or a compile flag): a 35% black shadow offset 6px down, spread about 18px. A cheap version: three stacked rounded rectangles at growing size and falling alpha (20%, 10%, 5%), offset 4px down. Menus use a slightly stronger one.
+- Mark the shadow area as dirty when a window moves, or trails stay on screen.
+- Stacking is shown by the title bar's color and the controls: the focused window has a lighter bar and colored controls. There is no glow or colored focus ring.
+
+## Windows
+
+Every window has a 30px title bar with three round controls on the left and a centred title. Focus shows in the title bar's color and the controls' color.
+
+### Title bar
+
+| Part | Measure |
+| --- | --- |
+| Title bar height | 30, plus a 1px `TITLE_LINE` under it |
+| Controls | 12px circles, centres at x = 18, 37, 56 from the window's left edge, vertically centred |
+| Control hit area | 20 × 20 around each centre, so they're easy to click |
+| Title | Centred on the whole window width, UI strong 12px. Reserved space: 70px on each side. A long title is cut with … |
+| Window outline | 1px `OUTLINE` all round, radius 8. Content is clipped to the inner rounded shape |
+
+### States
+
+| State | Title bar | Controls | Title text |
+| --- | --- | --- | --- |
+| Focused | `TITLE_FOCUSED` | `CLOSE`, `MINIMIZE`, `MAXIMIZE` | `TEXT_STRONG` |
+| Focused, pointer over the control group | Same | Same, plus × – + glyphs on all three | Same |
+| Pressed control | Same | That control darkened 15% | Same |
+| Unfocused | `TITLE_UNFOCUSED` | All `CONTROL_OFF` | `TEXT_MUTED` |
+| Unfocused, pointer over the control group | Same | Colored with glyphs, so you can close a back window without raising it | Same |
+
+### Behavior
+
+- **Click anywhere** in a window to raise and focus it. A click on a control of a back window acts without raising it.
+- **Drag the title bar** to move. The window keeps the placement limits from Screen layout.
+- **Double-click the title bar** to maximize or restore.
+- **Close** sends `WM_CLOSE` to the program, as today. The program decides whether to exit or ask to save.
+- **Minimize** hides the window. Its app keeps the running dot in the dock. Click the dock tile, or pick the window in the dock menu, to bring it back.
+- **Maximize** fills the work area exactly (between panel and dock). Clicking again restores the previous size and place. Dragging a maximized window's title bar restores it under the pointer.
+- **Resize** from any edge or corner. The grab area is 6px wide, half outside and half inside the outline. Minimum window size: 200 × 120. The pointer changes to a resize arrow over the grab area.
+- **Keyboard:** Alt+Tab cycles windows, Alt+F4 or Ctrl+W asks the focused window to close, Ctrl+Q quits the focused app.
+
+## Top panel and vel menu
+
+The panel is a solid 26px strip across the top. The left side holds the vel menu, the focused app's name and its menus. The right side holds status icons, the date and the clock.
+
+### Panel layout
+
+| Part | Detail |
+| --- | --- |
+| Background | `CHROME`, 1px `OUTLINE` line at the bottom |
+| Padding | 12px left and right. 16px between items |
+| vel menu | The word "vel", UI strong, `TEXT_STRONG` |
+| App name | Name of the focused window's app, UI strong, `TEXT_STRONG`. "Desktop" when nothing has focus |
+| App menus | File, Edit, View, Window and the app's own menus, UI 12px, `TEXT_SECONDARY` |
+| Status icons | Sound and network, 15px icons, `TEXT_SECONDARY`, 16px apart. More later (battery in M29) |
+| Date | "Sat 5 Dec", `TEXT_SECONDARY`. Hidden when "Show date in panel" is off |
+| Clock | "21:08", 24-hour, `TEXT_STRONG`. Updates once a minute, on the minute |
+
+- **Hover and press:** a pressed or open item gets a `HOVER` rounded rectangle (radius 5) behind it, 8px wider than the text on each side and 2px taller. There's no hover color without a press.
+- **Opening menus:** a click opens the item's menu under it, top edge 4px below the panel. While one menu is open, moving the pointer over another panel item switches to its menu. A click outside or Esc closes it.
+- Clicking the clock opens a small calendar for the month. This can come later.
+
+### vel menu
+
+The vel menu opens from the top-left corner (x = 6, y = 30), about 220px wide. Items, top to bottom:
+
+1. About vel-os
+2. *separator*
+3. Settings… (settings icon)
+4. Packages… (package icon), with a badge such as "2 updates" on the right when updates are waiting
+5. *separator*
+6. Recent apps › (submenu of the last 5 apps started)
+7. *separator*
+8. Force quit… with the shortcut Ctrl Alt Esc
+9. *separator*
+10. Lock screen
+11. Log out lukas… (the user's name)
+12. Restart…
+13. Shut down…
+
+Log out, Restart and Shut down ask for confirmation in a small centred dialog. Any app with unsaved work can cancel it.
+
+**Badge:** `HOVER` pill (radius 7), Small 11px text in `ICON`, 6px side padding, aligned right.
+
+## Dock
+
+The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running.
+
+### Dock layout
+
+| Part | Detail |
+| --- | --- |
+| Bar | `CHROME`, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
+| Tile | 38 × 38, `TILE`, radius 10, 9px apart |
+| Icon | 20px, centred on the tile. `ICON` by default, or the app's own muted tint (folders `SAND`, editor `ACCENT`) |
+| Running dot | 4px circle, `DOT`, centred 6px below the tile |
+| Order | Pinned apps in the order the user set, then running apps that aren't pinned. Settings is last |
+
+### Dock behavior
+
+- **Click** a tile: if the app isn't running, start it. If it is, raise its most recent window. If all its windows are minimized, bring them back.
+- **Press:** the tile turns `TILE_PRESSED` while the mouse button is down.
+- **Hover** for 600ms shows the app's name in a small tooltip 8px above the tile (`MENU` background, 1px `OUTLINE`, radius 5, UI 12px).
+- **Starting feedback:** the running dot blinks every 400ms until the app's first window appears, for at most 10 seconds.
+- No magnification and no bouncing.
+- The pinned list lives in a plain text file, one app id per line, for example `~/.config/dock`. The app list comes from `/usr/share/apps`, as the M27 plan says.
+
+### Dock icon menu (right-click)
+
+Right-click on a tile opens a menu above it. The menu's bottom edge sits 6px above the dock and it's centred on the tile, but kept on screen. The tile stays `TILE_PRESSED` while the menu is open.
+
+Items for a running app, top to bottom:
+
+1. "Windows" section label (Small, `TEXT_MUTED`), then one item per open window with its title. The focused window has a check mark, minimized windows are shown in `TEXT_MUTED`.
+2. *separator*
+3. New window with the shortcut Ctrl N
+4. Show all windows
+5. *separator*
+6. Keep in dock (pin icon when pinned), toggles pinning
+7. Open at login, toggles
+8. *separator*
+9. Quit with the shortcut Ctrl Q
+
+For an app that isn't running, show only Open, a separator, Keep in dock, Open at login.
+
+Apps that support only one window hide New window. Before M28's several windows per program, the Windows section has one item.
+
+## Menus
+
+The vel menu, the app menus, the dock menu and right-click menus inside apps are all one component.
+
+| Part | Detail |
+| --- | --- |
+| Box | `MENU`, 1px `OUTLINE`, radius 8, padding 5, shadow (35% black, 8px down, spread 22). Minimum width 180, grows to fit the longest label plus its shortcut |
+| Item | Height 24, 10px side padding, 8px between icon and label. Text UI 12px `TEXT` |
+| Icon (optional) | 14px, `TEXT`, left of the label. In a menu where some items have icons, items without one get 13px of empty space so labels line up |
+| Shortcut | Right-aligned, `TEXT_MUTED`, written as keys with spaces: "Ctrl Q", "Ctrl Alt Esc" |
+| Submenu arrow | 13px chevron, right-aligned, `TEXT_MUTED` |
+| Hover | `HOVER` rounded rectangle (radius 5) filling the item inside the padding |
+| Disabled item | Label in `TEXT_FAINT`, no hover |
+| Separator | 1px `SEPARATOR`, 6px inset from each side, 4px space above and below |
+| Section label | Small 11px, `TEXT_MUTED`, not clickable |
+| Check mark | 13px check in place of the icon |
+
+- **Opening:** the menu appears at once, with no animation. It flips to the other side when it would go off screen.
+- **Mouse:** an item acts on button release, so press-drag-release works. A submenu opens after 200ms of hovering, or at once on click.
+- **Keyboard:** Up and Down move the highlight, Enter picks, Right opens a submenu, Left or Esc closes one level.
+- Only one menu tree is open at a time. Opening another closes the first.
+
+## Widgets
+
+Apps need nine widgets for everything in these mockups. Build them in M28's UI library (microui or Nuklear), styled with the palette above.
+
+| Widget | Size | Look |
+| --- | --- | --- |
+| Toggle | 30 × 16, knob 12px, 2px inset | Off: track `CONTROL_OFF`, knob `ICON` on the left. On: track `ACCENT_ON`, knob `TEXT_STRONG` on the right. Click anywhere on the row to flip it |
+| Slider | Track 4px high, radius 2. Thumb 14px circle | Track `CONTROL_OFF`, filled part `ACCENT`, thumb `TEXT_STRONG`. Can have a small and a large "A" at each end for size settings |
+| Button | Height 26, 12px side padding, radius 6 | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
+| Text field | Height 26, 8px side padding, radius 6 | `CHROME` background, `TEXT`. Placeholder `TEXT_MUTED`. Focused: 1px `ACCENT` outline. Search fields start with a 12px search icon |
+| Sidebar list | Item height 26, 8px side padding, 8px between icon and label | Background `TITLE_UNFOCUSED`, width 150. Selected item: `HOVER` rounded rectangle (radius 5) |
+| Settings row | Height 36, label left, control right | 1px `ROW_LINE` under each row except the last |
+| Tabs | Strip height 28 | Strip `TITLE_UNFOCUSED`, 1px `OUTLINE` line under it and between tabs. Active tab `CONTENT_DARK` with `TEXT_STRONG`. Others `TEXT_MUTED` with an 11px × to close. Unsaved: a 6px `DOT` circle where the × would be, which turns into × on hover |
+| Status bar | Height 22 | `TITLE_UNFOCUSED`, 1px `OUTLINE` line on top, Small 11px `TEXT_MUTED`, 16px between items, 12px side padding |
+| Thumbnail picker | 64 × 40 tiles, radius 5, 8px apart | Selected: 2px `ACCENT` outline 1px outside the tile. Last tile is a dashed `CONTROL_OFF` box with a + to add one |
+
+Focus for keyboard users is the same 1px `ACCENT` outline on any widget. Tab and Shift+Tab move it.
+
+## Apps: Settings and Editor
+
+Settings and Editor are the two apps designed so far. Both use only the widgets above.
+
+### Settings
+
+Settings has a section list on the left and rows of options on the right. The window title is the name of the selected section.
+
+- **Window:** default 720 × 480, minimum 560 × 380. Content background `WINDOW`.
+- **Sidebar** (150px): a search field at the top, then the sections, each with a 14px icon: Display, Appearance, Keyboard, Mouse, Sound, Network, Users, About.
+- **Search** filters both sections and row labels as you type. A matching row's section is shown and the row gets a brief `HOVER` flash.
+- **Content:** 12px top and 18px side padding. A label in `TEXT_SECONDARY` above a group, then settings rows.
+- Changes apply at once. There is no Apply or OK button.
+
+| Section | Rows | Milestone |
+| --- | --- | --- |
+| Display | Resolution (list), Scale | M28 (virtio-gpu) |
+| Appearance | Wallpaper (thumbnail picker), Dark mode (toggle), Show date in panel (toggle), Hide dock automatically (toggle), Interface size (slider: 100%, 125%, 150%, 200%) | M28 |
+| Keyboard | Layout (English US, Czech), Key repeat delay and rate (sliders) | M28 |
+| Mouse | Pointer speed (slider), Double-click speed (slider), Natural scrolling (toggle) | M28 |
+| Sound | Output volume (slider), Output device (list) | M28 |
+| Network | Interface, address, DNS (read-only at first) | M28 |
+| Users | Change password, Full name | M28 |
+| About | vel-os version, kernel build, CPU, memory, disk | M28 (reads `/proc`) |
+
+Settings are saved per user in `~/.config/vel/settings`, one `key=value` per line. `wm` and the panel reread it when Settings sends a reload message.
+
+### Editor
+
+Editor is a plain text editor with tabs, line numbers, light syntax colors and a status bar.
+
+- **Window:** default 760 × 520. Title: "file name — folder", for example "hello.c — \~/user". The panel shows "Editor" and the menus File, Edit, View, Window.
+- **Layout from top:** title bar, tab strip (28px), text area (`CONTENT_DARK`), status bar (22px).
+- **Text area:** Mono 12px with 20px lines. Line numbers right-aligned in a gutter in `TEXT_FAINT`, 10px padding each side. 8px top padding.
+- **Current line:** `CURRENT_LINE` full width. Cursor: a 2px `TEXT_STRONG` bar, blinking every 530ms. Selection: `ACCENT` at 30% over the background.
+- **Status bar,** left: "Ln 5, Col 34". Right: indentation ("Spaces: 4"), encoding ("UTF-8"), line ending ("LF"), language ("C"). Clicking one of the right items opens a menu to change it.
+- **Syntax colors** (C, shell and Lua at first):
+
+| Kind | Color |
+| --- | --- |
+| Plain text, punctuation | `TEXT` |
+| Types (`int`, `void`, `struct`) | `ACCENT` |
+| Control keywords (`return`, `if`, `for`), preprocessor (`#include`) | `SAND` |
+| Strings and characters | `SAGE` |
+| Comments | `TEXT_MUTED` |
+| Numbers | `TEXT` |
+
+- **Files:** Ctrl N new, Ctrl O open, Ctrl S save, Ctrl Shift S save as, Ctrl W close tab. Closing a tab with unsaved changes asks "Save changes to hello.c?" with Don't save, Cancel and Save buttons, where Save is the default.
+- **Edit:** undo and redo (Ctrl Z, Ctrl Shift Z), cut, copy and paste with M28's clipboard, find (Ctrl F, a bar under the tabs), go to line (Ctrl G).
+
+## Implementation plan
+
+The design lands in three steps that follow the roadmap in `docs/DESIGN.md`. The first step needs no new protocol and can start now.
+
+### Step 1: restyle `wm.c` (now, no fonts needed)
+
+1. Add `<velos/theme.h>` with the palette constants and the sizes from this doc (`BAR 30`, `PANEL_H 26`, `DOCK_ZONE 64`, radii).
+2. In `wm.c`, change `BAR` from 18 to 30. Draw the title bar in `TITLE_FOCUSED` or `TITLE_UNFOCUSED`, then the 1px `TITLE_LINE` and the window outline.
+3. Move the close box from the right end of the bar to the left. Draw three 12px circles at x = 18, 37, 56. Change the click test (now `px >= c->x + c->w - CLOSE - 3`) to a 20 × 20 box around the first circle. Minimize and maximize are drawn but do nothing yet.
+4. Add rounded corners with a coverage mask, and the hover glyphs.
+5. Set the background to `DESKTOP` (now `0x204060`).
+6. Optional: the stacked-rectangle shadow. Measure dragging speed in QEMU without KVM before keeping it.
+
+### Step 2: panel and dock (M27)
+
+1. Add a built-in 8×16 bitmap font to draw the clock, titles and labels until real fonts land.
+2. Write `panel` as one client that draws both the top panel and the dock. `wm` starts it as in `wm panel term`.
+3. Add the protocol requests below that let the panel be a fixed, always-on-top surface without a title bar, and tell it which app has focus.
+4. vel menu actions: Log out ends `wm` (init restarts the greeter). Restart and Shut down run the existing `/bin/reboot` and `/bin/shutdown`. Starting apps uses `WM_SPAWN`.
+5. Keep the work area (between panel and dock) in `wm`, so new and dragged windows respect it.
+
+### Step 3: complete window manager and apps (M28)
+
+1. Fonts (libschrift or stb\_truetype) and the UI library with the widgets above.
+2. Window titles, minimize, maximize, resize, Alt+Tab, cursor shapes, double-click, several windows per program.
+3. App menus in the panel, the dock's window list, Force quit.
+4. Settings and Editor apps. A settings file and a reload message.
+
+### Protocol additions
+
+Today's protocol has one request (`wm_present`) and three events (`WM_KEY`, `WM_POINTER`, `WM_CLOSE`). The design needs these additions, all in `user/wm.h`:
+
+| Message | Direction | Purpose | Step |
+| --- | --- | --- | --- |
+| `WM_ROLE` | client → wm | Ask to be a `panel` surface: fixed position, always on top, no title bar, reserves screen space | 2 |
+| `WM_FOCUS` | wm → panel | Which app is focused now (its name), so the panel can show it | 2 |
+| `WM_SPAWN` | panel → wm | Start an app (already planned in M27) | 2 |
+| `WM_RUNNING` | wm → panel | An app started or exited, for the dock's running dots | 2 |
+| `WM_TITLE` | client → wm | Set the window title | 3 |
+| `WM_MINIMIZE`, `WM_MAXIMIZE`, `WM_RAISE` | panel → wm | Dock and menus act on windows | 3 |
+| `WM_RESIZE` | wm → client | The user resized or maximized the window, here is the new size | 3 |
+| `WM_WINDOWS` | wm → panel | List of an app's windows with title and state, for the dock menu | 3 |
+| `WM_MENUS` | client → wm → panel | The app's menu tree, so the panel can draw File, Edit, View | 3 |
+| `WM_KILL` | panel → wm | Force quit an app | 3 |
+| `WM_RELOAD` | settings → wm, panel | Reread the settings file | 3 |
+
+As M26e lands, these messages can move from pipes to AF\_UNIX sockets without changing their contents.
+
+### Open questions
+
+- Which font to ship. Inter is suggested, but anything OFL licensed with good small sizes works.
+- Whether the shadow stays on by default on slow machines.
+- A light palette, if Dark mode should really switch.

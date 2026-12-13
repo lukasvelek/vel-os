@@ -3112,6 +3112,10 @@ static void test_cli_ports(void)
     cli_check("/usr/bin/nano --version", "GNU nano", "nano reports its version");
     cli_check("/usr/bin/tmux -V", "tmux 3.5a", "tmux reports its version");
     cli_check("/usr/bin/curl --version", "mbedTLS", "curl reports its version and its TLS library");
+    cli_check("/usr/bin/tree -L 1 /etc 2>/dev/null", "/etc", "tree lists a directory");
+    cli_check("/usr/bin/rsync --version >/tmp/r.txt 2>/dev/null; read l < /tmp/r.txt; echo $l", "rsync version 3.3.0", "rsync reports its version");
+    cli_check("/usr/bin/vim --version >/tmp/v.txt 2>/dev/null; read l < /tmp/v.txt; echo $l", "VIM", "vim reports its version");
+    cli_check("cd /tmp && /usr/bin/vim -es -u NONE -c \"s/hello/vim/\" -c wq z.txt 2>/dev/null; cat z.txt", "vim", "vim edits a file in ex mode");
     unlink("/tmp/z.txt");
     unlink("/tmp/z.gz");
     unlink("/tmp/z.tar");
