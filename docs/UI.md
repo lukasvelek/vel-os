@@ -9,7 +9,7 @@ The vel-os desktop puts things where macOS does, with a look of its own: muted s
 - **Layout like macOS.** A panel across the top has the vel menu, the focused app's menus and a clock. A floating dock sits at the bottom. Window controls are on the left of the title bar.
 - **Look of its own.** Cool slate grays instead of light vibrancy. Soft, desaturated control colors that show only on the focused window. Opaque surfaces with no blur.
 - **Easy on a software compositor.** `user/wm.c` draws every pixel on the CPU and copies only changed rows to `/dev/fb0`. Everything here is solid fills, 1px lines, rounded corners and one optional cheap shadow. There is no blur, no gradient and no translucency except the shadow.
-- **Dark only for now.** The Dark mode toggle in Settings is a placeholder until a light palette is designed.
+- **Dark and light.** The Dark mode toggle in Settings switches to the light palette. Dark is the default.
 
 All sizes are in pixels at 1× scale. The Interface size setting multiplies them (see Settings).
 
@@ -88,6 +88,54 @@ Accents mark small things only: states, icons and syntax. They never fill a larg
 ### Shadow
 
 `SHADOW` = black at 35% alpha. It's the only blended color (see Shapes and depth).
+
+### Light palette
+
+The light palette uses the same token names, so code switches palettes, not colors. Dark stays the default. Setting theme=light in the settings file selects light, and wm, the panel and apps redraw on WM\_RELOAD. Accents are darker here, so text in them still reads at 4.5:1 or better on white.
+
+| Surface token | Light hex |
+| --- | --- |
+| `DESKTOP` | `#C9CED6` |
+| `CHROME` | `#ECEEF1` |
+| `OUTLINE` | `#B4BAC3` |
+| `WINDOW` | `#F7F8FA` |
+| `TITLE_FOCUSED` | `#E3E6EA` |
+| `TITLE_UNFOCUSED` | `#EEF0F3` |
+| `TITLE_LINE` | `#D5D9DF` |
+| `CONTENT_DARK` | `#FFFFFF` |
+| `CURRENT_LINE` | `#F0F3F7` |
+| `MENU` | `#FBFBFC` |
+| `HOVER` | `#DDE2E8` |
+| `SEPARATOR` | `#E1E4E8` |
+| `ROW_LINE` | `#E4E7EB` |
+| `TILE` | `#E0E4E9` |
+| `TILE_PRESSED` | `#CDD3DA` |
+| `CONTROL_OFF` | `#C3C9D1` |
+
+| Text, control and accent token | Light hex |
+| --- | --- |
+| `TEXT_STRONG` | `#1B1F24` |
+| `TEXT` | `#2B3038` |
+| `TEXT_SECONDARY` | `#555C66` |
+| `TEXT_MUTED` | `#6E757F` |
+| `TEXT_FAINT` | `#A4AAB2` |
+| `ICON` | `#4A515B` |
+| `DOT` | `#6B727C` |
+| `CLOSE` | `#D9746D` |
+| `MINIMIZE` | `#D6AE5E` |
+| `MAXIMIZE` | `#7FAE79` |
+| `ACCENT` | `#4F6F91` |
+| `ACCENT_ON` | `#5C7FA3` |
+| `SAND` | `#8A6C38` |
+| `SAGE` | `#4F7A4B` |
+
+- **Focused title bar** is darker than unfocused in light mode, so the focused window still stands out.
+- **Editor and terminal** text area (CONTENT\_DARK) is white in light mode. TEXT\_FAINT is for line numbers only, never body text.
+- **Window controls** keep the same glyph colors as in dark mode.
+- **Knobs and thumbs:** the toggle knob (on) and slider thumb are white with a 1px OUTLINE ring, instead of TEXT\_STRONG.
+- **Shadow:** black at 18% instead of 35%, because a stronger shadow looks dirty on light surfaces.
+- **Selection** in the editor: ACCENT at 20% instead of 30%.
+- The wallpaper stays as the user picked it. Only the solid DESKTOP color changes.
 
 ## Typography, shapes and depth
 
@@ -395,4 +443,3 @@ As M26e lands, these messages can move from pipes to AF\_UNIX sockets without ch
 
 - Which font to ship. Inter is suggested, but anything OFL licensed with good small sizes works.
 - Whether the shadow stays on by default on slow machines.
-- A light palette, if Dark mode should really switch.
