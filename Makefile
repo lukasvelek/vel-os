@@ -183,6 +183,7 @@ build/ports/git/installed: build/ports/zlib/installed # git links the zlib port'
 build/ports/nano/installed build/ports/less/installed: build/ports/ncurses/installed # built against the ncurses port
 build/ports/tmux/installed: build/ports/ncurses/installed build/ports/libevent/installed
 build/ports/vim/installed: build/ports/ncurses/installed
+build/ports/mandoc/installed build/ports/python/installed: build/ports/zlib/installed
 build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
 build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
@@ -428,3 +429,10 @@ build/vcrypt: tools/vcrypt.c kernel/lib/aes.c kernel/lib/vcrypt.c kernel/lib/mon
 .PHONY: test-crypt
 test-crypt: build/vel-os.img build/vcrypt
 	sh tools/crypt-test.sh build/vel-os.img $(OVMF) build/vcrypt
+
+# M36f: Secure Boot in OVMF with a key made on the spot (tools/secureboot-test.sh). SBTOOLS: a root with sbsign and
+# virt-fw-vars (apt-get download sbsigntool efitools python3-virt-firmware, dpkg -x into it)
+SBTOOLS ?= $(HOME)/sbtools/root
+.PHONY: test-secureboot
+test-secureboot: build/vel-os.img
+	sh tools/secureboot-test.sh build/vel-os.img build/vboot.efi $(LIMINE) build/kernel.elf $(SBTOOLS) /usr/share/OVMF

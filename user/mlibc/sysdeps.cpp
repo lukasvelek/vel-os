@@ -596,6 +596,13 @@ int Sysdeps<Chdir>::operator()(const char *path) {
 	return err(sc(SYS_CHDIR, path));
 }
 
+// shortcut: only for directories this program opened (the same path table openat uses); a descriptor handed over from elsewhere gets ENOTDIR
+int Sysdeps<Fchdir>::operator()(int fd) {
+	if (fd < 0 || fd >= 64 || dir_paths[fd][0] == 0)
+		return ENOTDIR;
+	return err(sc(SYS_CHDIR, dir_paths[fd]));
+}
+
 int Sysdeps<Rename>::operator()(const char *path, const char *new_path) {
 	return err(sc(SYS_RENAME, path, new_path));
 }

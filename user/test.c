@@ -3113,7 +3113,12 @@ static void test_cli_ports(void)
     cli_check("/usr/bin/tmux -V", "tmux 3.5a", "tmux reports its version");
     cli_check("/usr/bin/curl --version", "mbedTLS", "curl reports its version and its TLS library");
     cli_check("/usr/bin/tree -L 1 /etc 2>/dev/null", "/etc", "tree lists a directory");
+    cli_check("/usr/bin/wget --version >/tmp/w.txt 2>/dev/null; read l < /tmp/w.txt; echo $l", "GNU Wget 1.24.5", "wget reports its version");
+    cli_check("/usr/bin/file /etc/motd 2>&1", "ASCII text", "file identifies a text file");
     cli_check("/usr/bin/python3 -c \"import json, re, os; print(json.dumps({'a': len(re.findall('o', 'foo'))}))\"", "{\"a\": 2}", "python runs a script that imports json, re and os");
+    cli_check("/usr/bin/python3 -c \"import socket, select, struct, zlib, hashlib, subprocess, threading; t = threading.Thread(target=print, args=(zlib.crc32(b'a'),)); t.start(); t.join()\"", "3904355907", "python: socket, zlib, hashlib, subprocess and a thread");
+    cli_check("printf '.TH T 1\\n.SH NAME\\nt - a test\\n' > /tmp/t.1; /usr/bin/mandoc -T ascii /tmp/t.1 2>&1", "a test", "mandoc formats a man page");
+    cli_check("/usr/bin/perl -Mstrict -Mwarnings -MList::Util=sum -e 'print sum(1..4), qq(\\n)' >/tmp/p.out 2>/tmp/p.err; exec 3</tmp/p.err; read e1 <&3; read e2 <&3; read o < /tmp/p.out; echo $o $e2", "10", "perl runs a script with strict, warnings and List::Util");
     cli_check("/usr/bin/rsync --version >/tmp/r.txt 2>/dev/null; read l < /tmp/r.txt; echo $l", "rsync version 3.3.0", "rsync reports its version");
     cli_check("/usr/bin/vim --version >/tmp/v.txt 2>/dev/null; read l < /tmp/v.txt; echo $l", "VIM", "vim reports its version");
     cli_check("cd /tmp && /usr/bin/vim -es -u NONE -c \"s/hello/vim/\" -c wq z.txt 2>/dev/null; cat z.txt", "vim", "vim edits a file in ex mode");

@@ -1,0 +1,27 @@
+# mandoc, man(1) and the man page formatter (man-db would need groff, gdbm and more). Its configure runs a program per
+# feature test; cross, the run is skipped (a test that compiles and links counts as passed).
+version=1.14.6-1
+desc="mandoc, man pages"
+url=https://mandoc.bsd.lv/snapshots/mandoc-1.14.6.tar.gz
+sha256=8bf0d570f01e70a6e124884088870cbed7537f36328d512909eb10cd53179d9c
+
+build() {
+	z=$DESTDIR/../../zlib/root/usr
+	cd $tree
+	sed -i 's|if ./test-${1} 1>&3 2>&3; then|if true; then|' configure
+	cat > configure.local <<CONF
+CC=velos-cc
+PREFIX=/usr
+MANDIR=/usr/share/man
+BINM_PAGER=less
+CFLAGS="-I$z/include"
+LDFLAGS="-L$z/lib"
+HAVE_WCHAR=1
+UTF8_LOCALE=C.utf8
+CONF
+	./configure > /dev/null
+	make -j$JOBS mandoc
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/mandoc mandoc
+	ln -sf mandoc $DESTDIR/usr/bin/man
+}

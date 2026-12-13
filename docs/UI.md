@@ -325,7 +325,7 @@ The vel menu, the app menus, the dock menu and right-click menus inside apps are
 
 ## Widgets
 
-Apps need nine widgets for everything in these mockups. Build them in M28's UI library (microui or Nuklear), styled with the palette above.
+Apps need nine widgets for everything in these mockups. Build them in libvui (M26g), styled with the palette above.
 
 | Widget | Size | Look |
 | --- | --- | --- |
@@ -393,7 +393,7 @@ Editor is a plain text editor with tabs, line numbers, light syntax colors and a
 
 ## Implementation plan
 
-The design lands in three steps that follow the roadmap in `docs/DESIGN.md`. The first step needs no new protocol and can start now.
+The design is scheduled as M37a to M37f in `docs/DESIGN.md` §5. Those rows are written against what exists now (libvui, M28's wm, the `WM_REQ_*` requests); where they and the steps below differ, the rows win. The steps were written first and follow the roadmap of that time. The first step needs no new protocol and can start now.
 
 ### Step 1: restyle `wm.c` (now, no fonts needed)
 

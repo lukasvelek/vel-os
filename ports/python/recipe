@@ -7,6 +7,7 @@ sha256=56bfef1fdfc1221ce6720e43a661e3eb41785dd914ce99698d8c7896af4bdaa1
 
 build() {
 	here=$PWD
+	z=$DESTDIR/../../zlib/root/usr
 	if [ ! -x $here/native/python ]; then
 		mkdir -p $here/native
 		(cd $here/native && CC=cc $tree/configure -q && make -j$JOBS python) || exit 1
@@ -19,8 +20,11 @@ ac_cv_file__dev_ptc=no
 ac_cv_buggy_getaddrinfo=no
 CONF
 	args="--build=x86_64-linux-gnu --host=x86_64-pc-linux-gnu --prefix=/usr CC=velos-cc --with-build-python=$here/native/python
-		--disable-ipv6 --without-ensurepip --disable-test-modules"
+		--disable-ipv6 ZLIB_CFLAGS=-I$z/include ZLIB_LIBS=\"-L$z/lib -lz\" --without-ensurepip --disable-test-modules"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { export CONFIG_SITE=$PWD/config.site; eval $tree/configure $args && echo "$args" > configured; }
+	# no dlopen: the modules configure found go into the binary (the *shared* section of its Setup.stdlib becomes *static*)
+	sed -i "s/^\*shared\*/*static*/" Modules/Setup.stdlib
+	touch Modules/Setup.local
 	make -j$JOBS python
 	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/python3.12
 	strip -o $DESTDIR/usr/bin/python3 python

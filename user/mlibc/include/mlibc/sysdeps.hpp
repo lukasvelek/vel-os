@@ -50,6 +50,7 @@ struct VelosSysdepTags :
 	Pwrite,
 	GetEntropy,
 	Chdir,
+	Fchdir,
 	Rename,
 	Renameat,
 	Access,

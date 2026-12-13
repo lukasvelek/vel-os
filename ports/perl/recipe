@@ -1,0 +1,32 @@
+# Perl 5.40 with perl-cross (the overlay that makes its build cross-compile: a native miniperl, then the target's perl).
+# Static, no dynamic loading: only the extensions built into the binary.
+version=5.40.0-1
+desc="Perl 5.40"
+url=https://www.cpan.org/src/5.0/perl-5.40.0.tar.gz
+sha256=c740348f357396327a9795d3e8323bafd0fe8a5c7835fc1cbaba0cc8dfe7161f
+cross_sha256=5abf198ee50ce9e69eb68fede68c87f65241caa744e4203e97490fa59b45ed69
+
+build() {
+	cd $tree
+	if [ ! -e perl-cross-applied ]; then
+		curl -fL -o ../perl-cross.tar.gz https://github.com/arsv/perl-cross/releases/download/1.6/perl-cross-1.6.tar.gz
+		echo "$cross_sha256  ../perl-cross.tar.gz" | sha256sum -c --quiet
+		tar -xzf ../perl-cross.tar.gz --strip-components=1
+		touch perl-cross-applied
+	fi
+	# perl-cross wants binutils named for the target: the host's, under the target's names
+	mkdir -p ../tools
+	for t in ar ranlib nm strip readelf objdump; do ln -sf $(command -v $t) ../tools/x86_64-linux-$t; done
+	PATH=$(cd ../tools && pwd):$PATH
+	[ -e configured ] || { ./configure --prefix=/usr --target=x86_64-linux --host-cc=cc -Dcc=velos-cc -Uusedl -Dusethreads=undef -Accflags=-D_GNU_SOURCE --disable-mod=re \
+		-Dman1dir=none -Dman3dir=none > /dev/null && touch configured; } || exit 1
+	# mlibc has no libcrypt, libdl or libpthread of their own (the functions are in libc): drop them from the link line
+	if grep -q -e -lcrypt Makefile.config; then
+		sed -i 's/-lcrypt//g; s/-lpthread//g; s/-ldl//g' Makefile.config
+		rm -f perl
+	fi
+	make -j$JOBS perl
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/perl5/5.40.0
+	strip -o $DESTDIR/usr/bin/perl perl
+	tar -C lib --exclude='*.pod' --exclude=t -cf - . | tar -C $DESTDIR/usr/lib/perl5/5.40.0 -xf -
+}

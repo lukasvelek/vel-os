@@ -1,0 +1,15 @@
+# GNU wget, http and ftp only (no TLS: it wants GnuTLS or OpenSSL; https is curl's and fetch's job on VEL OS).
+version=1.24.5-1
+desc="GNU wget (no https)"
+url=https://ftp.gnu.org/gnu/wget/wget-1.24.5.tar.gz
+sha256=fa2dc35bab5184ecbc46a9ef83def2aaaa3f4c9f3c97d4bd19dcb07d4da637de
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --without-ssl --without-zlib --without-libpsl --without-libuuid --without-metalink
+		--without-cares --disable-nls --disable-iri --disable-pcre --disable-pcre2 --disable-ntlm --disable-rpath --disable-debug CFLAGS=\"-DO_BINARY=0 -DO_TEXT=0\""
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { eval $tree/configure $args && echo "$args" > configured; }
+	make -C lib -j$JOBS
+	make -C src -j$JOBS wget
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/wget src/wget
+}
