@@ -1746,6 +1746,14 @@ static void test_graphics(void)
     status = run_capture(vui, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "vui-client: ok\n") == 0, "libvui: a click, typed keys, Tab and only the changed rows presented");
     printf("%s", out);
+    // M37d: the Editor opens three files in tabs, colours C, finds text and undoes past a paste (it checks itself)
+    write_file("/tmp/e1.txt", "first file\n");
+    write_file("/tmp/e2.txt", "second file\n");
+    write_file("/tmp/hello.c", "#include <stdio.h>\nint main(void)\n{\n    printf(\"hello\\n\");\n    return 0;\n}\n");
+    char *editwm[] = { "/bin/wm", "/bin/edit", "--selftest", "/tmp/e1.txt", "/tmp/e2.txt", "/tmp/hello.c", NULL };
+    status = run_capture(editwm, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, undo past a paste, cut and paste");
+    printf("%s", out);
     char *sdl[] = { "/bin/wm", "sdltest", NULL };
     status = run_capture(sdl, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "sdltest: ok\n") == 0, "SDL: a window through the SDL port's renderer, and sound");
