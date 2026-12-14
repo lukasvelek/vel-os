@@ -56,6 +56,8 @@ struct vnode_ops {
     // chmod and chown: sets the vnode's mode (07777 bits), uid and gid and stores them.
     // NULL: they can't change (-EPERM)
     int (*setattr)(struct vnode *node, uint32_t mode, uint32_t uid, uint32_t gid);
+    // utimensat (M37f): sets and stores the access and modification times (seconds). NULL: kept in memory only
+    int (*settimes)(struct vnode *node, int64_t atime, int64_t mtime);
     // moves name[0..len) of dir to new_name[0..new_len) of new_dir, on the same filesystem,
     // replacing what is there (the VFS checked that types match and a directory is not moved
     // into itself). NULL: -EPERM
@@ -120,6 +122,7 @@ int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **ou
 int vfs_unlink(const char *path, bool dir); // dir: rmdir, otherwise unlink
 int vfs_chmod(const char *path, uint32_t mode); // the owner or root
 int vfs_chown(const char *path, uint32_t uid, uint32_t gid); // root only; UINT32_MAX keeps that id
+int vfs_utimens(const char *path, int64_t atime, int64_t mtime); // owner or root; SYS_UTIME_NOW, SYS_UTIME_OMIT (M37f)
 
 int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len);
 int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t len);

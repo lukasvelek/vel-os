@@ -636,6 +636,13 @@ static int64_t sys_chown(uint64_t user_path, uint64_t uid, uint64_t gid)
     return err < 0 ? err : vfs_chown(path, (uint32_t)uid, (uint32_t)gid);
 }
 
+static int64_t sys_utimens(uint64_t user_path, uint64_t atime, uint64_t mtime)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_path_from_user(path, user_path);
+    return err < 0 ? err : vfs_utimens(path, (int64_t)atime, (int64_t)mtime);
+}
+
 static int64_t sys_umask(uint64_t mask)
 {
     struct process *p = thread_current_process();
@@ -1734,6 +1741,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_SHMCTL:      result = sys_shmctl(a1, a2, a3); break;
         case SYS_CHMOD:       result = sys_chmod(a1, a2); break;
         case SYS_CHOWN:       result = sys_chown(a1, a2, a3); break;
+        case SYS_UTIMENS:     result = sys_utimens(a1, a2, a3); break;
         case SYS_UMASK:       result = sys_umask(a1); break;
         case SYS_TTY_ECHO:    result = tty_echo((int64_t)a1 < 0 ? -1 : a1 != 0); break;
         case SYS_CHDIR:       result = sys_chdir(a1); break;

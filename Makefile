@@ -81,7 +81,7 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test term greeter panel edit files view taskman settings store lock
+VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive
 VUI_STB := build/user/vui/stb.o
 $(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
 	@mkdir -p $(dir $@)

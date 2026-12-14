@@ -6,6 +6,7 @@
 #include "core/syscall.h"
 #include "lib/string.h"
 #include "drivers/block.h"
+#include "drivers/rtc.h"
 
 // Set once at boot, before other cpus look up paths, so they need no lock.
 // Each filesystem locks its own state.
@@ -485,6 +486,24 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
     uint32_t mode = v->type == VFS_DIR ? v->mode : v->mode & ~(uint32_t)(VFS_SETUID | VFS_SETGID);
     int err = current_cred()->euid != 0 || v->ops->setattr == NULL ? -EPERM
             : v->ops->setattr(v, mode, uid != UINT32_MAX ? uid : v->uid, gid != UINT32_MAX ? gid : v->gid);
+    vfs_put(v);
+    return err;
+}
+
+int vfs_utimens(const char *path, int64_t atime, int64_t mtime)
+{
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+    uint32_t euid = current_cred()->euid;
+    int64_t t = (int64_t)(rtc_realtime_ns() / 1000000000);
+    atime = atime == SYS_UTIME_OMIT ? v->atime : atime == SYS_UTIME_NOW ? t : atime;
+    mtime = mtime == SYS_UTIME_OMIT ? v->mtime : mtime == SYS_UTIME_NOW ? t : mtime;
+    int err = euid != 0 && euid != v->uid ? -EPERM : 0;
+    if (err == 0 && v->ops->settimes)
+        err = v->ops->settimes(v, atime, mtime);
+    else if (err == 0)
+        v->atime = atime, v->mtime = mtime;
     vfs_put(v);
     return err;
 }

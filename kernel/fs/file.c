@@ -144,11 +144,10 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
     struct file *f = file_alloc(&vnode_ops, v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE);
     f->vnode = v;
     f->flags = flags & (O_ACCMODE | O_APPEND);
-    if (v->type == VFS_DIR)
-    {
-        f->path = kmalloc(strlen(path) + 1);
-        memcpy(f->path, path, strlen(path) + 1);
-    }
+    // the path it was opened by: a directory's for the *at calls, a file's (M37f) for fchmod, fchown and futimens
+    // shortcut: a file renamed while open keeps its old path here; an inode-based setattr when that matters
+    f->path = kmalloc(strlen(path) + 1);
+    memcpy(f->path, path, strlen(path) + 1);
     return f;
 }
 

@@ -35,6 +35,23 @@ static const struct vel_theme vel_theme_light = {
     46, // 18 %
 };
 
+// M37e: high contrast, black and white with saturated accents; the settings' theme "contrast"
+static const struct vel_theme vel_theme_contrast = {
+    0x000000, 0x000000, 0xFFFFFF, 0x000000, 0x000000, 0x000000, 0xFFFFFF, 0x000000,
+    0x202020, 0x000000, 0x0050A0, 0xFFFFFF, 0x808080, 0x000000, 0x404040, 0xC0C0C0,
+    0xFFFFFF, 0xFFFFFF, 0xFFFFFF, 0xE0E0E0, 0xC0C0C0, 0xFFFFFF, 0xFFFF00,
+    0xFF4040, 0xFFD000, 0x40FF40, 0x000000, 0x000000, 0x000000,
+    0x40C0FF, 0x000000, 0xFFD000, 0x40FF40,
+    0,
+};
+
+// the palette a theme setting names: "light", "contrast", else dark
+#include <string.h>
+static inline const struct vel_theme *vel_theme_named(const char *name)
+{
+    return strcmp(name, "light") == 0 ? &vel_theme_light : strcmp(name, "contrast") == 0 ? &vel_theme_contrast : &vel_theme_dark;
+}
+
 // sizes (pixels at 100 %)
 #define THEME_TITLE_H       30  // window title bar, plus a 1 px TITLE_LINE under it
 #define THEME_CONTROL_D     12  // the round window controls' diameter

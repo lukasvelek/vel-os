@@ -87,6 +87,26 @@ static void fb_close(struct file *f)
 
 static const struct file_ops null_ops = { .read = null_read, .write = sink_write };
 static const struct file_ops zero_ops = { .read = zero_read, .write = sink_write };
+
+// /dev/kmsg (M37f): what the kernel printed, the last 64 KiB, read from the start (a snapshot per read, in chunks so a
+// fault on the caller's buffer never happens under kprintf's lock)
+static int64_t kmsg_read(struct file *f, void *buf, uint64_t len)
+{
+    char chunk[512];
+    uint64_t done = 0;
+    while (done < len)
+    {
+        size_t n = klog_copy(chunk, f->offset, len - done < sizeof(chunk) ? len - done : sizeof(chunk));
+        if (n == 0)
+            break;
+        memcpy((char *)buf + done, chunk, n);
+        f->offset += n;
+        done += n;
+    }
+    return done;
+}
+
+static const struct file_ops kmsg_ops = { .read = kmsg_read };
 static const struct file_ops fb_ops = { .read = fb_read, .write = fb_write, .close = fb_close };
 
 static int64_t fbinfo_read(struct file *f, void *buf, uint64_t len)
@@ -245,6 +265,7 @@ static struct dev_node nodes[] = {
     { .name = "fbcursor", .ops = &fbcursor_ops, .mode = 0600 },
     { .name = "urandom", .ops = &random_ops, .mode = 0666 },
     { .name = "random", .ops = &random_ops, .mode = 0666 },
+    { .name = "kmsg", .ops = &kmsg_ops, .mode = 0644 },     // the kernel log (M37f), as dmesg shows it on Linux
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 

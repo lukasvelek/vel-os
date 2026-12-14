@@ -2065,6 +2065,21 @@ static int ext2_setattr(struct vnode *vn, uint32_t mode, uint32_t uid, uint32_t 
     return err;
 }
 
+static int ext2_settimes(struct vnode *vn, int64_t atime, int64_t mtime)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    mutex_lock(&n->fs->lock);
+    int err = n->fs->readonly ? -EROFS : 0;
+    if (err == 0)
+    {
+        n->in.atime = (uint32_t)atime, n->in.mtime = (uint32_t)mtime, n->in.ctime = now();
+        vn->atime = atime, vn->mtime = mtime;
+        write_inode(n);
+    }
+    fs_unlock(n->fs);
+    return err;
+}
+
 static void ext2_unmount(struct vnode *root)
 {
     struct ext2_fs *fs = ((struct ext2_node *)root)->fs;
@@ -2092,6 +2107,7 @@ static const struct vnode_ops ext2_ops = {
     .put = ext2_put,
     .unmount = ext2_unmount,
     .setattr = ext2_setattr,
+    .settimes = ext2_settimes,
     .rename = ext2_rename,
     .link = ext2_link,
     .symlink = ext2_symlink,

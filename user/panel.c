@@ -108,9 +108,9 @@ static void refresh(void)
 }
 
 // ---- the vel menu (M37b) ----
-enum { VEL_ABOUT, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN };
+enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN };
 static char packages_item[48] = "Packages\u2026", log_out_item[48] = "Log out\u2026";
-static const char *vel_items[] = { "About vel-os", "Settings\u2026", packages_item, "Force quit\u2026", "Lock screen",
+static const char *vel_items[] = { "About vel-os", "Keyboard shortcuts", "Settings\u2026", packages_item, "Force quit\u2026", "Lock screen",
                                    log_out_item, "Restart\u2026", "Shut down\u2026" };
 
 static void quit_with(void *status)
@@ -148,6 +148,13 @@ static void on_vel(int index, void *ctx)
         vui_message_box("About vel-os", text);
         break;
     }
+    case VEL_SHORTCUTS: // M37e
+        vui_message_box("Keyboard shortcuts",
+                        "Super or Alt+F1: this menu\nAlt+Tab: the next window\nTab, Shift+Tab: the next control\n"
+                        "Enter: the default button\nEsc: Cancel, or close a menu\nCtrl+Alt+L: lock the screen\n"
+                        "Ctrl+Alt+Esc: force quit\nPrint Screen: a screenshot\n"
+                        "In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\nX cut, C copy, V paste, A all, F find, G go to line");
+        break;
     case VEL_SETTINGS: wm_spawn("settings"); break;
     case VEL_PACKAGES: wm_spawn("store"); break;
     case VEL_FORCE_QUIT:
@@ -228,6 +235,11 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
         if (dock && hide != autohide)
             vui_window_dock(dock, hide);
         autohide = hide;
+        return;
+    }
+    if (e->type == WM_VEL_MENU)
+    {
+        vui_menu("vel", vel_items, sizeof(vel_items) / sizeof(vel_items[0]), on_vel, NULL);
         return;
     }
     if (e->type == WM_FORCE_QUIT)
@@ -507,8 +519,8 @@ static void load_pins(void)
     FILE *f = home_file(path, sizeof(path), "dock") ? fopen(path, "r") : NULL;
     if (f == NULL) // the first log in
     {
-        static const char *const first[] = { "terminal", "files", "edit" };
-        for (int i = 0; i < 3; i++)
+        static const char *const first[] = { "terminal", "files", "edit", "calc", "calendar" }; // M37f: and the new apps
+        for (int i = 0; i < 5; i++)
             snprintf(pinned[npinned++], sizeof(pinned[0]), "%s", first[i]);
         return;
     }

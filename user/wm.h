@@ -96,7 +96,7 @@ struct wm_request {
     char text[64];                  // TITLE and SPAWN: NUL-terminated (longer ones are cut)
 };
 
-enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE, WM_DROP, WM_MENU, WM_FORCE_QUIT, WM_APP, WM_RELOAD };
+enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE, WM_DROP, WM_MENU, WM_FORCE_QUIT, WM_APP, WM_RELOAD, WM_VEL_MENU };
 struct wm_event {
     uint32_t type;
     int32_t a, b, c; // WM_KEY: a = Linux key code, b = 1 pressed, 0 released; a held key repeats as presses.
@@ -116,6 +116,7 @@ struct wm_event {
                      //   menus, text "Menu\tItem"; a = -1: window b's menus start again (b = -1: no window has the keys)
                      // WM_FORCE_QUIT (to the panel): Ctrl+Alt+Esc was pressed
                      // WM_RELOAD (M37d): the settings changed (WM_REQ_RELOAD): read the ones you use again
+                     // WM_VEL_MENU (M37e, to the panel): the Super key or Alt+F1: open the vel menu
                      // WM_APP (to the panel, M37c): window a's program is `text`; sent before each WM_WINDOW that opens or changes it
     char text[24];
 };

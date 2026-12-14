@@ -93,6 +93,8 @@ struct VelosSysdepTags :
 	Chmod,
 	Fchmodat,
 	Fchownat,
+	Fchmod,
+	Utimensat,
 	Umask,
 	Tcgetattr,
 	Tcsetattr,

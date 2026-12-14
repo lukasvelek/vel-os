@@ -47,10 +47,7 @@ static bool line_numbers = true;
 static int bar_mode; // the bar shown: 0 none, 1 find, 2 go to line
 #define D (docs[current])
 
-static const struct vel_theme *pal(void) // the palette libvui is drawing with
-{
-    return vui_theme.bg == vel_theme_light.window ? &vel_theme_light : &vel_theme_dark;
-}
+static const struct vel_theme *pal(void) { return vui_palette(); }
 
 static bool cont(char c) { return ((unsigned char)c & 0xC0) == 0x80; }
 

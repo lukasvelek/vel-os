@@ -114,7 +114,10 @@
 #define SYS_SHMAT       96 // shmat(id, addr or 0, flags) -> the address
 #define SYS_SHMDT       97 // shmdt(addr): the attachment that starts at addr
 #define SYS_SHMCTL      98 // shmctl(id, IPC_STAT / IPC_SET / IPC_RMID, struct sys_shmid_ds *)
-#define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory was opened by
+#define SYS_UTIMENS    102 // utimens(path, atime, mtime): seconds, or SYS_UTIME_NOW / SYS_UTIME_OMIT (M37f); the owner or root
+#define SYS_UTIME_NOW  (-1)
+#define SYS_UTIME_OMIT (-2)
+#define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
 // the sandbox (M38a)
 #define SYS_NO_NEW_PRIVS 99 // no_new_privs(): from now on this process and its children run setuid and setgid programs with their own ids

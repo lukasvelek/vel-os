@@ -179,11 +179,13 @@ int vui_scroll_offset(vui_widget *content); // how far its content is scrolled u
 // A tooltip: the text shows by the pointer after it rests on the widget (or what is in it) for 600 ms
 void vui_tooltip(vui_widget *w, const char *text);
 const char *vui_tooltip_shown(vui_window *win); // its text while one is showing, else NULL
-// The scale (M32c): 1, or 2 for HiDPI, `scale` in the settings (<velos/settings.h>). A window at scale 2 draws at half
-// the size and every pixel is shown 2x2 (text is blocky), the pointer is divided by two.
+// The scale (M32c, `scale` in the settings; M37e): the scale in percent (100, 125, 150 or 200): fonts are drawn at that size and every logical pixel is that much
+// bigger on the screen; widgets and programs keep working in logical pixels
 int vui_scale(void);
-void vui_scale_set(int scale); // saves it, applies it to this program's windows and tells the others (WM_REQ_RELOAD)
-// Themes (M32c): "light" or "dark", `theme` in the settings; every libvui program follows a change (WM_RELOAD).
+void vui_scale_set(int percent); // saves it, applies it to this program's windows and tells the others (WM_REQ_RELOAD)
+struct vel_theme;
+const struct vel_theme *vui_palette(void); // the desktop palette in use (theme.h)
+// Themes (M32c): "light", "dark" or (M37e) "contrast", `theme` in the settings; every libvui program follows a change (WM_RELOAD).
 void vui_theme_set(const char *name);
 
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time

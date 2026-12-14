@@ -20,8 +20,15 @@ struct sink {
 
 static char console_buf[256];
 
+// M37f: the last 64 KiB printed, for /dev/kmsg (protected by print_lock)
+#define KLOG_SIZE 65536
+static char klog[KLOG_SIZE];
+static uint64_t klog_total; // bytes ever printed: the ring holds the last KLOG_SIZE of them
+
 static void flush(struct sink *s)
 {
+    for (size_t i = 0; i < s->len; i++)
+        klog[klog_total++ % KLOG_SIZE] = s->buf[i];
     serial_write(s->buf, s->len);
     console_write(s->buf, s->len);
     s->len = 0;
@@ -124,6 +131,17 @@ void vkprintf(const char *fmt, va_list args)
     format(&s, fmt, args);
     flush(&s);
     spin_unlock_irqrestore(&print_lock, flags);
+}
+
+size_t klog_copy(char *out, uint64_t off, size_t len)
+{
+    uint64_t flags = spin_lock_irqsave(&print_lock);
+    uint64_t start = klog_total > KLOG_SIZE ? klog_total - KLOG_SIZE : 0, have = klog_total - start;
+    size_t n = off >= have ? 0 : len < have - off ? len : have - off;
+    for (size_t i = 0; i < n; i++)
+        out[i] = klog[(start + off + i) % KLOG_SIZE];
+    spin_unlock_irqrestore(&print_lock, flags);
+    return n;
 }
 
 void kprintf(const char *fmt, ...)

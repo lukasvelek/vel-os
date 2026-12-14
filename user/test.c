@@ -34,6 +34,7 @@
 #include <grp.h>
 #include "crypt.h"
 #include <velos/settings.h>
+#include <velos/theme.h>
 #include <pwd.h>
 #include "raw_syscall.h"
 #include "png.h"
@@ -625,7 +626,25 @@ static void test_devices(void)
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
         count += d->d_type == DT_CHR;
-    check(count == 12, "readdir /dev lists 12 devices"); // and the pts directory
+    check(count == 13, "readdir /dev lists 13 devices"); // and the pts directory (M37f: kmsg)
+    if (dir)
+        closedir(dir);
+    dir = NULL;
+    { // M37f: what GNU tar's extract needs: utimensat, futimens, fchmod and fchown on a descriptor
+        write_file("/tmp/times", "t\n");
+        struct timespec ts[2] = { { .tv_sec = 1000000000 }, { .tv_sec = 1234567890 } };
+        int tfd = open("/tmp/times", O_RDWR);
+        struct stat tst;
+        bool set = utimensat(AT_FDCWD, "/tmp/times", ts, 0) == 0 && stat("/tmp/times", &tst) == 0 && tst.st_mtime == 1234567890;
+        struct timespec omit[2] = { { .tv_nsec = UTIME_OMIT }, { .tv_nsec = UTIME_NOW } };
+        bool fd_set = tfd >= 0 && futimens(tfd, omit) == 0 && fstat(tfd, &tst) == 0 && tst.st_mtime > 1234567890
+                      && fchmod(tfd, 0640) == 0 && fchown(tfd, 1000, 1000) == 0 && fstat(tfd, &tst) == 0
+                      && (tst.st_mode & 07777) == 0640 && tst.st_uid == 1000;
+        if (tfd >= 0)
+            close(tfd);
+        unlink("/tmp/times");
+        check(set && fd_set, "utimensat, futimens, fchmod and fchown on a descriptor");
+    }
     unsigned char r1[16] = { 0 }, r2[16] = { 0 };
     int rfd = open("/dev/urandom", O_RDONLY);
     check(rfd >= 0 && read(rfd, r1, 16) == 16 && read(rfd, r2, 16) == 16 && memcmp(r1, r2, 16) != 0,
@@ -1204,6 +1223,7 @@ static void dialog_done(const char *path, void *ctx)
 }
 
 static int look_pick;
+static void look_yes(void *ctx) { (void)ctx; look_pick = 7; }
 static void look_menu(int item, void *ctx)
 {
     (void)ctx;
@@ -1473,8 +1493,8 @@ static int vui_client(void)
             char scale_home[] = "/tmp/schome";
             mkdir(scale_home, 0700);
             setenv("HOME", scale_home, 1);
-            vui_scale_set(2);
-            VCHECK(vui_scale() == 2 && vui_update(sw) == 0);
+            vui_scale_set(200);
+            VCHECK(vui_scale() == 200 && vui_update(sw) == 0);
             long seen = 0;
             for (int i = 0; i < 20 && seen < 400; i++)
             {
@@ -1483,8 +1503,18 @@ static int vui_client(void)
             }
             VCHECK(seen == 400);
             vui_send(sw, WM_POINTER, (cv->x + 6) * 2, (cv->y + 6) * 2, 1); // the canvas gets (6, 6)
-            vui_scale_set(1);
-            VCHECK(vui_scale() == 1 && vui_update(sw) == 0);
+            // M37e: 150 %: each logical pixel 1.5 physical ones, so the canvas covers 15 x 15
+            vui_scale_set(150);
+            VCHECK(vui_scale() == 150 && vui_update(sw) == 0);
+            seen = 0;
+            for (int i = 0; i < 20 && seen != 225; i++)
+            {
+                usleep(200000);
+                seen = count_on_screen(0x123499);
+            }
+            VCHECK(seen == 225);
+            vui_scale_set(1); // M32c's value still means 100 %
+            VCHECK(vui_scale() == 100 && vui_update(sw) == 0);
             seen = 0;
             for (int i = 0; i < 20 && seen != 100; i++)
             {
@@ -1527,6 +1557,29 @@ static int vui_client(void)
         VCHECK(look_pick == 1);
         vui_window_close(look);
     }
+    // M37e: dialogs by keys. Enter presses the default button, Esc presses No, Tab goes from control to control in order
+    {
+        vui_window *mb = vui_message_box("keys", "first line\nsecond line");
+        VCHECK(mb != NULL && vui_update(mb) == 0 && vui_root(mb)->first->ph > 2 * VUI_FONT_H);
+        vui_key(mb, 28); // Enter: OK closes it
+        look_pick = 0;
+        vui_window *cf = vui_confirm("keys", "Sure?", look_yes, NULL);
+        vui_key(cf, 1); // Esc: No
+        VCHECK(look_pick == 0);
+        cf = vui_confirm("keys", "Sure?", look_yes, NULL);
+        vui_key(cf, 28); // Enter: Yes, the default
+        VCHECK(look_pick == 7);
+        vui_window *tw = vui_window_new("tab order", 0, 0);
+        vui_widget *t1 = vui_textbox(vui_root(tw), 8), *t2 = vui_button(vui_root(tw), "Two", NULL, NULL),
+                   *t3 = vui_checkbox(vui_root(tw), "Three", false, NULL, NULL);
+        vui_update(tw);
+        vui_focus(t1);
+        vui_key(tw, 15);
+        bool second = vui_has_focus(t2);
+        vui_key(tw, 15);
+        VCHECK(second && vui_has_focus(t3));
+        vui_window_close(tw);
+    }
     // M32c: the theme is saved (M37d: in ~/.config/vel/settings) and the window is drawn again
     setenv("HOME", "/tmp", 1);
     int before_theme = vui_presents(win);
@@ -1536,6 +1589,9 @@ static int vui_client(void)
     VCHECK(vui_theme.bg == 0x2F343C && strcmp(word, "dark") == 0 && vui_update(win) == 0 && vui_presents(win) == before_theme + 1);
     vui_theme_set("light");
     VCHECK(vui_theme.bg == 0xF7F8FA);
+    // M37e: the high-contrast palette
+    vui_theme_set("contrast");
+    VCHECK(vui_theme.bg == 0x000000 && vui_theme.fg == 0xFFFFFF && vui_palette()->dot == 0xFFFF00);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
 }
@@ -1754,6 +1810,53 @@ static void test_graphics(void)
     status = run_capture(editwm, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, undo past a paste, cut and paste");
     printf("%s", out);
+    // M37f: the new apps check themselves under wm
+    {
+        char *calc[] = { "/bin/calc", "--selftest", NULL };
+        status = run_capture(calc, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "calc-selftest: ok\n") != NULL, "calc: precedence, brackets, a leading minus, errors");
+        char *cal[] = { "/bin/calendar", "--selftest", NULL };
+        status = run_capture(cal, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months");
+        char *logs[] = { "/bin/wm", "/bin/logs", "--selftest", NULL };
+        status = run_capture(logs, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "logs-selftest: ok\n") != NULL, "logs: the kernel log from /dev/kmsg, filtered");
+        mkdir("/tmp/du", 0755);
+        mkdir("/tmp/du/sub", 0755);
+        char big[9000];
+        memset(big, 'x', sizeof(big) - 1);
+        big[sizeof(big) - 1] = '\0';
+        write_file("/tmp/du/big", big);
+        write_file("/tmp/du/sub/small", "tiny\n");
+        char *du[] = { "/bin/diskuse", "--selftest", "/tmp/du", NULL };
+        status = run_capture(du, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "diskuse-selftest: ok\n") != NULL, "diskuse: folders summed, largest first");
+        mkdir("/tmp/arcsrc", 0755);
+        write_file("/tmp/arcsrc/inside.txt", "packed\n");
+        char *pack[] = { "/usr/bin/tar", "--zstd", "-cf", "/tmp/pack.tar.zst", "-C", "/tmp", "arcsrc", NULL };
+        char *arc[] = { "/bin/wm", "/bin/archive", "--selftest", "/tmp/pack.tar.zst", NULL };
+        bool packed = exited_with(run_capture(pack, out, sizeof(out)), 0);
+        status = run_capture(arc, out, sizeof(out));
+        char unpacked[32] = "";
+        int ufd = open("/tmp/pack/arcsrc/inside.txt", O_RDONLY);
+        if (ufd >= 0)
+            unpacked[read(ufd, unpacked, sizeof(unpacked) - 1) > 0 ? 7 : 0] = '\0', close(ufd);
+        check(packed && exited_with(status, 0) && strstr(out, "archive-selftest: 2 entries, extract 0, into /tmp/pack\n") != NULL
+              && strcmp(unpacked, "packed\n") == 0 && strcmp(vui_association("/x/a.tar.zst"), "archive") == 0,
+              "archive: a .tar.zst listed and extracted, and the file manager opens it there");
+        printf("%s", out);
+        mkdir("/tmp/thumbs", 0755);
+        char *cpimg[] = { "/usr/bin/cp", "/usr/share/images/gradient.png", "/tmp/thumbs/good.png", NULL };
+        run_capture(cpimg, out, sizeof(out));
+        write_file("/tmp/thumbs/bad.png", "this is not a png at all");
+        char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
+        status = run_capture(files, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places");
+        char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
+        status = run_capture(term, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours");
+        printf("%s", out);
+    }
     char *sdl[] = { "/bin/wm", "sdltest", NULL };
     status = run_capture(sdl, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "sdltest: ok\n") == 0, "SDL: a window through the SDL port's renderer, and sound");

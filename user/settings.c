@@ -41,7 +41,7 @@ static void on_scale(vui_widget *w, void *scale) { (void)w; vui_scale_set(atoi(s
 static void on_wallpaper(vui_widget *w, void *hex) { (void)w; keep("wallpaper", hex); }
 static void on_zone(vui_widget *w, void *tz) { (void)w; keep("timezone", tz); }
 static void on_lock_idle(vui_widget *w, void *seconds) { (void)w; keep("lock-idle", seconds); }
-static void on_dark(vui_widget *w, void *ctx) { (void)ctx; vui_theme_set(vui_checkbox_checked(w) ? "dark" : "light"); }
+static void on_theme(vui_widget *w, void *name) { (void)w; vui_theme_set(name); }
 static void on_autohide(vui_widget *w, void *ctx) { (void)ctx; keep_int("dock-autohide", vui_checkbox_checked(w)); }
 static void on_natural(vui_widget *w, void *ctx) { (void)ctx; keep_int("natural-scroll", vui_checkbox_checked(w)); }
 static void on_slider(vui_widget *w, void *key) { keep_int(key, vui_slider_value(w)); }
@@ -187,8 +187,10 @@ static void row_resolution(vui_widget *r)
 
 static void row_scale(vui_widget *r)
 {
-    vui_button(r, "100 %", on_scale, "1");
-    vui_button(r, "200 %", on_scale, "2");
+    vui_button(r, "100 %", on_scale, "100"); // M37e: text and everything else, drawn at that size
+    vui_button(r, "125 %", on_scale, "125");
+    vui_button(r, "150 %", on_scale, "150");
+    vui_button(r, "200 %", on_scale, "200");
 }
 
 static void row_colour(vui_widget *r)
@@ -205,7 +207,12 @@ static void row_picture(vui_widget *r)
     vui_button(r, "None", on_no_picture, NULL);
 }
 
-static void row_dark(vui_widget *r) { vui_checkbox(r, "", vui_theme.bg == vel_theme_dark.window, on_dark, NULL); }
+static void row_theme(vui_widget *r)
+{
+    vui_button(r, "Dark", on_theme, "dark");
+    vui_button(r, "Light", on_theme, "light");
+    vui_button(r, "High contrast", on_theme, "contrast"); // M37e
+}
 static void row_autohide(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("dock-autohide", 0) == 1, on_autohide, NULL); }
 
 static void row_lock(vui_widget *r)
@@ -331,9 +338,9 @@ static const struct row {
     const char *label;
     void (*make)(vui_widget *row);
 } rows[] = {
-    { DISPLAY, "Screen", row_screen }, { DISPLAY, "Resolution", row_resolution }, { DISPLAY, "Scale", row_scale },
+    { DISPLAY, "Screen", row_screen }, { DISPLAY, "Resolution", row_resolution }, { DISPLAY, "Scale and text size", row_scale },
     { DISPLAY, "Desktop colour", row_colour }, { DISPLAY, "Desktop picture", row_picture },
-    { APPEARANCE, "Dark mode", row_dark }, { APPEARANCE, "Hide the dock automatically", row_autohide },
+    { APPEARANCE, "Theme", row_theme }, { APPEARANCE, "Hide the dock automatically", row_autohide },
     { APPEARANCE, "Lock the screen after", row_lock },
     { KEYBOARD, "Layout", row_layout }, { KEYBOARD, "Key repeat delay", row_delay }, { KEYBOARD, "Key repeat interval", row_rate },
     { MOUSE, "Pointer speed", row_speed }, { MOUSE, "Double-click speed", row_double }, { MOUSE, "Natural scrolling", row_natural },

@@ -38,7 +38,12 @@
 
 #define MAX_CLIENTS 16
 #define MAX_WORDS 8 // the words of a spawned program's command line
-#define BAR    (THEME_TITLE_H + 1) // the title bar and the line under it, above the picture
+// M37e: the settings' scale in quarters; the bars, controls and titles are multiplied by it
+// shortcut: wm's own menus (the panel's app menus), the dragged label and the pointer stay at 100 %, and SDL programs
+// draw at 100 % in a window of the same size; scale them when someone uses 200 % daily
+static int ui_scale = 4;
+#define SC(v) ((v) * ui_scale / 4)
+#define BAR    (SC(THEME_TITLE_H) + 1) // the title bar and the line under it, above the picture
 #define BORDER 4  // the frame's reach beside and below the picture: a 1 px outline and 3 px outside it to grab
                   // for resizing (its right and bottom edges)
 #define KEY_LEFTCTRL 29
@@ -230,7 +235,7 @@ static bool title_font_ready(void)
             void *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
             if (data != MAP_FAILED && stbtt_InitFont(&title_font, data, 0))
             {
-                title_scale = stbtt_ScaleForMappingEmToPixels(&title_font, THEME_FONT_UI);
+                title_scale = stbtt_ScaleForMappingEmToPixels(&title_font, THEME_FONT_UI * ui_scale / 4.0f);
                 int asc, desc, gap;
                 stbtt_GetFontVMetrics(&title_font, &asc, &desc, &gap);
                 title_ascent = (int)(asc * title_scale + 0.5f);
@@ -340,19 +345,19 @@ static void draw_picture(struct client *c)
 // the centres of a window's three controls (close, minimize, maximize) and the bar's middle
 static int control_x(const struct client *c, int i)
 {
-    return c->x - 1 + THEME_CONTROL_X0 + i * THEME_CONTROL_STEP;
+    return c->x - 1 + SC(THEME_CONTROL_X0) + i * SC(THEME_CONTROL_STEP);
 }
 
 static int bar_mid(const struct client *c)
 {
-    return c->y - BAR + THEME_TITLE_H / 2;
+    return c->y - BAR + SC(THEME_TITLE_H) / 2;
 }
 
 // which control of c is at (x, y): 0 close, 1 minimize, 2 maximize, -1 none
 static int control_at(const struct client *c, int x, int y)
 {
     for (int i = 0; i < 3; i++)
-        if (abs(x - control_x(c, i)) <= THEME_CONTROL_HIT / 2 && abs(y - bar_mid(c)) <= THEME_CONTROL_HIT / 2)
+        if (abs(x - control_x(c, i)) <= SC(THEME_CONTROL_HIT) / 2 && abs(y - bar_mid(c)) <= SC(THEME_CONTROL_HIT) / 2)
             return i;
     return -1;
 }
@@ -363,8 +368,8 @@ static void draw_window(struct client *c, bool top)
     uint32_t bar = top ? theme->title_focused : theme->title_unfocused;
     // the outline, the bar inside it with the line under it, then the picture
     // shortcut: only the top corners are round; rounding the bottom ones would hide the program's corner pixels
-    fill_round(left, ytop, right, ybot, THEME_RADIUS_WINDOW, true, false, theme->outline);
-    fill_round(left + 1, ytop + 1, right - 1, c->y - 1, THEME_RADIUS_WINDOW - 1, true, false, bar);
+    fill_round(left, ytop, right, ybot, SC(THEME_RADIUS_WINDOW), true, false, theme->outline);
+    fill_round(left + 1, ytop + 1, right - 1, c->y - 1, SC(THEME_RADIUS_WINDOW) - 1, true, false, bar);
     fill(c->x, c->y - 1, c->x + (int)c->w, c->y, theme->title_line);
     draw_picture(c);
 
@@ -374,7 +379,7 @@ static void draw_window(struct client *c, bool top)
     for (int i = 0; i < 3; i++)
     {
         int cx = control_x(c, i), cy = bar_mid(c);
-        fill_circle(cx, cy, THEME_CONTROL_D, top || hover ? on[i] : theme->control_off);
+        fill_circle(cx, cy, SC(THEME_CONTROL_D), top || hover ? on[i] : theme->control_off);
         if (!hover)
             continue;
         if (i == 0) // ×
@@ -392,12 +397,12 @@ static void draw_window(struct client *c, bool top)
     title_font_ready(); // else the bitmap font
     {
         size_t n = strlen(c->title);
-        int room = right - left - 2 * THEME_TITLE_RESERVE;
+        int room = right - left - 2 * SC(THEME_TITLE_RESERVE);
         bool cut = false;
         while (n > 0 && title_width(c->title, n) + (cut ? title_width("...", 3) : 0) > room)
             n--, cut = true;
         int w = title_width(c->title, n) + (cut ? title_width("...", 3) : 0);
-        int x = left + (right - left - w) / 2, y = c->y - BAR + (THEME_TITLE_H - 16) / 2 + 1;
+        int x = left + (right - left - w) / 2, y = c->y - BAR + (SC(THEME_TITLE_H) - SC(16)) / 2 + 1;
         uint32_t fg = top ? theme->text_strong : theme->text_muted;
         if (room > 0)
         {
@@ -1281,8 +1286,8 @@ static void set_resolution(const char *mode)
 static void pointer_moved(int old_y)
 {
     int w = dragging < 0 && sizing < 0 && !locked ? window_at(px, py) : -1;
-    int h = w >= 0 && py < clients[w].y && px >= control_x(&clients[w], 0) - THEME_CONTROL_HIT / 2
-            && px <= control_x(&clients[w], 2) + THEME_CONTROL_HIT / 2 && abs(py - bar_mid(&clients[w])) <= THEME_CONTROL_HIT / 2 ? w : -1;
+    int h = w >= 0 && py < clients[w].y && px >= control_x(&clients[w], 0) - SC(THEME_CONTROL_HIT) / 2
+            && px <= control_x(&clients[w], 2) + SC(THEME_CONTROL_HIT) / 2 && abs(py - bar_mid(&clients[w])) <= SC(THEME_CONTROL_HIT) / 2 ? w : -1;
     if (h != hover_controls)
     {
         if (hover_controls >= 0 && clients[hover_controls].pid != 0)
@@ -1521,7 +1526,24 @@ static void read_settings(void)
 {
     char word[16], pic[PATH_MAX];
     vel_setting("theme", word, sizeof(word), "dark");
-    const struct vel_theme *want = strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark;
+    const struct vel_theme *want = vel_theme_named(word);
+    long pct = vel_setting_int("scale", 100);
+    pct = pct <= 2 ? pct * 100 : pct;
+    int q = pct >= 200 ? 8 : pct >= 150 ? 6 : pct >= 125 ? 5 : 4; // as libvui reads it
+    if (q != ui_scale)
+    {
+        ui_scale = q;
+        for (int i = 0; i < 128; i++) // the title glyphs at the new size
+            free(title_glyphs[i].alpha), title_glyphs[i].alpha = NULL, title_glyphs[i].done = false;
+        if (font_state == 1)
+        {
+            int asc, desc, gap;
+            title_scale = stbtt_ScaleForMappingEmToPixels(&title_font, THEME_FONT_UI * ui_scale / 4.0f);
+            stbtt_GetFontVMetrics(&title_font, &asc, &desc, &gap);
+            title_ascent = (int)(asc * title_scale + 0.5f);
+        }
+        dirty_lo = 0, dirty_hi = 1 << 30;
+    }
     if (want != theme)
     {
         theme = want;
@@ -1652,6 +1674,12 @@ static bool handle_input(void)
                 {
                     if (e->value == 1 && !locked && panel_idx >= 0)
                         tell(&clients[panel_idx], WM_FORCE_QUIT, 0, 0, 0);
+                    continue;
+                }
+                if ((e->code == 125 || e->code == 126 || (alt && e->code == 59)) && !locked && panel_idx >= 0)
+                {   // Super or Alt+F1: the vel menu, so the desktop works without a mouse (M37e)
+                    if (e->value == 1)
+                        tell(&clients[panel_idx], WM_VEL_MENU, 0, 0, 0);
                     continue;
                 }
                 if (e->code == 1 && popup_idx >= 0 && !locked) // Escape closes a popup (M32b)

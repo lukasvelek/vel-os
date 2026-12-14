@@ -1,5 +1,5 @@
 // <velos/settings.h> (M37d): the desktop's settings in one file, ~/.config/vel/settings, a `key=value` line each.
-// Keys: theme (dark, light), scale (1, 2), wallpaper (RRGGBB), wallpaper-image (a path), timezone (a POSIX TZ),
+// Keys: theme (dark, light, contrast), scale (100, 125, 150, 200; 1 and 2 from M32c), wallpaper (RRGGBB), wallpaper-image (a path), timezone (a POSIX TZ),
 // lock-idle (seconds), dock-autohide (0, 1), key-delay and key-rate (ms), pointer-speed (1-4), double-click (ms),
 // natural-scroll (0, 1). The first read moves M32c's separate files (~/.config/theme and the rest) into it.
 // A program that changes one sends WM_REQ_RELOAD; wm reads its own and tells every window (WM_RELOAD).

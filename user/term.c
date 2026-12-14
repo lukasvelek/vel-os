@@ -5,6 +5,11 @@
 // given to Flanterm.
 //   wm term                    a shell in a window
 //   wm term prog args          that program instead; the window closes when it ends
+// M37f: tabs (Ctrl+Shift+T a new one, Ctrl+Shift+W ends the one shown; the window closes when every tab's program has
+// ended), profiles (the View menu: the colours, kept as term-profile in the settings) and find (Ctrl+Shift+F: counts
+// the matches in what the tab's program wrote and shows the last line with one). term --selftest checks them.
+// shortcut: an ended tab stays in the row (libvui's tabs cannot be removed), and find searches the raw output, escape
+// sequences included, without highlighting on the screen
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -17,6 +22,7 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#include <velos/settings.h>
 #include <velos/vui.h>
 #include "flanterm.h"
 #include "flanterm_backends/fb.h"
@@ -37,7 +43,21 @@ struct term {
     // it again (Flanterm cannot change size); the text reflows, but it is not a real scrollback
     char *history;
     size_t hlen;
+    int pid;
+    bool ended;
 };
+
+#define MAX_TERMS 8
+static struct term *terms[MAX_TERMS];
+static int nterms, alive;
+static vui_widget *tabs, *find_bar, *find_box, *find_result;
+static vui_window *win;
+static char **program; // what a new tab runs
+
+// the profiles: a name and the background and text colours (NULL: Flanterm's own)
+static const struct { const char *name; uint32_t bg, fg; } profiles[] = {
+    { "Default", 0, 0 }, { "Light", 0xF7F8FA, 0x1B1F24 }, { "Green", 0x000000, 0x40FF40 }, { "Contrast", 0x000000, 0xFFFFFF } };
+static int profile;
 
 static void free_with_size(void *p, size_t size)
 {
@@ -49,8 +69,11 @@ static void free_with_size(void *p, size_t size)
 static bool new_screen(struct term *t, int cols, int rows)
 {
     uint32_t *px = calloc((size_t)cols * CELL_W * rows * CELL_H, 4);
+    bool own = profile > 0;
     struct flanterm_context *ft = px ? flanterm_fb_init(malloc, free_with_size, px, cols * CELL_W, rows * CELL_H, cols * CELL_W * 4,
-                                     8, 16, 8, 8, 8, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                     8, 16, 8, 8, 8, 0, NULL, NULL, NULL, own ? &profiles[profile].bg : NULL,
+                                     own ? &profiles[profile].fg : NULL, own ? &profiles[profile].bg : NULL,
+                                     own ? &profiles[profile].fg : NULL,
                                      NULL, 0, 0, 1, 1, 1, 0, FLANTERM_FB_ROTATE_0, false) : NULL;
     if (ft == NULL)
     {
@@ -101,6 +124,19 @@ static int term_event(vui_widget *w, const struct vui_event *e)
 {
     struct term *t = (struct term *)w;
     if (e->type != VUI_KEY)
+        return 0;
+    if ((e->mods & (VUI_CTRL | VUI_SHIFT)) == (VUI_CTRL | VUI_SHIFT) && (e->key == 20 || e->key == 17 || e->key == 33))
+    {
+        void new_tab(void), show_find(bool);
+        if (e->key == 20) // T
+            new_tab();
+        else if (e->key == 17 && !t->ended) // W: the program gets SIGHUP, as when a terminal closes
+            kill(t->pid, SIGHUP);
+        else if (e->key == 33) // F
+            show_find(true);
+        return 1;
+    }
+    if (t->ended)
         return 0;
     char buf[8];
     int n = 0;
@@ -171,9 +207,14 @@ static void on_master(vui_window *win, int fd, void *ctx)
     for (int rounds = 0; rounds < 16; rounds++)
     {
         long n = read(fd, buf, sizeof(buf));
-        if (n <= 0) // the program is gone (the master reads EIO), or the pty
+        if (n <= 0) // the program is gone (the master reads EIO), or the pty: this tab ends
         {
-            vui_quit(win);
+            vui_unwatch_fd(win, fd);
+            t->ended = true;
+            flanterm_write(t->ft, "\r\n[ended]", 9);
+            waitpid(t->pid, NULL, WNOHANG);
+            if (--alive == 0)
+                vui_quit(win);
             break;
         }
         flanterm_write(t->ft, buf, n);
@@ -231,40 +272,166 @@ static int start_program(char **argv, int *pid)
     return m;
 }
 
+// a tab running `program`; NULL if there is no room or it cannot start
+static struct term *open_tab(void)
+{
+    if (nterms == MAX_TERMS)
+        return NULL;
+    char name[16];
+    snprintf(name, sizeof(name), "Tab %d", nterms + 1);
+    vui_widget *page = vui_tabs_add(tabs, name);
+    struct term *t = calloc(1, sizeof(*t));
+    t->history = malloc(HISTORY);
+    if (page == NULL || t->history == NULL || !new_screen(t, COLS, ROWS))
+        return free(t ? t->history : NULL), free(t), NULL;
+    vui_box_set(page, 0, 0);
+    vui_widget_init(&t->base, page, &term_ops);
+    t->base.flags = VUI_FOCUSABLE | VUI_WANTS_TAB | VUI_EXPAND;
+    t->master = start_program(program, &t->pid);
+    if (t->master < 0)
+        return NULL;
+    flanterm_flush(t->ft); // the first flush paints the empty screen
+    vui_watch_fd(win, t->master, on_master, t);
+    terms[nterms++] = t;
+    alive++;
+    vui_tabs_select(tabs, nterms - 1);
+    vui_focus(&t->base);
+    return t;
+}
+
+void new_tab(void) { open_tab(); }
+
+// Find: how often the text is in what the shown tab's program wrote, and the last line with it
+static int find_text(struct term *t, const char *text, char *line, size_t n)
+{
+    size_t len = strlen(text);
+    int count = 0;
+    line[0] = '\0';
+    for (size_t i = 0; len && i + len <= t->hlen; i++)
+        if (memcmp(t->history + i, text, len) == 0)
+        {
+            count++;
+            size_t a = i, b = i;
+            while (a > 0 && t->history[a - 1] != '\n')
+                a--;
+            while (b < t->hlen && t->history[b] != '\n' && t->history[b] != '\r')
+                b++;
+            snprintf(line, n, "%.*s", (int)(b - a), t->history + a);
+        }
+    return count;
+}
+
+static void on_find(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    int i = vui_tabs_selected(tabs);
+    if (i < 0 || i >= nterms)
+        return;
+    char line[128], text[200];
+    int n = find_text(terms[i], vui_textbox_text(w), line, sizeof(line));
+    snprintf(text, sizeof(text), n ? "%d found, the last: %s" : "Not found", n, line);
+    vui_label_set_text(find_result, text);
+}
+
+void show_find(bool on)
+{
+    if (on)
+        find_bar->flags &= ~VUI_HIDDEN;
+    else
+        find_bar->flags |= VUI_HIDDEN;
+    vui_changed(vui_root(win));
+    if (on)
+        vui_focus(find_box);
+}
+
+static void on_find_done(vui_widget *w, void *ctx) { (void)w, (void)ctx; show_find(false); }
+
+static void on_view(int item, void *ctx) // a profile, for the tabs opened from now on and this one again
+{
+    (void)ctx;
+    profile = item;
+    vel_setting_set("term-profile", profiles[item].name);
+    int i = vui_tabs_selected(tabs);
+    if (i >= 0 && i < nterms && new_screen(terms[i], terms[i]->cols, terms[i]->rows))
+    {
+        flanterm_write(terms[i]->ft, terms[i]->history, terms[i]->hlen);
+        flanterm_flush(terms[i]->ft);
+        vui_invalidate(&terms[i]->base);
+    }
+}
+
+static void on_file(int item, void *ctx)
+{
+    (void)ctx;
+    int i = vui_tabs_selected(tabs);
+    if (item == 0)
+        open_tab();
+    else if (item == 1 && i >= 0 && i < nterms && !terms[i]->ended)
+        kill(terms[i]->pid, SIGHUP);
+    else if (item == 2)
+        show_find(true);
+}
+
 int main(int argc, char **argv)
 {
-    vui_window *win = vui_window_new("Terminal", 0, 0);
+    bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
+    win = vui_window_new("Terminal", 0, 0);
     if (win == NULL)
     {
         fprintf(stderr, "term: run me from wm\n");
         return 1;
     }
-    vui_box_set(vui_root(win), 0, 0);
-
-    struct term *t = calloc(1, sizeof(*t));
-    t->history = malloc(HISTORY);
-    if (t->history == NULL || !new_screen(t, COLS, ROWS))
-    {
-        fprintf(stderr, "term: out of memory\n");
-        return 1;
-    }
-    vui_widget_init(&t->base, vui_root(win), &term_ops);
-    t->base.flags = VUI_FOCUSABLE | VUI_WANTS_TAB | VUI_EXPAND;
+    vui_widget *root = vui_root(win);
+    vui_box_set(root, 0, 0);
+    char word[16];
+    vel_setting("term-profile", word, sizeof(word), "Default");
+    for (int i = 0; i < (int)(sizeof(profiles) / sizeof(profiles[0])); i++)
+        if (strcmp(word, profiles[i].name) == 0)
+            profile = i;
+    vui_widget *bar = vui_menubar(root);
+    static const char *const file_items[] = { "New tab", "Close tab", "Find\u2026" };
+    static const char *const view_items[] = { "Default", "Light", "Green", "Contrast" };
+    vui_menubar_add(bar, "File", file_items, 3, on_file, NULL);
+    vui_menubar_add(bar, "View", view_items, 4, on_view, NULL);
+    tabs = vui_tabs(root);
+    vui_expand(tabs);
+    find_bar = vui_hbox(root);
+    vui_label(find_bar, "Find:");
+    find_box = vui_textbox(find_bar, 20);
+    vui_textbox_on_enter(find_box, on_find, NULL);
+    find_result = vui_label(find_bar, "");
+    vui_button(find_bar, "Done", on_find_done, NULL);
+    find_bar->flags |= VUI_HIDDEN;
 
     char *shell[] = { getenv("SHELL") ? getenv("SHELL") : "/bin/sh", NULL };
-    int pid;
-    t->master = start_program(argc > 1 ? &argv[1] : shell, &pid);
-    if (t->master < 0)
+    static char *one[] = { "/bin/echo", "first-tab", NULL }, *two[] = { "/bin/echo", "second-tab", NULL };
+    program = test ? one : argc > 1 ? &argv[1] : shell;
+    if (open_tab() == NULL)
     {
         fprintf(stderr, "term: cannot start the program\n");
         return 1;
     }
-    flanterm_flush(t->ft); // the first flush paints the empty screen
-    vui_watch_fd(win, t->master, on_master, t);
+    if (test) // make test: two tabs, each finds only its own output, and a profile's colours
+    {
+        program = two;
+        open_tab();
+        int rc = vui_run(win); // until both programs ended
+        char line[128];
+        profile = 1; // Light: its background is painted at once
+        struct term probe = { 0 };
+        bool ok = rc == 0 && nterms == 2 && find_text(terms[0], "first-tab", line, sizeof(line)) == 1
+                  && find_text(terms[1], "first-tab", line, sizeof(line)) == 0 && find_text(terms[1], "second-tab", line, sizeof(line)) == 1
+                  && strcmp(line, "second-tab") == 0 && new_screen(&probe, 10, 3) && (flanterm_flush(probe.ft), probe.px[0] == 0xF7F8FA);
+        printf(ok ? "term-selftest: ok\n" : "term-selftest: rc %d, %d tabs\n", rc, nterms);
+        return !ok;
+    }
     int rc = vui_run(win);
-
-    close(t->master); // the program gets SIGHUP when its terminal goes
-    kill(pid, SIGHUP);
-    waitpid(pid, NULL, WNOHANG);
+    for (int i = 0; i < nterms; i++) // the programs get SIGHUP when their terminal goes
+        if (!terms[i]->ended)
+        {
+            close(terms[i]->master);
+            kill(terms[i]->pid, SIGHUP);
+            waitpid(terms[i]->pid, NULL, WNOHANG);
+        }
     return rc < 0;
 }

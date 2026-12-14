@@ -116,21 +116,42 @@ static int imax(int a, int b) { return a > b ? a : b; }
 
 // ---- drawing ----
 
+// M37e: widgets work in logical pixels; the window's buffer is wm's, in physical ones, scale/4 times as many each way
+// (scale is in quarters: 4 is 100 %, 6 is 150 %). Edges map with P(), so neighbouring rectangles still meet.
+#define P(win, v) ((v) * (win)->scale / 4)
+#define PW(win) P(win, (win)->w) // the physical row length
+
 void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour)
 {
-    int x0 = imax(x, win->cx0), x1 = imin(x + width, win->cx1);
-    int y0 = imax(y, win->cy0), y1 = imin(y + height, win->cy1);
+    int x0 = P(win, imax(x, win->cx0)), x1 = P(win, imin(x + width, win->cx1));
+    int y0 = P(win, imax(y, win->cy0)), y1 = P(win, imin(y + height, win->cy1));
+    int stride = PW(win);
     for (int yy = y0; yy < y1; yy++)
         for (int xx = x0; xx < x1; xx++)
-            win->px[yy * win->w + xx] = colour;
+            win->px[yy * stride + xx] = colour;
 }
 
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height)
 {
     int x0 = imax(imax(x, win->cx0), 0), x1 = imin(imin(x + width, win->cx1), win->w);
     int y0 = imax(y, win->cy0), y1 = imin(imin(y + height, win->cy1), win->h);
-    for (int yy = y0; yy < y1 && x0 < x1; yy++)
-        memcpy(&win->px[yy * win->w + x0], &pixels[(yy - y) * width + (x0 - x)], (x1 - x0) * 4);
+    int stride = PW(win);
+    if (win->scale == 4)
+    {
+        for (int yy = y0; yy < y1 && x0 < x1; yy++)
+            memcpy(&win->px[yy * stride + x0], &pixels[(yy - y) * width + (x0 - x)], (x1 - x0) * 4);
+        return;
+    }
+    for (int py = P(win, y0); py < P(win, y1); py++) // nearest neighbour: each physical pixel from its logical one
+    {
+        int sy = py * 4 / win->scale - y;
+        for (int px = P(win, x0); px < P(win, x1); px++)
+        {
+            int sx = px * 4 / win->scale - x;
+            if (sx >= 0 && sx < width && sy >= 0 && sy < height)
+                win->px[py * stride + px] = pixels[sy * width + sx];
+        }
+    }
 }
 
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour)
@@ -159,7 +180,8 @@ struct glyph {
 
 #define GLYPHS 512
 static stbtt_fontinfo font;
-static float font_scale;
+static float font_scale;  // at 100 %: advances and widths are logical pixels
+static int glyph_scale = 4; // the scale the cached bitmaps are drawn at (M37e)
 static int font_state; // 0 not tried, 1 loaded, -1 no font
 static struct glyph glyphs[GLYPHS];
 
@@ -207,8 +229,15 @@ static int utf8_next(const char *s, int *cp)
     return n + 1;
 }
 
-static struct glyph *glyph_get(int cp)
+// the glyph, its bitmap at scale (quarters) and its advance at 100 %
+static struct glyph *glyph_get(int cp, int scale)
 {
+    if (scale != glyph_scale) // every window has the same scale: the cache holds one
+    {
+        for (int i = 0; i < GLYPHS; i++)
+            free(glyphs[i].alpha), glyphs[i] = (struct glyph){ 0 };
+        glyph_scale = scale;
+    }
     struct glyph *g = &glyphs[(unsigned)cp % GLYPHS];
     if (g->filled && g->cp == cp)
         return g;
@@ -216,32 +245,35 @@ static struct glyph *glyph_get(int cp)
     int adv, lsb;
     stbtt_GetCodepointHMetrics(&font, cp, &adv, &lsb);
     *g = (struct glyph){ .cp = cp, .adv = (int)(adv * font_scale + 0.5f), .filled = true };
-    g->alpha = stbtt_GetCodepointBitmap(&font, font_scale, font_scale, cp, &g->w, &g->h, &g->xo, &g->yo);
+    float s = font_scale * scale / 4; // drawn at the size it shows: sharp at 150 % too, not repeated pixels
+    g->alpha = stbtt_GetCodepointBitmap(&font, s, s, cp, &g->w, &g->h, &g->xo, &g->yo);
     return g;
 }
 
 // how wide a code point is
 static int advance(int cp)
 {
-    return font_ready() ? glyph_get(cp)->adv : VUI_FONT_W;
+    return font_ready() ? glyph_get(cp, glyph_scale)->adv : VUI_FONT_W;
 }
 
+// at logical (x, y): the bitmap goes to physical pixels
 static void draw_glyph(vui_window *win, int x, int y, const struct glyph *g, uint32_t colour)
 {
     if (g->alpha == NULL)
         return;
-    int gx = x + g->xo, gy = y + BASELINE + g->yo;
+    int gx = P(win, x) + g->xo, gy = P(win, y) + P(win, BASELINE) + g->yo, stride = PW(win);
+    int cx0 = P(win, win->cx0), cx1 = P(win, win->cx1), cy0 = P(win, win->cy0), cy1 = P(win, win->cy1);
     for (int r = 0; r < g->h; r++)
     {
         int yy = gy + r;
-        if (yy < win->cy0 || yy >= win->cy1)
+        if (yy < cy0 || yy >= cy1)
             continue;
         for (int c = 0; c < g->w; c++)
         {
             int xx = gx + c, a = g->alpha[r * g->w + c];
-            if (a == 0 || xx < win->cx0 || xx >= win->cx1)
+            if (a == 0 || xx < cx0 || xx >= cx1)
                 continue;
-            uint32_t *d = &win->px[yy * win->w + xx];
+            uint32_t *d = &win->px[yy * stride + xx];
             int ia = 255 - a;
             *d = ((((colour >> 16 & 255) * a + (*d >> 16 & 255) * ia + 127) / 255) << 16)
                | ((((colour >> 8 & 255) * a + (*d >> 8 & 255) * ia + 127) / 255) << 8)
@@ -263,7 +295,7 @@ void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t
             break;
         if (font_ready())
         {
-            struct glyph *g = glyph_get(cp);
+            struct glyph *g = glyph_get(cp, win->scale);
             draw_glyph(win, x, y, g, colour);
             x += g->adv;
             continue;
@@ -277,11 +309,8 @@ void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t
                 if (yy < win->cy0 || yy >= win->cy1)
                     continue;
                 for (int b = 0; b < VUI_FONT_W; b++)
-                {
-                    int xx = x + b;
-                    if ((glyph[r] & (0x80 >> b)) && xx >= win->cx0 && xx < win->cx1)
-                        win->px[yy * win->w + xx] = colour;
-                }
+                    if (glyph[r] & (0x80 >> b))
+                        vui_fill(win, x + b, yy, 1, 1, colour);
             }
         }
         x += VUI_FONT_W;
@@ -625,15 +654,33 @@ struct label {
     char *text;
 };
 
+// a line per \n (M37e)
 static void label_measure(vui_widget *w, int *pw, int *ph)
 {
-    *pw = vui_text_width(((struct label *)w)->text);
-    *ph = VUI_FONT_H;
+    *pw = 0;
+    *ph = 0;
+    for (const char *s = ((struct label *)w)->text;; s++)
+    {
+        int n = (int)strcspn(s, "\n");
+        *pw = imax(*pw, text_width_n(s, n));
+        *ph += VUI_FONT_H + (*ph ? 2 : 0);
+        if (s[n] == '\0')
+            break;
+        s += n;
+    }
 }
 
 static void label_draw(vui_widget *w)
 {
-    vui_text(w->win, w->x, w->y, ((struct label *)w)->text, vui_theme.fg);
+    int y = w->y;
+    for (const char *s = ((struct label *)w)->text;; s++, y += VUI_FONT_H + 2)
+    {
+        int n = (int)strcspn(s, "\n");
+        vui_text_n(w->win, w->x, y, s, n, vui_theme.fg);
+        if (s[n] == '\0')
+            break;
+        s += n;
+    }
 }
 
 static void label_destroy(vui_widget *w)
@@ -1637,7 +1684,7 @@ static bool first_taken;                 // the descriptors 3-6 are the first wi
 // HiDPI: with ~/.config/scale at 2, a window draws at half the size into its own buffer and each present repeats
 // every pixel 2x2 into wm's buffer, so every widget, font and image is twice as big and the pointer is divided by
 // two. shortcut: whole-number scales only, by repeating pixels, so text is blocky, not redrawn at the larger size
-static int scale_wanted = 1;
+static int scale_wanted = 4; // quarters: 4 is 100 %
 static int double_click_ms = 400; // M37d: double-click in the settings
 
 // the scale (and the double-click time) from the settings; true if the wanted scale changed
@@ -1645,7 +1692,9 @@ static bool scale_load(void)
 {
     long dc = vel_setting_int("double-click", 400);
     double_click_ms = dc >= 150 && dc <= 1500 ? (int)dc : 400;
-    int s = vel_setting_int("scale", 1) >= 2 ? 2 : 1;
+    long pct = vel_setting_int("scale", 100);
+    pct = pct <= 2 ? pct * 100 : pct; // M32c's file said 1 or 2
+    int s = pct >= 200 ? 8 : pct >= 150 ? 6 : pct >= 125 ? 5 : 4; // quarters
     bool changed = s != scale_wanted;
     scale_wanted = s;
     return changed;
@@ -1655,12 +1704,6 @@ static void scale_apply(vui_window *win, int s)
 {
     if (s == win->scale)
         return;
-    uint32_t *px = s > 1 ? malloc(win->size / ((size_t)s * s)) : win->shm; // the logical buffer holds 1/s^2 of the pixels
-    if (px == NULL)
-        return;
-    if (win->px != win->shm)
-        free(win->px);
-    win->px = px;
     win->scale = s;
     win->sized = false; // measured again at the new size, which also draws all of it
     win->need_layout = true;
@@ -1677,7 +1720,7 @@ static void scale_check(void)
 
 int vui_scale(void)
 {
-    return scale_wanted;
+    return scale_wanted * 25;
 }
 
 static void tell_reload(void) // M37d: wm and every other program read the settings again
@@ -1686,26 +1729,13 @@ static void tell_reload(void) // M37d: wm and every other program read the setti
         wm_window_send(&windows[0]->wm, WM_REQ_RELOAD, 0, NULL);
 }
 
-void vui_scale_set(int scale)
+void vui_scale_set(int percent)
 {
-    vel_setting_set("scale", scale >= 2 ? "2" : "1");
+    char text[12];
+    snprintf(text, sizeof(text), "%d", percent <= 2 ? percent * 100 : percent);
+    vel_setting_set("scale", text);
     scale_check();
     tell_reload();
-}
-
-// repeats the logical rows y0 to y1 into wm's buffer
-static void scale_present(vui_window *win, int y0, int y1)
-{
-    int s = win->scale, stride = win->w * s;
-    for (int y = y0; y < y1; y++)
-    {
-        uint32_t *row = &win->shm[(size_t)y * s * stride];
-        for (int x = 0; x < win->w; x++)
-            for (int k = 0; k < s; k++)
-                row[x * s + k] = win->px[y * win->w + x];
-        for (int k = 1; k < s; k++)
-            memcpy(row + (size_t)k * stride, row, (size_t)stride * 4);
-    }
 }
 
 vui_window *vui_window_new(const char *title, int width, int height)
@@ -1725,7 +1755,7 @@ vui_window *vui_window_new(const char *title, int width, int height)
     vui_window *win = xcalloc(sizeof(*win));
     win->wm = handle;
     win->px = win->shm = px;
-    win->scale = 1;
+    win->scale = 4;
     win->size = size;
     scale_load();
     scale_apply(win, scale_wanted);
@@ -1820,9 +1850,8 @@ int vui_update(vui_window *win)
         {
             win->w = imax(win->req_w ? win->req_w : win->root->pw, 1);
             win->h = imax(win->req_h ? win->req_h : win->root->ph, 1);
-            size_t unit = (size_t)win->scale * win->scale * 4;
-            if ((size_t)win->w * win->h * unit > win->size) // the buffer is the screen: a window can't be bigger
-                win->h = (int)(win->size / ((size_t)win->w * unit));
+            if ((size_t)PW(win) * P(win, win->h) * 4 > win->size) // the buffer is the screen: a window can't be bigger
+                win->h = (int)(win->size / ((size_t)PW(win) * 4)) * 4 / win->scale;
             win->cx1 = win->w;
             win->cy1 = win->h;
             win->sized = true;
@@ -1862,10 +1891,7 @@ int vui_update(vui_window *win)
     win->last_y0 = y0;
     win->last_y1 = y1;
     win->presents++;
-    int s = win->scale;
-    if (s > 1)
-        scale_present(win, y0, y1);
-    return wm_window_present_rows(&win->wm, win->w * s, win->h * s, y0 * s, y1 * s) < 0 ? -1 : 0;
+    return wm_window_present_rows(&win->wm, PW(win), P(win, win->h), P(win, y0), P(win, y1)) < 0 ? -1 : 0;
 }
 
 // ---- input ----
@@ -1995,6 +2021,45 @@ static int utf8_first(const char *s)
     return cp;
 }
 
+static bool alive(vui_window *win);
+static vui_window *modal_win;
+
+// M37e, UI.md's dialogs: a key nothing took. Enter presses the default button; Esc presses Cancel or No, or closes a
+// message box
+static struct button *find_button(vui_widget *w, const char *text)
+{
+    if (w->flags & VUI_HIDDEN)
+        return NULL;
+    if (w->ops == &button_ops)
+    {
+        struct button *b = (struct button *)w;
+        if (text ? strcmp(b->text, text) == 0 : b->is_default)
+            return b;
+    }
+    for (vui_widget *k = w->first; k; k = k->next)
+    {
+        struct button *b = find_button(k, text);
+        if (b)
+            return b;
+    }
+    return NULL;
+}
+
+static void dialog_key(vui_window *win, int code)
+{
+    struct button *b = NULL;
+    if (code == VUI_KEY_ENTER)
+        b = find_button(win->root, NULL);
+    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, "Cancel")) && !(b = find_button(win->root, "No"))
+             && win == modal_win)
+    {
+        vui_quit(win);
+        return;
+    }
+    if (b && b->on_click)
+        b->on_click(&b->base, b->ctx);
+}
+
 static void on_key(vui_window *win, int code, bool pressed, const struct wm_event *from)
 {
     switch (code)
@@ -2015,11 +2080,14 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
     }
     struct vui_event e = { .type = VUI_KEY, .key = code, .mods = win->mods };
     e.ch = from->c ? utf8_first(from->text) : key_char(code, win->mods & VUI_SHIFT, win->caps);
-    if (!deliver(win->focus, &e) && win->on_key)
+    if (deliver(win->focus, &e))
+        return;
+    if (win->on_key)
         win->on_key(win, &e, win->key_ctx);
+    else if (code == VUI_KEY_ENTER || code == VUI_KEY_ESC)
+        dialog_key(win, code);
 }
 
-static bool alive(vui_window *win);
 static vui_window *modal_win; // the newest message box, confirm or file dialog: the program's other windows get no input while it is open
 static vui_window *last_menu; // the menu a menu bar opened last
 
@@ -2027,15 +2095,15 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
 {
     struct wm_event scaled = *wm_e; // coordinates and sizes in logical pixels (a pointer that left is -1, -1)
     const struct wm_event *e = &scaled;
-    int s = win->scale;
-    if (s > 1)
+    int s = win->scale; // quarters
+    if (s != 4)
     {
         if (e->type == WM_POINTER || e->type == WM_DROP)
-            scaled.a = scaled.a < 0 ? scaled.a : scaled.a / s, scaled.b = scaled.b < 0 ? scaled.b : scaled.b / s;
+            scaled.a = scaled.a < 0 ? scaled.a : scaled.a * 4 / s, scaled.b = scaled.b < 0 ? scaled.b : scaled.b * 4 / s;
         else if (e->type == WM_SCROLL)
-            scaled.b = scaled.b < 0 ? scaled.b : scaled.b / s, scaled.c = scaled.c < 0 ? scaled.c : scaled.c / s;
+            scaled.b = scaled.b < 0 ? scaled.b : scaled.b * 4 / s, scaled.c = scaled.c < 0 ? scaled.c : scaled.c * 4 / s;
         else if (e->type == WM_RESIZE)
-            scaled.a /= s, scaled.b /= s;
+            scaled.a = scaled.a * 4 / s, scaled.b = scaled.b * 4 / s;
     }
     bool input = e->type == WM_KEY || e->type == WM_POINTER || e->type == WM_SCROLL || e->type == WM_DROP;
     if (input && modal_win && modal_win != win && !modal_win->quit && alive(modal_win))
@@ -2061,7 +2129,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->on_drop(win, e->a, e->b, win->drop_ctx);
         break;
     case WM_RESIZE:
-        if (e->a > 0 && e->b > 0 && (size_t)e->a * e->b * s * s * 4 <= win->size && (e->a != win->w || e->b != win->h))
+        if (e->a > 0 && e->b > 0 && (size_t)(e->a * s / 4) * (e->b * s / 4) * 4 <= win->size && (e->a != win->w || e->b != win->h))
         {
             win->w = e->a;
             win->h = e->b;
@@ -2658,12 +2726,16 @@ static struct vui_theme from_palette(const struct vel_theme *t)
                                .knob_ring = t == &vel_theme_light ? t->outline : t->text_strong, .icon = t->icon };
 }
 
+static const struct vel_theme *palette = &vel_theme_dark;
+const struct vel_theme *vui_palette(void) { return palette; }
+
 // the theme in the settings now; false if it is the one already in use
 static bool theme_load(void)
 {
     char word[16];
     vel_setting("theme", word, sizeof(word), "dark");
-    struct vui_theme t = from_palette(strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark);
+    palette = vel_theme_named(word);
+    struct vui_theme t = from_palette(palette);
     bool changed = memcmp(&t, &vui_theme, sizeof(t)) != 0;
     vui_theme = t;
     return changed;
@@ -2682,7 +2754,7 @@ static void theme_tick(vui_window *win, void *ctx)
 
 void vui_theme_set(const char *name)
 {
-    vel_setting_set("theme", strcmp(name, "light") == 0 ? "light" : "dark");
+    vel_setting_set("theme", strcmp(name, "light") == 0 || strcmp(name, "contrast") == 0 ? name : "dark");
     theme_tick(NULL, NULL);
     tell_reload();
 }

@@ -175,6 +175,11 @@ static int resolve_at(int dirfd, const char **path, char *buf, size_t size) {
 	long n = sc(SYS_FDPATH, dirfd, buf, size);
 	if (n < 0)
 		return (int)-n;
+	if ((*path)[0] == '\0') { // AT_EMPTY_PATH: the file itself (fchown, fchmod, futimens)
+		buf[n < (long)size ? n : (long)size - 1] = '\0';
+		*path = buf;
+		return 0;
+	}
 	if ((size_t)n + strlen(*path) + 2 > size)
 		return ENAMETOOLONG;
 	buf[n] = '/';
@@ -212,6 +217,26 @@ int Sysdeps<Fchmodat>::operator()(int dirfd, const char *path, mode_t mode, int)
 	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
 		return e;
 	return err(sc(SYS_CHMOD, path, mode));
+}
+
+int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) { // M37f: by the path the file was opened by
+	char buf[512];
+	const char *path = "";
+	if (int e = resolve_at(fd, &path, buf, sizeof(buf)))
+		return e;
+	return err(sc(SYS_CHMOD, path, mode));
+}
+
+// M37f: utimensat and futimens (pathname NULL); whole seconds, and AT_SYMLINK_NOFOLLOW is ignored as above
+int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct timespec times[2], int) {
+	char joined[512];
+	const char *path = pathname ? pathname : "";
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
+	long t[2] = { SYS_UTIME_NOW, SYS_UTIME_NOW };
+	for (int i = 0; times && i < 2; i++)
+		t[i] = times[i].tv_nsec == UTIME_NOW ? SYS_UTIME_NOW : times[i].tv_nsec == UTIME_OMIT ? SYS_UTIME_OMIT : times[i].tv_sec;
+	return err(sc(SYS_UTIMENS, path, t[0], t[1]));
 }
 
 // shortcut: AT_SYMLINK_NOFOLLOW is ignored, so a symlink's target changes owner (there is no lchown); add one when a program needs it
