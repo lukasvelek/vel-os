@@ -224,10 +224,24 @@ static void show_menus(void)
     vui_changed(menus_box);
 }
 
+static vui_widget *ime_button;
+
+static void on_ime(vui_widget *b, void *ctx)
+{
+    (void)b;
+    (void)ctx;
+    wm_send(WM_REQ_IME_TOGGLE, 2, NULL);
+}
+
 static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
 {
     (void)w;
     (void)ctx;
+    if (e->type == WM_IME) // M39b: the indicator shows the input method's state
+    {
+        vui_button_set_text(ime_button, e->a ? "\u62fc" : "EN");
+        return;
+    }
     if (e->type == WM_RELOAD) // M37d: Settings changed something
     {
         refresh();
@@ -810,6 +824,7 @@ int main(void)
     menus_box = vui_hbox(bar);
     vui_box_set(menus_box, 0, 4);
     vui_expand(menus_box);
+    ime_button = vui_button(bar, "EN", on_ime, NULL); // M39b: the input method, on or off (Ctrl+Space too)
     volume_label = vui_label(bar, "vol 100%");
     vui_button(bar, "-", on_volume, (void *)-10L);
     vui_button(bar, "+", on_volume, (void *)10L);

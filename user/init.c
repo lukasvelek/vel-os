@@ -107,7 +107,7 @@ static int session(struct passwd *pw)
         setenv("USER", pw->pw_name, 1);
         setenv("SHELL", pw->pw_shell, 1);
         chdir(pw->pw_dir);
-        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/term", NULL };
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/term", NULL };
         execv(argv[0], argv);
         _exit(127);
     }

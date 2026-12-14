@@ -81,17 +81,24 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive
+VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime
 VUI_STB := build/user/vui/stb.o
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
+# M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
+TEXT_PORTS := freetype harfbuzz fribidi
+TEXT_LIBS := build/ports/harfbuzz/root/usr/lib/libharfbuzz.a build/ports/freetype/root/usr/lib/libfreetype.a \
+	build/ports/fribidi/root/usr/lib/libfribidi.a
+TEXT_CFLAGS := -Ibuild/ports/freetype/root/usr/include/freetype2 -Ibuild/ports/harfbuzz/root/usr/include/harfbuzz \
+	-Ibuild/ports/fribidi/root/usr/include/fribidi
+$(TEXT_LIBS): $(TEXT_PORTS:%=build/ports/%/installed)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=build/ports/%/installed)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Iuser/vui -c $< -o $@
+	$(CC) $(USER_CFLAGS) -Iuser/vui $(TEXT_CFLAGS) -c $< -o $@
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@
-$(VUI_LIB): $(VUI_OBJ) $(VUI_STB)
+$(VUI_LIB): $(VUI_OBJ)
 	rm -f $@
-	ar rcs $@ $^
+	ar rcs $@ $(filter %.o,$^)
 $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 	cp $< $@
 # M37a: the desktop's colours and sizes (user/vui/theme.h) for wm, the panel and other programs, as <velos/theme.h>
@@ -102,8 +109,8 @@ $(SYSROOT)/include/velos/settings.h: user/vui/settings.h $(MLIBC)
 	cp $< $@
 build/user/wm.o: user/vui/theme.h user/vui/settings.h
 $(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
-$(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB)
-$(VUI_BINS:%=build/root/bin/%): $(VUI_LIB)
+$(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
+$(VUI_BINS:%=build/root/bin/%): $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=build/user/%.o): $(SYSROOT)/include/velos/vui.h $(SYSROOT)/include/velos/settings.h $(SYSROOT)/include/velos/theme.h
 # the image viewer: stb_image, built without warnings, into the viewer only
 build/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
@@ -203,6 +210,7 @@ build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/insta
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/installed # C++: the llvm port's libc++
+build/ports/harfbuzz/installed: build/ports/llvm/installed build/ports/freetype/installed # M39a: libc++ headers, FreeType
 build/ports/autoconf/installed: build/ports/m4/installed # builds its own m4 from the m4 port's sources
 build/ports/libtool/installed build/ports/automake/installed: build/ports/autoconf/installed
 
@@ -278,6 +286,8 @@ define build_img
 	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user build/root/proc build/root/run
 	cp -r root/. build/root/
 	cp /usr/share/zoneinfo/Europe/Prague build/root/etc/localtime # date's time zone (M26f; tzdata)
+	mkdir -p build/root/usr/lib/locale # C.UTF-8 for setlocale (M39a): glibc's compiled locale, which mlibc reads (libc-bin)
+	cp -r /usr/lib/locale/C.utf8 build/root/usr/lib/locale/
 	ln -sfn /proc/net/resolv.conf build/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
 	mkdir -p build/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
 	cp -r kernel kernel.mk linker.ld build/root/usr/src/vel-os/

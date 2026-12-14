@@ -1,0 +1,22 @@
+# Noto fonts (M39a): /usr/share/fonts/noto, the fallback set libvui looks through for a character DejaVu Sans lacks:
+# Latin, Greek and Cyrillic, Arabic, Hebrew, Devanagari, and Japanese (CJK). Pinned files of the Noto project
+# (SIL Open Font License), fetched one by one; no emoji yet (NotoColorEmoji needs FreeType's PNG support).
+version=2024.12-1
+desc="Noto fonts: Latin, Greek, Cyrillic, Arabic, Hebrew, Devanagari, Japanese"
+noto=https://raw.githubusercontent.com/notofonts/notofonts.github.io/697036293e33348e51314b5faaf0ae280b42b25d/fonts
+cjk=https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/JP
+
+build() {
+	mkdir -p $DESTDIR/usr/share/fonts/noto
+	while read -r sum url; do
+		f=$DESTDIR/usr/share/fonts/noto/$(basename $url)
+		[ "$(sha256sum $f 2>/dev/null | cut -d' ' -f1)" = "$sum" ] || curl -fsSL -o $f "$url"
+		echo "$sum  $f" | sha256sum -c --quiet
+	done <<LIST
+478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823 $noto/NotoSans/hinted/ttf/NotoSans-Regular.ttf
+bdff3e5659d67e67def05b33f749683b9376ae819d65d3dd62ac4640b3aaef48 $noto/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf
+cdefaf8efd47045f6820928eba84db5bed7557539328952b5f828315485e02ee $noto/NotoSansHebrew/hinted/ttf/NotoSansHebrew-Regular.ttf
+4e3c66638958c3e2ab5d37f47a8deb89fffeb7be9985c665a519bbc7ba762313 $noto/NotoSansDevanagari/hinted/ttf/NotoSansDevanagari-Regular.ttf
+dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073 $cjk/NotoSansJP-Regular.otf
+LIST
+}

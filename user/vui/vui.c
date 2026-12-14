@@ -16,7 +16,11 @@
 #include <unistd.h>
 #include "vui.h"
 #include "theme.h"
-#include "stb_truetype.h" // the code is in stb.c
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <hb.h>
+#include <hb-ft.h>
+#include <fribidi.h>
 #include "font8x16.h"
 #include <velos/wm.h>
 
@@ -64,6 +68,8 @@ struct vui_window {
     size_t size;
     int w, h, req_w, req_h;
     char title[32];
+    char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
+    int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
     vui_widget *root, *focus, *hover, *grab;
     bool active, need_layout, sized, opened, quit;
     int dx0, dy0, dx1, dy1;     // what needs redrawing; empty when dx0 >= dx1
@@ -163,46 +169,72 @@ void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t co
 }
 
 // ---- text ----
-// UTF-8 text in TrueType (stb_truetype, DejaVu Sans from /usr/share/fonts), each glyph drawn once
-// into a coverage bitmap and blended; without the font file, the 8x16 bitmap font (ASCII only).
-// shortcut: no kerning, whole-pixel advances, no hinting beyond stb's, and one font size; add a size
-// argument when something needs a title font
+// M39a: UTF-8 text shaped by HarfBuzz and drawn by FreeType: DejaVu Sans first, then the Noto fonts of
+// /usr/share/fonts/noto for what it lacks (a character takes the first font that has it, marks stay with the
+// character before them); FriBidi orders right-to-left runs (Arabic, Hebrew) for display. Glyphs are rendered at the
+// window's scale, so text is sharp at 150 % too. Without any font file, the 8x16 bitmap font (ASCII only).
+// shortcut: one size, no kerning across font changes, a line's direction from its first strong character, and the
+// layout cache keys on the text only (64 lines); a caret inside right-to-left text sits where the logical prefix ends
 
 #define FONT_FILE "/usr/share/fonts/DejaVuSans.ttf"
-#define FONT_EM 14.0f  // pixels per em: a 16 pixel line
-#define BASELINE 13    // from the top of the line
+#define FALLBACK_DIR "/usr/share/fonts/noto"
+#define FONT_EM 14  // pixels per em at 100 %: a 16 pixel line
+#define BASELINE 13 // from the top of the line, at 100 %
+#define MAX_FACES 12
 
-struct glyph {
-    int cp, adv, w, h, xo, yo;
-    unsigned char *alpha;
-    bool filled;
-};
+static FT_Library ft;
+static FT_Face faces[MAX_FACES];
+static hb_font_t *hb_fonts[MAX_FACES];
+static int nfaces, face_scale; // face_scale: the window scale (quarters) the faces are sized for
+static int font_state;         // 0 not tried, 1 loaded, -1 none
 
-#define GLYPHS 512
-static stbtt_fontinfo font;
-static float font_scale;  // at 100 %: advances and widths are logical pixels
-static int glyph_scale = 4; // the scale the cached bitmaps are drawn at (M37e)
-static int font_state; // 0 not tried, 1 loaded, -1 no font
-static struct glyph glyphs[GLYPHS];
+static int face_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static void add_face(const char *path)
+{
+    if (nfaces < MAX_FACES && FT_New_Face(ft, path, 0, &faces[nfaces]) == 0)
+        nfaces++;
+}
+
+static void size_faces(int scale)
+{
+    for (int i = 0; i < nfaces; i++)
+    {
+        FT_Set_Pixel_Sizes(faces[i], 0, FONT_EM * scale / 4);
+        if (hb_fonts[i])
+            hb_font_destroy(hb_fonts[i]);
+        hb_fonts[i] = hb_ft_font_create_referenced(faces[i]);
+    }
+    face_scale = scale;
+}
 
 static bool font_ready(void)
 {
     if (font_state == 0)
     {
         font_state = -1;
-        int fd = open(FONT_FILE, O_RDONLY);
-        struct stat st;
-        if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0)
+        if (FT_Init_FreeType(&ft) == 0)
         {
-            void *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-            if (data != MAP_FAILED && stbtt_InitFont(&font, data, 0))
+            add_face(FONT_FILE);
+            char *names[MAX_FACES];
+            int n = 0;
+            DIR *d = opendir(FALLBACK_DIR);
+            for (struct dirent *e; d && (e = readdir(d)) && n < MAX_FACES;)
+                if (e->d_name[0] != '.')
+                    names[n++] = xstrdup(e->d_name);
+            if (d)
+                closedir(d);
+            qsort(names, n, sizeof(names[0]), face_cmp);
+            for (int i = 0; i < n; i++)
             {
-                font_scale = stbtt_ScaleForMappingEmToPixels(&font, FONT_EM);
-                font_state = 1;
+                char path[PATH_MAX];
+                snprintf(path, sizeof(path), FALLBACK_DIR "/%s", names[i]);
+                add_face(path);
+                free(names[i]);
             }
+            if (nfaces > 0)
+                size_faces(4), font_state = 1;
         }
-        if (fd >= 0)
-            close(fd);
     }
     return font_state > 0;
 }
@@ -229,39 +261,207 @@ static int utf8_next(const char *s, int *cp)
     return n + 1;
 }
 
-// the glyph, its bitmap at scale (quarters) and its advance at 100 %
-static struct glyph *glyph_get(int cp, int scale)
+// ---- rendered glyphs: by face, glyph and scale ----
+struct glyph {
+    int face, id, scale;
+    int w, h, left, top; // the bitmap and where it goes from the pen (physical pixels)
+    unsigned char *alpha;
+    bool filled;
+};
+#define GLYPHS 1024
+static struct glyph glyphs[GLYPHS];
+
+static struct glyph *glyph_get(int face, int id, int scale)
 {
-    if (scale != glyph_scale) // every window has the same scale: the cache holds one
-    {
-        for (int i = 0; i < GLYPHS; i++)
-            free(glyphs[i].alpha), glyphs[i] = (struct glyph){ 0 };
-        glyph_scale = scale;
-    }
-    struct glyph *g = &glyphs[(unsigned)cp % GLYPHS];
-    if (g->filled && g->cp == cp)
+    struct glyph *g = &glyphs[((unsigned)id * 31 + (unsigned)face * 7 + (unsigned)scale) % GLYPHS];
+    if (g->filled && g->face == face && g->id == id && g->scale == scale)
         return g;
     free(g->alpha);
-    int adv, lsb;
-    stbtt_GetCodepointHMetrics(&font, cp, &adv, &lsb);
-    *g = (struct glyph){ .cp = cp, .adv = (int)(adv * font_scale + 0.5f), .filled = true };
-    float s = font_scale * scale / 4; // drawn at the size it shows: sharp at 150 % too, not repeated pixels
-    g->alpha = stbtt_GetCodepointBitmap(&font, s, s, cp, &g->w, &g->h, &g->xo, &g->yo);
+    *g = (struct glyph){ .face = face, .id = id, .scale = scale, .filled = true };
+    if (FT_Load_Glyph(faces[face], id, FT_LOAD_TARGET_LIGHT) != 0 || FT_Render_Glyph(faces[face]->glyph, FT_RENDER_MODE_NORMAL) != 0)
+        return g;
+    FT_Bitmap *b = &faces[face]->glyph->bitmap;
+    g->w = (int)b->width, g->h = (int)b->rows;
+    g->left = faces[face]->glyph->bitmap_left, g->top = faces[face]->glyph->bitmap_top;
+    if (g->w > 0 && g->h > 0)
+    {
+        g->alpha = xcalloc((size_t)g->w * g->h);
+        for (int r = 0; r < g->h; r++)
+            memcpy(g->alpha + r * g->w, b->buffer + r * b->pitch, g->w);
+    }
     return g;
 }
 
-// how wide a code point is
-static int advance(int cp)
+// ---- layout: a line of text as positioned glyphs, in display order ----
+struct placed { int face, id, x, dx, y, byte; }; // 26.6 physical pixels: the pen from the line's start, HarfBuzz's offsets
+struct layout {
+    char *text;
+    int n, scale;
+    struct placed *g;
+    int count;
+    int width; // physical pixels
+    unsigned age;
+};
+#define LAYOUTS 64
+static struct layout layouts[LAYOUTS];
+static unsigned layout_clock;
+
+static int face_for(int cp)
 {
-    return font_ready() ? glyph_get(cp, glyph_scale)->adv : VUI_FONT_W;
+    for (int i = 0; i < nfaces; i++)
+        if (FT_Get_Char_Index(faces[i], cp) != 0)
+            return i;
+    return 0;
 }
 
-// at logical (x, y): the bitmap goes to physical pixels
-static void draw_glyph(vui_window *win, int x, int y, const struct glyph *g, uint32_t colour)
+static void layout_build(struct layout *l, const char *text, int n, int scale)
+{
+    if (face_scale != scale)
+        size_faces(scale);
+    // code points, with the byte each starts at (HarfBuzz clusters)
+    FriBidiChar *cps = xcalloc((size_t)(n + 1) * sizeof(*cps));
+    int *byte_of = xcalloc((size_t)(n + 1) * sizeof(int));
+    int count = 0;
+    for (const char *p = text; p < text + n && *p;)
+    {
+        int cp;
+        byte_of[count] = (int)(p - text);
+        p += utf8_next(p, &cp);
+        cps[count++] = (FriBidiChar)cp;
+    }
+    // embedding levels (all 0 for left-to-right text: no FriBidi work)
+    FriBidiLevel *levels = xcalloc((size_t)(count + 1) * sizeof(*levels));
+    bool rtl = false;
+    for (int i = 0; i < count && !rtl; i++)
+        rtl = FRIBIDI_IS_RTL(fribidi_get_bidi_type(cps[i]));
+    if (rtl)
+    {
+        FriBidiCharType *types = xcalloc((size_t)(count + 1) * sizeof(*types));
+        FriBidiBracketType *brackets = xcalloc((size_t)(count + 1) * sizeof(*brackets));
+        fribidi_get_bidi_types(cps, count, types);
+        fribidi_get_bracket_types(cps, count, types, brackets);
+        FriBidiParType dir = FRIBIDI_PAR_ON;
+        if (fribidi_get_par_embedding_levels_ex(types, brackets, count, &dir, levels) == 0)
+            memset(levels, 0, (size_t)count * sizeof(*levels));
+        free(types);
+        free(brackets);
+    }
+    // runs of one level and one font, shaped in logical order
+    struct run { int start, len, level, first, nglyphs; } *runs = xcalloc((size_t)(count + 1) * sizeof(*runs));
+    int nruns = 0;
+    int *font_of = xcalloc((size_t)(count + 1) * sizeof(int));
+    for (int i = 0; i < count; i++)
+    {
+        bool mark = i > 0 && (hb_unicode_general_category(hb_unicode_funcs_get_default(), cps[i]) == HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK
+                              || cps[i] == 0x200D || cps[i] == 0x200C);
+        font_of[i] = mark ? font_of[i - 1] : face_for((int)cps[i]);
+        if (i == 0 || font_of[i] != font_of[i - 1] || levels[i] != levels[i - 1])
+            runs[nruns++] = (struct run){ .start = i, .level = levels[i] };
+        runs[nruns - 1].len++;
+    }
+    l->g = NULL;
+    l->count = 0;
+    struct placed *all = NULL;
+    for (int r = 0; r < nruns; r++)
+    {
+        hb_buffer_t *buf = hb_buffer_create();
+        hb_buffer_add_utf32(buf, cps, count, runs[r].start, runs[r].len);
+        hb_buffer_set_direction(buf, runs[r].level & 1 ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+        hb_buffer_guess_segment_properties(buf);
+        int f = font_of[runs[r].start];
+        hb_shape(hb_fonts[f], buf, NULL, 0);
+        unsigned gn;
+        hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &gn);
+        hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, &gn);
+        all = realloc(all, (size_t)(l->count + gn + 1) * sizeof(*all));
+        runs[r].first = l->count;
+        runs[r].nglyphs = (int)gn;
+        for (unsigned k = 0; k < gn; k++) // x holds the advance until the runs are in display order
+            all[l->count++] = (struct placed){ .face = f, .id = (int)info[k].codepoint, .x = pos[k].x_advance,
+                                               .dx = pos[k].x_offset, .y = pos[k].y_offset, .byte = byte_of[info[k].cluster] };
+        hb_buffer_destroy(buf);
+    }
+    // display order of the runs (Unicode's L2: reverse each sequence at a level or above, from the highest level
+    // down to the lowest odd one); a right-to-left run's glyphs come from HarfBuzz already left to right
+    int *order = xcalloc((size_t)(nruns + 1) * sizeof(int)), maxl = 0, minodd = 255;
+    for (int r = 0; r < nruns; r++)
+    {
+        order[r] = r;
+        maxl = imax(maxl, runs[r].level);
+        if (runs[r].level & 1)
+            minodd = imin(minodd, runs[r].level);
+    }
+    for (int lv = maxl; lv >= minodd && lv > 0; lv--)
+        for (int r = 0; r < nruns;)
+        {
+            if (runs[order[r]].level < lv)
+            {
+                r++;
+                continue;
+            }
+            int e = r;
+            while (e < nruns && runs[order[e]].level >= lv)
+                e++;
+            for (int a = r, b = e - 1; a < b; a++, b--)
+            {
+                int t = order[a];
+                order[a] = order[b];
+                order[b] = t;
+            }
+            r = e;
+        }
+    l->g = xcalloc((size_t)(l->count + 1) * sizeof(*l->g));
+    int pen = 0, k = 0;
+    for (int r = 0; r < nruns; r++)
+        for (int i = 0; i < runs[order[r]].nglyphs; i++)
+        {
+            struct placed p = all[runs[order[r]].first + i];
+            int adv = p.x;
+            p.x = pen;
+            l->g[k++] = p;
+            pen += adv;
+        }
+    l->width = (pen + 32) >> 6;
+    free(order);
+    free(all);
+    free(runs);
+    free(font_of);
+    free(levels);
+    free(byte_of);
+    free(cps);
+}
+
+static struct layout *layout_get(const char *text, int n, int scale)
+{
+    struct layout *oldest = &layouts[0];
+    for (int i = 0; i < LAYOUTS; i++)
+    {
+        struct layout *l = &layouts[i];
+        if (l->text && l->n == n && l->scale == scale && memcmp(l->text, text, n) == 0)
+        {
+            l->age = ++layout_clock;
+            return l;
+        }
+        if (l->age < oldest->age)
+            oldest = l;
+    }
+    free(oldest->text);
+    free(oldest->g);
+    oldest->text = xcalloc(n + 1);
+    memcpy(oldest->text, text, n);
+    oldest->n = n;
+    oldest->scale = scale;
+    oldest->age = ++layout_clock;
+    layout_build(oldest, text, n, scale);
+    return oldest;
+}
+
+// at physical (gx, gy) = the glyph's top left
+static void blend_glyph(vui_window *win, int gx, int gy, const struct glyph *g, uint32_t colour)
 {
     if (g->alpha == NULL)
         return;
-    int gx = P(win, x) + g->xo, gy = P(win, y) + P(win, BASELINE) + g->yo, stride = PW(win);
+    int stride = PW(win);
     int cx0 = P(win, win->cx0), cx1 = P(win, win->cx1), cy0 = P(win, win->cy0), cy1 = P(win, win->cy1);
     for (int r = 0; r < g->h; r++)
     {
@@ -287,31 +487,34 @@ void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t
 {
     if (y + VUI_FONT_H <= win->cy0 || y >= win->cy1)
         return;
-    for (const char *p = text; p < text + n && *p; )
+    n = (int)strnlen(text, n);
+    if (font_ready())
     {
-        int cp, len = utf8_next(p, &cp);
-        p += len;
+        struct layout *l = layout_get(text, n, win->scale);
+        int px0 = P(win, x), base = P(win, y) + P(win, BASELINE);
+        for (int i = 0; i < l->count; i++)
+        {
+            int gx = px0 + ((l->g[i].x + l->g[i].dx) >> 6);
+            if (gx >= P(win, win->cx1))
+                break;
+            struct glyph *g = glyph_get(l->g[i].face, l->g[i].id, win->scale);
+            blend_glyph(win, gx + g->left, base - (l->g[i].y >> 6) - g->top, g, colour);
+        }
+        return;
+    }
+    for (const char *p = text; p < text + n;)
+    {
+        int cp;
+        p += utf8_next(p, &cp);
         if (x >= win->cx1)
             break;
-        if (font_ready())
-        {
-            struct glyph *g = glyph_get(cp, win->scale);
-            draw_glyph(win, x, y, g, colour);
-            x += g->adv;
-            continue;
-        }
         if (x + VUI_FONT_W > win->cx0)
         {
             const uint8_t *glyph = &vel_font8x16[(cp < 256 ? cp : '?') * VUI_FONT_H];
             for (int r = 0; r < VUI_FONT_H; r++)
-            {
-                int yy = y + r;
-                if (yy < win->cy0 || yy >= win->cy1)
-                    continue;
                 for (int b = 0; b < VUI_FONT_W; b++)
                     if (glyph[r] & (0x80 >> b))
-                        vui_fill(win, x + b, yy, 1, 1, colour);
-            }
+                        vui_fill(win, x + b, y + r, 1, 1, colour);
         }
         x += VUI_FONT_W;
     }
@@ -322,15 +525,22 @@ void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour)
     vui_text_n(win, x, y, text, (int)strlen(text), colour);
 }
 
-// the width of the first n bytes
+// the width of the first n bytes, in logical pixels (laid out at the scale every window has, so the faces keep one size)
+static int scale_wanted;
 static int text_width_n(const char *text, int n)
 {
+    n = (int)strnlen(text, n);
+    if (font_ready())
+    {
+        int s = scale_wanted ? scale_wanted : 4;
+        return (layout_get(text, n, s)->width * 4 + s / 2) / s;
+    }
     int w = 0;
-    for (const char *p = text; p < text + n && *p; )
+    for (const char *p = text; p < text + n;)
     {
         int cp;
         p += utf8_next(p, &cp);
-        w += advance(cp);
+        w += VUI_FONT_W;
     }
     return w;
 }
@@ -338,6 +548,49 @@ static int text_width_n(const char *text, int n)
 int vui_text_width(const char *text)
 {
     return text_width_n(text, (int)strlen(text));
+}
+
+// M39a: where the character at byte starts on the screen, in logical pixels from the text's left edge: its glyph's left
+// in left-to-right text, its right edge in right-to-left text (where a caret before it goes); the end of the text for
+// byte = its length
+int vui_text_x(const char *text, int byte)
+{
+    int n = (int)strlen(text);
+    if (!font_ready())
+        return text_width_n(text, byte);
+    int s = scale_wanted ? scale_wanted : 4;
+    struct layout *l = layout_get(text, n, s);
+    int best = -1;
+    for (int i = 0; i < l->count; i++)
+        if (l->g[i].byte == byte)
+        {
+            // a right-to-left glyph: the next glyph in display order starts where this one ends
+            bool rtl = i + 1 < l->count ? l->g[i + 1].byte < byte : i > 0 && l->g[i - 1].byte > byte;
+            int end = i + 1 < l->count ? l->g[i + 1].x : l->width << 6;
+            best = rtl ? end : l->g[i].x;
+            break;
+        }
+    if (best < 0) // the end, or inside a cluster: after the last glyph before it
+        return byte >= n ? (l->width * 4 + s / 2) / s : text_width_n(text, byte);
+    return ((best >> 6) * 4 + s / 2) / s;
+}
+
+// M39a: whether every character has a glyph in one of the fonts
+bool vui_text_covered(const char *text)
+{
+    if (!font_ready())
+        return false;
+    for (const char *p = text; *p;)
+    {
+        int cp;
+        p += utf8_next(p, &cp);
+        bool found = false;
+        for (int i = 0; i < nfaces && !found; i++)
+            found = FT_Get_Char_Index(faces[i], cp) != 0;
+        if (!found)
+            return false;
+    }
+    return true;
 }
 
 // ---- the tree ----
@@ -1094,9 +1347,7 @@ static int tb_prev(struct textbox *t, int i)
 // the width of the character at byte i
 static int tb_adv(struct textbox *t, int i)
 {
-    int cp;
-    utf8_next(t->buf + i, &cp);
-    return t->password ? advance('*') : advance(cp);
+    return t->password ? text_width_n("*", 1) : text_width_n(t->buf + i, tb_next(t, i) - i);
 }
 
 static int tb_width(struct textbox *t, int from, int to)
@@ -1130,23 +1381,73 @@ static void textbox_layout(vui_widget *w)
     textbox_scroll(w);
 }
 
+static void caret_report(vui_window *win, int x, int y, int h) // M39b: wm puts the input method's candidates under it
+{
+    int s = win->scale, v[3] = { x * s / 4, y * s / 4, h * s / 4 };
+    if (memcmp(v, win->caret_sent, sizeof(v)) == 0)
+        return;
+    memcpy(win->caret_sent, v, sizeof(v));
+    struct wm_request r = { .type = WM_REQ_CARET, .width = (uint32_t)v[0], .height = (uint32_t)v[1], .y0 = (uint32_t)v[2] };
+    if (write(win->wm.requests, &r, sizeof(r)) < 0)
+        win->caret_sent[2] = -1;
+}
+
 static void textbox_draw(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
     fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
     int x0 = w->x + TEXT_PAD, y = w->y + (w->h - VUI_FONT_H) / 2, x = x0, right = w->x + w->w - TEXT_PAD;
     int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
-    for (int i = t->scroll; i < t->len && x < right; i = tb_next(t, i))
+    // M39a: the visible text is shaped as one line (Arabic joins, right-to-left runs are ordered); a password is stars
+    char *shown = t->buf + t->scroll;
+    if (t->password)
     {
-        int adv = tb_adv(t, i);
-        bool sel = i >= lo && i < hi;
-        if (sel)
-            vui_fill(w->win, x, y, adv, VUI_FONT_H, vui_theme.accent);
-        vui_text_n(w->win, x, y, t->password ? "*" : t->buf + i, tb_next(t, i) - i, sel ? vui_theme.accent_fg : vui_theme.field_fg);
-        x += adv;
+        int n = 0;
+        for (int i = t->scroll; i < t->len; i = tb_next(t, i))
+            n++;
+        shown = xcalloc(n + 1);
+        memset(shown, '*', n);
     }
+    (void)x;
+    for (int i = lo; i < hi; i = tb_next(t, i)) // the selection, a character at a time: in display order it may not be one piece
+    {
+        if (i < t->scroll)
+            continue;
+        int a = t->password ? tb_width(t, t->scroll, i) : vui_text_x(shown, i - t->scroll);
+        int b = t->password ? a + tb_adv(t, i) : vui_text_x(shown, tb_next(t, i) - t->scroll);
+        vui_fill(w->win, x0 + imin(a, b), y, abs(b - a) ? abs(b - a) : tb_adv(t, i), VUI_FONT_H, vui_theme.accent);
+    }
+    // M39b: the input method's pre-edit text at the caret, underlined, with the caret after it
+    const char *pre = vui_has_focus(w) && !t->password ? w->win->preedit : "";
+    int at = t->cur - t->scroll, plen = (int)strlen(pre);
+    char *drawn = shown;
+    if (plen > 0 && at >= 0)
+    {
+        size_t n = strlen(shown);
+        drawn = xcalloc(n + plen + 1);
+        memcpy(drawn, shown, at);
+        memcpy(drawn + at, pre, plen);
+        memcpy(drawn + at + plen, shown + at, n - at + 1);
+    }
+    int clip = w->win->cx1; // the text stops at the field's padding
+    w->win->cx1 = imin(clip, right);
+    vui_text(w->win, x0, y, drawn, vui_theme.field_fg);
+    if (drawn != shown)
+    {
+        int a = vui_text_x(drawn, at), b = vui_text_x(drawn, at + plen);
+        vui_fill(w->win, x0 + imin(a, b), y + VUI_FONT_H - 1, abs(b - a), 1, vui_theme.field_fg);
+    }
+    w->win->cx1 = clip;
     if (vui_has_focus(w))
-        vui_fill(w->win, x0 + tb_width(t, t->scroll, t->cur), y, 1, VUI_FONT_H, vui_theme.field_fg);
+    {
+        int cx = x0 + (t->password ? tb_width(t, t->scroll, t->cur) : vui_text_x(drawn, at + (drawn != shown ? plen : 0)));
+        vui_fill(w->win, cx, y, 1, VUI_FONT_H, vui_theme.field_fg);
+        caret_report(w->win, cx, y, VUI_FONT_H);
+    }
+    if (drawn != shown)
+        free(drawn);
+    if (t->password)
+        free(shown);
 }
 
 static void textbox_edited(vui_widget *w)
@@ -1681,10 +1982,9 @@ static int nwindows;
 static bool first_taken;                 // the descriptors 3-6 are the first window's
 
 // ---- scale (M32c) ----
-// HiDPI: with ~/.config/scale at 2, a window draws at half the size into its own buffer and each present repeats
-// every pixel 2x2 into wm's buffer, so every widget, font and image is twice as big and the pointer is divided by
-// two. shortcut: whole-number scales only, by repeating pixels, so text is blocky, not redrawn at the larger size
-static int scale_wanted = 4; // quarters: 4 is 100 %
+// HiDPI (M37e): the settings' scale (100, 125, 150 or 200 %) multiplies every size a widget draws at, and glyphs are
+// rendered at that size; the pointer is divided by it
+static int scale_wanted = 4; // quarters: 4 is 100 % (declared with the text)
 static int double_click_ms = 400; // M37d: double-click in the settings
 
 // the scale (and the double-click time) from the settings; true if the wanted scale changed
@@ -2071,6 +2371,17 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
     }
     if (!pressed)
         return;
+    if (code == 0 && from->c) // M39b: the input method committed text: every character of it, as typed
+    {
+        for (const char *s = from->text; *s;)
+        {
+            struct vui_event k = { .type = VUI_KEY };
+            s += utf8_next(s, &k.ch);
+            if (!deliver(win->focus, &k) && win->on_key)
+                win->on_key(win, &k, win->key_ctx);
+        }
+        return;
+    }
     if (code == 96)
         code = VUI_KEY_ENTER; // the keypad's
     if (code == VUI_KEY_TAB && !(win->focus && (win->focus->flags & VUI_WANTS_TAB)))
@@ -2138,7 +2449,16 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->need_layout = true;
         }
         break;
+    case WM_PREEDIT: // M39b: drawn by the focused textbox; a program with its own text widget gets it too
+        // shortcut: Edit's text area does not draw it (only the commit shows there); draw it when someone misses it
+        snprintf(win->preedit, sizeof(win->preedit), "%s", e->text);
+        if (win->focus)
+            vui_invalidate(win->focus);
+        if (win->on_event)
+            win->on_event(win, e, win->event_ctx);
+        break;
     case WM_FOCUS:
+        win->caret_sent[2] = -1; // told again when the caret is drawn
         win->active = e->a != 0;
         if (win->focus)
             vui_invalidate(win->focus);

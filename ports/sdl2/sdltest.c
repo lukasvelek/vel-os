@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <stdbool.h>
+#include <string.h>
 
 #define W 80
 #define H 60
@@ -48,12 +50,53 @@ static int play(void)
     return 0;
 }
 
+/* sdltest --ime, run by wm with /bin/ime (M39b): Ctrl+Space, pinyin n i h a o and Space, written to /dev/input, reach
+   this window as SDL_TEXTEDITING "nihao" and SDL_TEXTINPUT "\u4f60\u597d" */
+static void ime_key(int fd, int code, int value)
+{
+    struct { uint64_t sec, usec; uint16_t type, code; int32_t value; } e[2] = { { 0, 0, 1, code, value }, { 0 } };
+    write(fd, e, sizeof(e));
+}
+
+static int ime_test(void)
+{
+    SDL_Window *win = SDL_CreateWindow("sdltest-ime", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 64, 32, 0);
+    SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
+    int input = open("/dev/input", O_WRONLY);
+    if (r == NULL || input < 0)
+        return printf("sdltest-ime: no window or input\n"), 1;
+    SDL_RenderClear(r);
+    SDL_RenderPresent(r);
+    SDL_StartTextInput();
+    SDL_Delay(1500); /* the input method starts */
+    static const int keys[] = { 49, 23, 35, 30, 24, 57 }; /* n i h a o Space */
+    ime_key(input, 29, 1), ime_key(input, 57, 1), ime_key(input, 57, 0), ime_key(input, 29, 0);
+    for (int i = 0; i < 6; i++)
+        ime_key(input, keys[i], 1), ime_key(input, keys[i], 0);
+    char typed[64] = "", editing[32] = "";
+    for (Uint32 end = SDL_GetTicks() + 3000; SDL_GetTicks() < end && strlen(typed) < 6;) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_TEXTINPUT && strlen(typed) + strlen(e.text.text) < sizeof(typed))
+                strcat(typed, e.text.text);
+            if (e.type == SDL_TEXTEDITING && e.edit.text[0])
+                snprintf(editing, sizeof(editing), "%s", e.edit.text);
+        }
+        SDL_Delay(20);
+    }
+    bool ok = strcmp(typed, "\u4f60\u597d") == 0 && strcmp(editing, "nihao") == 0;
+    printf(ok ? "sdltest-ime: ok\n" : "sdltest-ime: typed '%s' editing '%s'\n", typed, editing);
+    return !ok;
+}
+
 int main(int argc, char **argv)
 {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) < 0) {
         printf("sdltest: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    if (argc == 2 && strcmp(argv[1], "--ime") == 0)
+        return ime_test();
     SDL_Window *win = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, 0);
     SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, 0) : NULL;
     if (r == NULL) {

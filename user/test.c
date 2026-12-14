@@ -35,6 +35,9 @@
 #include "crypt.h"
 #include <velos/settings.h>
 #include <velos/theme.h>
+#include <locale.h>
+#include <wchar.h>
+#include "layout.h"
 #include <pwd.h>
 #include "raw_syscall.h"
 #include "png.h"
@@ -630,6 +633,25 @@ static void test_devices(void)
     if (dir)
         closedir(dir);
     dir = NULL;
+    { // M39a: a UTF-8 locale, wide characters, and the layouts' dead keys and Compose
+        wchar_t wc = 0;
+        mbstate_t ms = { 0 };
+        bool utf8 = setlocale(LC_CTYPE, "C.UTF-8") != NULL && mbrtowc(&wc, "\xc4\x8d", 2, &ms) == 2 && wc == 0x10D
+                    && wcwidth(0x65E5) == 2 && wcwidth('a') == 1 && wcwidth(0x301) == 0;
+        int cz = layout_find("cz");
+        struct layout_keys keys = { 0 };
+        char out1[24], out2[24], typed[64] = "";
+        strcat(typed, layout_feed(&keys, 13, layout_text(cz, 13, 0, 0, 0), out1)); // ´
+        strcat(typed, layout_feed(&keys, 30, layout_text(cz, 30, 0, 0, 0), out1)); // a
+        strcat(typed, layout_feed(&keys, 13, layout_text(cz, 13, 1, 0, 0), out1)); // ˇ (Shift)
+        strcat(typed, layout_feed(&keys, 46, layout_text(cz, 46, 0, 0, 0), out2)); // c
+        strcat(typed, layout_feed(&keys, LAYOUT_COMPOSE_KEY, "", out1));
+        strcat(typed, layout_feed(&keys, 31, "s", out1));
+        strcat(typed, layout_feed(&keys, 31, "s", out2));
+        check(utf8 && strcmp(typed, "áčß") == 0 && layout_find("de") >= 0 && layout_find("fr") >= 0 && layout_find("pl") >= 0
+              && layout_find("sk") >= 0 && strcmp(layout_text(layout_find("ru"), 16, 0, 0, 0), "й") == 0,
+              "UTF-8 locale and wcwidth; Czech ´ and ˇ type á and č, Compose s s types ß; de, fr, pl, sk and ru layouts");
+    }
     { // M37f: what GNU tar's extract needs: utimensat, futimens, fchmod and fchown on a descriptor
         write_file("/tmp/times", "t\n");
         struct timespec ts[2] = { { .tv_sec = 1000000000 }, { .tv_sec = 1234567890 } };
@@ -831,6 +853,66 @@ static int wm_victim_client(void)
     }
     sleep(30); // until force quit
     return 0;
+}
+
+// test --wm-ime, run by wm with /bin/ime (M39b): Ctrl+Space turns the input method on; pinyin n i h a o shows as
+// pre-edit text in the focused textbox and Space commits 你好; u 4 e 2 d Space types 中 by its code; Ctrl+Space
+// again turns it off, and a is a again
+static vui_widget *ime_box;
+static char ime_pre[24];
+static int ime_input, ime_at;
+
+static void ime_event(vui_window *w, const struct wm_event *e, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    if (e->type == WM_PREEDIT && strcmp(e->text, "nihao") == 0)
+        snprintf(ime_pre, sizeof(ime_pre), "%s", e->text);
+}
+
+static void ime_tap(int code)
+{
+    struct sys_input_event e[2] = { { .type = 1, .code = code, .value = 1 }, { .type = 0 } };
+    write(ime_input, e, sizeof(e));
+    e[0].value = 0;
+    write(ime_input, e, sizeof(e));
+}
+
+static void ime_tick(vui_window *w, void *ctx)
+{
+    (void)ctx;
+    static const int keys[] = { -1, 49, 23, 35, 30, 24, 57, 22, 5, 18, 3, 32, 57, -1, 30, 0, 0, 0 };
+    int k = keys[ime_at++];
+    if (k == -1) // Ctrl+Space
+    {
+        struct sys_input_event c[2] = { { .type = 1, .code = 29, .value = 1 }, { .type = 0 } };
+        write(ime_input, c, sizeof(c));
+        ime_tap(57);
+        c[0].value = 0;
+        write(ime_input, c, sizeof(c));
+    }
+    else if (k > 0)
+        ime_tap(k);
+    else if (ime_at == (int)(sizeof(keys) / sizeof(keys[0])))
+        vui_quit(w);
+}
+
+static int wm_ime_client(void)
+{
+    ime_input = open("/dev/input", O_WRONLY);
+    vui_window *w = vui_window_new("ime", 200, 40);
+    if (w == NULL || ime_input < 0)
+        return printf("wm-ime: no window or input\n"), 1;
+    ime_box = vui_textbox(vui_root(w), 20);
+    vui_focus(ime_box);
+    vui_on_event(w, ime_event, NULL);
+    vui_update(w);
+    usleep(1500 * 1000); // the input method starts
+    vui_timer(w, 200, true, ime_tick, NULL);
+    vui_run(w);
+    bool ok = strcmp(vui_textbox_text(ime_box), "\u4f60\u597d\u4e2da") == 0 && strcmp(ime_pre, "nihao") == 0;
+    printf(ok ? "wm-ime: ok\n" : "wm-ime: typed '%s' pre-edit '%s'\n", vui_textbox_text(ime_box), ime_pre);
+    return !ok;
 }
 
 // test --wm-lock, run by wm (M32c): Ctrl+Alt+L, written to /dev/input, starts the lock screen; while it is up the
@@ -1589,6 +1671,19 @@ static int vui_client(void)
     VCHECK(vui_theme.bg == 0x2F343C && strcmp(word, "dark") == 0 && vui_update(win) == 0 && vui_presents(win) == before_theme + 1);
     vui_theme_set("light");
     VCHECK(vui_theme.bg == 0xF7F8FA);
+    // M39a: every script of the set has a font; Hebrew and Arabic go right to left, Latin left to right
+    VCHECK(vui_text_covered("Příliš žluťoučký") && vui_text_covered("日本語のファイル") && vui_text_covered("مرحبا")
+           && vui_text_covered("שלום") && vui_text_covered("नमस्ते") && vui_text_covered("Привет"));
+    VCHECK(vui_text_x("ab", 0) < vui_text_x("ab", 1) && vui_text_x("\u05d0\u05d1", 0) > vui_text_x("\u05d0\u05d1", 2)
+           && vui_text_x("\u0645\u0631", 0) > vui_text_x("\u0645\u0631", 2) && vui_text_width("日本") > vui_text_width("ab"));
+    {
+        vui_window *rw = vui_window_new("rtl", 0, 0);
+        vui_widget *tb = vui_textbox(vui_root(rw), 20);
+        vui_textbox_set_text(tb, "\u0645\u0631\u062d\u0628\u0627 abc");
+        vui_label(vui_root(rw), "\u0645\u0631\u062d\u0628\u0627");
+        VCHECK(vui_update(rw) == 0);
+        vui_window_close(rw);
+    }
     // M37e: the high-contrast palette
     vui_theme_set("contrast");
     VCHECK(vui_theme.bg == 0x000000 && vui_theme.fg == 0xFFFFFF && vui_palette()->dot == 0xFFFF00);
@@ -1753,6 +1848,11 @@ static void test_graphics(void)
     status = run_capture(max, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-max: ok\n") == 0, "wm: a window can ask to be maximized and restored (WM_RESIZE)");
     printf("%s", out);
+    char *imewm[] = { "/bin/wm", "/bin/test", "--wm-ime", "+", "/bin/ime", NULL };
+    status = run_capture(imewm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-ime: ok\n") == 0,
+          "wm: the input method: pinyin as pre-edit text, committed by Space; a character by its code; Ctrl+Space off");
+    printf("%s", out);
     char *lockwm[] = { "/bin/wm", "/bin/test", "--wm-lock", NULL };
     status = run_capture(lockwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-lock: ok\n") == 0, "wm: Ctrl+Alt+L locks, only the right password unlocks (/bin/lock)");
@@ -1849,14 +1949,19 @@ static void test_graphics(void)
         char *cpimg[] = { "/usr/bin/cp", "/usr/share/images/gradient.png", "/tmp/thumbs/good.png", NULL };
         run_capture(cpimg, out, sizeof(out));
         write_file("/tmp/thumbs/bad.png", "this is not a png at all");
+        write_file("/tmp/thumbs/\u65e5\u672c\u8a9e.txt", "M39a\n");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name");
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours");
+        check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
         printf("%s", out);
     }
+    char *sdlime[] = { "/bin/wm", "sdltest", "--ime", "+", "/bin/ime", NULL };
+    status = run_capture(sdlime, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "sdltest-ime: ok\n") == 0, "SDL: pinyin through the input method as text editing and input");
+    printf("%s", out);
     char *sdl[] = { "/bin/wm", "sdltest", NULL };
     status = run_capture(sdl, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "sdltest: ok\n") == 0, "SDL: a window through the SDL port's renderer, and sound");
@@ -4706,6 +4811,8 @@ int main(int argc, char **argv)
         return wm_idle_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-ime") == 0)
+        return wm_ime_client();
     if (argc == 2 && strcmp(argv[1], "--wm-lock") == 0)
         return wm_lock_client();
     if (argc == 2 && strcmp(argv[1], "--wm-two") == 0)

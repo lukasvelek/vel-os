@@ -1,0 +1,18 @@
+# HarfBuzz (M39a): /usr/lib/libharfbuzz.a and /usr/include/harfbuzz (static), on the FreeType port: text shaping
+# (ligatures, Arabic joining, Devanagari clusters). Its one-file build, src/harfbuzz.cc, without C++ exceptions or
+# RTTI, so C programs link it without the C++ runtime.
+version=10.1.0-1
+desc="HarfBuzz, the text shaping engine (static)"
+url=https://github.com/harfbuzz/harfbuzz/releases/download/10.1.0/harfbuzz-10.1.0.tar.xz
+sha256=6ce3520f2d089a33cef0fc48321334b8e0b72141f6a763719aaaecd2779ecb82
+
+build() {
+	export VELOS_CXX_ROOT=$(cd ../../llvm/build/cxx && pwd) # libc++ headers, built by the llvm port
+	ft=$DESTDIR/../../freetype/root/usr
+	velos-c++ -O2 -w -fno-exceptions -fno-rtti -fno-threadsafe-statics -DHAVE_FREETYPE -DHB_NO_MT -DHB_NO_PRAGMA_GCC_DIAGNOSTIC -I$ports/../../llvm/recipe/include \
+		-I$ft/include/freetype2 -c $tree/src/harfbuzz.cc -o harfbuzz.o
+	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include/harfbuzz
+	rm -f $DESTDIR/usr/lib/libharfbuzz.a
+	ar rcs $DESTDIR/usr/lib/libharfbuzz.a harfbuzz.o
+	cp $tree/src/hb*.h $DESTDIR/usr/include/harfbuzz/
+}

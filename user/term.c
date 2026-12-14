@@ -25,7 +25,10 @@
 #include <velos/settings.h>
 #include <velos/vui.h>
 #include "flanterm.h"
+#define FLANTERM_IN_FLANTERM // M39a: the wide-character overlay hooks flanterm's callbacks and reads its grid
+#include "flanterm_private.h"
 #include "flanterm_backends/fb.h"
+#include "flanterm_backends/fb_private.h"
 
 #define COLS 80 // the first size
 #define ROWS 24
@@ -45,11 +48,75 @@ struct term {
     size_t hlen;
     int pid;
     bool ended;
+    // M39a: Flanterm's font has 256 glyphs; a character beyond them it lays out (wide ones over two cells) as a
+    // placeholder. Its code point is kept here, by cell, and drawn over the placeholder with libvui's fonts.
+    uint32_t *wide;
+    void (*putchar_orig)(struct flanterm_context *, uint8_t);
+    void (*scroll_orig)(struct flanterm_context *, size_t);
+    void (*revscroll_orig)(struct flanterm_context *, size_t);
+    void (*clear_orig)(struct flanterm_context *, bool);
+    void (*move_orig)(struct flanterm_context *, size_t, size_t, size_t, size_t);
 };
 
+static struct term *term_of(struct flanterm_context *ft);
+
+// the code points move with the cells: the hooks Flanterm calls are wrapped
+static void wide_scroll(struct term *t, int count) // count > 0: up, inside the scroll region
+{
+    struct flanterm_context *c = t->ft;
+    int top = (int)c->scroll_top_margin, bottom = (int)c->scroll_bottom_margin;
+    for (int k = 0; k < (count > 0 ? count : -count); k++)
+    {
+        if (count > 0)
+            memmove(&t->wide[top * t->cols], &t->wide[(top + 1) * t->cols], (size_t)(bottom - top - 1) * t->cols * 4),
+            memset(&t->wide[(bottom - 1) * t->cols], 0, (size_t)t->cols * 4);
+        else
+            memmove(&t->wide[(top + 1) * t->cols], &t->wide[top * t->cols], (size_t)(bottom - top - 1) * t->cols * 4),
+            memset(&t->wide[top * t->cols], 0, (size_t)t->cols * 4);
+    }
+}
+
+static void hook_putchar(struct flanterm_context *c, uint8_t ch)
+{
+    struct term *t = term_of(c);
+    size_t x, y, x2, y2;
+    c->get_cursor_pos(c, &x, &y);
+    t->putchar_orig(c, ch);
+    c->get_cursor_pos(c, &x2, &y2);
+    if (x >= (size_t)t->cols && y2 == y && c->wrap_enabled && c->scroll_enabled) // it wrapped at the bottom: a scroll
+        wide_scroll(t, 1);
+    if (x2 >= 1 && x2 - 1 < (size_t)t->cols && y2 < (size_t)t->rows)
+        t->wide[y2 * t->cols + x2 - 1] = ch == 0xfe && c->code_point >= 0x80 && c->unicode_remaining == 0 ? (uint32_t)c->code_point : 0;
+}
+
+static void hook_scroll(struct flanterm_context *c, size_t n) { struct term *t = term_of(c); t->scroll_orig(c, n); wide_scroll(t, (int)n); }
+static void hook_revscroll(struct flanterm_context *c, size_t n) { struct term *t = term_of(c); t->revscroll_orig(c, n); wide_scroll(t, -(int)n); }
+
+static void hook_clear(struct flanterm_context *c, bool move)
+{
+    struct term *t = term_of(c);
+    t->clear_orig(c, move);
+    memset(t->wide, 0, (size_t)t->cols * t->rows * 4);
+}
+
+static void hook_move(struct flanterm_context *c, size_t nx, size_t ny, size_t ox, size_t oy)
+{
+    struct term *t = term_of(c);
+    t->move_orig(c, nx, ny, ox, oy);
+    if (nx < (size_t)t->cols && ny < (size_t)t->rows && ox < (size_t)t->cols && oy < (size_t)t->rows)
+        t->wide[ny * t->cols + nx] = t->wide[oy * t->cols + ox];
+}
+
 #define MAX_TERMS 8
-static struct term *terms[MAX_TERMS];
+static struct term *terms[MAX_TERMS + 1];
 static int nterms, alive;
+static struct term *term_of(struct flanterm_context *ft)
+{
+    for (int i = 0; i < nterms; i++)
+        if (terms[i]->ft == ft)
+            return terms[i];
+    return terms[nterms]; // the tab being opened, not counted yet
+}
 static vui_widget *tabs, *find_bar, *find_box, *find_result;
 static vui_window *win;
 static char **program; // what a new tab runs
@@ -80,15 +147,29 @@ static bool new_screen(struct term *t, int cols, int rows)
         free(px);
         return false;
     }
+    uint32_t *wide = calloc((size_t)cols * rows, 4);
+    if (wide == NULL)
+    {
+        flanterm_deinit(ft, free_with_size);
+        free(px);
+        return false;
+    }
     if (t->ft)
     {
         flanterm_deinit(t->ft, free_with_size);
         free(t->px);
     }
+    free(t->wide);
     t->ft = ft;
     t->px = px;
+    t->wide = wide;
     t->cols = cols;
     t->rows = rows;
+    t->putchar_orig = ft->raw_putchar, ft->raw_putchar = hook_putchar;
+    t->scroll_orig = ft->scroll, ft->scroll = hook_scroll;
+    t->revscroll_orig = ft->revscroll, ft->revscroll = hook_revscroll;
+    t->clear_orig = ft->clear, ft->clear = hook_clear;
+    t->move_orig = ft->move_character, ft->move_character = hook_move;
     return true;
 }
 
@@ -116,6 +197,24 @@ static void term_draw(vui_widget *w)
 {
     struct term *t = (struct term *)w;
     vui_blit(w->win, w->x, w->y, t->px, t->cols * CELL_W, t->rows * CELL_H);
+    struct flanterm_fb_context *fb = (struct flanterm_fb_context *)t->ft;
+    for (int i = 0; i < t->cols * t->rows; i++) // the characters Flanterm has no glyph for, over its placeholders
+    {
+        struct flanterm_fb_char *c = &fb->grid[i];
+        if (t->wide[i] == 0 || c->c != 0xfe)
+            continue;
+        char u[5] = { 0 };
+        uint32_t cp = t->wide[i];
+        if (cp < 0x800)
+            u[0] = (char)(0xC0 | cp >> 6), u[1] = (char)(0x80 | (cp & 63));
+        else if (cp < 0x10000)
+            u[0] = (char)(0xE0 | cp >> 12), u[1] = (char)(0x80 | (cp >> 6 & 63)), u[2] = (char)(0x80 | (cp & 63));
+        else
+            u[0] = (char)(0xF0 | cp >> 18), u[1] = (char)(0x80 | (cp >> 12 & 63)), u[2] = (char)(0x80 | (cp >> 6 & 63)), u[3] = (char)(0x80 | (cp & 63));
+        int x = w->x + i % t->cols * CELL_W, y = w->y + i / t->cols * CELL_H, cw = vui_text_width(u) > CELL_W ? 2 * CELL_W : CELL_W;
+        vui_fill(w->win, x, y, cw, CELL_H, c->bg_default ? fb->default_bg : c->bg);
+        vui_text(w->win, x + (cw - vui_text_width(u)) / 2, y, u, c->fg_default ? fb->default_fg : c->fg);
+    }
 }
 
 // what a terminal sends for a key: text, the control characters, and xterm's escape sequences for
@@ -282,6 +381,7 @@ static struct term *open_tab(void)
     vui_widget *page = vui_tabs_add(tabs, name);
     struct term *t = calloc(1, sizeof(*t));
     t->history = malloc(HISTORY);
+    terms[nterms] = t; // term_of finds it while it is being set up
     if (page == NULL || t->history == NULL || !new_screen(t, COLS, ROWS))
         return free(t ? t->history : NULL), free(t), NULL;
     vui_box_set(page, 0, 0);
@@ -300,6 +400,14 @@ static struct term *open_tab(void)
 }
 
 void new_tab(void) { open_tab(); }
+
+static bool has_wide(struct term *t, uint32_t cp) // M39a, for the self-test: the cell overlay keeps it
+{
+    for (int i = 0; i < t->cols * t->rows; i++)
+        if (t->wide[i] == cp)
+            return true;
+    return false;
+}
 
 // Find: how often the text is in what the shown tab's program wrote, and the last line with it
 static int find_text(struct term *t, const char *text, char *line, size_t n)
@@ -404,7 +512,7 @@ int main(int argc, char **argv)
     find_bar->flags |= VUI_HIDDEN;
 
     char *shell[] = { getenv("SHELL") ? getenv("SHELL") : "/bin/sh", NULL };
-    static char *one[] = { "/bin/echo", "first-tab", NULL }, *two[] = { "/bin/echo", "second-tab", NULL };
+    static char *one[] = { "/bin/echo", "first-tab \u65e5\u672c", NULL }, *two[] = { "/bin/echo", "second-tab", NULL };
     program = test ? one : argc > 1 ? &argv[1] : shell;
     if (open_tab() == NULL)
     {
@@ -421,7 +529,7 @@ int main(int argc, char **argv)
         struct term probe = { 0 };
         bool ok = rc == 0 && nterms == 2 && find_text(terms[0], "first-tab", line, sizeof(line)) == 1
                   && find_text(terms[1], "first-tab", line, sizeof(line)) == 0 && find_text(terms[1], "second-tab", line, sizeof(line)) == 1
-                  && strcmp(line, "second-tab") == 0 && new_screen(&probe, 10, 3) && (flanterm_flush(probe.ft), probe.px[0] == 0xF7F8FA);
+                  && strcmp(line, "second-tab") == 0 && has_wide(terms[0], 0x65E5) && new_screen(&probe, 10, 3) && (flanterm_flush(probe.ft), probe.px[0] == 0xF7F8FA);
         printf(ok ? "term-selftest: ok\n" : "term-selftest: rc %d, %d tabs\n", rc, nterms);
         return !ok;
     }

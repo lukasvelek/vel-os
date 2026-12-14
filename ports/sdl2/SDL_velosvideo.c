@@ -88,8 +88,18 @@ static void VELOS_PumpEvents(_THIS)
     while (wm_event(&e)) {
         switch (e.type) {
         case WM_KEY:
-            if (e.a >= 0 && e.a < (int)SDL_arraysize(linux_scancode_table)) {
+            if (e.a > 0 && e.a < (int)SDL_arraysize(linux_scancode_table)) {
                 SDL_SendKeyboardKey(e.b ? SDL_PRESSED : SDL_RELEASED, linux_scancode_table[e.a]);
+            }
+            /* M39b: what the key types, or the input method commits (a = 0), is SDL_TEXTINPUT */
+            if (e.b && e.c == 1 && (unsigned char)e.text[0] >= 0x20 && e.text[0] != 0x7f &&
+                !(SDL_GetModState() & (KMOD_CTRL | KMOD_ALT)) && SDL_IsTextInputActive()) {
+                SDL_SendKeyboardText(e.text);
+            }
+            break;
+        case WM_PREEDIT: /* M39b: the input method's text being composed */
+            if (SDL_IsTextInputActive()) {
+                SDL_SendEditingText(e.text, (int)SDL_utf8strlen(e.text), 0);
             }
             break;
         case WM_POINTER:

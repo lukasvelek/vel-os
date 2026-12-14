@@ -376,6 +376,10 @@ int main(int argc, char **argv)
         }
         bool ok = good >= 0 && bad >= 0 && make_thumb("good.png", &tiles[good]) && tiles[good].w > 0 && tiles[good].w <= THUMB
                   && !make_thumb("bad.png", &tiles[bad]) && nplaces >= 2 && strcmp(vui_list_item(places, nplaces - 1), "Computer") == 0;
+        bool japanese = false; // M39a: a file with a Japanese name shows (its tile, its glyphs)
+        for (int i = 0; i < ntiles; i++)
+            japanese |= strcmp(tiles[i].name, "\u65e5\u672c\u8a9e.txt") == 0 && vui_text_covered(tiles[i].name);
+        ok = ok && japanese;
         printf(ok ? "files-selftest: ok\n" : "files-selftest: good %d bad %d places %d\n", good, bad, nplaces);
         return !ok;
     }

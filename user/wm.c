@@ -31,7 +31,10 @@
 #include "png.h"
 #include "stb_image.h" // the desktop picture (M32c); the viewer's stb_image, built once (build/user/vui/stbi.o)
 #include "vui/font8x16.h"
-#include "stb_truetype.h" // the titles' font (M37a): libvui's stb_truetype, built once (build/user/vui/stb.o)
+// the titles' font (M37a): stb_truetype, built once (build/user/vui/stb.o)
+// shortcut: titles are DejaVu Sans alone (no fallback fonts, shaping or right to left, M39a), so a Japanese title
+// shows boxes; draw them with libvui's text engine when that matters
+#include "stb_truetype.h"
 #include "settings.h"
 #include "theme.h"
 #include "wm.h"
@@ -67,6 +70,8 @@ struct client {
     bool minimized, maximized;
     bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
     bool lock;          // the lock screen (M32c): the only window shown and given input while wm is locked
+    bool ime;           // M39b: the input method's candidates: no bar, under the caret, on top, never given the keys
+    int caret_x, caret_y, caret_h; // M39b: its text caret (WM_REQ_CARET), in the window
     int sx, sy;         // maximized: where and how big the window was
     uint32_t sw, sh;
     int cursor;         // the shape it asked for
@@ -80,6 +85,11 @@ static struct client clients[MAX_CLIENTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
 static int dock_idx = -1;                // M37c: the dock, a second surface of the panel's program
+static int ime_idx = -1;                 // M39b: the input method's window
+static bool ime_on, ime_shown;           // it gets the keys; its candidates show
+static int top(void);
+static bool ime_visible(void);
+static void ime_dirty(void);
 static bool dock_autohide, dock_up;      // auto-hide: shown only while the pointer is at the bottom or over it
 static bool locked;                      // M32c: only the lock screen is drawn and gets input
 static int lock_idx = -1;                // the client wm started as the lock screen; -1 while it is being restarted
@@ -456,6 +466,12 @@ static void redraw(void)
         fill(p->x - 1, p->y - 1, p->x + (int)p->w + 1, p->y + (int)p->h + 1, theme->outline);
         draw_picture(p);
     }
+    if (ime_visible()) // M39b: the input method's candidates
+    {
+        struct client *m = &clients[ime_idx];
+        fill(m->x - 1, m->y - 1, m->x + (int)m->w + 1, m->y + (int)m->h + 1, theme->outline);
+        draw_picture(m);
+    }
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
         draw_picture(&clients[lock_idx]);
     if (note[0] && !locked)
@@ -618,7 +634,15 @@ static void forget(int idx)
         relock = locked;
         dirty(0, screen.height);
     }
-    if (idx == panel_idx || idx == dock_idx)
+    if (idx == ime_idx) // M39b: the input method is gone: off
+    {
+        ime_dirty();
+        ime_idx = -1;
+        ime_on = ime_shown = false;
+        if (panel_idx >= 0)
+            tell(&clients[panel_idx], WM_IME, 0, 0, 0);
+    }
+    else if (idx == panel_idx || idx == dock_idx)
     {
         panel_idx = idx == panel_idx ? -1 : panel_idx;
         dock_idx = idx == dock_idx ? -1 : dock_idx;
@@ -883,6 +907,53 @@ static void place(struct client *c)
         c->y = edge;
 }
 
+// ---- the input method (M39b) ----
+static bool ime_visible(void)
+{
+    return !locked && ime_on && ime_shown && ime_idx >= 0 && clients[ime_idx].w > 0;
+}
+
+static void ime_dirty(void) // where the candidates are, with their outline
+{
+    if (ime_idx >= 0)
+        dirty(clients[ime_idx].y - 1, clients[ime_idx].y + (int)clients[ime_idx].h + 1);
+}
+
+// the candidates go under the caret of the window with the keys, or above it when there is no room
+static void ime_place(void)
+{
+    if (ime_idx < 0)
+        return;
+    struct client *m = &clients[ime_idx];
+    ime_dirty();
+    int x = ((int)screen.width - (int)m->w) / 2, y = (int)screen.height / 2, h = 0;
+    if (top() >= 0)
+    {
+        struct client *t = &clients[top()];
+        x = t->x + t->caret_x;
+        y = t->y + t->caret_y + t->caret_h + 2;
+        h = t->caret_h;
+    }
+    if (y + (int)m->h > (int)screen.height)
+        y -= (int)m->h + h + 4;
+    m->x = x + (int)m->w > (int)screen.width ? (int)screen.width - (int)m->w : x < 0 ? 0 : x;
+    m->y = y < 0 ? 0 : y;
+    ime_dirty();
+}
+
+static void ime_set(bool on)
+{
+    if (ime_idx < 0 || on == ime_on)
+        return;
+    ime_on = on;
+    tell(&clients[ime_idx], WM_IME, on, 0, 0);
+    if (panel_idx >= 0)
+        tell(&clients[panel_idx], WM_IME, on, 0, 0);
+    if (!on && top() >= 0)
+        send_event(&clients[top()], WM_PREEDIT, 0, 0, 0, "");
+    ime_place();
+}
+
 static void present(int idx, const struct wm_request *r)
 {
     struct client *c = &clients[idx];
@@ -926,10 +997,12 @@ static void present(int idx, const struct wm_request *r)
             dirty(c->y + (int)y0, c->y + (int)y1);
         else
             dirty_window(c);
-        if (first && c->panel)
+        if (c->ime)
+            ime_place();
+        if (first && c->panel && !c->ime)
             for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
                 tell_panel(order[i], true);
-        else if (first && !c->popup)
+        else if (first && !c->popup && !c->ime)
         {
             raise_window(idx);
             tell_panel(idx, true);
@@ -1095,6 +1168,36 @@ static void read_requests(int idx)
                 }
                 else if (r.y0 == 1 && menus_shown == idx)
                     show_menus(idx);
+                break;
+            case WM_REQ_IME: // M39b
+                if (ime_idx < 0 && c->w == 0 && !c->panel && !c->popup && !c->lock)
+                {
+                    ime_idx = idx;
+                    c->panel = c->ime = true;
+                }
+                if (idx == ime_idx)
+                {
+                    ime_dirty();
+                    ime_shown = r.width != 0;
+                    ime_place();
+                }
+                break;
+            case WM_REQ_IME_PREEDIT:
+            case WM_REQ_IME_COMMIT:
+                if (idx == ime_idx && top() >= 0)
+                    send_event(&clients[top()], r.type == WM_REQ_IME_COMMIT ? WM_KEY : WM_PREEDIT, 0, 1, 1, r.text);
+                break;
+            case WM_REQ_IME_KEY:
+                if (idx == ime_idx && top() >= 0)
+                    send_event(&clients[top()], WM_KEY, (int)r.width, 1, 1, r.text);
+                break;
+            case WM_REQ_IME_TOGGLE:
+                ime_set(r.width == 2 ? !ime_on : r.width != 0);
+                break;
+            case WM_REQ_CARET:
+                c->caret_x = (int)r.width, c->caret_y = (int)r.height, c->caret_h = (int)r.y0;
+                if (idx == top() && ime_visible())
+                    ime_place();
                 break;
             case WM_REQ_MENU_PICK:
                 if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && r.height < (uint32_t)clients[r.width].nmenus)
@@ -1438,14 +1541,22 @@ static long long now_ms(void)
 }
 
 static int key_mods; // 1 shift, 2 caps lock, 4 AltGr
+static bool ctrl, alt;
 
-// a key press or release to the top window, with its text
+// a key press or release to the top window, with its text (M39b: a press to the input method while it is on)
 static void send_key(int code, bool pressed)
 {
     if (top() < 0)
         return;
     struct client *c = &clients[top()];
+    static struct layout_keys keys; // M39a: a dead key or Compose waiting for the next key
+    char both[24];
     const char *text = pressed ? layout_text(layout, code, key_mods & 1, key_mods >> 1 & 1, key_mods >> 2 & 1) : "";
+    if (pressed)
+        text = layout_feed(&keys, code, text, both);
+    bool modifier = code == 42 || code == 54 || code == 29 || code == 97 || code == 56 || code == 100 || code == 58;
+    if (ime_on && ime_idx >= 0 && pressed && !locked && !modifier && !ctrl && !alt && code != 15)
+        c = &clients[ime_idx];
     send_event(c, WM_KEY, code, pressed, 1, text);
 }
 
@@ -1616,7 +1727,7 @@ static void screenshot(void)
 
 static bool handle_input(void)
 {
-    static bool ctrl, alt, moved, clicked;
+    static bool moved, clicked;
     struct sys_input_event evs[64];
     long n;
     while ((n = read(input, evs, sizeof(evs))) > 0)
@@ -1680,6 +1791,12 @@ static bool handle_input(void)
                 {   // Super or Alt+F1: the vel menu, so the desktop works without a mouse (M37e)
                     if (e->value == 1)
                         tell(&clients[panel_idx], WM_VEL_MENU, 0, 0, 0);
+                    continue;
+                }
+                if (ctrl && e->code == 57 && ime_idx >= 0 && !locked) // Ctrl+Space: the input method on or off (M39b)
+                {
+                    if (e->value == 1)
+                        ime_set(!ime_on);
                     continue;
                 }
                 if (e->code == 1 && popup_idx >= 0 && !locked) // Escape closes a popup (M32b)
@@ -1829,7 +1946,7 @@ int main(int argc, char **argv)
             if (clients[i].pid != 0)
             {
                 read_requests(i);
-                alive += clients[i].pid != 0;
+                alive += clients[i].pid != 0 && i != ime_idx; // M39b: the input method alone does not keep wm going
             }
         while (waitpid(-1, NULL, WNOHANG) > 0)
             ;

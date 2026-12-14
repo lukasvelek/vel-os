@@ -12,8 +12,10 @@ url= sha256= commit= src=. skip= cflags= libs=
 dir=${PORTS_DIR:-build/ports}/$name
 tree=$dir/tree
 
-# Fetch once per pinned version: a git commit, or a tarball that must match its sha256.
-if [ "$(cat $dir/fetched 2>/dev/null)" != "$url $commit $sha256" ]; then
+# Fetch once per pinned version: a git commit, or a tarball that must match its sha256. A recipe without a url
+# (M39a: fonts) fetches its own files in build().
+mkdir -p $tree
+if [ -n "$url" ] && [ "$(cat $dir/fetched 2>/dev/null)" != "$url $commit $sha256" ]; then
 	rm -rf $dir
 	mkdir -p $tree
 	case $url in

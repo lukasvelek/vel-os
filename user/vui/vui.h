@@ -218,7 +218,11 @@ void vui_fill_round(vui_window *win, int x, int y, int width, int height, int ra
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
-int vui_text_width(const char *text);   // pixels
+int vui_text_width(const char *text);
+// M39a: where the character at byte starts on the screen (logical pixels; a right-to-left one's right edge, where a caret
+// before it goes), and whether every character of text has a glyph in one of the fonts (DejaVu Sans, then the Noto set)
+int vui_text_x(const char *text, int byte);
+bool vui_text_covered(const char *text);   // pixels
 
 // ---- the window and the event loop ----
 // Needs wm: NULL if the program was not started by it. A program's second and later windows (up to 8)

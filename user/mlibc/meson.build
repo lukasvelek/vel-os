@@ -14,6 +14,8 @@ sysdep_supported_options = {
 # and maps the segments from the file (M26c): every process shares the page cache's pages of libc.so
 internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', true)
 internal_conf.set10('MLIBC_MAP_DSO_SEGMENTS', true)
+# M39a: locale files (/usr/lib/locale/C.utf8) and other file windows are mapped; without it mlibc never looks for them
+internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', true)
 
 rtld_include_dirs += include_directories('include')
 libc_include_dirs += include_directories('include')
