@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
 
@@ -141,10 +142,48 @@ static void on_net_dhcp(vui_widget *w, void *ctx)
     net_refresh();
 }
 
-static void on_theme(vui_widget *w, void *name)
+// M37c: "autohide" in ~/.config/dock (the panel's dock reads it; its other lines are the pinned programs)
+static bool dock_autohide(bool set, bool on)
 {
-    (void)w;
-    vui_theme_set(name);
+    char path[PATH_MAX + 32], lines[32][64], line[64];
+    int n = 0;
+    bool was = false;
+    const char *home = getenv("HOME");
+    if (home == NULL || snprintf(path, sizeof(path), "%s/.config/dock", home) >= (int)sizeof(path))
+        return false;
+    FILE *f = fopen(path, "r");
+    if (f == NULL) // the dock's first pins
+        n = 3, strcpy(lines[0], "terminal"), strcpy(lines[1], "files"), strcpy(lines[2], "edit");
+    while (f && fgets(line, sizeof(line), f) && n < 32)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        if (strcmp(line, "autohide") == 0)
+            was = true;
+        else if (line[0])
+            strcpy(lines[n++], line);
+    }
+    if (f)
+        fclose(f);
+    if (!set || (f = fopen(path, "w")) == NULL)
+        return was;
+    for (int i = 0; i < n; i++)
+        fprintf(f, "%s\n", lines[i]);
+    if (on)
+        fprintf(f, "autohide\n");
+    fclose(f);
+    return on;
+}
+
+static void on_autohide(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    dock_autohide(true, vui_checkbox_checked(w));
+}
+
+static void on_dark(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    vui_theme_set(vui_checkbox_checked(w) ? "dark" : "light");
 }
 
 int main(void)
@@ -173,10 +212,8 @@ int main(void)
     row = vui_hbox(root);
     for (int i = 0; i < 2; i++)
         vui_button(row, layouts[i], on_layout, (void *)layouts[i]);
-    vui_label(root, "Theme:");
-    row = vui_hbox(root);
-    vui_button(row, "Light", on_theme, "light");
-    vui_button(row, "Dark", on_theme, "dark");
+    vui_checkbox(root, "Dark mode", vui_theme.bg == vel_theme_dark.window, on_dark, NULL); // UI.md's toggle
+    vui_checkbox(root, "Hide the dock automatically", dock_autohide(false, false), on_autohide, NULL);
     vui_label(root, "Scale (HiDPI):");
     row = vui_hbox(root);
     vui_button(row, "1x", on_scale, "1");

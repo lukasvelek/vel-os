@@ -723,6 +723,23 @@ static int wm_max_client(void)
         return printf("wm-max: no resize to the screen's size\n"), 1;
     if (wm_maximize(0) < 0 || !wait_resize(&e) || e.a != 32 || e.b != 24)
         return printf("wm-max: not back to 32x24\n"), 1;
+    // M37c: with a 40 px dock (6 px above the bottom, windows 6 px above it) a maximized window ends above it; with the
+    // dock hiding itself it fills the screen below its 31 px bar
+    struct wm_window dock;
+    size_t dsize;
+    uint32_t *dp = wm_open_window(&dock) == 0 ? wm_window_pixels(&dock, &dsize) : NULL;
+    if (dp == NULL || wm_window_send(&dock, WM_REQ_DOCK, 0, NULL) < 0 || wm_window_present_rows(&dock, 200, 40, 0, 0) < 0)
+        return printf("wm-max: no dock\n"), 1;
+    usleep(100000);
+    if (wm_maximize(1) < 0 || !wait_resize(&e) || e.b != (int)screen.height - 31 - 52)
+        return printf("wm-max: with a dock the height is %d, expected %d\n", e.b, (int)screen.height - 31 - 52), 1;
+    wm_maximize(0);
+    wait_resize(&e);
+    wm_window_send(&dock, WM_REQ_DOCK, 1, NULL);
+    usleep(100000);
+    if (wm_maximize(1) < 0 || !wait_resize(&e) || e.b != (int)screen.height - 31)
+        return printf("wm-max: with the dock hidden the height is %d\n", e.b), 1;
+    wm_close_window(&dock);
     printf("wm-max: ok\n");
     return 0;
 }
@@ -1184,6 +1201,13 @@ static void dialog_done(const char *path, void *ctx)
     snprintf(dialog_path, sizeof(dialog_path), "%s", path);
 }
 
+static int look_pick;
+static void look_menu(int item, void *ctx)
+{
+    (void)ctx;
+    look_pick = item;
+}
+
 static int vui_client(void)
 {
     int bad = 0;
@@ -1473,6 +1497,33 @@ static int vui_client(void)
                 unsetenv("HOME");
             free(old_home);
         }
+    }
+    // M37a: UI.md's widgets: the default button and a toggle that is on are ACCENT_ON, a slider moves by keys
+    // shortcut: counts the theme's colours, not reference images (a wrong shape passes); add PNGs when the renderer changes
+    vui_window *look = vui_window_new("vui look", 0, 0);
+    if (look != NULL)
+    {
+        vui_widget *lr = vui_root(look);
+        vui_button_set_default(vui_button(lr, "OK", NULL, NULL));
+        vui_widget *toggle = vui_checkbox(lr, "Dark mode", true, NULL, NULL);
+        vui_widget *slider = vui_slider(lr, 0, 100, 50, NULL, NULL);
+        vui_update(look);
+        usleep(300000);
+        long on = count_on_screen(0x6F8BA8) + count_on_screen(0x5C7FA3); // dark, light
+        VCHECK(on > 400 && on < 4000);
+        vui_focus(slider);
+        vui_key(look, 106); // Right
+        VCHECK(vui_slider_value(slider) == 55);
+        vui_send(look, WM_POINTER, toggle->x + 2, toggle->y + 2, 1); // a click anywhere on the row flips it
+        vui_send(look, WM_POINTER, toggle->x + 2, toggle->y + 2, 0);
+        VCHECK(!vui_checkbox_checked(toggle));
+        // M37b: the menubar's items go to wm; an item picked in the panel comes back as WM_MENU (c = 1)
+        static const char *const look_items[] = { "Open", "Save" };
+        look_pick = -1;
+        vui_menubar_add(vui_menubar(lr), "File", look_items, 2, look_menu, NULL);
+        vui_send(look, WM_MENU, 1, 0, 1);
+        VCHECK(look_pick == 1);
+        vui_window_close(look);
     }
     // M32c: the theme is saved in ~/.config/theme and the window is drawn again
     setenv("HOME", "/tmp", 1);
