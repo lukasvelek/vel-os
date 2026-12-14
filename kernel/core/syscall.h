@@ -69,7 +69,7 @@
 #define SYS_GETCWD      58 // getcwd(buf, size) -> length with the NUL; -ERANGE if size is too small
 #define SYS_RENAME      59 // rename(old, new): replaces new (a file with a file, an empty directory with a directory)
 #define SYS_ACCESS      60 // access(path, R_OK | W_OK | X_OK or F_OK), checked with the real ids
-#define SYS_FCNTL       61 // fcntl(fd, F_DUPFD / F_DUPFD_CLOEXEC / F_GETFD / F_SETFD / F_GETFL / F_SETFL, arg)
+#define SYS_FCNTL       61 // fcntl(fd, F_DUPFD / F_DUPFD_CLOEXEC / F_GETFD / F_SETFD / F_GETFL / F_SETFL / F_GETLK / F_SETLK / F_SETLKW, arg)
 #define SYS_PREAD       62 // pread(fd, buf, len, offset): a file; the fd's offset stays
 #define SYS_PWRITE      63 // pwrite(fd, buf, len, offset)
 #define SYS_GETRANDOM   64 // getrandom(buf, len): len random bytes (RDRAND), returns len
@@ -106,6 +106,25 @@
 #define SYS_ACCEPT4     90 // accept4(fd, addr or NULL, addrlen or NULL, flags: SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)
 #define SYS_SETEUID     91 // seteuid(uid): the effective user id; root: any, others: the real or saved one
 #define SYS_SETEGID     92 // setegid(gid): the same for the group
+#define SYS_SETGROUPS   93 // setgroups(n <= SYS_NGROUPS, const uint32_t *gids): the supplementary groups; root only
+#define SYS_GETGROUPS   94 // getgroups(n, uint32_t *gids) -> how many there are (n 0: just count); -EINVAL if n is too small
+#define SYS_NGROUPS     32
+// System V shared memory (M45b); flags and commands are Linux's (IPC_CREAT, IPC_EXCL, SHM_RDONLY, IPC_RMID...)
+#define SYS_SHMGET      95 // shmget(key, size, flags) -> id; key 0 (IPC_PRIVATE) is always a new segment
+#define SYS_SHMAT       96 // shmat(id, addr or 0, flags) -> the address
+#define SYS_SHMDT       97 // shmdt(addr): the attachment that starts at addr
+#define SYS_SHMCTL      98 // shmctl(id, IPC_STAT / IPC_SET / IPC_RMID, struct sys_shmid_ds *)
+#define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory was opened by
+                           // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
+// the sandbox (M38a)
+#define SYS_NO_NEW_PRIVS 99 // no_new_privs(): from now on this process and its children run setuid and setgid programs with their own ids
+#define SYS_FILTER      100 // filter(const struct sys_filter *): narrows the calls this process and its children may make;
+                            // only after no_new_privs (or as root). Filters add up: each one installed must allow a call
+
+#define SYS_FILTER_KILL        0 // the process dies of SIGSYS
+#define SYS_FILTER_EPERM       1 // the call fails with EPERM
+#define SYS_FILTER_OPEN_RDONLY 1 // open only reads: no O_WRONLY, O_RDWR, O_CREAT or O_TRUNC
+#define SYS_FILTER_IOCTLS      2
 #define SYS_EPOLL_ADD   1
 #define SYS_EPOLL_DEL   2
 #define SYS_EPOLL_MOD   3
@@ -187,7 +206,11 @@
 #define SYS_SOL_SOCKET    1
 #define SYS_SCM_RIGHTS    1
 #define SYS_MSG_CTRUNC    0x8
+#define SYS_MSG_TRUNC     0x20
 #define SYS_MSG_CMSG_CLOEXEC 0x40000000
+#define SYS_SOCK_STREAM   1
+#define SYS_SOCK_DGRAM    2
+#define SYS_SOCK_SEQPACKET 5
 #define SYS_SOCK_NONBLOCK 0x800
 #define SYS_SOCK_CLOEXEC  0x80000
 #define SYS_MSG_PEEK      0x2
@@ -205,6 +228,8 @@
 // wait status, as on Linux: exit code << 8, or the number of the signal that killed it
 #define W_EXITCODE(code) (((code) & 0xFF) << 8)
 #define W_SIGNALED(sig)  ((sig) & 0x7F)
+#define W_STOPCODE(sig)  (((sig) << 8) | 0x7F) // stopped by sig (WUNTRACED)
+#define W_CONTINUED      0xFFFF                // continued by SIGCONT (WCONTINUED)
 
 #define EPERM   1
 #define ENOENT  2
@@ -261,12 +286,24 @@
 #define SIGPIPE 13
 #define SIGCHLD 17
 #define SIGSTOP 19
+#define SIGTRAP 5
+#define SIGABRT 6
+#define SIGBUS  7
+#define SIGCONT 18
+#define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
+#define SIGURG  23
+#define SIGSYS  31
 #define NSIG    64 // signals 1-63 (bit n of a 64-bit mask is signal n); 32 and up are the real-time ones
 
 #define SIG_DFL 0
 #define SIG_IGN 1
+#define SA_NOCLDSTOP 0x1
 #define SA_SIGINFO   0x4
+#define SA_ONSTACK   0x08000000
 #define SA_RESTORER  0x04000000
+#define SA_RESTART   0x10000000 // read, write, waitpid, open, accept, recv/send, ioctl and lock waits go on after the handler
 #define SA_NODEFER   0x40000000
 #define SA_RESETHAND 0x80000000
 #define SIG_BLOCK   0
@@ -274,6 +311,8 @@
 #define SIG_SETMASK 2
 
 #define WNOHANG 1
+#define WUNTRACED 2
+#define WCONTINUED 8
 #define O_RDONLY    0
 #define O_WRONLY    1
 #define O_RDWR      2
@@ -292,6 +331,20 @@
 #define F_GETFL 3
 #define F_SETFL 4
 #define F_DUPFD_CLOEXEC 1030
+#define F_GETLK  5 // record locks: arg is a struct sys_flock *
+#define F_SETLK  6
+#define F_SETLKW 7
+#define F_RDLCK  0
+#define F_WRLCK  1
+#define F_UNLCK  2
+#define IPC_PRIVATE 0
+#define IPC_CREAT  01000
+#define IPC_EXCL   02000
+#define IPC_RMID   0
+#define IPC_SET    1
+#define IPC_STAT   2
+#define SHM_RDONLY 010000
+#define SHM_RND    020000
 #define FD_CLOEXEC 1
 #define AT_REMOVEDIR 0x200
 #define SEEK_SET 0
@@ -318,6 +371,15 @@
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
+
+// SYS_FILTER's allow-list. exit, thread_exit and sigreturn are always allowed
+struct sys_filter {
+    uint64_t allow[2];          // bit n: system call n allowed
+    uint32_t action;            // SYS_FILTER_KILL or SYS_FILTER_EPERM: what a call not allowed gets
+    uint32_t rules;             // SYS_FILTER_OPEN_RDONLY, SYS_FILTER_IOCTLS
+    uint32_t nioctl;
+    uint32_t ioctl[16];         // with SYS_FILTER_IOCTLS: the ioctl requests allowed (no others)
+};
 
 struct sys_stat {
     uint32_t type;  // SYS_STAT_*
@@ -433,8 +495,47 @@ struct sys_input_event {
 
 // what the second handler argument points at (the start of Linux's siginfo_t)
 struct sys_siginfo {
-    int32_t signo, err, code;
-    int32_t pad[29];
+    int32_t signo, err, code, pad0;
+    uint64_t addr;      // si_addr: the faulting address (SIGSEGV, SIGBUS) or instruction (SIGILL, SIGFPE, SIGTRAP)
+    int32_t pad[26];
+};
+
+// shmctl's IPC_STAT and IPC_SET: mlibc's struct shmid_ds (its struct ipc_perm, a 32-bit mode)
+struct sys_shmid_ds {
+    int32_t key;
+    uint32_t uid, gid, cuid, cgid, mode;
+    int32_t seq, pad0;
+    uint64_t unused0[2];
+    uint64_t segsz;
+    int64_t atime, dtime, ctime;
+    int32_t cpid, lpid;
+    uint64_t nattch;     // shortcut: always 0, attachments are not counted
+    uint64_t unused1[2];
+};
+
+// fcntl's record locks: Linux's struct flock on x86_64
+struct sys_flock {
+    int16_t type;   // F_RDLCK, F_WRLCK, F_UNLCK
+    int16_t whence; // SEEK_SET, SEEK_CUR, SEEK_END
+    int32_t pad0;
+    int64_t start, len; // len 0: to the end of the file; negative: the bytes before start
+    int32_t pid;    // F_GETLK: the owner of a lock in the way
+    int32_t pad1;
+};
+
+// What a SA_SIGINFO handler's third argument points at: Linux's (and mlibc's) ucontext_t on x86_64.
+// The handler may change gregs and sigmask; sigreturn takes them from here.
+struct sys_ucontext {
+    uint64_t flags, link;
+    uint64_t stack_sp;
+    int32_t stack_flags, pad0;
+    uint64_t stack_size;
+    uint64_t gregs[23];  // REG_R8 0 .. REG_R15 7, RDI, RSI, RBP, RBX, RDX, RAX, RCX, RSP, RIP 16, EFL, CSGSFS, ERR, TRAPNO, OLDMASK, CR2
+    uint64_t fpregs;     // points at the fxsave area of the frame
+    uint64_t reserved1[8];
+    uint64_t sigmask[16]; // mlibc's sigset_t is 1024 bits; only the first word counts
+    uint8_t fpregs_mem[512];
+    uint64_t ssp[4];
 };
 
 #ifndef VELOS_LIBC

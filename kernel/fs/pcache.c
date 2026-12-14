@@ -18,11 +18,14 @@ struct cpage {
 struct pcache {
     struct cpage *buckets[BUCKETS];
     uint64_t changes; // writes and truncates: a page read meanwhile may have missed one
+    struct pcache *next, **prev; // every file with a cache, for pcache_evict
 };
 
 // One lock for every file's cache (not held while a page is read in: see pcache_get).
 // shortcut: lookups in different files contend for it; give each vnode a lock if that shows
 static struct mutex lock = MUTEX_INIT;
+static struct pcache *caches;
+static uint64_t cached; // pages in every cache (lock held to change it)
 
 static struct cpage **slot(struct vnode *v, uint64_t index)
 {
@@ -42,6 +45,11 @@ again:
     {
         struct pcache *c = kmalloc(sizeof(*c));
         memset(c, 0, sizeof(*c));
+        c->next = caches;
+        c->prev = &caches;
+        if (caches != NULL)
+            caches->prev = &c->next;
+        caches = c;
         __atomic_store_n(&v->cache, c, __ATOMIC_RELEASE);
     }
     struct cpage *c = *slot(v, index);
@@ -81,6 +89,7 @@ again:
     {
         *p = kmalloc(sizeof(**p));
         **p = (struct cpage){ .index = index, .phys = phys };
+        cached++;
     }
     phys = (*p)->phys;
     pmm_ref(phys);
@@ -144,6 +153,7 @@ void pcache_truncate(struct vnode *v, uint64_t size)
                 *p = c->next;
                 pmm_free(c->phys);
                 kfree(c);
+                cached--;
                 continue;
             }
             if (size - start < PAGE_SIZE)
@@ -167,9 +177,44 @@ void pcache_free(struct vnode *v)
             v->cache->buckets[b] = c->next;
             pmm_free(c->phys);
             kfree(c);
+            cached--;
         }
     }
+    *v->cache->prev = v->cache->next;
+    if (v->cache->next != NULL)
+        v->cache->next->prev = v->cache->prev;
     kfree(v->cache);
     v->cache = NULL;
     mutex_unlock(&lock);
+}
+
+// Under memory pressure (M45b): drops every cached page that nothing maps, which the file still
+// has (a MAP_SHARED mapping's changes went back to it at unmap). -> pages freed.
+uint64_t pcache_evict(void)
+{
+    uint64_t freed = 0;
+    mutex_lock(&lock);
+    for (struct pcache *c = caches; c != NULL; c = c->next)
+        for (int b = 0; b < BUCKETS; b++)
+            for (struct cpage **p = &c->buckets[b]; *p != NULL;)
+            {
+                struct cpage *page = *p;
+                if (pmm_refcount(page->phys) != 1) // mapped, or being handed to a fault
+                {
+                    p = &page->next;
+                    continue;
+                }
+                *p = page->next;
+                pmm_free(page->phys);
+                kfree(page);
+                cached--;
+                freed++;
+            }
+    mutex_unlock(&lock);
+    return freed;
+}
+
+uint64_t pcache_pages(void)
+{
+    return __atomic_load_n(&cached, __ATOMIC_RELAXED);
 }

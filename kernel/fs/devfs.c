@@ -328,7 +328,7 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 
     struct file *f = file_alloc(n->ops, SYS_STAT_CHR);
     f->vnode = dev;
-    f->flags = flags & O_NONBLOCK; // shortcut: only /dev/dsp looks at it
+    f->flags = flags & O_NONBLOCK; // only /dev/dsp can block; /dev/input reads give 0 bytes when empty, not EAGAIN
     if (n->ops == &input_ops)
         input_open();
     if (n->ops == &fb_ops)

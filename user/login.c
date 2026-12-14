@@ -1,5 +1,7 @@
 // Asks for a user name and password on the console, then starts that user's shell as them.
 // init runs it as root, so it can read /etc/shadow and change to any user.
+#define _DEFAULT_SOURCE
+#include <grp.h>
 #include <pwd.h>
 #include "auth.h"
 
@@ -28,7 +30,7 @@ int main(void)
         chown(devices[i], pw->pw_uid, pw->pw_gid);
 
     // group first: after setuid we are no longer root and may not change it
-    if (setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
+    if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
     {
         perror("login: cannot change user");
         return 1;

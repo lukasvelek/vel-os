@@ -1,0 +1,4 @@
+# M36: a kernel still running 30 s after boot confirms a trial boot after an update
+type=oneshot
+delay=30
+command=/bin/vupdate confirm

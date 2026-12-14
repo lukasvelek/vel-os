@@ -1,0 +1,33 @@
+#!/bin/sh
+# make test's filesystem disk (M45c), made fresh every run: partition 1 is ext4 as today's Linux
+# mkfs.ext4 makes it with its default options, partition 2 exFAT (tools/mkexfat.py). VEL OS mounts
+# them on /media/<name> and /bin/test writes to both; "check" afterwards has Linux's e2fsck look at
+# the ext4 one and mkexfat.py's own reader at the exFAT one, and both read what VEL OS wrote.
+# usage: fs-test-disk.sh <image>        fs-test-disk.sh check <image>
+set -e
+EXT4_MB=600 EXFAT_MB=64
+if [ "$1" = check ]; then
+	img=$2
+	tmp=$(mktemp -d)
+	trap 'rm -r "$tmp"' EXIT
+	dd if="$img" of="$tmp/ext4" bs=1M skip=1 count=$EXT4_MB status=none
+	dd if="$img" of="$tmp/exfat" bs=1M skip=$((1 + EXT4_MB)) count=$EXFAT_MB status=none
+	e2fsck -fn "$tmp/ext4" > "$tmp/e2fsck.log" 2>&1 || { cat "$tmp/e2fsck.log"; echo "fs-test-disk: e2fsck found errors in the ext4 partition"; exit 1; }
+	[ "$(debugfs -R 'cat /from-velos.txt' "$tmp/ext4" 2>/dev/null)" = "written by VEL OS" ] \
+		|| { echo "fs-test-disk: Linux (debugfs) cannot read /from-velos.txt on ext4"; exit 1; }
+	python3 -I tools/mkexfat.py check "$tmp/exfat" /from-velos.txt "written by VEL OS" \
+		|| { echo "fs-test-disk: the exFAT partition is not right"; exit 1; }
+	echo "fs-test-disk: e2fsck is happy with ext4, the exFAT reader with exFAT; both read what VEL OS wrote"
+	exit
+fi
+img=$1
+tmp=$(mktemp -d) # off /mnt/c: mkfs is slow there
+trap 'rm -r "$tmp"' EXIT
+rm -f "$img"
+truncate -s $((1 + EXT4_MB + EXFAT_MB + 1))M "$img"
+sgdisk -n 1:2048:+${EXT4_MB}M -c 1:velos-ext4 -n 2:0:+${EXFAT_MB}M -c 2:velos-exfat "$img" > /dev/null
+truncate -s ${EXT4_MB}M "$tmp/ext4"
+mkfs.ext4 -q -F "$tmp/ext4"
+python3 -I tools/mkexfat.py "$tmp/exfat" $EXFAT_MB
+dd if="$tmp/ext4" of="$img" bs=1M seek=1 conv=notrunc,sparse status=none
+dd if="$tmp/exfat" of="$img" bs=1M seek=$((1 + EXT4_MB)) conv=notrunc,sparse status=none

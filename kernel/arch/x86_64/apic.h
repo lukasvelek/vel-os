@@ -21,3 +21,4 @@ void ioapic_route(int isa_irq);    // delivers an ISA IRQ (0-15) to the BSP as v
 // delivers a PCI legacy interrupt line (gsi) to the BSP as irq; false if no IOAPIC has it
 bool ioapic_route_pci(uint32_t gsi, int irq, bool level, bool active_low);
 void apic_msi_message(int irq, uint64_t *addr, uint32_t *data); // what a device writes, and where, to raise irq
+void apic_spread_irqs(const uint32_t *lapic_ids, uint32_t n); // device irqs round robin over these cpus

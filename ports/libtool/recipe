@@ -1,0 +1,19 @@
+# GNU Libtool (M47b): libtoolize and libtool.m4, for autotools projects that build libraries.
+# Configured for VEL OS (static libraries only: VEL OS programs link mlibc's libc.so and nothing
+# else shared), with the autoconf port's build-machine m4; the libtool script then calls VEL OS's cc.
+version=2.5.4-1
+desc="GNU Libtool, for building libraries with autotools"
+depends="autoconf"
+url=https://ftp.gnu.org/gnu/libtool/libtool-2.5.4.tar.xz
+sha256=f81f5860666b0bc7d84baddefa60d1cb9fa6fceb2398cc3baca6afaa60266675
+
+build() {
+	m4=$(cd ../../autoconf/build/host-m4/src && pwd)/m4
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc M4=$m4 --disable-shared --disable-ltdl-install"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args > /dev/null && echo "$args" > configured; }
+	export M4=$m4
+	make -j$JOBS > /dev/null
+	make install DESTDIR=$DESTDIR > /dev/null
+	rm -rf $DESTDIR/usr/share/info $DESTDIR/usr/share/man
+	grep -rl "velos-cc\|$m4" $DESTDIR/usr/bin | xargs sed -i -e "s|$m4|/usr/bin/m4|g" -e 's|velos-cc|cc|g' -e 's|^CC="g++"|CC="c++"|'
+}

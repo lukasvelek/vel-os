@@ -1,4 +1,5 @@
-// AF_UNIX stream sockets (M26e). One lock for all of them: connecting touches two sockets, and
+// AF_UNIX sockets (M26e): streams, and since M45a datagrams (SOCK_DGRAM) and SOCK_SEQPACKET, whose
+// messages keep their boundaries (each a 4-byte length and its bytes in the ring). One lock for all of them: connecting touches two sockets, and
 // the data paths are short (copies to and from kernel buffers happen outside it).
 #include <stdint.h>
 #include <stdbool.h>
@@ -26,6 +27,8 @@ struct rights {
 };
 
 struct usock {
+    int type;                    // SYS_SOCK_STREAM, SYS_SOCK_DGRAM or SYS_SOCK_SEQPACKET
+    struct usock *dest;          // DGRAM: where connect sends to (a reference), or NULL
     int state;
     uint32_t refs;               // its file, a peer's pointer, a listener's backlog
     struct usock *peer;          // CONNECTED: the other end
@@ -140,6 +143,11 @@ static void unix_close(struct file *f)
         put_locked(c, &dead); // the backlog's reference
     }
     disconnect_locked(s, &dead);
+    if (s->dest != NULL)
+    {
+        put_locked(s->dest, &dead);
+        s->dest = NULL;
+    }
     s->state = DISCONNECTED;
     put_locked(s, &dead); // the file's
     spin_unlock_irqrestore(&unix_lock, flags);
@@ -159,13 +167,15 @@ static void pair_up(struct usock *a, struct usock *b)
 
 struct file *unix_open(int64_t type, int64_t *err)
 {
-    // shortcut: stream sockets only; SOCK_DGRAM and SOCK_SEQPACKET when a program needs them
-    if ((type & 0xF) != 1)
+    int kind = (int)(type & 0xF);
+    if (kind != SYS_SOCK_STREAM && kind != SYS_SOCK_DGRAM && kind != SYS_SOCK_SEQPACKET)
     {
         *err = -EPROTONOSUPPORT;
         return NULL;
     }
-    struct file *f = wrap(usock_new());
+    struct usock *s = usock_new();
+    s->type = kind;
+    struct file *f = wrap(s);
     f->flags = type & SYS_SOCK_NONBLOCK;
     return f;
 }
@@ -199,15 +209,23 @@ int64_t unix_bind(struct file *f, const char *path)
     int err = vfs_create(path, VFS_SOCK, 0777 & ~thread_current_process()->umask, &node);
     if (err < 0)
         return err == -EEXIST ? -EADDRINUSE : err;
+    char *ring = s->type == SYS_SOCK_DGRAM ? kmalloc(RING_SIZE) : NULL; // a bound datagram socket receives
 
     uint64_t flags = spin_lock_irqsave(&unix_lock);
     if (s->path[0] != '\0') // another thread bound it meanwhile
     {
         spin_unlock_irqrestore(&unix_lock, flags);
+        kfree(ring);
         vfs_put(node);
         vfs_unlink(path, false);
         return -EINVAL;
     }
+    if (ring != NULL && s->ring == NULL)
+    {
+        s->ring = ring;
+        ring = NULL;
+    }
+    kfree(ring);
     memcpy(s->path, path, len + 1);
     s->node = node;
     s->next_bound = bound;
@@ -223,6 +241,8 @@ int64_t unix_listen(struct file *f, int64_t backlog)
     int64_t err = 0;
     if (s->path[0] == '\0') // shortcut: no autobind (an abstract name); bind first
         err = -EINVAL;
+    else if (s->type == SYS_SOCK_DGRAM)
+        err = -EOPNOTSUPP;
     else if (s->state != NEW && s->state != LISTENING)
         err = -EINVAL;
     else
@@ -231,6 +251,34 @@ int64_t unix_listen(struct file *f, int64_t backlog)
         s->backlog = backlog <= 0 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
     }
     spin_unlock_irqrestore(&unix_lock, flags);
+    return err;
+}
+
+// the bound socket named by (dev, ino), or NULL. unix_lock held
+static struct usock *find_bound(uint32_t dev, uint64_t ino)
+{
+    struct usock *l = bound;
+    while (l != NULL && !(l->node->dev == dev && l->node->ino == ino))
+        l = l->next_bound;
+    return l;
+}
+
+// connect on a datagram socket: sends go to that bound datagram socket from now on
+static int64_t connect_dgram(struct usock *s, uint32_t dev, uint64_t ino)
+{
+    struct usock *dead = NULL;
+    uint64_t flags = spin_lock_irqsave(&unix_lock);
+    struct usock *t = find_bound(dev, ino);
+    int64_t err = t == NULL || t->type != SYS_SOCK_DGRAM ? -ECONNREFUSED : 0;
+    if (err == 0)
+    {
+        t->refs++;
+        if (s->dest != NULL)
+            put_locked(s->dest, &dead);
+        s->dest = t;
+    }
+    spin_unlock_irqrestore(&unix_lock, flags);
+    free_dead(dead);
     return err;
 }
 
@@ -248,8 +296,11 @@ int64_t unix_connect(struct file *f, const char *path)
         return -ECONNREFUSED;
     if (!writable)
         return -EACCES;
+    if (s->type == SYS_SOCK_DGRAM)
+        return connect_dgram(s, dev, ino);
 
     struct usock *server = usock_new(); // the end accept will return
+    server->type = s->type;
     server->ring = kmalloc(RING_SIZE);
     char *ring = kmalloc(RING_SIZE);
 
@@ -263,7 +314,7 @@ int64_t unix_connect(struct file *f, const char *path)
         err = -EISCONN;
     else if (s->state != NEW)
         err = -EINVAL;
-    else if (l == NULL || l->state != LISTENING)
+    else if (l == NULL || l->state != LISTENING || l->type != s->type)
         err = -ECONNREFUSED;
     else if (l->npending >= l->backlog)
         err = -EAGAIN; // shortcut: a full backlog refuses at once instead of waiting for room
@@ -318,10 +369,86 @@ struct file *unix_accept(struct file *f, bool nonblock, int64_t *err)
     return wrap(c); // the backlog's reference becomes the file's
 }
 
-int64_t unix_send(struct file *f, const void *buf, uint64_t len, struct file **files, uint32_t nfiles, bool nonblock)
+// sends one message of a datagram or seqpacket socket: whole, or not at all. to: a path for
+// sendto on a datagram socket, or NULL. r: files that go with it (taken, even on failure)
+static int64_t send_message(struct usock *s, const char *to, const void *buf, uint64_t len, struct rights *r, bool nonblock)
+{
+    uint32_t dev = 0;
+    uint64_t ino = 0;
+    int64_t err = 0;
+    if (len > RING_SIZE - 4)
+        err = -EMSGSIZE;
+    else if (to != NULL && s->type == SYS_SOCK_DGRAM)
+    {
+        struct vnode *node = vfs_lookup(to);
+        if (node == NULL)
+            err = -ENOENT;
+        else
+        {
+            dev = node->dev;
+            ino = node->ino;
+            err = node->type != VFS_SOCK ? -ECONNREFUSED : !vfs_permitted(node, VFS_W) ? -EACCES : 0;
+            vfs_put(node);
+        }
+    }
+    char *msg = err == 0 ? kmalloc(len + 4) : NULL;
+    if (msg != NULL)
+    {
+        uint32_t n32 = (uint32_t)len;
+        memcpy(msg, &n32, 4);
+        memcpy(msg + 4, buf, len); // the user's buffer, outside the lock (it may fault)
+    }
+    else if (err == 0)
+        err = -ENOMEM;
+
+    uint64_t flags = spin_lock_irqsave(&unix_lock);
+    while (err == 0)
+    {
+        struct usock *p = to != NULL && s->type == SYS_SOCK_DGRAM ? find_bound(dev, ino) : s->dest != NULL ? s->dest : s->peer;
+        if (p == NULL || p->ring == NULL || (p->type != s->type) || p->state == DISCONNECTED || s->shut_wr)
+        {
+            err = s->type == SYS_SOCK_DGRAM ? (p == NULL && to == NULL && s->dest == NULL && s->peer == NULL ? -ENOTCONN : -ECONNREFUSED)
+                : s->state == NEW || s->state == LISTENING ? -ENOTCONN : -EPIPE;
+            break;
+        }
+        if (RING_SIZE - (p->head - p->tail) >= len + 4)
+        {
+            if (r != NULL) // the files come out with the message
+            {
+                r->offset = p->head;
+                *p->rights_tail = r;
+                p->rights_tail = &r->next;
+                r = NULL;
+            }
+            for (uint64_t i = 0; i < len + 4; i++)
+                p->ring[(p->head + i) % RING_SIZE] = msg[i];
+            p->head += len + 4;
+            wake_all(&p->readers);
+            break;
+        }
+        if (nonblock || signal_pending())
+        {
+            err = nonblock ? -EAGAIN : -EINTR;
+            break;
+        }
+        wait_on(&p->writers, &unix_lock);
+    }
+    spin_unlock_irqrestore(&unix_lock, flags);
+    poll_notify();
+    kfree(msg);
+    if (r != NULL)
+    {
+        for (uint32_t i = 0; i < r->n; i++)
+            file_unref(r->files[i]);
+        kfree(r);
+    }
+    return err < 0 ? err : (int64_t)len;
+}
+
+int64_t unix_send(struct file *f, const char *to, const void *buf, uint64_t len, struct file **files, uint32_t nfiles, uint64_t flags)
 {
     struct usock *s = f->priv;
-    nonblock = nonblock || (f->flags & SYS_SOCK_NONBLOCK);
+    bool nonblock = (flags & SYS_MSG_DONTWAIT) || (f->flags & SYS_SOCK_NONBLOCK);
     struct rights *r = NULL;
     if (nfiles > 0)
     {
@@ -329,6 +456,13 @@ int64_t unix_send(struct file *f, const void *buf, uint64_t len, struct file **f
         r->next = NULL;
         r->n = nfiles;
         memcpy(r->files, files, nfiles * sizeof(files[0]));
+    }
+    if (s->type != SYS_SOCK_STREAM)
+    {
+        int64_t n = send_message(s, to, buf, len, r, nonblock);
+        if (n == -EPIPE && !(flags & SYS_MSG_NOSIGNAL))
+            process_kill(thread_current_process()->pid, SIGPIPE);
+        return n;
     }
     char *chunk = kmalloc(CHUNK);
     int64_t done = 0, err = 0;
@@ -386,32 +520,36 @@ int64_t unix_send(struct file *f, const void *buf, uint64_t len, struct file **f
             file_unref(r->files[i]);
         kfree(r);
     }
-    // shortcut: no SIGPIPE on a closed connection, as for AF_INET (socket.c)
+    if (done == 0 && err == -EPIPE && !(flags & SYS_MSG_NOSIGNAL))
+        process_kill(thread_current_process()->pid, SIGPIPE);
     return done > 0 ? done : err;
 }
 
-int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, uint32_t *nfiles, bool *truncated,
-                  bool nonblock)
+int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, uint32_t *nfiles, int32_t *msg_flags,
+                  uint64_t rflags)
 {
     struct usock *s = f->priv;
-    nonblock = nonblock || (f->flags & SYS_SOCK_NONBLOCK);
+    bool nonblock = (rflags & SYS_MSG_DONTWAIT) || (f->flags & SYS_SOCK_NONBLOCK);
+    bool peek = rflags & SYS_MSG_PEEK, stream = s->type == SYS_SOCK_STREAM;
     uint32_t max = *nfiles;
     *nfiles = 0;
-    *truncated = false;
-    if (len > CHUNK)
-        len = CHUNK;
-    char *chunk = kmalloc(CHUNK);
+    *msg_flags = 0;
+    uint64_t cap = stream ? CHUNK : RING_SIZE;
+    if (len > cap)
+        len = cap;
+    char *chunk = kmalloc(len > 0 ? len : 1);
     struct rights *got = NULL, **got_tail = &got;
 
     uint64_t flags = spin_lock_irqsave(&unix_lock);
     int64_t n = 0;
+    bool receives = s->state == CONNECTED || s->state == DISCONNECTED || (s->type == SYS_SOCK_DGRAM && s->ring != NULL);
     for (;;)
     {
         if (s->head != s->tail)
             break;
-        if (s->eof || (s->state != CONNECTED && s->state != DISCONNECTED))
+        if (s->eof || !receives)
         {
-            n = s->state == CONNECTED || s->state == DISCONNECTED ? 0 : -ENOTCONN;
+            n = receives ? 0 : -ENOTCONN;
             break;
         }
         if (nonblock || signal_pending())
@@ -421,33 +559,51 @@ int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, 
         }
         wait_on(&s->readers, &unix_lock);
     }
-    if (s->head != s->tail && len > 0)
+    if (s->head != s->tail)
     {
-        uint64_t avail = s->head - s->tail;
-        // don't read into a later message's files: they come out with their own first byte
-        for (struct rights *r = s->rights; r != NULL; r = r->next)
-            if (r->offset > s->tail)
-            {
-                if (r->offset - s->tail < avail)
-                    avail = r->offset - s->tail;
-                break;
-            }
-        uint64_t take = len < avail ? len : avail;
-        for (uint64_t i = 0; i < take; i++)
-            chunk[i] = s->ring[(s->tail + i) % RING_SIZE];
-        s->tail += take;
-        n = (int64_t)take;
-        while (s->rights != NULL && s->rights->offset < s->tail)
+        uint64_t from = s->tail, take, used;
+        if (stream)
         {
-            struct rights *r = s->rights;
-            s->rights = r->next;
-            if (s->rights == NULL)
-                s->rights_tail = &s->rights;
-            r->next = NULL;
-            *got_tail = r;
-            got_tail = &r->next;
+            uint64_t avail = s->head - s->tail;
+            // don't read into a later message's files: they come out with their own first byte
+            for (struct rights *r = s->rights; r != NULL; r = r->next)
+                if (r->offset > s->tail)
+                {
+                    if (r->offset - s->tail < avail)
+                        avail = r->offset - s->tail;
+                    break;
+                }
+            take = used = len < avail ? len : avail;
         }
-        wake_all(&s->writers);
+        else // a message: its length, then its bytes; what doesn't fit in buf is dropped (MSG_TRUNC)
+        {
+            uint32_t mlen;
+            for (int i = 0; i < 4; i++)
+                ((char *)&mlen)[i] = s->ring[(s->tail + i) % RING_SIZE];
+            from += 4;
+            take = len < mlen ? len : mlen;
+            used = 4 + (uint64_t)mlen;
+            if (take < mlen)
+                *msg_flags |= SYS_MSG_TRUNC;
+        }
+        for (uint64_t i = 0; i < take; i++)
+            chunk[i] = s->ring[(from + i) % RING_SIZE];
+        n = (int64_t)take;
+        if (!peek) // a peek leaves the bytes and their files for the next read
+        {
+            s->tail += used;
+            while (s->rights != NULL && s->rights->offset < s->tail)
+            {
+                struct rights *r = s->rights;
+                s->rights = r->next;
+                if (s->rights == NULL)
+                    s->rights_tail = &s->rights;
+                r->next = NULL;
+                *got_tail = r;
+                got_tail = &r->next;
+            }
+            wake_all(&s->writers);
+        }
     }
     spin_unlock_irqrestore(&unix_lock, flags);
     poll_notify();
@@ -465,7 +621,7 @@ int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, 
             else
             {
                 file_unref(r->files[i]); // no room in the caller's control buffer (MSG_CTRUNC)
-                *truncated = true;
+                *msg_flags |= SYS_MSG_CTRUNC;
             }
         }
         kfree(r);
@@ -507,7 +663,7 @@ int64_t unix_name(struct file *f, bool peer, char path[UNIX_PATH_MAX])
     struct usock *s = f->priv;
     uint64_t flags = spin_lock_irqsave(&unix_lock);
     int64_t err = 0;
-    struct usock *of = peer ? s->peer : s;
+    struct usock *of = peer ? (s->dest != NULL ? s->dest : s->peer) : s;
     if (peer && of == NULL)
         err = -ENOTCONN;
     else
@@ -519,13 +675,13 @@ int64_t unix_name(struct file *f, bool peer, char path[UNIX_PATH_MAX])
 static int64_t unix_read(struct file *f, void *buf, uint64_t len)
 {
     uint32_t n = 0;
-    bool truncated;
-    return unix_recv(f, buf, len, NULL, &n, &truncated, false);
+    int32_t mf;
+    return unix_recv(f, buf, len, NULL, &n, &mf, 0);
 }
 
 static int64_t unix_write(struct file *f, const void *buf, uint64_t len)
 {
-    return unix_send(f, buf, len, NULL, 0, false);
+    return unix_send(f, NULL, buf, len, NULL, 0, 0);
 }
 
 static int16_t unix_poll(struct file *f, int16_t events)
@@ -533,8 +689,9 @@ static int16_t unix_poll(struct file *f, int16_t events)
     struct usock *s = f->priv;
     uint64_t flags = spin_lock_irqsave(&unix_lock);
     bool in = s->state == LISTENING ? s->pending != NULL : s->head != s->tail || s->eof;
-    bool out = s->state == CONNECTED && s->peer != NULL && !s->shut_wr
-            && RING_SIZE - (s->peer->head - s->peer->tail) > 0;
+    struct usock *p = s->dest != NULL ? s->dest : s->peer;
+    bool out = (s->state == CONNECTED || s->dest != NULL) && p != NULL && !s->shut_wr
+            && RING_SIZE - (p->head - p->tail) > (s->type == SYS_SOCK_STREAM ? 0 : 4);
     bool hup = s->state == DISCONNECTED;
     spin_unlock_irqrestore(&unix_lock, flags);
     return (int16_t)((in ? events & SYS_POLLIN : 0) | (out ? events & SYS_POLLOUT : 0) | (hup ? SYS_POLLHUP : 0));
@@ -542,3 +699,8 @@ static int16_t unix_poll(struct file *f, int16_t events)
 
 static const struct file_ops unix_ops = { .read = unix_read, .write = unix_write, .close = unix_close,
                                           .poll = unix_poll };
+
+int unix_type(struct file *f)
+{
+    return ((struct usock *)f->priv)->type;
+}

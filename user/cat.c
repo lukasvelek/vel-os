@@ -1,4 +1,4 @@
-// cat [file...]: prints files, or stdin without arguments
+// cat [file...]: prints files (- is stdin), or stdin without arguments
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -32,6 +32,11 @@ int main(int argc, char **argv)
     int status = 0;
     for (int i = 1; i < argc; i++)
     {
+        if (argv[i][0] == '-' && argv[i][1] == 0) // "-" is stdin (configure: cat confdefs.h - <<EOF)
+        {
+            status |= copy(STDIN_FILENO, "stdin");
+            continue;
+        }
         int fd = open(argv[i], O_RDONLY);
         if (fd < 0)
         {

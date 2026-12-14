@@ -1,0 +1,22 @@
+# GNU Autoconf (M47b): Perl and m4 scripts, nothing to compile for VEL OS. Its build freezes the
+# macros with m4, so first an m4 for the build machine from the m4 port's sources (Ubuntu's may be
+# missing); the paths it leaves in the installed scripts
+# are then turned into VEL OS's /usr/bin/m4.
+version=2.72-1
+desc="GNU Autoconf, which writes configure scripts"
+depends="m4 perl"
+url=https://ftp.gnu.org/gnu/autoconf/autoconf-2.72.tar.xz
+sha256=ba885c1319578d6c94d46e9b0dceb4014caafe2490e437a0dbca3f270a223f5a
+
+build() {
+	m4=$PWD/host-m4/src/m4
+	if [ ! -x $m4 ]; then
+		mkdir -p host-m4
+		(cd host-m4 && env -u VELOS_SYSROOT $ports/../../m4/tree/configure --disable-nls CC=cc > /dev/null && make -j$JOBS > /dev/null)
+	fi
+	[ -e configured ] || { $tree/configure --prefix=/usr M4=$m4 PERL=/usr/bin/perl > /dev/null && touch configured; }
+	make -j$JOBS > /dev/null
+	make install DESTDIR=$DESTDIR > /dev/null
+	rm -rf $DESTDIR/usr/share/info $DESTDIR/usr/share/man $DESTDIR/usr/share/emacs
+	grep -rl "$m4" $DESTDIR | xargs sed -i "s|$m4|/usr/bin/m4|g"
+}

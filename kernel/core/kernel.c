@@ -23,9 +23,12 @@
 #include "drivers/usb.h"
 #include "drivers/audio.h"
 #include "fs/vfs.h"
+#include "fs/pcache.h"
 #include "fs/devfs.h"
 #include "fs/procfs.h"
+#include "fs/tmpfs.h"
 #include "fs/ext2.h"
+#include "fs/exfat.h"
 #include "fs/fat.h"
 #include "net/net.h"
 #include "lib/string.h"
@@ -109,7 +112,7 @@ static void mm_selftest(void)
     kassert(x[99] == 'x' && y[0] == 'y' && y[4999] == 'y');
 
     kfree(x);
-    char *z = kmalloc(50);
+    char *z = kmalloc(90); // same size class as x
     kassert(z == x); // freed block gets reused
     kfree(y);
     kfree(z);
@@ -238,6 +241,13 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     vfs_mount_root(root, root_dev->name, "ext2");
     vfs_mount("/dev", devfs_init(fb->address, fb->width, fb->height, fb->pitch, fb->bpp), "devfs", "devfs");
     vfs_mount("/proc", procfs_init(), "proc", "proc");
+    // in memory (M45c): /tmp and /run start empty at every boot; /run is made on a disk from before it
+    vfs_mount("/tmp", tmpfs_new(01777), "tmpfs", "tmpfs");
+    struct vnode *run = vfs_lookup("/run");
+    if (run != NULL || vfs_create("/run", VFS_DIR, 0755, NULL) == 0)
+        vfs_mount("/run", tmpfs_new(0755), "tmpfs", "tmpfs");
+    if (run != NULL)
+        vfs_put(run);
     struct vnode *boot = esp != NULL ? fat_mount(esp) : NULL;
     if (boot != NULL)
     {
@@ -246,13 +256,39 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     }
     else
         kprintf("the kernel's partition is not FAT32: nothing on /boot\n");
+
+    // partitions on the other disks (M45c): ext2/ext4 or exFAT, mounted read-write on /media/<name>.
+    // shortcut: all of them at boot, owned by root; M53c's devices daemon mounts them for the console
+    // user (nosuid, nodev, plugged in later) instead
+    for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
+    {
+        if (d->parent == NULL || memcmp(d->parent->guid, disk, 16) == 0)
+            continue;
+        const char *type = "ext2";
+        struct vnode *v = ext2_mount(d);
+        if (v == NULL && (v = exfat_mount(d)) != NULL)
+            type = "exfat";
+        if (v == NULL)
+            continue;
+        char path[64];
+        ksnprintf(path, sizeof(path), "/media/%s", d->name);
+        vfs_create("/media", VFS_DIR, 0755, NULL); // there already, mostly
+        struct vnode *at = vfs_lookup(path);
+        if (at != NULL || vfs_create(path, VFS_DIR, 0755, NULL) == 0)
+        {
+            vfs_mount(path, v, d->name, type);
+            kprintf("%s mounted on %s\n", d->name, path);
+        }
+        if (at != NULL)
+            vfs_put(at);
+    }
 }
 
 static void vfs_list(struct vnode *dir, const char *path, int depth)
 {
     struct vfs_dirent d;
 
-    for (uint64_t i = 0; vfs_readdir(dir, i, &d) == 0; i++)
+    for (uint64_t i = 0; vfs_readdir(dir, i, &d) == 0; i = d.next)
     {
         char child[512];
         size_t plen = strlen(path), nlen = strlen(d.name);
@@ -265,7 +301,7 @@ static void vfs_list(struct vnode *dir, const char *path, int depth)
         kassert(n != NULL && n->type == d.type);
         kprintf("  %s%s (%lu bytes)\n", child, d.type == VFS_DIR ? "/" : "", n->size);
 
-        if (d.type == VFS_DIR && depth < 8)
+        if (d.type == VFS_DIR && depth < 2) // the top levels: the ports' thousands of files would make boot slow
             vfs_list(n, child, depth + 1);
         vfs_put(n);
     }
@@ -308,10 +344,7 @@ static void vfs_selftest(void)
 // true if the kernel command line (limine.conf's cmdline) contains the word
 static bool cmdline_has(const char *word)
 {
-    if (cmdline_request.response == NULL || cmdline_request.response->cmdline == NULL)
-        return false;
-
-    const char *s = cmdline_request.response->cmdline;
+    const char *s = kernel_cmdline();
     size_t len = strlen(word);
 
     while (*s)
@@ -351,10 +384,13 @@ static int cmdline_number(const char *key)
     return 0;
 }
 
-// the whole command line, for /proc/cmdline
+// the whole command line, for /proc/cmdline: copied, since Limine's memory is reclaimed (M45b)
 const char *kernel_cmdline(void)
 {
-    return cmdline_request.response != NULL && cmdline_request.response->cmdline != NULL ? cmdline_request.response->cmdline : "";
+    static char copy[1024];
+    if (copy[0] == '\0' && cmdline_request.response != NULL && cmdline_request.response->cmdline != NULL)
+        strncpy(copy, cmdline_request.response->cmdline, sizeof(copy) - 1);
+    return copy;
 }
 
 // make test: the test machine has one disk per driver, each with a GPT partition (Makefile).
@@ -455,15 +491,15 @@ static void run_tests(bool aml)
     uint64_t free_after[2];
     bool ok = true;
 
-    // the test machine has an edu, an e1000e and a virtio-net, two virtio-blks (scratch and
-    // boot disk), the q35 AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a
+    // the test machine has an edu, an e1000e and a virtio-net, three virtio-blks (scratch, boot disk
+    // and the ext4/exFAT disk of M45c), the q35 AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a
     // stick (usb0), a virtio-snd and an HDA controller; edu binds only if MSI works
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 12)
+    if (bound != 13)
     {
-        kprintf("make test: %d PCI drivers bound, expected 12\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 13\n", bound);
         ok = false;
     }
     // all three cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up
@@ -505,8 +541,9 @@ static void run_tests(bool aml)
 
         timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
         // pages the kernel heap and kernel stacks took count as free: they keep them, and how
-        // many depends on how many threads happened to overlap
-        free_after[run] = pmm_free_pages() + heap_pages() + sched_stack_pages();
+        // many depends on how many threads happened to overlap; so do cached file pages, which
+        // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
+        free_after[run] = pmm_free_pages() + heap_pages() + sched_stack_pages() + pcache_pages();
     }
 
     if (free_after[0] != free_after[1])
@@ -638,15 +675,40 @@ __attribute__((no_stack_protector)) void kmain(void)
     kprintf("smp test passed: threads ran on all %u cpus\n", cpu_count);
 
     smp_stress_test(cpu_count);
+    smp_spread_irqs(); // device irqs over every cpu from here on
 
     if (cmdline_has("test"))
         run_tests(aml);
+    if (cmdline_has("powercut") || cmdline_has("powercheck")) // make test-powercut (M45c): writes until QEMU is killed, then checks
+    {
+        char *argv[] = { "/bin/test", cmdline_has("powercut") ? "--powercut" : "--powercheck", NULL };
+        int64_t pid = process_spawn(argv[0], argv);
+        int status = pid < 0 ? -1 : process_wait(pid);
+        kprintf("make test-powercut: %s\n", status == 0 ? "check passed" : "check FAILED");
+        vfs_unmount_all();
+        qemu_exit(status == 0);
+    }
+    if (cmdline_has("testlate")) // make test-late: only the slow groups at the end of /bin/test, to debug them quickly
+    {
+        char *argv[] = { "/bin/test", "--late", NULL };
+        int64_t pid = process_spawn(argv[0], argv);
+        int status = pid < 0 ? -1 : process_wait(pid);
+        kprintf("make test-late: %s\n", status == 0 ? "passed" : "FAILED");
+        vfs_unmount_all();
+        qemu_exit(status == 0);
+    }
     if (cmdline_has("selfhost"))
         run_selfhost();
 
 #ifdef CRASH_AT_init // ... and one that dies with the disks mounted, just before init
     panic("make test-rollback: crashing before init on purpose");
 #endif
+    // Limine's memory is ours once nothing points into it; the stacks it gave the cpus stay in use
+    uint64_t stacks[MAX_CPUS + 1];
+    uint32_t nstacks = smp_boot_stacks(stacks);
+    stacks[nstacks++] = (uint64_t)__builtin_frame_address(0) - hhdm_offset;
+    pmm_reclaim(memmap_request.response, stacks, nstacks);
+
     char *init_argv[] = { "/bin/init", NULL };
     int64_t init = process_spawn(init_argv[0], init_argv);
     if (init < 0)

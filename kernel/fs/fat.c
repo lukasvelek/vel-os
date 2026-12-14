@@ -563,16 +563,16 @@ static int fat_readdir(struct vnode *vn, uint64_t index, struct vfs_dirent *out)
 {
     struct fat_node *d = (struct fat_node *)vn;
     struct fat_entry *e = kmalloc(sizeof(*e));
-    uint32_t pos = 0;
+    uint32_t pos = (uint32_t)index; // a slot number: removed entries keep their slots, so others stay put
     int r;
 
     mutex_lock(&d->fs->lock);
-    while ((r = next_entry(d, &pos, e)) == 1)
-        if (!is_dot_name(e->name) && index-- == 0)
-            break;
+    while ((r = next_entry(d, &pos, e)) == 1 && is_dot_name(e->name))
+        ;
     mutex_unlock(&d->fs->lock);
     if (r == 1)
     {
+        out->next = pos;
         memcpy(out->name, e->name, strlen(e->name) + 1);
         out->type = e->raw[11] & ATTR_DIR ? VFS_DIR : VFS_FILE;
     }

@@ -11,9 +11,11 @@
 #include "core/spinlock.h"
 #include "core/syscall.h"
 #include "drivers/timer.h"
+#include "drivers/pci.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/vmm.h"
+#include "mm/pmm.h"
 
 static uint32_t lapic_ids[MAX_CPUS];       // by cpu id
 static volatile uint64_t online;           // cpus that are up and take IPIs
@@ -25,12 +27,15 @@ static void set_online(uint32_t id)
 }
 
 // limine start here each ap here: 64-bit mode, interrupts off, on a limine stack (in the hhdm)
+static uint64_t boot_stacks[MAX_CPUS]; // physical: where each ap's limine stack is (pmm_reclaim keeps them)
+
 static void ap_main(struct limine_mp_info *info)
 {
     // limine's page table don't map our heap, where this cpu's struct cpu lives
     __asm__ volatile ("mov %0, %%cr3" : : "r"(vmm_kernel_pml4()) : "memory");
 
     struct cpu *cpu = (struct cpu *)info->extra_argument;
+    boot_stacks[cpu->id] = (uint64_t)__builtin_frame_address(0) - hhdm_offset;
 
     cpu_init(cpu, cpu->id); // gdt, tss, gs base: locks and kprintf work from here on
     idt_load();
@@ -168,4 +173,24 @@ void smp_nmi(void)
 
     __atomic_fetch_add(&stopped, 1, __ATOMIC_SEQ_CST);
     halt();
+}
+
+uint32_t smp_boot_stacks(uint64_t *out)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < MAX_CPUS; i++)
+        if (boot_stacks[i] != 0)
+            out[n++] = boot_stacks[i];
+    return n;
+}
+
+void smp_spread_irqs(void)
+{
+    uint32_t ids[MAX_CPUS], n = 0;
+    uint64_t up = __atomic_load_n(&online, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0; i < MAX_CPUS; i++)
+        if (up & (1ULL << i))
+            ids[n++] = lapic_ids[i];
+    apic_spread_irqs(ids, n);
+    pci_move_msi();
 }

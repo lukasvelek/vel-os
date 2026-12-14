@@ -118,6 +118,11 @@ static inline void user_access_begin(void)
         __asm__ volatile ("stac" : : : "memory");
 }
 
+// Copies len bytes between kernel and checked user memory (usercopy.S): 0, or -EFAULT if a user
+// page was unmapped since the check. Prefer it to a user_access_begin region, whose late fault
+// can only kill the process.
+int64_t user_copy(void *dst, const void *src, uint64_t len);
+
 static inline void user_access_end(void)
 {
     if (smap_enabled)

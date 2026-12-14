@@ -31,13 +31,15 @@
 #include "png.h"
 #include "stb_image.h" // the desktop picture (M32c); the viewer's stb_image, built once (build/user/vui/stbi.o)
 #include "vui/font8x16.h"
+#include "stb_truetype.h" // the titles' font (M37a): libvui's stb_truetype, built once (build/user/vui/stb.o)
+#include "theme.h"
 #include "wm.h"
 
 #define MAX_CLIENTS 16
 #define MAX_WORDS 8 // the words of a spawned program's command line
-#define BAR    18 // title bar height
-#define BORDER 3  // the frame beside and below the picture: drag its right and bottom to resize
-#define CLOSE  12 // the close box, in the bar's right end; the maximize and minimize boxes are left of it
+#define BAR    (THEME_TITLE_H + 1) // the title bar and the line under it, above the picture
+#define BORDER 4  // the frame's reach beside and below the picture: a 1 px outline and 3 px outside it to grab
+                  // for resizing (its right and bottom edges)
 #define KEY_LEFTCTRL 29
 #define KEY_LEFTALT  56
 #define KEY_BACKSPACE 14
@@ -74,7 +76,9 @@ static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ
 static char drag_label[64];
 static char note[48];                    // M32b: the notification on the screen, if any
 static long long note_until;
-static uint32_t wallpaper = 0x204060; // the desktop colour: read_wallpaper
+static const struct vel_theme *theme = &vel_theme_dark; // M37a: the palette, from ~/.config/theme (read_wallpaper)
+static uint32_t wallpaper = 0x2B3038; // the desktop colour (DESKTOP): read_wallpaper
+static int hover_controls = -1; // the window whose three controls the pointer is over: they show their glyphs
 static uint32_t *wall_px;     // the desktop picture, screen sized, or NULL (load_wall)
 static char wall_path[PATH_MAX];
 static bool relock;                      // it died while locked: start another
@@ -137,7 +141,7 @@ static void dirty(int y0, int y1)
 
 static void dirty_window(struct client *c)
 {
-    dirty(c->y - (c->panel ? 0 : BAR), c->y + (int)c->h + (c->panel ? 0 : BORDER));
+    dirty(c->y - (c->panel ? 0 : BAR + 1), c->y + (int)c->h + (c->panel ? 0 : BORDER));
 }
 
 // where windows may start: below the panel
@@ -174,6 +178,124 @@ static void draw_text(int x, int y, const char *s, int x_end, uint32_t color)
         }
 }
 
+// ---- the window chrome (M37a, docs/UI.md) ----
+
+// TrueType titles: DejaVu Sans at the UI size, ASCII glyphs cached, blended onto the bar's colour
+#define TITLE_FONT "/usr/share/fonts/DejaVuSans.ttf"
+static stbtt_fontinfo title_font;
+static float title_scale;
+static int title_ascent, font_state; // 1 loaded, -1 none (then the bitmap font)
+static struct { unsigned char *alpha; int w, h, xo, yo, adv; bool done; } title_glyphs[128];
+
+static bool title_font_ready(void)
+{
+    if (font_state == 0)
+    {
+        font_state = -1;
+        int fd = open(TITLE_FONT, O_RDONLY | O_CLOEXEC);
+        struct stat st;
+        if (fd >= 0 && fstat(fd, &st) == 0)
+        {
+            void *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (data != MAP_FAILED && stbtt_InitFont(&title_font, data, 0))
+            {
+                title_scale = stbtt_ScaleForMappingEmToPixels(&title_font, THEME_FONT_UI);
+                int asc, desc, gap;
+                stbtt_GetFontVMetrics(&title_font, &asc, &desc, &gap);
+                title_ascent = (int)(asc * title_scale + 0.5f);
+                font_state = 1;
+            }
+        }
+        if (fd >= 0)
+            close(fd);
+    }
+    return font_state == 1;
+}
+
+static int glyph_of(unsigned char ch)
+{
+    int c = ch < 32 || ch > 126 ? '?' : ch;
+    if (!title_glyphs[c].done)
+    {
+        int adv, lsb;
+        stbtt_GetCodepointHMetrics(&title_font, c, &adv, &lsb);
+        title_glyphs[c].adv = (int)(adv * title_scale + 0.5f);
+        title_glyphs[c].alpha = stbtt_GetCodepointBitmap(&title_font, title_scale, title_scale, c, &title_glyphs[c].w,
+                                                         &title_glyphs[c].h, &title_glyphs[c].xo, &title_glyphs[c].yo);
+        title_glyphs[c].done = true;
+    }
+    return c;
+}
+
+static int title_width(const char *s, size_t n)
+{
+    int w = 0;
+    for (size_t i = 0; i < n && s[i]; i++)
+        w += font_state == 1 ? title_glyphs[glyph_of((unsigned char)s[i])].adv : 8;
+    return w;
+}
+
+static uint32_t mix(uint32_t bg, uint32_t fg, unsigned a)
+{
+    uint32_t r = (((fg >> 16) & 255) * a + ((bg >> 16) & 255) * (255 - a)) / 255;
+    uint32_t g = (((fg >> 8) & 255) * a + ((bg >> 8) & 255) * (255 - a)) / 255;
+    uint32_t b = ((fg & 255) * a + (bg & 255) * (255 - a)) / 255;
+    return r << 16 | g << 8 | b;
+}
+
+// n bytes of s with the top of the line at y, blended onto bg
+static void draw_title(int x, int y, const char *s, size_t n, uint32_t fg, uint32_t bg)
+{
+    if (font_state != 1)
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.*s", (int)n, s);
+        draw_text(x, y - 2, buf, screen.width, fg);
+        return;
+    }
+    for (size_t i = 0; i < n && s[i]; i++)
+    {
+        int c = glyph_of((unsigned char)s[i]);
+        for (int r = 0; r < title_glyphs[c].h; r++)
+            for (int k = 0; k < title_glyphs[c].w; k++)
+            {
+                unsigned a = title_glyphs[c].alpha[r * title_glyphs[c].w + k];
+                int gx = x + title_glyphs[c].xo + k, gy = y + title_ascent + title_glyphs[c].yo + r;
+                if (a && gx >= 0 && gx < (int)screen.width && gy >= lo && gy < hi)
+                    back[gy * screen.width + gx] = mix(bg, fg, a);
+            }
+        x += title_glyphs[c].adv;
+    }
+}
+
+// how far row i (0: the outermost) of a corner of radius r is cut in
+static int corner_inset(int r, int i)
+{
+    if (i >= r)
+        return 0;
+    double d = r - i - 0.5;
+    int in = 0;
+    while (in < r && (r - in - 0.5) * (r - in - 0.5) + d * d > (double)r * r)
+        in++;
+    return in;
+}
+
+// a rectangle with its top (top) and bottom (bottom) corners rounded to radius r
+// shortcut: corners are cut, not blended: an anti-aliased edge needs the colour under it, which is being drawn over
+static void fill_round(int x0, int y0, int x1, int y1, int r, bool top, bool bottom, uint32_t colour)
+{
+    for (int y = y0; y < y1; y++)
+    {
+        int in = top && y - y0 < r ? corner_inset(r, y - y0) : bottom && y1 - 1 - y < r ? corner_inset(r, y1 - 1 - y) : 0;
+        fill(x0 + in, y, x1 - in, y + 1, colour);
+    }
+}
+
+static void fill_circle(int cx, int cy, int d, uint32_t colour)
+{
+    fill_round(cx - d / 2, cy - d / 2, cx - d / 2 + d, cy - d / 2 + d, d / 2, true, true, colour);
+}
+
 // c's picture, clipped, at its place on the screen
 static void draw_picture(struct client *c)
 {
@@ -184,21 +306,75 @@ static void draw_picture(struct client *c)
         memcpy(&back[y * screen.width + x0], &c->frame[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
 }
 
+// the centres of a window's three controls (close, minimize, maximize) and the bar's middle
+static int control_x(const struct client *c, int i)
+{
+    return c->x - 1 + THEME_CONTROL_X0 + i * THEME_CONTROL_STEP;
+}
+
+static int bar_mid(const struct client *c)
+{
+    return c->y - BAR + THEME_TITLE_H / 2;
+}
+
+// which control of c is at (x, y): 0 close, 1 minimize, 2 maximize, -1 none
+static int control_at(const struct client *c, int x, int y)
+{
+    for (int i = 0; i < 3; i++)
+        if (abs(x - control_x(c, i)) <= THEME_CONTROL_HIT / 2 && abs(y - bar_mid(c)) <= THEME_CONTROL_HIT / 2)
+            return i;
+    return -1;
+}
+
 static void draw_window(struct client *c, bool top)
 {
-    int right = c->x + (int)c->w;
-    uint32_t bar = top ? 0x3070C0 : 0x707070;
-    fill(c->x - BORDER, c->y - BAR, right + BORDER, c->y + (int)c->h + BORDER, bar);
-    draw_text(c->x + 4, c->y - BAR + 1, c->title, right - 3 * CLOSE - 12, 0xFFFFFF);
-    int by = c->y - BAR + 3;
-    fill(right - CLOSE - 3, by, right - 3, by + CLOSE, 0xD03030);                 // close
-    int mx = right - 2 * CLOSE - 6;                                                // maximize: an outlined box
-    fill(mx, by, mx + CLOSE, by + CLOSE, 0xE0E0E0);
-    fill(mx + 2, by + 2, mx + CLOSE - 2, by + CLOSE - 2, bar);
-    int nx = right - 3 * CLOSE - 9;                                                // minimize: a low bar
-    fill(nx, by, nx + CLOSE, by + CLOSE, 0xE0E0E0);
-    fill(nx + 2, by + CLOSE - 5, nx + CLOSE - 2, by + CLOSE - 3, 0x303030);
+    int left = c->x - 1, right = c->x + (int)c->w + 1, ytop = c->y - BAR - 1, ybot = c->y + (int)c->h + 1;
+    uint32_t bar = top ? theme->title_focused : theme->title_unfocused;
+    // the outline, the bar inside it with the line under it, then the picture
+    // shortcut: only the top corners are round; rounding the bottom ones would hide the program's corner pixels
+    fill_round(left, ytop, right, ybot, THEME_RADIUS_WINDOW, true, false, theme->outline);
+    fill_round(left + 1, ytop + 1, right - 1, c->y - 1, THEME_RADIUS_WINDOW - 1, true, false, bar);
+    fill(c->x, c->y - 1, c->x + (int)c->w, c->y, theme->title_line);
     draw_picture(c);
+
+    bool hover = hover_controls == (int)(c - clients);
+    const uint32_t on[3] = { theme->close, theme->minimize, theme->maximize };
+    const uint32_t glyph[3] = { theme->close_glyph, theme->minimize_glyph, theme->maximize_glyph };
+    for (int i = 0; i < 3; i++)
+    {
+        int cx = control_x(c, i), cy = bar_mid(c);
+        fill_circle(cx, cy, THEME_CONTROL_D, top || hover ? on[i] : theme->control_off);
+        if (!hover)
+            continue;
+        if (i == 0) // ×
+            for (int k = -3; k <= 3; k++)
+            {
+                fill(cx + k, cy + k, cx + k + 1, cy + k + 1, glyph[i]);
+                fill(cx + k, cy - k, cx + k + 1, cy - k + 1, glyph[i]);
+            }
+        fill(cx - 3, cy, cx + 4, cy + 1, glyph[i]); // – (and +'s bar; × gets its middle again)
+        if (i == 2)
+            fill(cx, cy - 3, cx + 1, cy + 4, glyph[i]);
+    }
+
+    // the title, centred on the window with room kept for the controls, cut with "..." if too long
+    title_font_ready(); // else the bitmap font
+    {
+        size_t n = strlen(c->title);
+        int room = right - left - 2 * THEME_TITLE_RESERVE;
+        bool cut = false;
+        while (n > 0 && title_width(c->title, n) + (cut ? title_width("...", 3) : 0) > room)
+            n--, cut = true;
+        int w = title_width(c->title, n) + (cut ? title_width("...", 3) : 0);
+        int x = left + (right - left - w) / 2, y = c->y - BAR + (THEME_TITLE_H - 16) / 2 + 1;
+        uint32_t fg = top ? theme->text_strong : theme->text_muted;
+        if (room > 0)
+        {
+            draw_title(x, y, c->title, n, fg, bar);
+            if (cut)
+                draw_title(x + title_width(c->title, n), y, "...", 3, fg, bar);
+        }
+    }
 }
 
 static void draw_pointer(void)
@@ -239,7 +415,7 @@ static void redraw(void)
     if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0)
     {
         struct client *p = &clients[popup_idx];
-        fill(p->x - 1, p->y - 1, p->x + (int)p->w + 1, p->y + (int)p->h + 1, 0x303030);
+        fill(p->x - 1, p->y - 1, p->x + (int)p->w + 1, p->y + (int)p->h + 1, theme->outline);
         draw_picture(p);
     }
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
@@ -247,15 +423,15 @@ static void redraw(void)
     if (note[0] && !locked)
     {
         int w = (int)strlen(note) * 8 + 16, x = (int)screen.width - w - 10, y = top_edge() + 8;
-        fill(x - 1, y - 1, x + w + 1, y + 27, 0xFFFFFF);
-        fill(x, y, x + w, y + 26, 0x303030);
-        draw_text(x + 8, y + 5, note, x + w, 0xFFFFFF);
+        fill_round(x - 1, y - 1, x + w + 1, y + 27, THEME_RADIUS_MENU, true, true, theme->outline);
+        fill_round(x, y, x + w, y + 26, THEME_RADIUS_MENU - 1, true, true, theme->menu);
+        draw_text(x + 8, y + 5, note, x + w, theme->text);
     }
     if (drag_src >= 0 && !locked) // the label of what is being dragged, by the pointer
     {
         int len = (int)strlen(drag_label) * 8;
-        fill(px + 10, py + 10, px + 14 + len, py + 30, 0x303030);
-        draw_text(px + 12, py + 12, drag_label, screen.width, 0xFFFFFF);
+        fill(px + 10, py + 10, px + 14 + len, py + 30, theme->menu);
+        draw_text(px + 12, py + 12, drag_label, screen.width, theme->text);
     }
     draw_pointer();
 
@@ -760,6 +936,15 @@ static void read_requests(int idx)
                 if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0)
                     minimize_window(r.width);
                 break;
+            case WM_REQ_KILL: // M37b: Force quit; wm notices the death as for any program that exits
+                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && !clients[r.width].panel
+                    && !clients[r.width].lock)
+                    kill(clients[r.width].pid, SIGKILL);
+                break;
+            case WM_REQ_LOCK:
+                if (idx == panel_idx && !locked)
+                    start_lock();
+                break;
             case WM_REQ_RESOLUTION:
                 set_resolution(r.text);
                 break;
@@ -977,6 +1162,17 @@ static void set_resolution(const char *mode)
 
 static void pointer_moved(int old_y)
 {
+    int w = dragging < 0 && sizing < 0 && !locked ? window_at(px, py) : -1;
+    int h = w >= 0 && py < clients[w].y && px >= control_x(&clients[w], 0) - THEME_CONTROL_HIT / 2
+            && px <= control_x(&clients[w], 2) + THEME_CONTROL_HIT / 2 && abs(py - bar_mid(&clients[w])) <= THEME_CONTROL_HIT / 2 ? w : -1;
+    if (h != hover_controls)
+    {
+        if (hover_controls >= 0 && clients[hover_controls].pid != 0)
+            dirty(clients[hover_controls].y - BAR, clients[hover_controls].y);
+        if (h >= 0)
+            dirty(clients[h].y - BAR, clients[h].y);
+        hover_controls = h;
+    }
     if (drag_src >= 0) // the label follows the pointer
     {
         dirty(old_y - 8, old_y + 40);
@@ -991,8 +1187,8 @@ static void pointer_moved(int old_y)
     {
         struct client *c = &clients[sizing];
         int nw = (int)size_w + (sizing_mode & 1 ? px - size_px : 0), nh = (int)size_h + (sizing_mode & 2 ? py - size_py : 0);
-        nw = nw < 96 ? 96 : nw > (int)screen.width ? (int)screen.width : nw;
-        nh = nh < 48 ? 48 : nh > (int)screen.height - c->y ? (int)screen.height - c->y : nh;
+        nw = nw < THEME_MIN_W ? THEME_MIN_W : nw > (int)screen.width ? (int)screen.width : nw;
+        nh = nh < THEME_MIN_H ? THEME_MIN_H : nh > (int)screen.height - c->y ? (int)screen.height - c->y : nh;
         static int asked_w, asked_h;
         if (nw != asked_w || nh != asked_h) // the program redraws and presents; until then the window keeps its size
         {
@@ -1037,6 +1233,13 @@ static void click(bool left)
     if (idx < 0)
         return;
     struct client *c = &clients[idx];
+    int control = left && py < c->y ? control_at(c, px, py) : -1;
+    if (control == 0) // the controls act on a back window without raising it
+        return tell(c, WM_CLOSE, 0, 0, 0);
+    if (control == 1)
+        return minimize_window(idx);
+    if (control == 2)
+        return maximize(idx, !c->maximized);
     if (left && idx != top())
         raise_window(idx);
     if (in_picture(c, px, py))
@@ -1048,14 +1251,7 @@ static void click(bool left)
         return;
     if (py < c->y) // the bar
     {
-        int right = c->x + (int)c->w;
-        if (px >= right - CLOSE - 3)
-            tell(c, WM_CLOSE, 0, 0, 0);
-        else if (px >= right - 2 * CLOSE - 6)
-            maximize(idx, !c->maximized);
-        else if (px >= right - 3 * CLOSE - 9)
-            minimize_window(idx);
-        else if (bar_click_idx == idx && now_ms() - bar_click_ms < 400)
+        if (bar_click_idx == idx && now_ms() - bar_click_ms < 400)
         {
             bar_click_idx = -1;
             maximize(idx, !c->maximized);
@@ -1207,11 +1403,21 @@ static void read_wallpaper(void)
     char path[PATH_MAX + 32], pic[PATH_MAX] = "";
     const char *home = getenv("HOME");
     FILE *f = home && snprintf(path, sizeof(path), "%s/.config/wallpaper", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
-    unsigned c = 0x204060;
+    char word[16] = "";
+    FILE *t = home && snprintf(path, sizeof(path), "%s/.config/theme", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
+    if (t)
+        fscanf(t, "%15s", word), fclose(t);
+    const struct vel_theme *want = strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark;
+    if (want != theme)
+    {
+        theme = want;
+        dirty(0, screen.height);
+    }
+    unsigned c = theme->desktop;
     if (f)
     {
         if (fscanf(f, "%x", &c) != 1)
-            c = 0x204060;
+            c = theme->desktop;
         fclose(f);
     }
     if (c != wallpaper)

@@ -1,8 +1,12 @@
 // panel (M27): the desktop's bar, a wm client docked at the top of the screen (WM_REQ_PANEL). From
-// left to right: a button for each program in /usr/share/apps (a file per program with Name= and
-// Exec= lines; Exec is what WM_REQ_SPAWN starts), a button for each open window (wm sends them as
-// WM_WINDOW events; a click raises it, or hides it if it has the keys; a hidden one is in parentheses), the clock, and Log out, Restart and Shut down, which end
-// wm with the status init acts on (wm.h, WM_REQ_QUIT). A volume applet sits before the clock.
+// left to right: the vel menu (M37b: About, Settings, Packages, Force quit, Lock screen, and Log out, Restart and Shut
+// down, which ask first and end wm with the status init acts on: wm.h, WM_REQ_QUIT), the focused window's name, a
+// button for each program in /usr/share/apps (a file per program with Name= and Exec= lines; Exec is what
+// WM_REQ_SPAWN starts) and for each open window (wm sends them as WM_WINDOW events; a click raises it, or hides it if
+// it has the keys; a hidden one is in parentheses) until the dock takes them (M37c), the volume applet, the network
+// address, the date and the clock.
+// shortcut: no app menus (WM_REQ_MENUS), no Recent apps submenu, no separators in the vel menu and no calendar under
+// the clock; they need libvui's menu component of M37b's second part
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -22,8 +26,8 @@
 #define TITLE_SHOWN 16 // characters of a window's title on its button
 
 static vui_window *win;
-static vui_widget *apps_box, *window_box, *clock_label, *volume_label, *net_label;
-static char clock_shown[8];
+static vui_widget *apps_box, *window_box, *clock_label, *date_label, *app_label, *volume_label, *net_label;
+static char clock_shown[8], date_shown[16];
 static time_t apps_mtime;
 
 static struct {
@@ -122,10 +126,67 @@ static void on_window(vui_widget *w, void *id)
         wm_raise(i);
 }
 
-static void on_quit(vui_widget *w, void *status)
+// ---- the vel menu (M37b) ----
+enum { VEL_ABOUT, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN };
+static char packages_item[48] = "Packages\u2026", log_out_item[48] = "Log out\u2026";
+static const char *vel_items[] = { "About vel-os", "Settings\u2026", packages_item, "Force quit\u2026", "Lock screen",
+                                   log_out_item, "Restart\u2026", "Shut down\u2026" };
+
+static void quit_with(void *status)
 {
-    (void)w;
     wm_quit((uint32_t)(long)status);
+}
+
+static void kill_window(void *id)
+{
+    wm_kill((uint32_t)(long)id);
+}
+
+static void on_vel(int index, void *ctx)
+{
+    (void)ctx;
+    static const char *const ask[] = { [VEL_LOG_OUT] = "Log out now? Unsaved work in open windows is lost.",
+                                       [VEL_RESTART] = "Restart the computer now? Unsaved work in open windows is lost.",
+                                       [VEL_SHUT_DOWN] = "Shut down the computer now? Unsaved work in open windows is lost." };
+    static const long status[] = { [VEL_LOG_OUT] = 0, [VEL_RESTART] = WM_EXIT_REBOOT, [VEL_SHUT_DOWN] = WM_EXIT_SHUTDOWN };
+    switch (index)
+    {
+    case VEL_ABOUT:
+    {
+        char text[160] = "vel-os", line[128];
+        FILE *f = fopen("/etc/os-release", "r");
+        while (f && fgets(line, sizeof(line), f))
+            if (strncmp(line, "PRETTY_NAME=", 12) == 0)
+            {
+                line[strcspn(line, "\n")] = '\0';
+                snprintf(text, sizeof(text), "%s", line + 12 + (line[12] == '"'));
+                text[strcspn(text, "\"")] = '\0';
+            }
+        if (f)
+            fclose(f);
+        vui_message_box("About vel-os", text);
+        break;
+    }
+    case VEL_SETTINGS: wm_spawn("settings"); break;
+    case VEL_PACKAGES: wm_spawn("store"); break;
+    case VEL_FORCE_QUIT:
+        for (int i = 0; i < MAX_WINDOWS; i++)
+            if (windows[i].open && windows[i].focused)
+            {
+                char text[96];
+                snprintf(text, sizeof(text), "Force quit %s? Its unsaved work is lost.", windows[i].title);
+                vui_confirm("Force quit", text, kill_window, (void *)(long)i);
+                return;
+            }
+        vui_message_box("Force quit", "No window has the keys: click the one to quit first.");
+        break;
+    case VEL_LOCK: wm_lock(); break;
+    case VEL_LOG_OUT:
+    case VEL_RESTART:
+    case VEL_SHUT_DOWN:
+        vui_confirm(vel_items[index], ask[index], quit_with, (void *)status[index]);
+        break;
+    }
 }
 
 // one button per open window; the focused one is marked
@@ -153,6 +214,11 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
     windows[e->a].focused = e->c != 0;
     snprintf(windows[e->a].title, sizeof(windows[e->a].title), "%s", e->text);
     show_windows();
+    const char *name = "Desktop"; // the focused window's name, or this
+    for (int i = 0; i < MAX_WINDOWS; i++)
+        if (windows[i].open && windows[i].focused && !windows[i].minimized)
+            name = windows[i].title;
+    vui_label_set_text(app_label, name);
 }
 
 // M36c: `vupdate check` runs in a child 40 s after login and every 6 hours; when it says a newer kernel is in the repository
@@ -183,6 +249,7 @@ static void check_updates(int ticks)
             char text[40];
             snprintf(text, sizeof(text), "System update %s available", version);
             wm_notify(text);
+            snprintf(packages_item, sizeof(packages_item), "Packages\u2026  (update %s)", version); // the menu's badge
         }
     }
     if (check_pid <= 0 && (ticks == 40 || ticks % 21600 == 0))
@@ -228,6 +295,15 @@ static void tick(vui_window *w, void *ctx)
     {
         strcpy(clock_shown, text);
         vui_label_set_text(clock_label, text);
+        char day[8], month[8], date[16];
+        strftime(day, sizeof(day), "%a", &tm);
+        strftime(month, sizeof(month), "%b", &tm);
+        snprintf(date, sizeof(date), "%s %d %s", day, tm.tm_mday, month); // "Sat 5 Dec"
+        if (strcmp(date, date_shown) != 0)
+        {
+            strcpy(date_shown, date);
+            vui_label_set_text(date_label, date);
+        }
     }
 }
 
@@ -289,6 +365,11 @@ int main(void)
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *bar = vui_hbox(vui_root(win));
     vui_box_set(bar, 4, 6);
+    const char *user = getenv("USER");
+    if (user)
+        snprintf(log_out_item, sizeof(log_out_item), "Log out %s\u2026", user);
+    vui_menubar_add(vui_menubar(bar), "vel", vel_items, sizeof(vel_items) / sizeof(vel_items[0]), on_vel, NULL);
+    app_label = vui_label(bar, "Desktop");
     apps_box = vui_hbox(bar);
     vui_box_set(apps_box, 0, 6);
     window_box = vui_hbox(bar);
@@ -299,10 +380,8 @@ int main(void)
     vui_button(bar, "+", on_volume, (void *)10L);
     net_label = vui_label(bar, "net --");
     refresh();
+    date_label = vui_label(bar, "Mon 1 Jan");
     clock_label = vui_label(bar, "00:00");
-    vui_button(bar, "Log out", on_quit, (void *)0L);
-    vui_button(bar, "Restart", on_quit, (void *)(long)WM_EXIT_REBOOT);
-    vui_button(bar, "Shut down", on_quit, (void *)(long)WM_EXIT_SHUTDOWN);
     vui_on_event(win, on_wm_event, NULL);
     tick(win, NULL);
     vui_timer(win, 1000, true, tick, NULL);

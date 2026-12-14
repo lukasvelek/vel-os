@@ -1,0 +1,18 @@
+# SQLite (M47b): the sqlite3 shell, and libsqlite3.a with its header for other ports (Python's module).
+# Built straight from the amalgamation: two C files, no configure.
+version=3.50.4-1
+desc="SQLite, the embedded SQL database, and its shell"
+url=https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz
+sha256=a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18
+
+build() {
+	# no threads in the shell's way, no dlopen'd extensions; WAL needs shared memory mappings, which work
+	flags="-O2 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0"
+	[ sqlite3.o -nt $tree/sqlite3.c ] || velos-cc $flags -c $tree/sqlite3.c -o sqlite3.o
+	velos-cc $flags -I$tree $tree/shell.c sqlite3.o -o sqlite3
+	ar rcs libsqlite3.a sqlite3.o
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib $DESTDIR/usr/include
+	strip -o $DESTDIR/usr/bin/sqlite3 sqlite3
+	cp libsqlite3.a $DESTDIR/usr/lib/
+	cp $tree/sqlite3.h $tree/sqlite3ext.h $DESTDIR/usr/include/
+}

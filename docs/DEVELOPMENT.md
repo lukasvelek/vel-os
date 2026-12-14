@@ -30,8 +30,10 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make` | Builds `build/kernel.elf` and the boot disk `build/vel-os.img` (GPT: FAT32 ESP + ext2 root) |
 | `make run` | Boots the disk in QEMU with UEFI (OVMF), 4 CPUs, 2 GiB, virtio-gpu, a USB tablet (the mouse works without grabbing it), virtio-sound and HDA played through PulseAudio (`make run AUDIO=none` for silence), serial on the terminal. Try `wm paint + doom -iwad /doom/doom.wad` (Ctrl+Alt+Backspace leaves wm) |
 | `make run-bios` | Same, legacy BIOS |
-| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`); then boots the disk again with cmdline `overflow`, where a kernel stack overflow must panic cleanly (M26a). About 5 minutes (UBSan, M26a, about doubles it); times out after 900 s. The serial output of the last boot is in `build/serial.log` |
+| `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`); then boots the disk again with cmdline `overflow`, where a kernel stack overflow must panic cleanly (M26a). About 15 minutes (UBSan, M26a, about doubles it; the build-tool checks of M47b run in the first pass only); times out after 1500 s. The serial output of the last boot is in `build/serial.log` |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
+| `make test-powercut` | M45c: boots `build/vel-os.img` with `powercut` (`/bin/test --powercut` writes, renames and removes files in `/root/powercut`), kills QEMU after 5 s of it, boots again with `powercheck`: the root must mount with its journal (replayed if a transaction was cut) and no complaint, the files must read back, and Linux's `e2fsck -fn` must find the root clean (tools/powercut-test.sh) |
+| `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test` (userland, sandbox, vsvc, build tools), to debug them in minutes instead of a whole `make test` (tools/test-late.sh; serial output in `build/test-late.log`) |
 | `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |
 
@@ -124,7 +126,7 @@ kernel/
   lib/                    string functions; flanterm (vendored terminal), uacpi (vendored
                           AML interpreter, uACPI 7.0.0) and lwip (vendored TCP/IP, lwIP 2.2.1): don't edit them
   include/limine.h        vendored Limine protocol header (don't edit)
-user/                     user programs (init, sh with `>`/`>>` redirection, ls, cat, echo, wc, tree, mkdir (-p), rm, rmdir, date, shutdown, reboot, ping, fetch, vpkg; hello, evil, fuzz and test
+user/                     user programs (init, sh with `>`/`>>` redirection, cat, echo, tree, mkdir (-p), date, shutdown, reboot, ping, fetch, vpkg; hello, evil, fuzz and test
                           for make test), linked statically against mlibc
 user/mlibc/               the mlibc sysdeps for VEL OS (copied to sysdeps/velos in mlibc's tree)
 user/vui/                 libvui, the widget toolkit over wm.h (M26g): vui.c, vui.h and the 8x16 font; built into build/sysroot/lib/libvui.a
@@ -431,6 +433,10 @@ cflags='-DLUA_USE_C89'                          # extra compiler flags
    links `build/ports/sdl2/root/usr/lib/libSDL2.a`; say so in the Makefile, see its doom line).
 2. Ports are PIE, linked against `/lib/libc.so` and started by `/lib/ld.so` (DESIGN.md, How M21 works).
    Changing the recipe's version fetches again; changing anything in `ports/<name>/` rebuilds it.
+   A change of mlibc (or of `kernel/core/syscall.h`) does not: ports link `libc.so` and get it at run
+   time. Delete `build/ports/<name>/installed` to rebuild one anyway.
+   Installed scripts starting `#!/bin/sh`, `#! /usr/bin/env sh` or `#!/bin/bash` get `#!/bin/dash` when packed:
+   VEL OS's `/bin/sh` is not a POSIX shell and there is no bash.
    Every port is also a package (`tools/pack.sh`, DESIGN.md, How M25 works): raise the `-N`
    revision when what it installs changes but the upstream version doesn't, so `vpkg update` sees it.
 3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.

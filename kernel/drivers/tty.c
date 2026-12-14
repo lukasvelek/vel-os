@@ -79,9 +79,9 @@ static void input_locked(struct tty *t, char c, int64_t *sig_group, int *sig)
     if (c == '\r' && (tm->iflag & SYS_ICRNL))
         c = '\n';
 
-    if ((tm->lflag & SYS_ISIG) && c != 0 && (c == tm->cc[SYS_VINTR] || c == tm->cc[SYS_VQUIT]))
+    if ((tm->lflag & SYS_ISIG) && c != 0 && (c == tm->cc[SYS_VINTR] || c == tm->cc[SYS_VQUIT] || c == tm->cc[SYS_VSUSP]))
     {
-        *sig = c == tm->cc[SYS_VINTR] ? SIGINT : SIGQUIT;
+        *sig = c == tm->cc[SYS_VINTR] ? SIGINT : c == tm->cc[SYS_VQUIT] ? SIGQUIT : SIGTSTP;
         *sig_group = t->foreground;
         if (!(tm->lflag & SYS_NOFLSH))
         {
@@ -92,10 +92,6 @@ static void input_locked(struct tty *t, char c, int64_t *sig_group, int *sig)
         echo(t, shown, 3);
         return;
     }
-    // shortcut: no job control stops, so VSUSP (Ctrl-Z) does nothing; add SIGTSTP with stopped processes
-    if ((tm->lflag & SYS_ISIG) && c != 0 && c == tm->cc[SYS_VSUSP])
-        return;
-
     if (!(tm->lflag & SYS_ICANON))
     {
         push(t, c);
@@ -189,6 +185,9 @@ int64_t tty_read(struct tty *t, void *buf, uint64_t len, bool nonblock)
         return 0;
     if (len > sizeof(chunk))
         len = sizeof(chunk);
+    int64_t bg = process_tty_background(t, SIGTTIN);
+    if (bg != 0)
+        return bg;
 
     uint64_t flags = spin_lock_irqsave(&t->lock);
     bool canon = t->termios.lflag & SYS_ICANON;

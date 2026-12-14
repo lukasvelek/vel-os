@@ -1,0 +1,28 @@
+# toybox (0BSD): cp, mv, grep, sed, awk, find, sort, diff, patch and the rest of a POSIX userland in
+# one binary (M47a). Only the commands below, as links in /usr/bin (rm, rmdir, wc and ls replaced VEL OS's,
+# which took no options: configure scripts need ls -di); VEL OS's own programs in /bin
+# (cat, ln, mkdir, ps, sleep, ...) stay what they are, and so does /bin/test.
+version=0.8.12-3
+desc="toybox: cp, mv, grep, sed, awk, find, sort, diff, patch and more"
+url=https://landley.net/toybox/downloads/toybox-0.8.12.tar.gz
+sha256=ad88a921133ae2231d9f2df875ec0bd42af4429145caea7d7db9e02208a6fd2e
+commands="rm rmdir wc ls cp mv install grep egrep fgrep sed awk find xargs sort head tail chmod chown chgrp kill diff patch
+	cut tr uniq basename dirname touch tee env printf expr seq which du stat readlink realpath dd cmp od
+	hexdump md5sum sha1sum sha256sum mktemp nl paste rev split tac true false yes uname whoami xxd comm
+	fold timeout nohup"
+
+build() {
+	cd $tree
+	# the configuration: every command above (egrep and fgrep come with grep), nothing else
+	{ echo CONFIG_TOYBOX_FLOAT=y; for c in $commands; do echo "CONFIG_$(echo $c | tr a-z- A-Z_)=y"; done; } > ../wanted # seq needs floats
+	if ! cmp -s ../wanted ../configured; then
+		make allnoconfig KCONFIG_ALLCONFIG=../wanted > /dev/null && cp ../wanted ../configured
+	fi
+	# toybox knows Linux, macOS and the BSDs; mlibc is closest to Linux's musl, so it builds as Linux, with
+	# compat/ standing in for the Linux headers and calls VEL OS lacks (vel.h before every file)
+	make -j$JOBS CC=velos-cc HOSTCC=cc NOSTRIP=1 \
+		CFLAGS="-D__linux__ -D_GNU_SOURCE -I$ports/compat -include $ports/compat/vel.h -Os" toybox
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/toybox toybox
+	for c in $commands; do ln -sf toybox $DESTDIR/usr/bin/$c; done
+}

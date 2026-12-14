@@ -104,7 +104,6 @@ static struct file *wrap(int s, bool nonblock)
 
 struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t *err)
 {
-    // shortcut: SOCK_CLOEXEC is accepted and ignored, there is no close-on-exec yet
     int64_t kind = type & ~(int64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC);
     *err = 0;
     if (domain != SYS_AF_INET && domain != SYS_AF_INET6)
@@ -239,7 +238,6 @@ struct file *socket_accept(struct file *f, union sys_sockaddr *peer, int64_t *er
 
 int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const union sys_sockaddr *to)
 {
-    // shortcut: no SIGPIPE on a closed connection, as if MSG_NOSIGNAL was always set
     if (flags & ~(uint64_t)(SYS_MSG_DONTWAIT | SYS_MSG_NOSIGNAL))
         return -EOPNOTSUPP;
     struct sockaddr_storage a;
@@ -262,7 +260,11 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
         }
         e = lwip_error();
         if (e != -EAGAIN || nonblocking(f, flags) || (e = wait_ready(s, POLLOUT)) < 0)
+        {
+            if (done == 0 && e == -EPIPE && !(flags & SYS_MSG_NOSIGNAL))
+                process_kill(thread_current_process()->pid, SIGPIPE);
             return done > 0 ? (int64_t)done : e;
+        }
     } while (done < len);
     return done;
 }

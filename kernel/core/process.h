@@ -19,6 +19,8 @@ struct fpu_state;
 struct cred {
     uint32_t ruid, euid, suid;
     uint32_t rgid, egid, sgid;
+    uint32_t ngroups;           // supplementary groups (setgroups), checked with egid for file access
+    uint32_t groups[SYS_NGROUPS];
 };
 
 struct process {
@@ -38,7 +40,10 @@ struct process {
     struct waitq threads_left;  // the zapper sleeps here until it is the only thread
     bool zombie;                // exited, waiting for its parent to collect status
     int status;                 // wait status (W_EXITCODE / W_SIGNALED), once a zombie
-    struct waitq child_exited;  // the process sleeps here in waitpid
+    struct waitq child_exited;  // the process sleeps here in waitpid (also woken when a child stops or continues)
+    bool stopped;               // job control: stopped by SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU until SIGCONT
+    int report;                 // a stop (W_STOPCODE) or continue (W_CONTINUED) not yet seen by waitpid, or 0
+    struct waitq continued;     // its threads sleep here while it is stopped
     // written by any cpu with __atomic:
     uint64_t pending;           // bit n: signal n was sent to the process and no thread took it yet
     // shortcut: only touched by the process's threads, which don't lock them against each other
@@ -55,6 +60,8 @@ struct process {
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;
     uint32_t umask;             // permission bits open and mkdir leave out
+    struct sysfilter *filter;   // the system call filters (M38a), newest first; NULL: none
+    bool no_new_privs;          // execve ignores setuid and setgid bits
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
     uint64_t start_fs_base;
@@ -71,6 +78,9 @@ int64_t process_fork(struct interrupt_frame *f);
 int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[], char *const envp[]);
 int64_t process_waitpid(int64_t pid, int *status, int options);
 __attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE or W_SIGNALED; ends all threads
+// the system call filters (M38a, syscall.c): one more user of s (returned), or one fewer
+struct sysfilter *sysfilter_ref(struct sysfilter *s);
+void sysfilter_put(struct sysfilter *s);
 // clone (M26b): a new thread of the current process, starting in user mode with f's registers but
 // rax 0, rsp stack and fs base tls. Returns its tid or -errno.
 int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls);
@@ -88,7 +98,7 @@ int64_t process_setsid(void);
 struct process_info {
     int64_t pid, ppid, pgid, sid;
     uint32_t uid, nthreads;
-    char state;   // 'R' alive (running or sleeping: not told apart), 'Z' a zombie
+    char state;   // 'R' alive (running or sleeping: not told apart), 'T' stopped, 'Z' a zombie
     char name[64];
 };
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
@@ -100,12 +110,19 @@ bool process_has_ctty(struct tty *t);                 // t is the caller's sessi
 int process_acquire_ctty(struct tty *t, bool steal);  // TIOCSCTTY; steal: from another session (root)
 int process_drop_ctty(struct tty *t);                 // TIOCNOTTY
 struct tty *process_ctty(void);                       // with a reference, or NULL (/dev/tty)
+// job control: if the caller is in a background group of its controlling terminal t, sends sig
+// (SIGTTIN) to its group and returns -EINTR, or -EIO if it ignores or blocks sig; 0 otherwise
+int process_tty_background(struct tty *t, int sig);
 int64_t process_setpgid(int64_t pid, int64_t pgid);
 int64_t process_getpgid(int64_t pid);
 int64_t process_setuid(uint64_t uid);
 int64_t process_setgid(uint64_t gid);
 int64_t process_seteuid(uint64_t uid);
 int64_t process_setegid(uint64_t gid);
+int64_t process_setgroups(uint64_t n, const uint32_t *groups); // groups: a kernel copy
+// out of memory: SIGKILL to the biggest process; true if that is the caller
+bool process_oom_kill(void);
+bool cred_in_group(const struct cred *c, uint32_t gid);        // a supplementary group of c
 
 // The current process's ids; the kernel's own threads act as root.
 const struct cred *current_cred(void);
@@ -116,3 +133,6 @@ bool signal_pending(void);
 // Acts on pending signals before returning to user mode (f): exits if one is fatal, or
 // changes f to run its handler.
 void signal_deliver(struct interrupt_frame *f);
+// A fault in user mode (f): runs the process's handler for sig with si_addr addr and returns
+// true; false if sig has no handler or is blocked (the caller kills the process).
+bool signal_fault(struct interrupt_frame *f, int sig, uint64_t addr);

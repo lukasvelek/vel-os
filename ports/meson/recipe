@@ -1,0 +1,14 @@
+# Meson (M47b): pure Python, run by the python port. Its modules go to /usr/lib/meson, which the
+# meson script puts first on Python's path; it writes build files for the ninja port.
+version=1.9.1-1
+desc="Meson, a build system (with ninja)"
+depends="python ninja"
+url=https://github.com/mesonbuild/meson/releases/download/1.9.1/meson-1.9.1.tar.gz
+sha256=4e076606f2afff7881d195574bddcd8d89286f35a17b4977a216f535dc0c74ac
+
+build() {
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/meson
+	tar -C $tree --exclude=__pycache__ -cf - mesonbuild | tar -C $DESTDIR/usr/lib/meson -xf -
+	printf '%s\n' '#!/usr/bin/python3' 'import sys' 'sys.path.insert(0, "/usr/lib/meson")' \
+		'from mesonbuild.mesonmain import main' 'sys.exit(main())' > $DESTDIR/usr/bin/meson
+}

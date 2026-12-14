@@ -17,11 +17,24 @@ static uint64_t kernel_pml4;    // physical address
 // Guards all page tables (the kernel half is shared by every address space).
 static spinlock_t vmm_lock = SPINLOCK_INIT_LEVEL(LOCK_VMM);
 
-// return the next-level table, creating it if needed
+#define PTE_HUGE (1ULL << 7)  // in a PD entry: a 2 MiB page, not a table (PTE_PAT's bit in a PT entry)
+#define PTE_HUGE_PAT (1ULL << 12) // a 2 MiB page's PAT bit
+
+// return the next-level table, creating it if needed; a 2 MiB page there (the direct map) becomes
+// a table of 512 small pages with the same mapping, so part of it can be mapped differently
 static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
 {
     if (!(table[index] & PTE_PRESENT))
         table[index] = pmm_alloc() | PTE_PRESENT | PTE_WRITE;
+    else if (table[index] & PTE_HUGE)
+    {
+        uint64_t big = table[index], small = pmm_alloc();
+        uint64_t *t = PHYS_TO_VIRT(small);
+        uint64_t keep = (big & ~(PTE_ADDR | PTE_HUGE | PTE_HUGE_PAT)) | (big & PTE_HUGE_PAT ? PTE_PAT : 0);
+        for (int i = 0; i < 512; i++)
+            t[i] = ((big & PTE_ADDR & ~0x1FFFFFULL) + (uint64_t)i * PAGE_SIZE) | keep;
+        table[index] = small | PTE_PRESENT | PTE_WRITE; // the same pages: no TLB flush needed
+    }
     
     table[index] |= flags & PTE_USER;      // user pages need the user bit at every level
 
@@ -69,8 +82,9 @@ uint64_t vmm_unmap(uint64_t virt)
         if (!(*entry & PTE_PRESENT))
             break;
 
-        if (shift == 12)
+        if (shift == 12 || (*entry & PTE_HUGE)) // a 2 MiB page: only the direct map has them, never unmapped here
         {
+            kassert(shift == 12);
             phys = *entry & PTE_ADDR;
             *entry = 0;
             smp_tlb_shootdown(virt);
@@ -90,6 +104,24 @@ static void map_range(uint64_t virt, uint64_t phys, uint64_t size, uint64_t flag
         vmm_map(virt + off, phys + off, flags);
 }
 
+// the direct map at boot: 2 MiB pages where a region allows, small ones at its ends (M45b)
+static void map_range_big(uint64_t virt, uint64_t phys, uint64_t size, uint64_t flags)
+{
+    const uint64_t big = 0x200000;
+    uint64_t off = 0;
+    for (; off < size && (virt + off) % big != 0; off += PAGE_SIZE)
+        vmm_map(virt + off, phys + off, flags);
+    for (; size - off >= big && (phys + off) % big == 0; off += big)
+    {
+        uint64_t *pml4 = PHYS_TO_VIRT(kernel_pml4);
+        uint64_t *pdpt = next_table(pml4, ((virt + off) >> 39) & 0x1FF, flags);
+        uint64_t *pd = next_table(pdpt, ((virt + off) >> 30) & 0x1FF, flags);
+        kassert(!(pd[((virt + off) >> 21) & 0x1FF] & PTE_PRESENT)); // regions don't overlap
+        pd[((virt + off) >> 21) & 0x1FF] = (phys + off) | flags | PTE_PRESENT | PTE_HUGE;
+    }
+    map_range(virt + off, phys + off, size - off, flags);
+}
+
 void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_address_response *exec)
 {
     kernel_pml4 = pmm_alloc();
@@ -107,7 +139,7 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
     map_range(data,   data - vbase + pbase,   end - data,    PTE_WRITE | PTE_NX); // data + bss
 
     // higher half direct map: the same regions limine maps there, at the same offset
-    // shortcut: 4 KiB pages only; use 2 MiB pages if boot gets slow with lots of RAM
+    // (the framebuffer in small pages: its write-combining PAT bit sits elsewhere in a 2 MiB entry)
     for (uint64_t i = 0; i < memmap->entry_count; i++)
     {
         struct limine_memmap_entry *e = memmap->entries[i];
@@ -122,7 +154,10 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
         if (e->type == LIMINE_MEMMAP_FRAMEBUFFER)
             flags |= PTE_PAT | PTE_PWT;  // PAT entry 5 = write-combining in limine's PAT layout
 
-        map_range(base + hhdm_offset, base, top - base, flags);
+        if (e->type == LIMINE_MEMMAP_FRAMEBUFFER)
+            map_range(base + hhdm_offset, base, top - base, flags);
+        else
+            map_range_big(base + hhdm_offset, base, top - base, flags);
     }
 
     // Give every kernel-half PML4 slot a table now. Address spaces copy these slots,
@@ -415,8 +450,11 @@ static void walk_user_locked(uint64_t start, uint64_t end, void (*leaf)(uint64_t
     }
 }
 
+static uint64_t unmapped; // pages unmap_leaf took away in this vmm_user_unmap (vmm_lock held)
+
 static void unmap_leaf(uint64_t *pte, uint64_t va, uint64_t shared)
 {
+    unmapped++;
     invlpg(va);
     if (shared) { // another cpu may still use the page: freed after the shootdown
         *pte = (*pte & ~PTE_PRESENT) | PTE_DOOMED;
@@ -433,16 +471,19 @@ static void free_doomed_leaf(uint64_t *pte, uint64_t va, uint64_t arg)
     *pte = 0;
 }
 
-void vmm_user_unmap(uint64_t start, uint64_t end)
+uint64_t vmm_user_unmap(uint64_t start, uint64_t end)
 {
     bool shared = shared_address_space();
     uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    unmapped = 0;
     walk_user_locked(start, end, unmap_leaf, shared, PTE_PRESENT);
     if (shared) {
         smp_tlb_shootdown(SMP_TLB_ALL);
         walk_user_locked(start, end, free_doomed_leaf, 0, PTE_DOOMED);
     }
+    uint64_t n = unmapped;
     spin_unlock_irqrestore(&vmm_lock, irq);
+    return n;
 }
 
 static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)

@@ -4,7 +4,8 @@
 
 // The page cache (M26c): whole pages of regular files, shared by every mapping of them (mmap,
 // ld.so's libraries) for as long as the vnode lives. A page comes in on its first fault; read
-// and write see what mappings changed, and change it too, so a file and its mappings agree.
+// and write see what mappings changed, and change it too, so a file and its mappings agree. When
+// memory runs out, pages nothing maps are dropped (pcache_evict) and read again when next needed.
 // A MAP_SHARED mapping's dirty pages go back to the file when it is unmapped (uspace.c).
 
 // The page index of v (offset index * PAGE_SIZE) with a reference for the caller (pmm_free
@@ -19,3 +20,6 @@ void pcache_update(struct vnode *v, uint64_t off, const void *buf, uint64_t len)
 void pcache_truncate(struct vnode *v, uint64_t size);
 // The filesystem frees v: its pages go (mappings hold vnode references, so none maps them).
 void pcache_free(struct vnode *v);
+// Out of memory: drops the cached pages no mapping uses; -> how many
+uint64_t pcache_evict(void);
+uint64_t pcache_pages(void); // pages held by every file's cache, mapped or not

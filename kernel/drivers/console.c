@@ -4,13 +4,15 @@
 #include "lib/flanterm/flanterm_backends/fb.h"
 
 static struct flanterm_context *ft;
+static struct limine_framebuffer screen_copy; // limine's is in memory pmm_reclaim frees
 static struct limine_framebuffer *screen;
 static int pauses;  // fb0 opens: while any, the console doesn't draw
 static bool stale;  // text came while paused: redraw everything once we may again
 
 void console_init(struct limine_framebuffer *fb)
 {
-    screen = fb;
+    screen_copy = *fb;
+    screen = &screen_copy;
     ft = flanterm_fb_init(
         NULL, NULL,             // no heap yet
         fb->address, fb->width, fb->height, fb->pitch,

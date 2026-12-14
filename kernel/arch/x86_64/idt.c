@@ -4,6 +4,7 @@
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/apic.h"
+#include "core/profile.h"
 #include "core/kprintf.h"
 #include "arch/x86_64/smp.h"
 #include "core/sched.h"
@@ -11,6 +12,8 @@
 #include "core/syscall.h"
 #include "mm/vmm.h"
 #include "mm/uspace.h"
+#include "fs/pcache.h"
+#include "drivers/timer.h"
 
 struct idt_entry {
     uint16_t offset_low;
@@ -109,6 +112,9 @@ void isr_handler(struct interrupt_frame *f)
     {
         int irq = (int)(f->vector - IRQ_BASE);
 
+        if (irq == IRQ_LAPIC_TIMER)
+            profile_sample(f->rip, (f->cs & 3) == 3);
+
         // EOI first: the timer handler may switch to another thread and not come back here for a while.
         lapic_eoi();
 
@@ -120,9 +126,8 @@ void isr_handler(struct interrupt_frame *f)
         return;
     }
 
-    // A fault in user mode kills only that process, unless it was a page to fill in
-    // (demand-zero or copy-on-write). shortcut: the signal always kills, even if the process
-    // has a handler for it; deliver it as a signal when a program needs to catch SIGSEGV.
+    // A fault in user mode runs the process's handler for the signal (SIGSEGV, SIGBUS, SIGFPE,
+    // SIGILL), or kills it, unless it was a page to fill in (demand-zero or copy-on-write).
     if ((f->cs & 3) == 3) {
         uint64_t cr2 = 0;
         int sig = f->vector == 0 || f->vector == 16 || f->vector == 19 ? SIGFPE
@@ -131,11 +136,29 @@ void isr_handler(struct interrupt_frame *f)
             __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
             enum fault_result r = uspace_fault(&thread_current_process()->mem, cr2,
                                                f->error_code & 2, f->error_code & 16);
+            // out of memory: drop unmapped file pages, else kill the biggest process and wait for
+            // its memory, then try again (M45b); the caller dies if it is the biggest
+            for (int tries = 0; r == FAULT_OOM && tries < 50; tries++)
+            {
+                if (pcache_evict() == 0)
+                {
+                    if (tries % 10 == 0 && process_oom_kill())
+                        break;
+                    timer_sleep_ms(20);
+                }
+                r = uspace_fault(&thread_current_process()->mem, cr2, f->error_code & 2, f->error_code & 16);
+            }
             if (r == FAULT_OK)
                 return;
             if (r == FAULT_OOM)
                 sig = SIGKILL;
+            if (r == FAULT_BUS)
+                sig = SIGBUS;
         }
+        if (f->vector == 1 || f->vector == 3)
+            sig = SIGTRAP;
+        if (sig != SIGKILL && signal_fault(f, sig, f->vector == 14 ? cr2 : f->rip))
+            return; // its handler runs
 
         kprintf("\n[%s killed: %s at RIP=%lx", thread_current_name(),
                 sig == SIGKILL ? "out of memory" : exception_names[f->vector], f->rip);
@@ -145,16 +168,23 @@ void isr_handler(struct interrupt_frame *f)
         process_exit(W_SIGNALED(sig));
     }
 
-    // a system call touching user memory (AC set: user_access_begin) that another thread unmapped or
-    // protected since user_readable checked it (M26b): fill it in as a user fault would
-    if (f->vector == 14 && (f->rflags & (1ULL << 18)) && thread_current_process() != NULL) {
+    // a system call touching user memory (AC set: user_access_begin, or user_copy) that another thread
+    // unmapped or protected since user_readable checked it (M26b): fill it in as a user fault would
+    extern char user_copy_insn[], user_copy_fixup[];
+    if (f->vector == 14 && ((f->rflags & (1ULL << 18)) || f->rip == (uint64_t)user_copy_insn)
+        && thread_current_process() != NULL) {
         uint64_t cr2;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         if (cr2 < USER_LIMIT) {
             if (uspace_fault(&thread_current_process()->mem, cr2, f->error_code & 2, false) == FAULT_OK)
                 return;
-            // shortcut: the access can't fail back to the system call, so it gets a page of its own and
-            // the process is killed; return -EFAULT instead (exception table) when a program needs it
+            if (f->rip == (uint64_t)user_copy_insn) {
+                f->rip = (uint64_t)user_copy_fixup; // user_copy returns -EFAULT
+                return;
+            }
+            // shortcut: a file's read or write into the user's buffer (a user_access_begin region) can't
+            // fail back to the system call, so it gets a page of its own and the process is killed; such
+            // reads would need a copy through user_copy to return -EFAULT
             vmm_user_map_zero(cr2 & ~0xFFFULL, PTE_USER | PTE_WRITE | PTE_NX);
             process_kill(thread_current_process()->pid, SIGKILL);
             return;

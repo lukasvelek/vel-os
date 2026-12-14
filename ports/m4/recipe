@@ -1,0 +1,15 @@
+# GNU m4 (M47b), the macro processor autoconf runs on. Its own configure, cross-compiled.
+version=1.4.21-1
+desc="GNU m4, the macro processor"
+url=https://ftp.gnu.org/gnu/m4/m4-1.4.21.tar.xz
+sha256=f25c6ab51548a73a75558742fb031e0625d6485fe5f9155949d6486a2408ab66
+
+build() {
+	# gnulib cannot name a locale_t on mlibc; VEL OS has only the C locale
+	sed -i 's|^ #error "Please port gnulib getlocalename_l-unsafe.c.*|      return (struct string_with_storage) { "C", STORAGE_INDEFINITE };|' $tree/lib/getlocalename_l-unsafe.c
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-nls --without-libsigsegv"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args > /dev/null && echo "$args" > configured; }
+	make -j$JOBS
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/m4 src/m4
+}

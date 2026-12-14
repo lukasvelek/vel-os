@@ -27,6 +27,7 @@ struct file {
     struct mutex lock;  // guards offset for files in the vfs, whose reads and writes sleep
     uint64_t offset;    // read/write position; the entry index for directories
     void *priv;         // the pipe, for pipe ends
+    char *path;         // a directory's canonical path (kmalloc'd), for the *at calls (SYS_FDPATH)
 };
 
 // poll(2)'s sleeping: poll_wait sleeps until the next poll_notify (or the deadline), unless

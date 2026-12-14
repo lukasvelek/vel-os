@@ -1,0 +1,15 @@
+# GNU Automake (M47b): Perl scripts and Makefile fragments, nothing to compile. Its configure wants
+# to run autoconf, which the build machine may lack: the answers are given instead.
+version=1.18.1-1
+desc="GNU Automake, which writes Makefile.in files"
+depends="autoconf perl"
+url=https://ftp.gnu.org/gnu/automake/automake-1.18.1.tar.xz
+sha256=168aa363278351b89af56684448f525a5bce5079d0b6842bd910fdd3f1646887
+
+build() {
+	[ -e configured ] || { $tree/configure --prefix=/usr PERL=/usr/bin/perl AUTOCONF=autoconf AUTOM4TE=autom4te \
+		am_cv_autoconf_installed=yes am_cv_autoconf_works=yes am_cv_autoconf_version=yes > /dev/null && touch configured; }
+	make -j$JOBS > /dev/null
+	make install DESTDIR=$DESTDIR > /dev/null
+	rm -rf $DESTDIR/usr/share/info $DESTDIR/usr/share/man $DESTDIR/usr/share/doc
+}

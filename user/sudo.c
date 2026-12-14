@@ -45,7 +45,7 @@ int main(int argc, char **argv)
     }
 
     // euid is 0 here, so these set the real and saved ids too: the command is fully root
-    if (setgid(0) < 0 || setuid(0) < 0)
+    if (setgroups(0, NULL) < 0 || setgid(0) < 0 || setuid(0) < 0)
     {
         perror("sudo: cannot become root");
         return 1;

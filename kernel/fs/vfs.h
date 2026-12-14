@@ -26,6 +26,7 @@ struct vnode;
 struct vfs_dirent {
     char name[VFS_NAME_MAX + 1];
     uint32_t type;
+    uint64_t next; // the index to read next: index + 1 unless the filesystem says otherwise
 };
 
 // What a filesystem implements. A NULL entry means "not supported": a read-only filesystem

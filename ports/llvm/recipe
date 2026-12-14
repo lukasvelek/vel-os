@@ -1,7 +1,7 @@
-# clang and lld, so VEL OS can build its own kernel (M22). Two cmake builds: first libc++, libc++abi
+# clang, lld and llvm-ar, so VEL OS can build its own kernel (M22) and static libraries (M47b). Two cmake builds: first libc++, libc++abi
 # and libunwind for VEL OS (static, into build/cxx: clang and lld are C++), then clang and lld with
 # them. Big: build it with PORTS_DIR off /mnt/c (DEVELOPMENT.md, "Add a port").
-version=21.1.8-1
+version=21.1.8-2
 desc="clang and lld, the C compiler and linker"
 url=https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/llvm-project-21.1.8.src.tar.xz
 sha256=4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142
@@ -39,11 +39,14 @@ build() {
 		-DCLANG_ENABLE_STATIC_ANALYZER=OFF \
 		-DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
 		-DLLVM_INCLUDE_DOCS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
-	ninja -C llvm clang lld clang-resource-headers
+	ninja -C llvm clang lld llvm-ar clang-resource-headers
 
 	# no symlinks in VEL OS: the real binaries under the names the kernel build calls
 	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/clang/21
 	strip -o $DESTDIR/usr/bin/clang llvm/bin/clang-21
 	strip -o $DESTDIR/usr/bin/ld.lld llvm/bin/lld
+	strip -o $DESTDIR/usr/bin/llvm-ar llvm/bin/llvm-ar # static libraries; meson and cmake look for it
+	ln -sf llvm-ar $DESTDIR/usr/bin/ar
+	ln -sf llvm-ar $DESTDIR/usr/bin/ranlib # llvm-ar is ranlib under that name
 	cp -r llvm/lib/clang/21/include $DESTDIR/usr/lib/clang/21/
 }

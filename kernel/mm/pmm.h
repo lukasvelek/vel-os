@@ -22,3 +22,4 @@ bool pmm_put_unless_last(uint64_t phys); // drops a reference unless it is the l
 uint32_t pmm_refcount(uint64_t phys);
 uint64_t pmm_free_pages(void);
 uint64_t pmm_usable_pages(void); // the RAM the kernel manages, in pages
+void pmm_reclaim(struct limine_memmap_response *memmap, const uint64_t *keep, uint32_t nkeep); // once, before init

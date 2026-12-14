@@ -360,7 +360,8 @@ struct entry
 {
     char path[260]; // as installed: "/" + the name in the tar
     long size;
-    int mode, is_dir;
+    int mode, is_dir, is_link;
+    char link[101]; // a symlink's target: a name in the same directory (M47a, toybox's commands)
 };
 
 static long octal(const unsigned char *field, int width)
@@ -390,8 +391,13 @@ static int next_entry(gzFile gz, struct entry *e, const char *pkg)
     e->size = octal(h + 124, 12);
     e->mode = octal(h + 100, 8) & 0755; // never setuid, never writable by others
     e->is_dir = h[156] == '5';
-    if (!e->is_dir && h[156] != '0' && h[156] != '\0')
-        die("%s: %s is neither a file nor a directory", pkg, n);
+    e->is_link = h[156] == '2';
+    snprintf(e->link, sizeof(e->link), "%.100s", (char *)h + 157);
+    if (!e->is_dir && !e->is_link && h[156] != '0' && h[156] != '\0')
+        die("%s: %s is neither a file, a directory nor a link", pkg, n);
+    // a link may only name a file next to it: one to elsewhere could lead later entries out of the tree
+    if (e->is_link && (e->link[0] == '\0' || strchr(e->link, '/') != NULL || strcmp(e->link, "..") == 0))
+        die("%s: %s links outside its directory", pkg, n);
     if (strcmp(n, ".PKGINFO") != 0)
     {
         // relative, no "." or ".." parts, no empty ones (a directory's trailing slash aside)
@@ -470,7 +476,7 @@ static void install_one(const struct pkg *p)
     {
         if (!e.is_dir)
         {
-            if (stat(e.path, &st) == 0 && !list_has(&old, e.path))
+            if (lstat(e.path, &st) == 0 && !list_has(&old, e.path))
                 die("%s: %s already exists and is not %s's: refusing to install it", rel, e.path, p->name);
             list_add(&new, e.path);
         }
@@ -490,6 +496,12 @@ static void install_one(const struct pkg *p)
         snprintf(tmp, sizeof(tmp), "%s.vpkg-new", e.path);
         mkdir_parents(e.path);
         unlink(tmp); // left by a power cut: O_TRUNC would keep its mode
+        if (e.is_link)
+        {
+            if (symlink(e.link, tmp) < 0 || rename(tmp, e.path) < 0)
+                die("cannot install %s: %s", e.path, strerror(errno));
+            continue; // a link has no data
+        }
         int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, e.mode);
         if (fd < 0)
             die("cannot write %s: %s", tmp, strerror(errno));

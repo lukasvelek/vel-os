@@ -1,0 +1,24 @@
+# Ninja (M47b), the build tool cmake and meson write for. One C++ program: compiled file by file
+# here (its configure.py would want to run Python on the build machine with VEL OS's compiler).
+version=1.13.1-1
+desc="Ninja, a small build system"
+url=https://github.com/ninja-build/ninja/archive/refs/tags/v1.13.1.tar.gz
+sha256=f0055ad0369bf2e372955ba55128d000cfcc21777057806015b45e4accbebf23
+
+build() {
+	export VELOS_CXX_ROOT=$(cd ../../llvm/build/cxx && pwd) # libc++, built by the llvm port
+	# commands run with dash: VEL OS's /bin/sh is its own small shell, not a POSIX one
+	sed -i 's|"/bin/sh"|"/bin/dash"|g' $tree/src/subprocess-posix.cc
+	objs=
+	for f in build build_log clean clparser debug_flags deps_log disk_interface dyndep dyndep_parser edit_distance \
+		elide_middle eval_env explanations graph graphviz jobserver json line_printer manifest_parser metrics missing_deps \
+		ninja ninja_main parser real_command_runner state status_printer string_piece_util subprocess-posix util version \
+		depfile_parser lexer jobserver-posix; do
+		[ -e $tree/src/$f.cc ] || continue
+		[ $f.o -nt $tree/src/$f.cc ] || velos-c++ -O2 -DNDEBUG -I$ports/../../llvm/recipe/include -iquote $tree/src -c $tree/src/$f.cc -o $f.o
+		objs="$objs $f.o"
+	done
+	velos-c++ $objs -o ninja
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/ninja ninja
+}

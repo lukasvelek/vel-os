@@ -10,6 +10,7 @@
 #include <sys/select.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -165,20 +166,17 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 	return err(sc(SYS_MUNMAP, pointer, size));
 }
 
-// shortcut: the path of each directory opened with O_DIRECTORY is kept (as given, so a later chdir breaks a relative one) so openat can work
-// relative to it; the other *at calls still refuse a directory fd. Replace with a kernel openat when a program needs the rest.
-static char dir_paths[64][256];
-
-// path relative to a directory fd we opened -> a path from the current directory (or ENOSYS for any other directory fd)
+// The *at calls: a path relative to a directory fd -> an absolute one, from the path the kernel kept when the
+// directory was opened (SYS_FDPATH). shortcut: a directory renamed while open leaves the old path; give the kernel
+// real *at calls if a program depends on that
 static int resolve_at(int dirfd, const char **path, char *buf, size_t size) {
 	if ((*path)[0] == '/' || dirfd == AT_FDCWD)
 		return 0;
-	if (dirfd < 0 || dirfd >= 64 || dir_paths[dirfd][0] == 0)
-		return ENOSYS;
-	size_t n = strlen(dir_paths[dirfd]);
-	if (n + strlen(*path) + 2 > size)
+	long n = sc(SYS_FDPATH, dirfd, buf, size);
+	if (n < 0)
+		return (int)-n;
+	if ((size_t)n + strlen(*path) + 2 > size)
 		return ENAMETOOLONG;
-	memcpy(buf, dir_paths[dirfd], n);
 	buf[n] = '/';
 	memcpy(buf + n + 1, *path, strlen(*path) + 1);
 	*path = buf;
@@ -190,14 +188,6 @@ int Sysdeps<Open>::operator()(const char *path, int flags, mode_t mode, int *fd)
 	if (r < 0)
 		return (int)-r;
 	*fd = (int)r;
-	if ((flags & O_DIRECTORY) && r < 64) {
-		size_t i = 0;
-		while (path[i] && i < sizeof(dir_paths[r]) - 1) {
-			dir_paths[r][i] = path[i];
-			i++;
-		}
-		dir_paths[r][i] = 0;
-	}
 	return 0;
 }
 
@@ -205,14 +195,30 @@ int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
 	return err(sc(SYS_MKDIR, path, mode));
 }
 
+int Sysdeps<Mkdirat>::operator()(int dirfd, const char *path, mode_t mode) {
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
+	return err(sc(SYS_MKDIR, path, mode));
+}
+
 int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
+	return err(sc(SYS_CHMOD, path, mode));
+}
+
+// shortcut: AT_SYMLINK_NOFOLLOW is ignored, as for fchownat (a symlink's target changes mode)
+int Sysdeps<Fchmodat>::operator()(int dirfd, const char *path, mode_t mode, int) {
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
 	return err(sc(SYS_CHMOD, path, mode));
 }
 
 // shortcut: AT_SYMLINK_NOFOLLOW is ignored, so a symlink's target changes owner (there is no lchown); add one when a program needs it
 int Sysdeps<Fchownat>::operator()(int dirfd, const char *path, uid_t uid, gid_t gid, int) {
-	if (path[0] != '/' && dirfd != AT_FDCWD)
-		return ENOSYS; // relative to a directory fd
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
 	return err(sc(SYS_CHOWN, path, uid, gid));
 }
 
@@ -314,10 +320,12 @@ int Sysdeps<Stat>::operator()(fsfd_target target, int fd, const char *path, int 
 	long r;
 	if (target == fsfd_target::fd || (target == fsfd_target::fd_path && path[0] == '\0'))
 		r = sc(SYS_FSTAT, fd, &st);
-	else if (path[0] == '/' || target == fsfd_target::path || fd == AT_FDCWD)
+	else {
+		char joined[512];
+		if (int e = target == fsfd_target::path ? 0 : resolve_at(fd, &path, joined, sizeof(joined)))
+			return e;
 		r = sc(flags & AT_SYMLINK_NOFOLLOW ? SYS_LSTAT : SYS_STAT, path, &st); // relative paths are the working directory's
-	else
-		return ENOSYS; // relative to a directory fd
+	}
 	if (r < 0)
 		return (int)-r;
 	fill_stat(st, out);
@@ -481,20 +489,14 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
 			*result = (int)r;
 			return 0;
 		}
-		// shortcut: no record locks; every lock is granted (one process at a time uses a file so far)
-		case F_GETLK: {
-			struct sys_stat st;
-			if (long r = sc(SYS_FSTAT, fd, &st); r < 0)
+		case F_GETLK:
+		case F_SETLK:
+		case F_SETLKW: { // mlibc's struct flock has Linux's layout, as struct sys_flock
+			long r = sc(SYS_FCNTL, fd, request, va_arg(args, struct flock *));
+			if (r < 0)
 				return (int)-r;
-			va_arg(args, struct flock *)->l_type = F_UNLCK;
 			*result = 0;
 			return 0;
-		}
-		case F_SETLK:
-		case F_SETLKW: {
-			struct sys_stat st;
-			*result = 0;
-			return err(sc(SYS_FSTAT, fd, &st));
 		}
 		default:
 			return EINVAL;
@@ -584,6 +586,16 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 	return err(r);
 }
 
+// pause(): a sleep no timer ends; a handled signal cuts it short with EINTR (the kernel has no sigsuspend)
+int Sysdeps<Pause>::operator()() {
+	for (;;) {
+		unsigned long left = 0;
+		long r = sc(SYS_NANOSLEEP, ~0UL, &left);
+		if (r < 0)
+			return (int)-r;
+	}
+}
+
 int Sysdeps<Reboot>::operator()(int cmd) {
 	return err(sc(SYS_REBOOT, cmd));
 }
@@ -596,11 +608,10 @@ int Sysdeps<Chdir>::operator()(const char *path) {
 	return err(sc(SYS_CHDIR, path));
 }
 
-// shortcut: only for directories this program opened (the same path table openat uses); a descriptor handed over from elsewhere gets ENOTDIR
 int Sysdeps<Fchdir>::operator()(int fd) {
-	if (fd < 0 || fd >= 64 || dir_paths[fd][0] == 0)
-		return ENOTDIR;
-	return err(sc(SYS_CHDIR, dir_paths[fd]));
+	char path[512];
+	long n = sc(SYS_FDPATH, fd, path, sizeof(path));
+	return n < 0 ? (int)-n : err(sc(SYS_CHDIR, path));
 }
 
 int Sysdeps<Rename>::operator()(const char *path, const char *new_path) {
@@ -608,8 +619,11 @@ int Sysdeps<Rename>::operator()(const char *path, const char *new_path) {
 }
 
 int Sysdeps<Renameat>::operator()(int olddirfd, const char *old_path, int newdirfd, const char *new_path) {
-	if ((old_path[0] != '/' && olddirfd != AT_FDCWD) || (new_path[0] != '/' && newdirfd != AT_FDCWD))
-		return ENOSYS; // relative to a directory fd
+	char a[512], b[512];
+	if (int e = resolve_at(olddirfd, &old_path, a, sizeof(a)))
+		return e;
+	if (int e = resolve_at(newdirfd, &new_path, b, sizeof(b)))
+		return e;
 	return err(sc(SYS_RENAME, old_path, new_path));
 }
 
@@ -619,8 +633,9 @@ int Sysdeps<Access>::operator()(const char *path, int mode) {
 
 // shortcut: AT_EACCESS is ignored (the real ids are checked)
 int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int) {
-	if (path[0] != '/' && dirfd != AT_FDCWD)
-		return ENOSYS; // relative to a directory fd
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
 	return err(sc(SYS_ACCESS, path, mode));
 }
 
@@ -641,8 +656,9 @@ int Sysdeps<Readlink>::operator()(const char *path, void *buffer, size_t max_siz
 }
 
 int Sysdeps<Readlinkat>::operator()(int dirfd, const char *path, void *buffer, size_t max_size, ssize_t *length) {
-	if (path[0] != '/' && dirfd != AT_FDCWD)
-		return ENOSYS; // relative to a directory fd
+	char joined[512];
+	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
+		return e;
 	return sysdep<Readlink>(path, buffer, max_size, length);
 }
 
@@ -651,8 +667,11 @@ int Sysdeps<Link>::operator()(const char *old_path, const char *new_path) {
 }
 
 int Sysdeps<Linkat>::operator()(int olddirfd, const char *old_path, int newdirfd, const char *new_path, int) {
-	if ((old_path[0] != '/' && olddirfd != AT_FDCWD) || (new_path[0] != '/' && newdirfd != AT_FDCWD))
-		return ENOSYS; // relative to a directory fd
+	char a[512], b[512];
+	if (int e = resolve_at(olddirfd, &old_path, a, sizeof(a)))
+		return e;
+	if (int e = resolve_at(newdirfd, &new_path, b, sizeof(b)))
+		return e;
 	return err(sc(SYS_LINK, old_path, new_path)); // shortcut: AT_SYMLINK_FOLLOW is ignored: a link to a symlink links the symlink
 }
 
@@ -661,8 +680,9 @@ int Sysdeps<Symlink>::operator()(const char *target, const char *link_path) {
 }
 
 int Sysdeps<Symlinkat>::operator()(const char *target, int dirfd, const char *link_path) {
-	if (link_path[0] != '/' && dirfd != AT_FDCWD)
-		return ENOSYS; // relative to a directory fd
+	char joined[512];
+	if (int e = resolve_at(dirfd, &link_path, joined, sizeof(joined)))
+		return e;
 	return err(sc(SYS_SYMLINK, target, link_path));
 }
 
@@ -735,6 +755,33 @@ int Sysdeps<Sigaction>::operator()(int sig, const struct sigaction *__restrict a
 	return 0;
 }
 
+// shortcut: no signal is ever reported pending (the kernel has no call for it); ninja only checks for
+// an interrupt it would have got anyway. Add a SYS_SIGPENDING when a program depends on the answer
+int Sysdeps<Sigpending>::operator()(sigset_t *set) {
+	memset(set, 0, sizeof(*set)); // not sigemptyset: ld.so links these sysdeps too
+	return 0;
+}
+
+// shortcut: the alternate signal stack is remembered and reported, but the kernel runs every handler on the
+// normal stack (clang and others only set one up for a stack overflow); M30c makes the kernel switch to it
+int Sysdeps<Sigaltstack>::operator()(const stack_t *ss, stack_t *oss) {
+	static stack_t current = { nullptr, SS_DISABLE, 0 };
+	if (oss != nullptr)
+		*oss = current;
+	if (ss != nullptr) {
+		if (!(ss->ss_flags & SS_DISABLE) && ss->ss_size < MINSIGSTKSZ)
+			return ENOMEM;
+		current = *ss;
+	}
+	return 0;
+}
+
+// shortcut: the load average reads 0 (the kernel keeps none); cmake and make -l only use it to pace jobs
+int Sysdeps<GetLoadavg>::operator()(double *samples) {
+	samples[0] = samples[1] = samples[2] = 0;
+	return 0;
+}
+
 int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, sigset_t *__restrict retrieve) {
 	uint64_t k_set = set != nullptr ? to_kernel_mask(set) : 0, k_old;
 	long r = sc(SYS_SIGPROCMASK, how, set != nullptr ? &k_set : nullptr, retrieve != nullptr ? &k_old : nullptr);
@@ -788,7 +835,7 @@ void Sysdeps<Yield>::operator()() {
 	sc(SYS_NANOSLEEP, 0, 0);
 }
 
-// shortcut: no file locks (see fcntl): flock grants every lock
+// shortcut: flock grants every lock (fcntl record locks are real, M45a); map it onto them if a program relies on flock
 int Sysdeps<Flock>::operator()(int, int) {
 	return 0;
 }
@@ -998,9 +1045,47 @@ int Sysdeps<SetEgid>::operator()(gid_t gid) {
 	return err(sc(SYS_SETEGID, gid));
 }
 
-// shortcut: no supplementary groups (a process has only its gid), so setgroups/initgroups succeed and do nothing
-int Sysdeps<SetGroups>::operator()(size_t, const gid_t *) {
+// supplementary groups (M45a): initgroups reads /etc/group and calls setgroups (root only)
+int Sysdeps<SetGroups>::operator()(size_t size, const gid_t *list) {
+	return err(sc(SYS_SETGROUPS, size, list)); // gid_t is 32 bits, as the kernel's
+}
+
+int Sysdeps<GetGroups>::operator()(size_t size, gid_t *list, int *ret) {
+	long r = sc(SYS_GETGROUPS, size, list);
+	if (r < 0)
+		return (int)-r;
+	*ret = (int)r;
 	return 0;
 }
 
+
+// System V shared memory (M45b): struct shmid_ds has the kernel's struct sys_shmid_ds layout
+int Sysdeps<Shmget>::operator()(int *shm_id, key_t key, size_t size, int shmflg) {
+	long r = sc(SYS_SHMGET, key, size, shmflg);
+	if (r < 0)
+		return (int)-r;
+	*shm_id = (int)r;
+	return 0;
+}
+
+int Sysdeps<Shmat>::operator()(void **seg_start, int shmid, const void *shmaddr, int shmflg) {
+	long r = sc(SYS_SHMAT, shmid, shmaddr, shmflg);
+	if (r < 0)
+		return (int)-r;
+	*seg_start = (void *)r;
+	return 0;
+}
+
+int Sysdeps<Shmdt>::operator()(const void *shmaddr) {
+	return err(sc(SYS_SHMDT, shmaddr));
+}
+
+int Sysdeps<Shmctl>::operator()(int *idx, int shmid, int cmd, struct shmid_ds *buf) {
+	static_assert(sizeof(struct shmid_ds) == sizeof(struct sys_shmid_ds));
+	long r = sc(SYS_SHMCTL, shmid, cmd, buf);
+	if (r < 0)
+		return (int)-r;
+	*idx = (int)r;
+	return 0;
+}
 } // namespace mlibc

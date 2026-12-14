@@ -16,6 +16,7 @@
 // so the console and /dev/fb0 draw as before. A thread sends the rows screen_changed reported
 // to the host every 16 ms. One command at a time, on the control queue, all from that thread (the
 // others ask it: a new mode, the cursor's image). The cursor queue carries the hardware pointer (M28e).
+// shortcut: only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory)
 
 #define QSIZE          16
 #define OFF_CMD        1024 // in the queue's page, after the rings

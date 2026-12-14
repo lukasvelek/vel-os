@@ -249,6 +249,8 @@ static bool enable_msix(struct pci_device *d, uint8_t cap, int irq)
     entry[1] = (uint32_t)(addr >> 32);
     entry[2] = data;
     entry[3] = 0; // unmask
+    d->msi_irq = irq;
+    d->msix_entry = entry;
 
     pci_write16(d, cap + 2, (ctrl | (1 << 15)) & ~(1 << 14));
     return true;
@@ -270,6 +272,8 @@ static void enable_msi(struct pci_device *d, uint8_t cap, int irq)
         pci_write32(d, cap + (is64 ? 16 : 12), 0);
 
     pci_write16(d, cap + 2, (ctrl & ~(7 << 4)) | 1); // one vector, enabled
+    d->msi_irq = irq;
+    d->msi_cap = cap;
 }
 
 // devices on legacy INTx, routed by pci_route_intx once the AML is loaded
@@ -338,4 +342,29 @@ int pci_enable_irq(struct pci_device *d, irq_handler_t handler)
 
     enable_msi(d, msi, irq);
     return irq;
+}
+
+// Programs every device's MSI again with apic_msi_message's current destination: after
+// apic_spread_irqs, so the irqs go to the cpus it picked (M45b)
+void pci_move_msi(void)
+{
+    for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
+    {
+        if (d->msi_irq == 0)
+            continue;
+        uint64_t addr;
+        uint32_t data;
+        apic_msi_message(d->msi_irq, &addr, &data);
+        if (d->msix_entry != NULL)
+        {
+            d->msix_entry[3] = 1; // masked while the address changes
+            d->msix_entry[0] = (uint32_t)addr;
+            d->msix_entry[1] = (uint32_t)(addr >> 32);
+            d->msix_entry[3] = 0;
+        }
+        else
+        {
+            pci_write32(d, d->msi_cap + 4, (uint32_t)addr); // the high half stays 0: the LAPIC is below 4 GiB
+        }
+    }
 }

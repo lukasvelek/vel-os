@@ -1,6 +1,6 @@
 # Perl 5.40 with perl-cross (the overlay that makes its build cross-compile: a native miniperl, then the target's perl).
 # Static, no dynamic loading: only the extensions built into the binary.
-version=5.40.0-1
+version=5.40.0-3
 desc="Perl 5.40"
 url=https://www.cpan.org/src/5.0/perl-5.40.0.tar.gz
 sha256=c740348f357396327a9795d3e8323bafd0fe8a5c7835fc1cbaba0cc8dfe7161f
@@ -20,13 +20,31 @@ build() {
 	PATH=$(cd ../tools && pwd):$PATH
 	[ -e configured ] || { ./configure --prefix=/usr --target=x86_64-linux --host-cc=cc -Dcc=velos-cc -Uusedl -Dusethreads=undef -Accflags=-D_GNU_SOURCE --disable-mod=re \
 		-Dman1dir=none -Dman3dir=none > /dev/null && touch configured; } || exit 1
-	# mlibc has no libcrypt, libdl or libpthread of their own (the functions are in libc): drop them from the link line
-	if grep -q -e -lcrypt Makefile.config; then
-		sed -i 's/-lcrypt//g; s/-lpthread//g; s/-ldl//g' Makefile.config
-		rm -f perl
+	# mlibc has no libcrypt, libdl or libpthread of their own (the functions are in libc): drop them from
+	# the target's link line, LIBS; HOSTLIBS links the native miniperl, which needs the host's libcrypt
+	if grep -q -e '^LIBS.*-lcrypt' Makefile.config || ! grep -q -e '^HOSTLIBS.*-lcrypt' Makefile.config; then
+		sed -i '/^LIBS/ { s/-lcrypt//g; s/-lpthread//g; s/-ldl//g }; s/^HOSTLIBS = \(-lcrypt \)*/HOSTLIBS = -lcrypt /' Makefile.config
+		rm -f perl miniperl
 	fi
-	make -j$JOBS perl
+	# system, exec and `` with shell syntax run SH_PATH: VEL OS's /bin/sh is not a POSIX shell, dash is
+	if grep -q '^sh=./bin/sh.$' config.sh; then
+		sed -i 's|^sh=./bin/sh.$|sh='"'"'/bin/dash'"'"'|' config.sh
+		sed -i 's|#define SH_PATH "/bin/sh"|#define SH_PATH "/bin/dash"|' config.h
+		rm -f doio.o perl
+	fi
+	# Errno.pm is made from the target's errno.h: mlibc's, not the host's /usr/include one
+	sed -i 's|"\$sysroot/usr/include", |"$ENV{VELOS_SYSROOT}/include", |' ext/Errno/Errno_pm.PL
+	make -j$JOBS # perl and the modules: the pure-Perl ones (Exporter, Carp, ...) land in lib/ only so
 	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/perl5/5.40.0
 	strip -o $DESTDIR/usr/bin/perl perl
+	# the Perl halves of the XS modules built into perl (POSIX, Fcntl, List::Util, ...) stay in their
+	# directories: into lib/ with the rest (ext/Hash-Util/Util.pm is Hash/Util.pm)
+	for d in ext/* dist/* cpan/*; do
+		[ -d $d/lib ] && cp -rn $d/lib/. lib/
+		set -- $d/*.pm
+		[ -e "$1" ] || continue
+		to=lib/$(dirname $(echo ${d#*/} | tr - /))
+		mkdir -p $to && cp -n "$@" $to/
+	done
 	tar -C lib --exclude='*.pod' --exclude=t -cf - . | tar -C $DESTDIR/usr/lib/perl5/5.40.0 -xf -
 }

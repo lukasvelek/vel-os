@@ -11,6 +11,16 @@ version= depends= desc=
 . "$recipe"
 [ -n "$version" ] || { echo "pack: $recipe has no version=" >&2; exit 1; }
 
+# scripts run by VEL OS's dash: its /bin/sh is not a POSIX shell and there is no bash (libtoolize says
+# "#! /usr/bin/env sh", libtool "#! /bin/bash"). shortcut: bashisms in such a script still fail under dash
+for f in "$root"/usr/bin/* "$root"/bin/*; do
+	[ -f "$f" ] && [ ! -L "$f" ] || continue
+	case $(head -c 32 "$f" | head -n 1 | tr -d '\0') in
+	'#!/bin/sh'*|'#! /bin/sh'*|'#!/usr/bin/env sh'*|'#! /usr/bin/env sh'*|'#!/bin/bash'*|'#! /bin/bash'*)
+		sed -i '1s|^#! *\(/usr/bin/env \)\{0,1\}[/a-z]*sh\b|#!/bin/dash|' "$f";;
+	esac
+done
+
 rm -rf "$out"
 mkdir -p "$out"
 {
@@ -19,7 +29,7 @@ mkdir -p "$out"
 	for d in $depends; do echo "depends = $d"; done
 	echo "desc = $desc"
 } > "$out/.PKGINFO"
-(cd "$root" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$out/list"
+(cd "$root" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "$out/list"
 sed 's|^|/|' "$out/list" > "$out/files"
 
 # owned by root, modes as in the image (the Makefile's set_perms): programs and libraries 0755,

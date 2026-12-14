@@ -24,6 +24,7 @@ struct uspace {
     uint32_t count;
     uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
     uint64_t mmap_top;       // mmap looks for room below this
+    uint64_t resident;       // pages mapped, about (faulted in, less unmapped): picks the OOM victim
 };
 
 // Nothing is mapped at or above this: the top user page stays unmapped, so a user rip or
@@ -31,9 +32,11 @@ struct uspace {
 #define USER_LIMIT 0x7fffffff0000ULL
 #define USER_PROGRAM_LIMIT (1ULL << 32) // programs load below 4 GiB; brk grows up to here, mmap above
 
-enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM };
+enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM, FAULT_BUS }; // FAULT_BUS: a file mapping past the end of its file
 
-int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot); // 0 or -ENOMEM
+int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot);
+// a private mapping of file from offset (page aligned), filled from the page cache on first touch
+int uspace_add_file(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot, struct vnode *file, uint64_t offset); // 0 or -ENOMEM
 // ASLR for a new program that ends at program_end: puts the brk heap and the mmap area at random places
 void uspace_layout(struct uspace *us, uint64_t program_end);
 void uspace_free(struct uspace *us); // the area list; the pages go with the address space
@@ -58,6 +61,8 @@ bool user_writable(uint64_t addr, uint64_t len);
 int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
                     struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
+// unmaps the whole area that starts at addr (shmdt); -EINVAL if none starts there
+int64_t uspace_unmap_area(struct uspace *us, uint64_t addr);
 // changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped
 int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot);
 // the highest free range of len bytes (page aligned) in the mmap area, or 0

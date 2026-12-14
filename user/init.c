@@ -5,6 +5,8 @@
 // console runs once instead, the recovery path. With "text" on the kernel command line (the
 // "VEL OS (text mode)" boot entry) only the text login runs, as before M27. init also collects the
 // exit status of every orphan it adopts.
+#define _DEFAULT_SOURCE
+#include <grp.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -99,7 +101,7 @@ static int session(struct passwd *pw)
     if (pid == 0)
     {
         // group first: after setuid we are no longer root and may not change it
-        if (setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
+        if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
             _exit(126);
         setenv("HOME", pw->pw_dir, 1);
         setenv("USER", pw->pw_name, 1);
@@ -128,8 +130,7 @@ int main(void)
     }
 
     // M36: counts a trial boot after an update (the third unconfirmed one puts the old kernel back and
-    // reboots); a kernel that is still up and running init 30 s later is confirmed.
-    // shortcut: 30 s of uptime stands for "reached the greeter"; make the greeter confirm if that is too weak
+    // reboots), before anything else runs; /etc/vsvc/vupdate-confirm confirms it 30 s later
     pid_t vu = fork();
     if (vu == 0)
     {
@@ -138,29 +139,11 @@ int main(void)
     }
     if (vu > 0)
         waitpid(vu, NULL, 0);
+    // the services (M53a): the sound server, the clock from the network, confirming a trial boot
+    // after an update, ... each a file in /etc/vsvc that vsvc starts and keeps running
     if (fork() == 0)
     {
-        sleep(30);
-        execl("/bin/vupdate", "vupdate", "confirm", (char *)NULL);
-        _exit(127);
-    }
-
-    // the sound server (M32a); it owns /dev/dsp, so the session's user gets no direct access to it
-    if (fork() == 0)
-    {
-        execl("/bin/soundd", "soundd", (char *)NULL);
-        _exit(127);
-    }
-
-    // the clock from the network (M26f), in the background: DHCP may not be done yet, and it
-    // waits for an answer. Quietly: the login prompt is on the console
-    if (fork() == 0)
-    {
-        int null = open("/dev/null", O_WRONLY);
-        dup2(null, STDOUT_FILENO);
-        dup2(null, STDERR_FILENO);
-        sleep(5); // shortcut: a fixed wait for DHCP; ask the kernel whether a card is configured if 5 s is too short
-        execl("/bin/ntpdate", "ntpdate", (char *)NULL);
+        execl("/bin/vsvc", "vsvc", (char *)NULL);
         _exit(127);
     }
 

@@ -9,6 +9,8 @@
 // running their idle loop. Call after sched_init, timer_init and syscall_init.
 // Returns the number of CPUs, including the BSP.
 uint32_t smp_init(struct limine_mp_response *mp);
+void smp_spread_irqs(void); // device irqs over every cpu that is up (M45b)
+uint32_t smp_boot_stacks(uint64_t *out); // the aps' stacks from limine (physical addresses in them), at most MAX_CPUS
 
 void smp_reschedule(uint32_t cpu_id); // IPI: makes that cpu call schedule()
 

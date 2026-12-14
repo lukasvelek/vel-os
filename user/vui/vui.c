@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "vui.h"
+#include "theme.h"
 #include "stb_truetype.h" // the code is in stb.c
 #include "font8x16.h"
 #include <velos/wm.h>
@@ -30,10 +31,10 @@ static void dirty_rect(vui_window *win, int x, int y, int width, int height);
 static void theme_tick(vui_window *win, void *ctx);
 static void scale_check(void);
 
-struct vui_theme vui_theme = {
-    .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
-    .border = 0x606060, .field = 0xFFFFFF, .field_fg = 0x000000, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
-    .disabled = 0x808080,
+struct vui_theme vui_theme = { // theme.h's dark palette until theme_load reads the file
+    .bg = 0x2F343C, .fg = 0xD4D7DC, .button = 0x353A43, .button_hot = 0x3B414B, .button_down = 0x454B55,
+    .border = 0x4A505A, .field = 0x1C1F24, .field_fg = 0xD4D7DC, .accent = 0x8FA9C4, .accent_fg = 0x1C1F24,
+    .disabled = 0x5C626B,
 };
 
 struct timer {
@@ -2488,16 +2489,14 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
 // Settings without a restart. shortcut: a poll (one stat a second per window) instead of a change notification;
 // no scale factor (the font and the widgets' sizes are fixed pixels).
 
-static const struct vui_theme theme_light = {
-    .bg = 0xE0E0E0, .fg = 0x101010, .button = 0xC8C8C8, .button_hot = 0xD8D8D8, .button_down = 0xA8A8A8,
-    .border = 0x606060, .field = 0xFFFFFF, .field_fg = 0x000000, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
-    .disabled = 0x808080,
-};
-static const struct vui_theme theme_dark = {
-    .bg = 0x202428, .fg = 0xE0E0E0, .button = 0x3A3F46, .button_hot = 0x4A5058, .button_down = 0x2A2E33,
-    .border = 0x808890, .field = 0x15181B, .field_fg = 0xF0F0F0, .accent = 0x3070C0, .accent_fg = 0xFFFFFF,
-    .disabled = 0x707070,
-};
+// the widgets' colours from the desktop's palette (M37a, theme.h)
+static struct vui_theme from_palette(const struct vel_theme *t)
+{
+    return (struct vui_theme){ .bg = t->window, .fg = t->text, .button = t->tile, .button_hot = t->hover,
+                               .button_down = t->tile_pressed, .border = t->control_off, .field = t->content_dark,
+                               .field_fg = t->text, .accent = t->accent, .accent_fg = t->content_dark,
+                               .disabled = t->text_faint };
+}
 
 static long long theme_seen = -1; // the file's time when it was last read
 
@@ -2507,7 +2506,7 @@ static bool theme_path(char *path, size_t n)
     return home && snprintf(path, n, "%s/.config/theme", home) < (int)n;
 }
 
-// the theme in the file now; false if it is unchanged since the last call (a missing file is the light theme)
+// the theme in the file now; false if it is unchanged since the last call (a missing file is the dark theme)
 static bool theme_load(void)
 {
 
@@ -2524,7 +2523,7 @@ static bool theme_load(void)
     if (stamp == theme_seen)
         return false;
     theme_seen = stamp;
-    vui_theme = strcmp(word, "dark") == 0 ? theme_dark : theme_light;
+    vui_theme = from_palette(strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark);
     return true;
 }
 

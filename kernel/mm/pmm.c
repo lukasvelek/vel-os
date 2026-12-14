@@ -54,8 +54,7 @@ void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm)
         panic("pmm: no usable region big enough for the bitmap and reference counts");
 
     // start with everything used, then free the usable regions
-    // shortcut: bootloader-reclaimable memory stays used (it holds our stack and limine's responses)
-    // reclaim it once we have our own stack and copied what we need
+    // bootloader-reclaimable memory stays used until pmm_reclaim (it holds our stack and limine's responses)
     memset(bitmap, 0xFF, bitmap_size);
     memset(refs, 0, total_pages * sizeof(uint16_t));
     for (uint64_t i = 0; i < memmap->entry_count; i++)
@@ -184,4 +183,42 @@ uint64_t pmm_alloc_user(void)
     if (__atomic_load_n(&free_pages, __ATOMIC_RELAXED) <= USER_RESERVE_PAGES)
         return 0;
     return pmm_alloc(); // shortcut: two cpus can both pass the check; the reserve absorbs that
+}
+
+// Frees what Limine used (its page tables, responses, the EFI boot services' memory) once the
+// kernel has copied what it needs (M45b). keep: addresses in memory still in use, the boot stacks:
+// 64 KiB on either side of each stays, which covers a stack of Limine's size wherever it points.
+// shortcut: ACPI tables that firmware put in boot services memory would be freed too (UEFI says
+// they don't go there); keep the ranges uACPI maps if a machine shows otherwise
+void pmm_reclaim(struct limine_memmap_response *memmap, const uint64_t *keep, uint32_t nkeep)
+{
+    // the map itself is in that memory: read it all before freeing any of it
+    struct { uint64_t base, top; } ranges[128];
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < memmap->entry_count && n < 128; i++)
+        if (memmap->entries[i]->type == LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE)
+        {
+            ranges[n].base = ALIGN_UP(memmap->entries[i]->base, PAGE_SIZE);
+            ranges[n].top = ALIGN_DOWN(memmap->entries[i]->base + memmap->entries[i]->length, PAGE_SIZE);
+            n++;
+        }
+
+    uint64_t freed = 0;
+    uint64_t flags = spin_lock_irqsave(&pmm_lock);
+    for (uint32_t r = 0; r < n; r++)
+        for (uint64_t p = ranges[r].base; p < ranges[r].top; p += PAGE_SIZE)
+        {
+            bool kept = p / PAGE_SIZE >= total_pages || !is_used(p / PAGE_SIZE) || p == 0;
+            for (uint32_t k = 0; k < nkeep && !kept; k++)
+                kept = p + PAGE_SIZE + 0x10000 > keep[k] && p < keep[k] + 0x10000;
+            if (kept)
+                continue;
+            set_free(p / PAGE_SIZE);
+            refs[p / PAGE_SIZE] = 0;
+            free_pages++;
+            usable_pages++;
+            freed++;
+        }
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    kprintf("pmm: reclaimed %lu KiB from the bootloader\n", freed * (PAGE_SIZE / 1024));
 }

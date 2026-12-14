@@ -1,6 +1,8 @@
 // The shell: runs commands and pipelines (a | b | c), with output to a file (> file replaces it,
 // >> file appends to it). Commands without a slash are looked up in /bin.
 // Each pipeline is a process group in the foreground, so Ctrl-C ends it, not the shell.
+// Job control: Ctrl-Z stops the foreground pipeline; jobs lists them, fg [N] and bg [N] go on
+// with one in the foreground or the background.
 //   sh            interactive, reads lines from stdin
 //   sh -c LINE    runs LINE and exits with its status
 #include <fcntl.h>
@@ -16,6 +18,21 @@
 #define ARGV_MAX 32 // the kernel's limit (ARGS_MAX)
 
 static int interactive;
+
+#define JOBS_MAX 8
+// a stopped or background pipeline (interactive only); pgid 0: a free slot
+struct job {
+    int pgid;
+    int pids[CMDS_MAX];
+    int n;
+    int left;     // processes not yet ended
+    int last;     // pid of the last command, whose status is the job's
+    int status;
+    int stopped;
+    char cmd[LINE_MAX];
+};
+static struct job jobs[JOBS_MAX];
+static struct job fg_job; // the pipeline in the foreground now
 
 // Ctrl-C at the prompt: the handler does nothing, but read() returns with EINTR, so the
 // shell drops the line and prints a fresh prompt.
@@ -76,9 +93,10 @@ static void exec_command(char **argv)
 
     if (strchr(cmd, '/') == NULL)
     {
-        size_t len = strlen(cmd);
-        memcpy(path, "/bin/", 5);
-        memcpy(path + 5, cmd, len + 1);
+        // VEL OS's programs in /bin, the ports' (toybox's cp, grep, wc, ...) in /usr/bin
+        snprintf(path, sizeof(path), "/bin/%s", cmd);
+        execv(path, argv);
+        snprintf(path, sizeof(path), "/usr/bin/%s", cmd);
         cmd = path;
     }
 
@@ -87,9 +105,143 @@ static void exec_command(char **argv)
     _exit(127);
 }
 
+// one wait status for job j
+static void job_update(struct job *j, int pid, int st)
+{
+    if (WIFSTOPPED(st))
+        j->stopped = 1;
+    else if (WIFCONTINUED(st))
+        j->stopped = 0;
+    else
+    {
+        j->left--;
+        if (pid == j->last)
+            j->status = st;
+    }
+}
+
+// waits for the foreground job j until it ends or stops; returns its status, or -1 if it stopped
+// (then it is kept in jobs[] as job N)
+static int wait_foreground(struct job *j)
+{
+    tcsetpgrp(STDIN_FILENO, j->pgid);
+    while (j->left > 0 && !j->stopped)
+    {
+        int st;
+        int pid = waitpid(-j->pgid, &st, WUNTRACED);
+        if (pid < 0)
+            break;
+        job_update(j, pid, st);
+    }
+    tcsetpgrp(STDIN_FILENO, getpgid(0));
+    if (j->left > 0 && j->stopped)
+    {
+        int n = 0;
+        while (n < JOBS_MAX && jobs[n].pgid != 0 && jobs[n].pgid != j->pgid)
+            n++;
+        if (n == JOBS_MAX)
+        {
+            fprintf(stderr, "sh: too many jobs; ending this one\n");
+            kill(-j->pgid, SIGKILL);
+            kill(-j->pgid, SIGCONT);
+            return -1;
+        }
+        jobs[n] = *j;
+        printf("\n[%d]+ Stopped  %s\n", n + 1, j->cmd);
+        return -1;
+    }
+    return j->status;
+}
+
+// the job a fg/bg argument names ("2" or "%2"; none: the most recent), or NULL
+static struct job *find_job(char *arg)
+{
+    int n = -1;
+    if (arg == NULL)
+    {
+        for (int i = 0; i < JOBS_MAX; i++)
+            if (jobs[i].pgid != 0)
+                n = i;
+    }
+    else
+        n = atoi(arg[0] == '%' ? arg + 1 : arg) - 1;
+    if (n < 0 || n >= JOBS_MAX || jobs[n].pgid == 0)
+    {
+        fprintf(stderr, "sh: no such job\n");
+        return NULL;
+    }
+    return &jobs[n];
+}
+
+// jobs, fg and bg; returns 1 if argv was one of them, with *status set
+static int job_builtin(char **argv, int *status)
+{
+    *status = -1;
+    if (strcmp(argv[0], "jobs") == 0)
+    {
+        for (int i = 0; i < JOBS_MAX; i++)
+            if (jobs[i].pgid != 0)
+                printf("[%d]  %s  %s\n", i + 1, jobs[i].stopped ? "Stopped" : "Running", jobs[i].cmd);
+        return 1;
+    }
+    int fg = strcmp(argv[0], "fg") == 0;
+    if (!fg && strcmp(argv[0], "bg") != 0)
+        return 0;
+    struct job *j = find_job(argv[1]);
+    if (j == NULL)
+        return 1;
+    j->stopped = 0;
+    if (fg)
+    {
+        struct job f = *j;
+        j->pgid = 0; // wait_foreground puts it back if it stops again
+        printf("%s\n", f.cmd);
+        kill(-f.pgid, SIGCONT);
+        fg_job = f;
+        *status = wait_foreground(&fg_job);
+    }
+    else
+    {
+        printf("[%d] %s &\n", (int)(j - jobs) + 1, j->cmd);
+        kill(-j->pgid, SIGCONT);
+    }
+    return 1;
+}
+
+// collects background jobs that ended or stopped, before a prompt
+static void reap_jobs(void)
+{
+    int st, pid;
+    while ((pid = waitpid(-1, &st, WNOHANG | WUNTRACED)) > 0)
+    {
+        for (int i = 0; i < JOBS_MAX; i++)
+        {
+            struct job *j = &jobs[i];
+            int mine = 0;
+            for (int k = 0; j->pgid != 0 && k < j->n; k++)
+                mine |= j->pids[k] == pid;
+            if (!mine)
+                continue;
+            int was_stopped = j->stopped;
+            job_update(j, pid, st);
+            if (j->left == 0)
+            {
+                printf("[%d]  Done  %s\n", i + 1, j->cmd);
+                j->pgid = 0;
+            }
+            else if (j->stopped && !was_stopped)
+                printf("[%d]+ Stopped  %s\n", i + 1, j->cmd);
+            break;
+        }
+    }
+}
+
 // Runs one line. Returns the wait status of the last command, or -1 if nothing ran.
 static int run_line(char *line)
 {
+    char whole[LINE_MAX];
+    strncpy(whole, line, sizeof(whole) - 1);
+    whole[sizeof(whole) - 1] = '\0';
     char *cmds[CMDS_MAX];
     char *argvs[CMDS_MAX][ARGV_MAX + 1];
     int n = 0;
@@ -124,6 +276,9 @@ static int run_line(char *line)
         }
     }
 
+    int jstatus;
+    if (n == 1 && interactive && job_builtin(argvs[0], &jstatus))
+        return jstatus;
     if (n == 1 && strcmp(argvs[0][0], "exit") == 0)
         exit(0);
 
@@ -148,6 +303,9 @@ static int run_line(char *line)
             {
                 setpgid(0, pgid); // the first command starts the group
                 signal(SIGINT, SIG_DFL);
+                signal(SIGTSTP, SIG_DFL);
+                signal(SIGTTIN, SIG_DFL);
+                signal(SIGTTOU, SIG_DFL);
             }
             if (in != STDIN_FILENO)
             {
@@ -191,20 +349,24 @@ static int run_line(char *line)
         }
     }
 
-    if (interactive && pgid != 0)
-        tcsetpgrp(STDIN_FILENO, pgid);
-
-    int status = -1;
-    for (int i = 0; i < n; i++)
+    if (!interactive || pgid == 0)
     {
-        int st;
-        if (pids[i] > 0 && waitpid(pids[i], &st, 0) == pids[i] && i == n - 1)
-            status = st;
+        int status = -1;
+        for (int i = 0; i < n; i++)
+        {
+            int st;
+            if (pids[i] > 0 && waitpid(pids[i], &st, 0) == pids[i] && i == n - 1)
+                status = st;
+        }
+        return status;
     }
 
-    if (interactive)
-        tcsetpgrp(STDIN_FILENO, getpgid(0));
-    return status;
+    fg_job = (struct job){ .pgid = pgid, .n = n, .left = 0, .last = pids[n - 1], .status = -1 };
+    for (int i = 0; i < n; i++)
+        if (pids[i] > 0)
+            fg_job.pids[i] = pids[i], fg_job.left++;
+    memcpy(fg_job.cmd, whole, sizeof(whole));
+    return wait_foreground(&fg_job);
 }
 
 static void report(int status, const char *cmd)
@@ -230,16 +392,20 @@ int main(int argc, char **argv)
     interactive = 1;
     struct sigaction sa = { .sa_handler = on_sigint };
     sigaction(SIGINT, &sa, NULL);
+    signal(SIGTSTP, SIG_IGN); // Ctrl-Z stops programs, not the shell
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
     setpgid(0, 0);
     tcsetpgrp(STDIN_FILENO, getpid());
 
-    printf("VEL OS shell. Programs are in /bin (try ls /bin). Ctrl-C stops a program; exit or Ctrl-D leaves.\n");
+    printf("VEL OS shell. Programs are in /bin and /usr/bin (try ls /bin). Ctrl-C stops a program, Ctrl-Z pauses it (fg, bg, jobs); exit or Ctrl-D leaves.\n");
 
     for (;;)
     {
         char line[LINE_MAX];
         char first[LINE_MAX];
 
+        reap_jobs();
         printf("$ ");
         fflush(stdout); // no newline, so line buffering wouldn't send it
         long n = read(STDIN_FILENO, line, sizeof(line) - 1);

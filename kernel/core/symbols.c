@@ -23,7 +23,7 @@ void symbols_init(const void *file, uint64_t size)
 }
 
 // the name of the function that contains addr, and addr's offset in it; NULL if there is none
-static const char *symbol_find(uint64_t addr, uint64_t *offset)
+const char *symbols_name(uint64_t addr, uint64_t *offset)
 {
     if (elf == NULL || elf_size < sizeof(struct ehdr))
         return NULL;
@@ -58,7 +58,7 @@ static const char *symbol_find(uint64_t addr, uint64_t *offset)
 void symbols_print(uint64_t addr)
 {
     uint64_t off = 0;
-    const char *name = symbol_find(addr, &off);
+    const char *name = symbols_name(addr, &off);
     if (name != NULL)
         kprintf("  %lx %s+0x%lx\n", addr, name, off);
     else

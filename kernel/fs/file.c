@@ -54,6 +54,8 @@ void file_unref(struct file *f)
         f->ops->close(f);
     if (f->vnode != NULL)
         vfs_put(f->vnode);
+    if (f->path != NULL)
+        kfree(f->path);
     kfree(f);
 }
 
@@ -142,6 +144,11 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
     struct file *f = file_alloc(&vnode_ops, v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE);
     f->vnode = v;
     f->flags = flags & (O_ACCMODE | O_APPEND);
+    if (v->type == VFS_DIR)
+    {
+        f->path = kmalloc(strlen(path) + 1);
+        memcpy(f->path, path, strlen(path) + 1);
+    }
     return f;
 }
 

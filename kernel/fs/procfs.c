@@ -6,6 +6,7 @@
 #include "fs/procfs.h"
 #include "core/kprintf.h"
 #include "core/process.h"
+#include "core/profile.h"
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "lib/string.h"
@@ -15,7 +16,7 @@
 
 #define TEXT_MAX 4096
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, PID_DIR, PID_STATUS };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, PROFILE, PID_DIR, PID_STATUS };
 
 struct proc_node {
     struct vnode vn;
@@ -25,7 +26,7 @@ struct proc_node {
 
 static const struct vnode_ops dir_ops, file_ops;
 static uint32_t devno;
-static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus, netconfig;
+static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus, netconfig, profile;
 
 static struct proc_node *node_of(struct vnode *v)
 {
@@ -92,6 +93,8 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
         return &meminfo.vn;
     if (name_is(name, len, "mounts"))
         return &mounts.vn;
+    if (name_is(name, len, "profile"))
+        return &profile.vn;
     if (name_is(name, len, "cmdline"))
         return &cmdline.vn;
     if (name_is(name, len, "net"))
@@ -113,14 +116,14 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
 static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
 {
     struct proc_node *d = node_of(dir);
-    static const char *const fixed[] = { "meminfo", "mounts", "net", "cmdline" };
+    static const char *const fixed[] = { "meminfo", "mounts", "net", "cmdline", "profile" };
     const char *name = NULL;
     uint32_t type = VFS_FILE;
     if (d->kind == NET)
         name = index == 0 ? "resolv.conf" : index == 1 ? "status" : index == 2 ? "config" : NULL;
     else if (d->kind == PID_DIR)
         name = index == 0 ? "status" : NULL;
-    else if (index < 4)
+    else if (index < 5)
     {
         name = fixed[index];
         type = index == 2 ? VFS_DIR : VFS_FILE;
@@ -131,10 +134,10 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
         // by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds
         struct process_info *all;
         int n = snapshot(&all);
-        if (index - 4 < (uint64_t)n)
-            ksnprintf(out->name, sizeof(out->name), "%ld", all[index - 4].pid);
+        if (index - 5 < (uint64_t)n)
+            ksnprintf(out->name, sizeof(out->name), "%ld", all[index - 5].pid);
         kfree(all);
-        if (index - 4 >= (uint64_t)n)
+        if (index - 5 >= (uint64_t)n)
             return -1;
         out->type = VFS_DIR;
         return 0;
@@ -159,6 +162,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
             return net_format_status(buf, size);
         case RESOLV:
             return net_format_resolv(buf, size);
+        case PROFILE:
+            return profile_format(buf, size);
         case CMDLINE:
             return ksnprintf(buf, size, "%s\n", kernel_cmdline());
         case PID_STATUS: {
@@ -167,7 +172,7 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
                 return 0; // gone since it was looked up
             const char *base = strrchr(p.name, '/'); // Linux shows the program's file name, not its path
             return ksnprintf(buf, size, "Name:\t%s\nState:\t%s\nPid:\t%ld\nPPid:\t%ld\nPgid:\t%ld\nSid:\t%ld\nUid:\t%u\nThreads:\t%u\n",
-                             base != NULL ? base + 1 : p.name, p.state == 'Z' ? "Z (zombie)" : "R (running)", p.pid, p.ppid, p.pgid, p.sid,
+                             base != NULL ? base + 1 : p.name, p.state == 'Z' ? "Z (zombie)" : p.state == 'T' ? "T (stopped)" : "R (running)", p.pid, p.ppid, p.pgid, p.sid,
                              p.uid, p.nthreads);
         }
         default:
@@ -188,10 +193,15 @@ static int64_t proc_read(struct vnode *v, uint64_t offset, void *buf, uint64_t l
     return (int64_t)got;
 }
 
-// only /proc/net/config takes writes (root only: the vfs checks the 0 mode bits); the rest is read only
+// only /proc/net/config and /proc/profile take writes (root only: the vfs checks the 0 mode bits)
 static int64_t proc_write(struct vnode *v, uint64_t offset, const void *buf, uint64_t len)
 {
     (void)offset;
+    if (node_of(v)->kind == PROFILE) // any write starts the profile over
+    {
+        profile_reset();
+        return (int64_t)len;
+    }
     if (node_of(v)->kind != NETCONFIG)
         return -EROFS;
     char line[128];
@@ -217,5 +227,6 @@ struct vnode *procfs_init(void)
     node_init(&cmdline, CMDLINE, 0, 6);
     node_init(&netstatus, NETSTATUS, 0, 7);
     node_init(&netconfig, NETCONFIG, 0, 8);
+    node_init(&profile, PROFILE, 0, 9);
     return &root.vn;
 }

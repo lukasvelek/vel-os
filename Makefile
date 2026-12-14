@@ -83,7 +83,7 @@ VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
 VUI_BINS := paint test term greeter panel edit files view taskman settings store lock
 VUI_STB := build/user/vui/stb.o
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -Iuser/vui -c $< -o $@
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
@@ -94,6 +94,11 @@ $(VUI_LIB): $(VUI_OBJ) $(VUI_STB)
 	ar rcs $@ $^
 $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 	cp $< $@
+# M37a: the desktop's colours and sizes (user/vui/theme.h) for wm, the panel and other programs, as <velos/theme.h>
+$(SYSROOT)/include/velos/theme.h: user/vui/theme.h $(MLIBC)
+	cp $< $@
+build/user/wm.o: user/vui/theme.h
+$(VUI_LIB): $(SYSROOT)/include/velos/theme.h
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB)
 $(VUI_BINS:%=build/root/bin/%): $(VUI_LIB)
 $(VUI_BINS:%=build/user/%.o): $(SYSROOT)/include/velos/vui.h
@@ -104,9 +109,12 @@ build/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
 build/root/bin/view: LINK_EXTRA += build/user/vui/stbi.o
 build/root/bin/view: build/user/vui/stbi.o
 build/user/view.o: USER_CFLAGS += -Iuser/vui
-build/root/bin/wm: LINK_EXTRA += build/user/vui/stbi.o # the desktop picture (M32c)
-build/root/bin/wm: build/user/vui/stbi.o
+build/root/bin/wm: LINK_EXTRA += build/user/vui/stbi.o $(VUI_STB) # the desktop picture (M32c), the titles' font (M37a)
+build/root/bin/wm: build/user/vui/stbi.o $(VUI_STB)
 build/user/wm.o: USER_CFLAGS += -Iuser/vui
+build/root/bin/thumb: LINK_EXTRA += build/user/vui/stbi.o # the sandboxed thumbnailer (M38a)
+build/root/bin/thumb: build/user/vui/stbi.o
+build/user/thumb.o: USER_CFLAGS += -Iuser/vui
 
 # M27: term draws with Flanterm, the kernel console's terminal library (kernel/lib/flanterm, vendored: its
 # warnings are not ours to fix), in a wm window
@@ -174,7 +182,10 @@ PORTS := $(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))
 PORT_STAMPS := $(PORTS:%=build/ports/%/installed)
 
 .SECONDEXPANSION: # $$* below: a port is rebuilt when anything in its directory changes
-$(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh tools/velos-cc $(MLIBC)
+# mlibc only has to exist (order-only): ports link libc.so, so a libc change reaches them at run time,
+# and rebuilding every port (LLVM: an hour) for each change of syscall.h is too slow. Deleting a
+# port's installed stamp rebuilds it against the new libc anyway.
+$(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) sh tools/port.sh $* build/ports/$*/root
 	touch $@
@@ -188,11 +199,17 @@ build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built
 build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
+build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/installed # C++: the llvm port's libc++
+build/ports/autoconf/installed: build/ports/m4/installed # builds its own m4 from the m4 port's sources
+build/ports/libtool/installed build/ports/automake/installed: build/ports/autoconf/installed
 
-# the window server's protocol (user/wm.h), for ports that open windows (SDL) as <velos/wm.h>
-$(SYSROOT)/include/velos/wm.h: user/wm.h $(MLIBC)
+# the window server's protocol (user/wm.h), for ports that open windows (SDL) as <velos/wm.h>. mlibc only has to be
+# there first (order-only): a copy after each libc rebuild would rebuild every port. Only SDL includes it; ports built
+# on SDL get the protocol from its library
+$(SYSROOT)/include/velos/wm.h: user/wm.h | $(MLIBC)
 	cp $< $@
-$(PORT_STAMPS): $(SYSROOT)/include/velos/wm.h
+build/ports/sdl2/installed: $(SYSROOT)/include/velos/wm.h
+$(PORT_STAMPS): | $(SYSROOT)/include/velos/wm.h
 
 # M25: each port packed (tools/pack.sh) into build/ports/<name>/pkg: its .vpkg, and its .PKGINFO
 # and file list, which the image keeps in /var/lib/vpkg/<name> (the base image's ports are
@@ -255,16 +272,19 @@ define set_perms
 endef
 
 define build_img
-	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user build/root/proc
+	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user build/root/proc build/root/run
 	cp -r root/. build/root/
 	cp /usr/share/zoneinfo/Europe/Prague build/root/etc/localtime # date's time zone (M26f; tzdata)
 	ln -sfn /proc/net/resolv.conf build/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
 	mkdir -p build/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
 	cp -r kernel kernel.mk linker.ld build/root/usr/src/vel-os/
-	for port in $(PORTS); do cp -r build/ports/$$port/root/. build/root/; \
+	for port in $(PORTS); do cp -rf build/ports/$$port/root/. build/root/; \
 		mkdir -p build/root/var/lib/vpkg/$$port; \
 		cp build/ports/$$port/pkg/.PKGINFO build/root/var/lib/vpkg/$$port/PKGINFO; \
 		cp build/ports/$$port/pkg/files build/root/var/lib/vpkg/$$port/files; done
+	mkdir -p build/root/usr/include build/root/usr/lib # the C SDK, for building programs on VEL OS (M47b, /usr/bin/cc)
+	cp -r $(SYSROOT)/include/. build/root/usr/include/
+	cp $(SYSROOT)/lib/crt1.o build/root/usr/lib/
 	cp build/vpkg.pub build/root/etc/vpkg.pub
 	echo "repo = $(VPKG_REPO)" > build/root/etc/vpkg.conf
 	rm -f $@ $@.esp $@.root
@@ -277,7 +297,7 @@ define build_img
 	mcopy -i $@.esp build/kernel.elf ::/boot/kernel
 	mcopy -i $@.esp $(1) ::/boot/limine/limine.conf
 	truncate -s $(ROOT_MB)M $@.root
-	mkfs.ext2 -q -F -b 4096 -L velos-root -O ^dir_index -E root_owner=0:0 -d build/root $@.root
+	mkfs.ext2 -q -F -b 4096 -j -L velos-root -O ^dir_index -E root_owner=0:0 -d build/root $@.root
 	$(call set_perms,$@.root)
 	truncate -s $$((1 + $(ESP_MB) + $(ROOT_MB) + 1))M $@
 	sgdisk -a 1 -n 1:2048:+$(ESP_MB)M -t 1:ef00 -c 1:esp -n 2:0:+$(ROOT_MB)M -t 2:8300 -c 2:velos-root \
@@ -376,11 +396,16 @@ endef
 # QMP's socket is not under build/: WSL's /mnt/c has no Unix sockets
 QMP_SOCK := /tmp/velos-qmp-$(shell id -u).sock
 TEST_QMP = -qmp unix:$(QMP_SOCK),server=on,wait=off
+# M45c: a disk made fresh each run with Linux's mkfs.ext4 and an exFAT partition (tools/fs-test-disk.sh),
+# vdc to VEL OS, which mounts both on /media; Linux's e2fsck and mkexfat.py's reader check it afterwards
+TEST_FS = -drive file=build/fs-test.img,if=none,id=fstest,format=raw -device virtio-blk-pci,drive=fstest,disable-legacy=on
 test: build/test.img build/overflow-limine.conf $(DISKS)
 	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg
+	@sh tools/fs-test-disk.sh build/fs-test.img
 	@rm -f build/serial.log $(QMP_SOCK)
 	@python3 tools/test-host.py build/serial.log $(QMP_SOCK) > build/test-host.log 2>&1 &
-	$(call run_headless,900,make test,,$(TEST_QMP)) # UBSan (M26a) about doubles the time
+	$(call run_headless,1500,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes
+	@sh tools/fs-test-disk.sh check build/fs-test.img
 	@for f in build/virtio-snd.wav build/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
@@ -419,6 +444,16 @@ build/vboot.efi: boot/vboot.c
 test-rollback: build/vel-os.img build/kernel-crash-early.elf build/kernel-crash-init.elf
 	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-early.elf $(OVMF) early
 	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-init.elf $(OVMF) init
+
+# M45c: the power goes in the middle of a write loop; the next boot replays the root's journal and mounts it
+# cleanly, and Linux's e2fsck finds nothing (tools/powercut-test.sh)
+.PHONY: test-powercut test-late
+# the slow groups at the end of /bin/test alone (userland, sandbox, vsvc, build tools), to debug them in minutes
+test-late: build/vel-os.img
+	sh tools/test-late.sh build/vel-os.img $(OVMF)
+
+test-powercut: build/vel-os.img
+	sh tools/powercut-test.sh build/vel-os.img $(OVMF) $$((1 + $(ESP_MB))) $(ROOT_MB)
 
 # M36g: the root partition as an encrypted volume (tools/vcrypt.c, kernel/lib/vcrypt.h); the kernel unlocks it with
 # the passphrase from its command line (crypttest) and boots to init; the disk must show no plain text

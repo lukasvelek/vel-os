@@ -102,8 +102,9 @@ bool vfs_permitted_as(struct vnode *node, uint32_t want, uint32_t uid, uint32_t 
     if (uid == 0) // root may do anything but run a file that nobody may run
         return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
 
-    // shortcut: no supplementary groups, a user is only in their own group; add setgroups when /etc/group needs it
-    uint32_t bits = uid == node->uid ? node->mode >> 6 : gid == node->gid ? node->mode >> 3 : node->mode;
+    // the group bits count for the file's group as the gid asked about or one of the caller's supplementary groups
+    bool group = gid == node->gid || cred_in_group(current_cred(), node->gid);
+    uint32_t bits = uid == node->uid ? node->mode >> 6 : group ? node->mode >> 3 : node->mode;
     return (bits & want) == want;
 }
 
@@ -535,5 +536,6 @@ int vfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
     if (dir->type != VFS_DIR || dir->ops->readdir == NULL)
         return -1;
 
+    out->next = index + 1;
     return dir->ops->readdir(dir, index, out);
 }

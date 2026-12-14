@@ -1,0 +1,5 @@
+# the clock from the network (M26f), once DHCP has had time
+# shortcut: a fixed wait for DHCP; ask the kernel whether a card is configured if 5 s is too short
+type=oneshot
+delay=5
+command=/bin/ntpdate

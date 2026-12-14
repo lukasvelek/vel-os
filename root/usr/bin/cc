@@ -1,0 +1,16 @@
+#!/bin/dash
+# cc: VEL OS's clang (the llvm port) for VEL OS's own programs (M47b), as tools/velos-cc is on the
+# build machine: mlibc's headers in /usr/include, a PIE that /lib/ld.so starts, linked against
+# /lib/libc.so (which carries the compiler's runtime functions) and whatever -l the caller adds.
+link=1 program=1
+for a; do
+	case $a in
+	-c|-S|-E|-M|-MM) link= ;;
+	-shared|-r) program= ;;
+	esac
+done
+set -- --target=x86_64-linux-musl -U__linux__ -U__linux -Ulinux -U__gnu_linux__ -nostdlibinc -isystem /usr/include "$@"
+[ -z "$link" ] || set -- -fuse-ld=lld -nostdlib -L/usr/lib -L/lib -Wl,--dynamic-linker=/lib/ld.so \
+	-Wl,-z,max-page-size=0x1000 "$@" -lc
+[ -z "$link" ] || [ -z "$program" ] || set -- /usr/lib/crt1.o "$@"
+exec clang "$@"

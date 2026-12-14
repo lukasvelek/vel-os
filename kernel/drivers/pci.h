@@ -17,6 +17,9 @@ struct pci_device {
     void *priv;                         // the driver's
     struct pci_device *parent;          // the bridge whose bus it is on; NULL on a root bus
     struct pci_device *next;
+    int msi_irq;                        // its MSI or MSI-X irq; 0: none (pci_move_msi)
+    uint8_t msi_cap;                    // MSI's capability; 0 with MSI-X
+    volatile uint32_t *msix_entry;      // MSI-X table entry 0
 };
 
 #define PCI_ANY 0xFFFF
@@ -36,6 +39,7 @@ struct pci_driver {
 
 void pci_init(void); // BSP, with interrupts on: finds every device, then binds drivers (list in pci.c)
 struct pci_device *pci_devices(void); // the first device; follow ->next
+void pci_move_msi(void); // every MSI again, to where apic_msi_message now sends it
 // 4 KiB of config space for any address ECAM covers, present or not (absent: reads all ones); NULL if none
 volatile uint8_t *pci_config(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn);
 

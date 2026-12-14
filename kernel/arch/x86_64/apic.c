@@ -304,21 +304,52 @@ bool ioapic_route_pci(uint32_t gsi, int irq, bool level, bool active_low)
     return true;
 }
 
-// low: the redirection entry's low half (vector and flags); the destination is the BSP
+// which cpu (its LAPIC id + 1) takes each irq; 0: the BSP. apic_spread_irqs fills it once all cpus run
+static uint32_t irq_dest[IRQ_COUNT];
+
+static uint32_t dest_of(uint32_t vector)
+{
+    int irq = (int)vector - IRQ_BASE;
+    return irq >= 0 && irq < IRQ_COUNT && irq_dest[irq] != 0 ? irq_dest[irq] - 1 : bsp_lapic_id;
+}
+
+// low: the redirection entry's low half (vector and flags)
 static void ioapic_route_gsi(uint32_t gsi, uint32_t low)
 {
     struct ioapic *io = ioapic_for(gsi);
     uint32_t pin = gsi - io->gsi_base;
 
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
-    ioapic_write(io, IOAPIC_REDIRECT(pin) + 1, bsp_lapic_id << 24); // destination first, then unmask
-    // shortcut: every IRQ goes to the BSP; spread them over CPUs once there are busy devices
+    ioapic_write(io, IOAPIC_REDIRECT(pin) + 1, dest_of(low & 0xFF) << 24); // destination first, then unmask
     ioapic_write(io, IOAPIC_REDIRECT(pin), low);
     spin_unlock_irqrestore(&ioapic_lock, flags);
 }
 
 void apic_msi_message(int irq, uint64_t *addr, uint32_t *data)
 {
-    *addr = 0xFEE00000 | (uint64_t)bsp_lapic_id << 12; // fixed delivery to the BSP, like the ISA irqs
+    *addr = 0xFEE00000 | (uint64_t)dest_of(IRQ_BASE + irq) << 12; // fixed delivery to one cpu
     *data = IRQ_BASE + irq;                            // edge triggered
+}
+
+// Spreads the device irqs over the cpus with these LAPIC ids, round robin (M45b), and moves the
+// IOAPIC's routed pins there; MSIs move when pci_move_msi programs them again.
+// shortcut: a fixed spread, not by load (no irqbalance); pin busy devices to cpus if it matters
+void apic_spread_irqs(const uint32_t *ids, uint32_t n)
+{
+    for (int irq = 0; irq < IRQ_COUNT; irq++)
+        if (irq != IRQ_LAPIC_TIMER)
+            irq_dest[irq] = ids[irq % n] + 1;
+    uint64_t flags = spin_lock_irqsave(&ioapic_lock);
+    for (int i = 0; i < ioapic_count; i++)
+        for (uint32_t pin = 0; pin < ioapics[i].gsi_count; pin++)
+        {
+            uint32_t low = ioapic_read(&ioapics[i], IOAPIC_REDIRECT(pin));
+            if (!(low & REDIRECT_MASKED) && (low & 0xFF) >= IRQ_BASE && (low & 0xFF) < IRQ_BASE + IRQ_COUNT)
+            {
+                ioapic_write(&ioapics[i], IOAPIC_REDIRECT(pin), low | REDIRECT_MASKED);
+                ioapic_write(&ioapics[i], IOAPIC_REDIRECT(pin) + 1, dest_of(low & 0xFF) << 24);
+                ioapic_write(&ioapics[i], IOAPIC_REDIRECT(pin), low);
+            }
+        }
+    spin_unlock_irqrestore(&ioapic_lock, flags);
 }

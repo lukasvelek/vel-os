@@ -38,7 +38,7 @@ uint64_t vmm_user_entry(uint64_t va);   // the page table entry for va, 0 if non
 int vmm_user_cow(uint64_t va);          // copies the copy-on-write page at va: 1 done, 0 not one, -1 out of memory
 bool vmm_user_map_zero(uint64_t va, uint64_t flags); // maps a new zeroed page; false if out of memory
 void vmm_user_map(uint64_t va, uint64_t phys, uint64_t flags); // maps phys at va, taking a reference to it
-void vmm_user_unmap(uint64_t start, uint64_t end);   // unmaps and frees the pages in [start, end)
+uint64_t vmm_user_unmap(uint64_t start, uint64_t end); // unmaps and frees the pages in [start, end); -> how many were mapped
 // Gives the present pages in [start, end) these of flags: PTE_WRITE, PTE_NX and PTE_USER (without
 // it user code can't touch them: PROT_NONE). Writable pages stay read-only until the first write
 // copies them (vmm_user_cow), since they may be shared after a fork.

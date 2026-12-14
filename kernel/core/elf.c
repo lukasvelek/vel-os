@@ -69,8 +69,10 @@ int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, 
     return 0;
 }
 
-// shortcut: every page is read in at execve, so a big program is slow to start and uses its
-// whole size in memory; map pages from a page cache on first touch once there is one
+// A segment's pages come from the page cache on first touch, copy-on-write if it is writable (M45b);
+// only a page that ends the file's part of a segment followed by .bss is read in here, since its
+// tail must be zeros. shortcut: a program's file written in place (not renamed, as vpkg does) while
+// it runs changes the pages it has not touched yet; ETXTBSY on opening it for writing if that bites
 int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_len, uint64_t base, uint64_t limit,
              struct uspace *us, struct elf_info *info)
 {
@@ -113,8 +115,6 @@ int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_le
 
         uint32_t prot = (ph->flags & PF_R ? PROT_READ : 0) | (ph->flags & PF_W ? PROT_WRITE : 0)
                         | (ph->flags & PF_X ? PROT_EXEC : 0);
-        if (uspace_add(us, start, end, prot) < 0)
-            return -ENOMEM;
 
         uint64_t flags = PTE_USER;
         if (ph->flags & PF_W)
@@ -124,7 +124,22 @@ int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_le
 
         uint64_t file_end = vaddr + ph->filesz;
 
-        for (uint64_t page = start; page < end; page += PAGE_SIZE)
+        // pages entirely of the file, mapped on first touch: those before the page that file_end is
+        // in, or that page too when nothing follows it (no .bss: its tail is the file's next bytes)
+        uint64_t lazy_end = ph->memsz == ph->filesz ? ALIGN_UP(file_end, PAGE_SIZE) : ALIGN_DOWN(file_end, PAGE_SIZE);
+        if (lazy_end < start || (vaddr - ph->offset) % PAGE_SIZE != 0)
+            lazy_end = start; // file and memory not aligned alike: read every page in
+        if (lazy_end > start)
+        {
+            if (uspace_add_file(us, start, lazy_end, prot, file, ph->offset - (vaddr - start)) < 0)
+                return -ENOMEM;
+            if (lazy_end < end && uspace_add(us, lazy_end, end, prot) < 0)
+                return -ENOMEM;
+        }
+        else if (uspace_add(us, start, end, prot) < 0)
+            return -ENOMEM;
+
+        for (uint64_t page = lazy_end; page < end && page < ALIGN_UP(file_end, PAGE_SIZE); page += PAGE_SIZE)
         {
             uint64_t phys = pmm_alloc_user(); // zeroed, which also gives us .bss
             if (phys == 0)

@@ -1,0 +1,53 @@
+// <velos/theme.h> (M37a): the desktop's colours and sizes from docs/UI.md, one table for wm, the
+// panel and libvui. Colours are 0x00RRGGBB (wm.h's pixels). The light palette has the same names,
+// so code switches palettes, not colours.
+#pragma once
+#include <stdint.h>
+
+struct vel_theme {
+    // surfaces
+    uint32_t desktop, chrome, outline, window, title_focused, title_unfocused, title_line, content_dark,
+             current_line, menu, hover, separator, row_line, tile, tile_pressed, control_off;
+    // text and icons
+    uint32_t text_strong, text, text_secondary, text_muted, text_faint, icon, dot;
+    // window controls, and the glyphs shown on them on hover
+    uint32_t close, minimize, maximize, close_glyph, minimize_glyph, maximize_glyph;
+    // accents
+    uint32_t accent, accent_on, sand, sage;
+    uint8_t shadow_alpha;   // the one blended colour: black at this alpha (of 255)
+};
+
+static const struct vel_theme vel_theme_dark = {
+    0x2B3038, 0x1F2329, 0x15181C, 0x2F343C, 0x363B44, 0x2A2F36, 0x2A2E35, 0x1C1F24,
+    0x252A31, 0x262A31, 0x3B414B, 0x353A42, 0x383D46, 0x353A43, 0x454B55, 0x4A505A,
+    0xECEEF1, 0xD4D7DC, 0xA3A8B0, 0x7E848D, 0x5C626B, 0xC4C8CF, 0xAEB3BB,
+    0xC9706A, 0xC9A55E, 0x7FA97A, 0x5A2420, 0x5A4313, 0x2D4A2A,
+    0x8FA9C4, 0x6F8BA8, 0xB9A27A, 0x9DB89A,
+    89, // 35 %
+};
+
+static const struct vel_theme vel_theme_light = {
+    0xC9CED6, 0xECEEF1, 0xB4BAC3, 0xF7F8FA, 0xE3E6EA, 0xEEF0F3, 0xD5D9DF, 0xFFFFFF,
+    0xF0F3F7, 0xFBFBFC, 0xDDE2E8, 0xE1E4E8, 0xE4E7EB, 0xE0E4E9, 0xCDD3DA, 0xC3C9D1,
+    0x1B1F24, 0x2B3038, 0x555C66, 0x6E757F, 0xA4AAB2, 0x4A515B, 0x6B727C,
+    0xD9746D, 0xD6AE5E, 0x7FAE79, 0x5A2420, 0x5A4313, 0x2D4A2A,
+    0x4F6F91, 0x5C7FA3, 0x8A6C38, 0x4F7A4B,
+    46, // 18 %
+};
+
+// sizes (pixels at 100 %)
+#define THEME_TITLE_H       30  // window title bar, plus a 1 px TITLE_LINE under it
+#define THEME_CONTROL_D     12  // the round window controls' diameter
+#define THEME_CONTROL_X0    18  // the controls' centres from the window's left edge
+#define THEME_CONTROL_STEP  19
+#define THEME_CONTROL_HIT   20  // the square around each centre that a click hits
+#define THEME_TITLE_RESERVE 70  // kept free beside the centred title
+#define THEME_RADIUS_WINDOW 8
+#define THEME_RADIUS_MENU   8
+#define THEME_RADIUS_ITEM   5
+#define THEME_PANEL_H       26
+#define THEME_FONT_UI       12  // the UI font's pixel size; small 11, heading 15
+#define THEME_FONT_SMALL    11
+#define THEME_FONT_HEADING  15
+#define THEME_MIN_W         200 // the smallest window
+#define THEME_MIN_H         120
