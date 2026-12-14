@@ -2,6 +2,7 @@
 #define _GNU_SOURCE // program_invocation_short_name
 #include <dirent.h>
 #include <errno.h>
+#include "settings.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -30,6 +31,7 @@ static void tip_fire(vui_window *win, void *ctx);
 static vui_widget *tip_owner(vui_widget *w);
 static void dirty_rect(vui_window *win, int x, int y, int width, int height);
 static void theme_tick(vui_window *win, void *ctx);
+static void tell_reload(void);
 static void menubar_pick(void *item, int index);
 static void scale_check(void);
 
@@ -1636,32 +1638,14 @@ static bool first_taken;                 // the descriptors 3-6 are the first wi
 // every pixel 2x2 into wm's buffer, so every widget, font and image is twice as big and the pointer is divided by
 // two. shortcut: whole-number scales only, by repeating pixels, so text is blocky, not redrawn at the larger size
 static int scale_wanted = 1;
-static long long scale_seen = -1;
+static int double_click_ms = 400; // M37d: double-click in the settings
 
-static bool scale_path(char *path, size_t size)
-{
-    const char *home = getenv("HOME");
-    return home && snprintf(path, size, "%s/.config/scale", home) < (int)size;
-}
-
-// reads the file when it changed; true if the wanted scale did
+// the scale (and the double-click time) from the settings; true if the wanted scale changed
 static bool scale_load(void)
 {
-    char path[PATH_MAX + 32];
-    struct stat st;
-    long long stamp = 0;
-    int s = 1;
-    if (scale_path(path, sizeof(path)) && stat(path, &st) == 0)
-    {
-        stamp = (long long)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
-        FILE *f = fopen(path, "r");
-        if (f)
-            fscanf(f, "%d", &s), fclose(f);
-    }
-    if (stamp == scale_seen)
-        return false;
-    scale_seen = stamp;
-    s = s >= 2 ? 2 : 1;
+    long dc = vel_setting_int("double-click", 400);
+    double_click_ms = dc >= 150 && dc <= 1500 ? (int)dc : 400;
+    int s = vel_setting_int("scale", 1) >= 2 ? 2 : 1;
     bool changed = s != scale_wanted;
     scale_wanted = s;
     return changed;
@@ -1696,19 +1680,17 @@ int vui_scale(void)
     return scale_wanted;
 }
 
+static void tell_reload(void) // M37d: wm and every other program read the settings again
+{
+    if (nwindows > 0)
+        wm_window_send(&windows[0]->wm, WM_REQ_RELOAD, 0, NULL);
+}
+
 void vui_scale_set(int scale)
 {
-    char dir[PATH_MAX + 32], path[PATH_MAX + 32];
-    if (!scale_path(path, sizeof(path)))
-        return;
-    snprintf(dir, sizeof(dir), "%s", path);
-    *strrchr(dir, '/') = '\0';
-    mkdir(dir, 0700);
-    FILE *f = fopen(path, "w");
-    if (f)
-        fprintf(f, "%d\n", scale >= 2 ? 2 : 1), fclose(f);
-    scale_seen = -1; // two changes in one clock tick have the same time
+    vel_setting_set("scale", scale >= 2 ? "2" : "1");
     scale_check();
+    tell_reload();
 }
 
 // repeats the logical rows y0 to y1 into wm's buffer
@@ -1760,8 +1742,7 @@ vui_window *vui_window_new(const char *title, int width, int height)
     win->root->win = win;
     ((struct box *)win->root)->padding = 8;
     ((struct box *)win->root)->spacing = 6;
-    theme_load(); // M32c: the user's theme, and a check once a second for a change
-    vui_timer(win, 1000, true, theme_tick, NULL);
+    theme_load(); // the user's theme; WM_RELOAD reads it again (M37d)
     windows[nwindows++] = win;
     wm_window_send(&win->wm, WM_REQ_APP, 0, program_invocation_short_name); // M37c: the dock groups windows by program
     return win;
@@ -1974,7 +1955,7 @@ static void on_pointer(vui_window *win, int x, int y, int buttons)
             }
             e.type = VUI_POINTER_DOWN;
             long long now = now_ms();
-            bool again = now - win->last_down_ms < 400 && b == win->last_down_button
+            bool again = now - win->last_down_ms < double_click_ms && b == win->last_down_button
                          && abs(x - win->last_down_x) <= 4 && abs(y - win->last_down_y) <= 4;
             e.clicks = again && win->last_down_ms >= 0 ? 2 : 1;
             win->last_down_ms = e.clicks == 2 ? -1 : now; // a third press starts over
@@ -2101,6 +2082,11 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
                 menubar_pick(win->menu_items[e->a].bar_item, win->menu_items[e->a].item);
         }
         else if (win->on_event)
+            win->on_event(win, e, win->event_ctx);
+        break;
+    case WM_RELOAD:
+        theme_tick(NULL, NULL);
+        if (win->on_event) // the panel reads its own settings too
             win->on_event(win, e, win->event_ctx);
         break;
     case WM_CLOSE:
@@ -2657,10 +2643,8 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
 }
 
 // ---- themes (M32c) ----
-// The theme is the word in ~/.config/theme, "light" (the default) or "dark". Every window checks the file's
-// time once a second and every window of the program is drawn again when it changes, so a running app follows
-// Settings without a restart. shortcut: a poll (one stat a second per window) instead of a change notification;
-// no scale factor (the font and the widgets' sizes are fixed pixels).
+// The theme is `theme` in the settings (<velos/settings.h>), "light" or "dark" (the default). A program that changes a
+// setting sends WM_REQ_RELOAD; every window gets WM_RELOAD and the program draws its windows again (M37d).
 
 // the widgets' colours from the desktop's palette (M37a, theme.h)
 static struct vui_theme from_palette(const struct vel_theme *t)
@@ -2674,35 +2658,18 @@ static struct vui_theme from_palette(const struct vel_theme *t)
                                .knob_ring = t == &vel_theme_light ? t->outline : t->text_strong, .icon = t->icon };
 }
 
-static long long theme_seen = -1; // the file's time when it was last read
-
-static bool theme_path(char *path, size_t n)
-{
-    const char *home = getenv("HOME");
-    return home && snprintf(path, n, "%s/.config/theme", home) < (int)n;
-}
-
-// the theme in the file now; false if it is unchanged since the last call (a missing file is the dark theme)
+// the theme in the settings now; false if it is the one already in use
 static bool theme_load(void)
 {
-
-    char path[PATH_MAX + 32], word[16] = "";
-    struct stat st;
-    long long stamp = 0;
-    if (theme_path(path, sizeof(path)) && stat(path, &st) == 0)
-    {
-        stamp = (long long)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec;
-        FILE *f = fopen(path, "r");
-        if (f)
-            fscanf(f, "%15s", word), fclose(f);
-    }
-    if (stamp == theme_seen)
-        return false;
-    theme_seen = stamp;
-    vui_theme = from_palette(strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark);
-    return true;
+    char word[16];
+    vel_setting("theme", word, sizeof(word), "dark");
+    struct vui_theme t = from_palette(strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark);
+    bool changed = memcmp(&t, &vui_theme, sizeof(t)) != 0;
+    vui_theme = t;
+    return changed;
 }
 
+// WM_RELOAD: the scale, double-click time and theme again
 static void theme_tick(vui_window *win, void *ctx)
 {
     (void)win, (void)ctx;
@@ -2715,17 +2682,9 @@ static void theme_tick(vui_window *win, void *ctx)
 
 void vui_theme_set(const char *name)
 {
-    char dir[PATH_MAX + 32], path[PATH_MAX + 32];
-    if (!theme_path(path, sizeof(path)))
-        return;
-    snprintf(dir, sizeof(dir), "%s", path);
-    *strrchr(dir, '/') = '\0';
-    mkdir(dir, 0700);
-    FILE *f = fopen(path, "w");
-    if (f)
-        fprintf(f, "%s\n", strcmp(name, "dark") == 0 ? "dark" : "light"), fclose(f);
-    theme_seen = -1; // two changes in one clock tick have the same time
+    vel_setting_set("theme", strcmp(name, "light") == 0 ? "light" : "dark");
     theme_tick(NULL, NULL);
+    tell_reload();
 }
 
 // ---- menus (M32b) ----

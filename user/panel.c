@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
+#include <velos/settings.h>
 #include "sound.h"
 #include "wm.h"
 
@@ -36,6 +37,8 @@ static struct {
     char title[24], app[24];
 } windows[MAX_WINDOWS];
 static void build_dock(void);
+static vui_window *dock; // M37c
+static bool autohide;
 static void dock_tick(void);
 
 // the volume applet (M32b): - and + change the master volume of the sound server by 10 and say so in a notification.
@@ -57,7 +60,7 @@ static void on_volume(vui_widget *w, void *step)
     refresh();
 }
 
-// every 5 s (M32c): the volume and the network address in the labels, and the time zone from ~/.config/timezone (a
+// every 5 s (M32c) and on WM_RELOAD: the volume and the network address in the labels, and the time zone (timezone in the settings, a
 // POSIX TZ string, e.g. CET-1CEST,M3.5.0,M10.5.0/3). shortcut: only the panel's own clock follows the zone; programs
 // started later by wm don't
 static void set_label(vui_widget *label, char *shown, size_t size, const char *text)
@@ -90,15 +93,8 @@ static void refresh(void)
         fclose(f);
     set_label(net_label, net, sizeof(net), text);
 
-    char path[PATH_MAX + 32], tz[64] = "";
-    const char *home = getenv("HOME");
-    f = home && snprintf(path, sizeof(path), "%s/.config/timezone", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
-    if (f)
-    {
-        if (fgets(tz, sizeof(tz), f))
-            tz[strcspn(tz, "\n")] = '\0';
-        fclose(f);
-    }
+    char tz[64];
+    vel_setting("timezone", tz, sizeof(tz), "");
     if (strcmp(tz, zone) != 0)
     {
         snprintf(zone, sizeof(zone), "%s", tz);
@@ -225,6 +221,15 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
 {
     (void)w;
     (void)ctx;
+    if (e->type == WM_RELOAD) // M37d: Settings changed something
+    {
+        refresh();
+        bool hide = vel_setting_int("dock-autohide", 0) == 1;
+        if (dock && hide != autohide)
+            vui_window_dock(dock, hide);
+        autohide = hide;
+        return;
+    }
     if (e->type == WM_FORCE_QUIT)
     {
         on_vel(VEL_FORCE_QUIT, NULL);
@@ -385,17 +390,15 @@ static void on_date(vui_widget *w, void *ctx)
 }
 
 // ---- the dock (M37c) ----
-// ~/.config/dock: a line per pinned program (its file in /usr/share/apps), and "autohide" to hide it until the pointer
-// reaches the bottom. shortcut: tiles show the program's name, not an icon (there are no icons yet)
+// ~/.config/dock: a line per pinned program (its file in /usr/share/apps); dock-autohide in the settings hides it until
+// the pointer reaches the bottom. shortcut: tiles show the program's name, not an icon (there are no icons yet)
 #define MAX_TILES 24
 #define TILE_H 40
 
-static vui_window *dock;
 static vui_widget *dock_row;
 static struct app { char file[32], name[32], exec[64], prog[24]; } apps[MAX_APPS];
 static int napps, npinned;
 static char pinned[MAX_APPS][32];
-static bool autohide;
 static long long launched_ms[MAX_APPS]; // the dock started it: its dot blinks until a window shows, 10 s at most
 
 struct tile {
@@ -501,7 +504,6 @@ static void load_pins(void)
 {
     char path[PATH_MAX + 32], line[64];
     npinned = 0;
-    autohide = false;
     FILE *f = home_file(path, sizeof(path), "dock") ? fopen(path, "r") : NULL;
     if (f == NULL) // the first log in
     {
@@ -513,9 +515,7 @@ static void load_pins(void)
     while (fgets(line, sizeof(line), f) && npinned < MAX_APPS)
     {
         line[strcspn(line, "\n")] = '\0';
-        if (strcmp(line, "autohide") == 0)
-            autohide = true;
-        else if (line[0])
+        if (line[0])
             snprintf(pinned[npinned++], sizeof(pinned[0]), "%s", line);
     }
     fclose(f);
@@ -535,8 +535,6 @@ static void save_pins(void)
         return;
     for (int i = 0; i < npinned; i++)
         fprintf(f, "%s\n", pinned[i]);
-    if (autohide)
-        fprintf(f, "autohide\n");
     fclose(f);
 }
 
@@ -757,10 +755,7 @@ static void dock_tick(void)
             load_apps();
         apps_seen = apps_now;
         pins_seen = pins_now;
-        bool was = autohide;
         load_pins();
-        if (dock && was != autohide)
-            vui_window_dock(dock, autohide);
         build_dock();
     }
     for (vui_widget *w = dock_row ? dock_row->first : NULL; w; w = w->next)
@@ -812,6 +807,7 @@ int main(void)
     clock_label = vui_label(bar, "00:00");
     vui_on_event(win, on_wm_event, NULL);
     load_pins();
+    autohide = vel_setting_int("dock-autohide", 0) == 1;
     dock = vui_window_new("dock", 0, 0); // M37c: wm puts it at the bottom
     if (dock)
     {

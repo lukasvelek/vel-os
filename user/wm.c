@@ -32,6 +32,7 @@
 #include "stb_image.h" // the desktop picture (M32c); the viewer's stb_image, built once (build/user/vui/stbi.o)
 #include "vui/font8x16.h"
 #include "stb_truetype.h" // the titles' font (M37a): libvui's stb_truetype, built once (build/user/vui/stb.o)
+#include "settings.h"
 #include "theme.h"
 #include "wm.h"
 
@@ -82,8 +83,9 @@ static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ
 static char drag_label[64];
 static char note[48];                    // M32b: the notification on the screen, if any
 static long long note_until;
-static const struct vel_theme *theme = &vel_theme_dark; // M37a: the palette, from ~/.config/theme (read_wallpaper)
-static uint32_t wallpaper = 0x2B3038; // the desktop colour (DESKTOP): read_wallpaper
+static const struct vel_theme *theme = &vel_theme_dark; // M37a: the palette, theme in the settings (read_settings)
+static uint32_t wallpaper = 0x2B3038; // the desktop colour (DESKTOP): read_settings
+static void read_settings(void);
 static int hover_controls = -1; // the window whose three controls the pointer is over: they show their glyphs
 static uint32_t *wall_px;     // the desktop picture, screen sized, or NULL (load_wall)
 static char wall_path[PATH_MAX];
@@ -108,9 +110,11 @@ static int pointer_in = -1;               // the client the pointer was last rep
 static int dirty_lo = 0, dirty_hi = 1 << 30; // rows to draw again: everything, at first
 static int exit_status;
 static int layout;                        // index in layouts[]
-// the key held down, repeated after REPEAT_DELAY and then every REPEAT_RATE ms, to the window that has the keys
-#define REPEAT_DELAY 400
-#define REPEAT_RATE  35
+// the key held down, repeated after repeat_delay and then every repeat_rate ms, to the window that has the keys
+// (M37d: from the settings, key-delay and key-rate)
+static int repeat_delay = 400, repeat_rate = 35;
+static int pointer_speed = 2;     // M37d: relative motion times speed / 2
+static bool natural_scroll;       // the wheel turns the other way
 static int repeat_code, repeat_target = -1;
 static long long repeat_due;
 static bool quit;
@@ -1064,6 +1068,12 @@ static void read_requests(int idx)
                 if (c->w > 0 && !c->panel && !c->popup)
                     tell_panel(idx, true);
                 break;
+            case WM_REQ_RELOAD: // M37d: the settings changed: wm's own, then every window's
+                read_settings();
+                for (int i = 0; i < MAX_CLIENTS; i++)
+                    if (clients[i].pid != 0)
+                        tell(&clients[i], WM_RELOAD, 0, 0, 0);
+                break;
             case WM_REQ_CLOSE: // M37c: the dock's Quit
                 if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && !clients[r.width].panel)
                     tell(&clients[r.width], WM_CLOSE, 0, 0, 0);
@@ -1454,7 +1464,7 @@ static int repeat_tick(void)
     while (repeat_due <= now)
     {
         send_key(repeat_code, true);
-        repeat_due += REPEAT_RATE;
+        repeat_due += repeat_rate;
     }
     return (int)(repeat_due - now);
 }
@@ -1476,10 +1486,8 @@ static void finish_drag(void)
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
 }
 
-// M32c: the desktop colour is the hex number in ~/.config/wallpaper (default 204060), read again every 5 s with the
-// idle time. shortcut: a plain colour; a picture would need a decoder in wm
-
-// the picture: the file named in ~/.config/wallpaper-image, scaled to cover the screen (the middle kept)
+// the desktop colour (wallpaper in the settings, RRGGBB; default the theme's DESKTOP) and picture (wallpaper-image:
+// a file scaled to cover the screen, the middle kept)
 
 static void load_wall(const char *path)
 {
@@ -1506,42 +1514,40 @@ static void load_wall(const char *path)
     dirty(0, screen.height);
 }
 
-static void read_wallpaper(void)
+static int idle_secs;
+
+// M37d: wm's settings (<velos/settings.h>), at the start and on WM_REQ_RELOAD
+static void read_settings(void)
 {
-    char path[PATH_MAX + 32], pic[PATH_MAX] = "";
-    const char *home = getenv("HOME");
-    FILE *f = home && snprintf(path, sizeof(path), "%s/.config/wallpaper", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
-    char word[16] = "";
-    FILE *t = home && snprintf(path, sizeof(path), "%s/.config/theme", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
-    if (t)
-        fscanf(t, "%15s", word), fclose(t);
+    char word[16], pic[PATH_MAX];
+    vel_setting("theme", word, sizeof(word), "dark");
     const struct vel_theme *want = strcmp(word, "light") == 0 ? &vel_theme_light : &vel_theme_dark;
     if (want != theme)
     {
         theme = want;
         dirty(0, screen.height);
     }
+    char hex[16];
     unsigned c = theme->desktop;
-    if (f)
-    {
-        if (fscanf(f, "%x", &c) != 1)
-            c = theme->desktop;
-        fclose(f);
-    }
-    if (c != wallpaper)
+    if (vel_setting("wallpaper", hex, sizeof(hex), "") && sscanf(hex, "%x", &c) != 1)
+        c = theme->desktop;
+    if ((c & 0xFFFFFF) != wallpaper)
     {
         wallpaper = c & 0xFFFFFF;
         dirty(0, screen.height);
     }
-    f = home && snprintf(path, sizeof(path), "%s/.config/wallpaper-image", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
-    if (f)
-    {
-        if (fgets(pic, sizeof(pic), f))
-            pic[strcspn(pic, "\n")] = '\0';
-        fclose(f);
-    }
+    vel_setting("wallpaper-image", pic, sizeof(pic), "");
     if (strcmp(pic, wall_path) != 0)
         load_wall(pic);
+    long v = vel_setting_int("lock-idle", 0);
+    idle_secs = v > 0 && v < 100000 ? (int)v : 0;
+    v = vel_setting_int("key-delay", 400);
+    repeat_delay = v >= 100 && v <= 2000 ? (int)v : 400;
+    v = vel_setting_int("key-rate", 35);
+    repeat_rate = v >= 10 && v <= 500 ? (int)v : 35;
+    v = vel_setting_int("pointer-speed", 2);
+    pointer_speed = v >= 1 && v <= 4 ? (int)v : 2;
+    natural_scroll = vel_setting_int("natural-scroll", 0) == 1;
 }
 
 // M32c: ~/.config/autostart, one command line per line, started with the session (after its programs)
@@ -1560,27 +1566,13 @@ static void run_autostart(void)
         fclose(f);
 }
 
-// M32c: the seconds of no input after which wm locks, from the file ~/.config/lock-idle (0 or no file: never).
-// shortcut: read again at most every 5 s; the greeter's wm (root, no such file) never locks
+// M32c: the seconds of no input after which wm locks, lock-idle in the settings (0: never); the greeter's wm (root,
+// no settings) never locks
 static long long last_input_ms;
 
 static int idle_seconds(void)
 {
-    static long long read_at = -100000;
-    static int seconds;
-    long long now = now_ms();
-    if (now - read_at >= 5000)
-    {
-        read_at = now;
-        read_wallpaper();
-        char path[PATH_MAX + 32];
-        const char *home = getenv("HOME");
-        FILE *f = home && snprintf(path, sizeof(path), "%s/.config/lock-idle", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
-        seconds = 0;
-        if (f)
-            fscanf(f, "%d", &seconds), fclose(f);
-    }
-    return seconds > 0 ? seconds : 0;
+    return idle_secs;
 }
 
 // Print Screen (M32c): the screen as it is now (the picture wm last drew, with the pointer if wm draws it) to
@@ -1611,12 +1603,21 @@ static bool handle_input(void)
             struct sys_input_event *e = &evs[i];
             int old_x = px, old_y = py;
             last_input_ms = now_ms();
+            static int rest_x, rest_y; // what speed / 2 left over
             if (e->type == SYS_EV_REL && e->code == SYS_REL_X)
-                px += e->value;
+            {
+                rest_x += e->value * pointer_speed;
+                px += rest_x / 2;
+                rest_x %= 2;
+            }
             else if (e->type == SYS_EV_REL && e->code == SYS_REL_Y)
-                py += e->value;
+            {
+                rest_y += e->value * pointer_speed;
+                py += rest_y / 2;
+                rest_y %= 2;
+            }
             else if (e->type == SYS_EV_REL && e->code == SYS_REL_WHEEL)
-                scroll(e->value);
+                scroll(natural_scroll ? -e->value : e->value);
             else if (e->type == SYS_EV_ABS && e->code == SYS_ABS_X) // a tablet (QEMU's usb-tablet)
                 px = e->value;
             else if (e->type == SYS_EV_ABS && e->code == SYS_ABS_Y)
@@ -1684,7 +1685,7 @@ static bool handle_input(void)
                 {
                     repeat_code = e->code;
                     repeat_target = top();
-                    repeat_due = now_ms() + REPEAT_DELAY;
+                    repeat_due = now_ms() + repeat_delay;
                 }
                 else if (!e->value && e->code == repeat_code)
                     repeat_code = 0;
@@ -1785,6 +1786,7 @@ int main(int argc, char **argv)
     move_hw_cursor();
 
     last_input_ms = now_ms();
+    read_settings();
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
             fprintf(stderr, "wm: cannot start %s\n", programs[i][0]);

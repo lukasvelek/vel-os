@@ -72,7 +72,7 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test greeter lock
+CRYPT_BINS := login sudo test greeter lock passwd
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -83,7 +83,7 @@ VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
 VUI_BINS := paint test term greeter panel edit files view taskman settings store lock
 VUI_STB := build/user/vui/stb.o
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/font8x16.h user/vui/stb_truetype.h $(SYSROOT)/include/velos/wm.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -Iuser/vui -c $< -o $@
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
@@ -97,11 +97,14 @@ $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 # M37a: the desktop's colours and sizes (user/vui/theme.h) for wm, the panel and other programs, as <velos/theme.h>
 $(SYSROOT)/include/velos/theme.h: user/vui/theme.h $(MLIBC)
 	cp $< $@
-build/user/wm.o: user/vui/theme.h
-$(VUI_LIB): $(SYSROOT)/include/velos/theme.h
+# M37d: the settings file's reader (user/vui/settings.h) as <velos/settings.h>
+$(SYSROOT)/include/velos/settings.h: user/vui/settings.h $(MLIBC)
+	cp $< $@
+build/user/wm.o: user/vui/theme.h user/vui/settings.h
+$(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB)
 $(VUI_BINS:%=build/root/bin/%): $(VUI_LIB)
-$(VUI_BINS:%=build/user/%.o): $(SYSROOT)/include/velos/vui.h
+$(VUI_BINS:%=build/user/%.o): $(SYSROOT)/include/velos/vui.h $(SYSROOT)/include/velos/settings.h $(SYSROOT)/include/velos/theme.h
 # the image viewer: stb_image, built without warnings, into the viewer only
 build/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
 	@mkdir -p $(dir $@)
@@ -258,7 +261,7 @@ IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PO
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /bin/sudo mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
+PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms

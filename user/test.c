@@ -33,6 +33,8 @@
 #include <shadow.h>
 #include <grp.h>
 #include "crypt.h"
+#include <velos/settings.h>
+#include <pwd.h>
 #include "raw_syscall.h"
 #include "png.h"
 #include "sound.h"
@@ -1525,19 +1527,74 @@ static int vui_client(void)
         VCHECK(look_pick == 1);
         vui_window_close(look);
     }
-    // M32c: the theme is saved in ~/.config/theme and the window is drawn again
+    // M32c: the theme is saved (M37d: in ~/.config/vel/settings) and the window is drawn again
     setenv("HOME", "/tmp", 1);
     int before_theme = vui_presents(win);
     vui_theme_set("dark");
     char word[16] = "";
-    FILE *tf = fopen("/tmp/.config/theme", "r");
-    if (tf)
-        fscanf(tf, "%15s", word), fclose(tf);
+    vel_setting("theme", word, sizeof(word), "");
     VCHECK(vui_theme.bg == 0x2F343C && strcmp(word, "dark") == 0 && vui_update(win) == 0 && vui_presents(win) == before_theme + 1);
     vui_theme_set("light");
     VCHECK(vui_theme.bg == 0xF7F8FA);
     printf(bad == 0 ? "vui-client: ok\n" : "vui-client: %d failed\n", bad);
     return bad != 0;
+}
+
+// M37d: the settings file (M32c's files move into it once) and passwd
+static void test_settings(void)
+{
+    unlink("/tmp/mighome/.config/vel/settings"); // (a second run of the tests)
+    rmdir("/tmp/mighome/.config/vel");
+    mkdir("/tmp/mighome", 0700);
+    mkdir("/tmp/mighome/.config", 0700);
+    write_file("/tmp/mighome/.config/theme", "light\n");
+    write_file("/tmp/mighome/.config/timezone", "UTC0\n");
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    setenv("HOME", "/tmp/mighome", 1);
+    char theme[16], zone[16];
+    vel_setting("theme", theme, sizeof(theme), "dark");
+    vel_setting("timezone", zone, sizeof(zone), "");
+    check(strcmp(theme, "light") == 0 && strcmp(zone, "UTC0") == 0 && access("/tmp/mighome/.config/theme", F_OK) != 0
+          && access("/tmp/mighome/.config/vel/settings", R_OK) == 0, "settings: M32c's files move into ~/.config/vel/settings");
+    vel_setting_set("key-delay", "300");
+    vel_setting_set("theme", "dark");
+    vel_setting("theme", theme, sizeof(theme), "");
+    vel_setting("timezone", zone, sizeof(zone), "");
+    check(vel_setting_int("key-delay", 0) == 300 && strcmp(theme, "dark") == 0 && strcmp(zone, "UTC0") == 0,
+          "settings: a key is set, changed and kept beside the others");
+    if (old_home)
+        setenv("HOME", old_home, 1), free(old_home);
+    else
+        unsetenv("HOME");
+
+    // passwd: the user changes their password (the current one first) and full name; root's copies are put back after
+    static char shadow[4096], passwd_file[4096];
+    char out[256];
+    if (read_file("/etc/shadow", shadow, sizeof(shadow)) < 0 || read_file("/etc/passwd", passwd_file, sizeof(passwd_file)) < 0)
+        return check(false, "passwd: /etc/shadow and /etc/passwd read");
+    char *pw[] = { "/bin/passwd", NULL };
+    capture_uid = 1000;
+    capture_input = "wrong\nnew-pw\nnew-pw\n";
+    int bad = run_capture(pw, out, sizeof(out));
+    capture_input = "user\nnew-pw\nnew-pw\n";
+    int good = run_capture(pw, out, sizeof(out));
+    char *gecos[] = { "/bin/passwd", "-f", "Vel User", NULL };
+    capture_input = NULL;
+    int named = run_capture(gecos, out, sizeof(out));
+    char *broken[] = { "/bin/passwd", "-f", "a:b", NULL };
+    int refused = run_capture(broken, out, sizeof(out));
+    capture_uid = -1;
+    struct spwd *sp = getspnam("user");
+    char hash[SHA512_CRYPT_MAX];
+    bool changed = sp != NULL && sha512_crypt("new-pw", sp->sp_pwdp, hash) != NULL && strcmp(hash, sp->sp_pwdp) == 0;
+    struct passwd *pwd = getpwnam("user");
+    bool full = pwd != NULL && pwd->pw_gecos && strcmp(pwd->pw_gecos, "Vel User") == 0;
+    struct stat st;
+    check(!exited_with(bad, 0) && exited_with(good, 0) && changed, "passwd: the current password is needed, then the new one is stored hashed");
+    check(exited_with(named, 0) && full && !exited_with(refused, 0), "passwd -f: the full name is stored, a colon is refused");
+    check(stat("/etc/shadow", &st) == 0 && (st.st_mode & 07777) == 0600 && st.st_uid == 0, "passwd: /etc/shadow stays root's, 0600");
+    write_file("/etc/shadow", shadow);
+    write_file("/etc/passwd", passwd_file);
 }
 
 static void test_graphics(void)
@@ -1645,30 +1702,25 @@ static void test_graphics(void)
     check(exited_with(status, 0) && strcmp(out, "wm-lock: ok\n") == 0, "wm: Ctrl+Alt+L locks, only the right password unlocks (/bin/lock)");
     printf("%s", out);
     mkdir("/tmp/lockhome", 0700);
-    mkdir("/tmp/lockhome/.config", 0700);
-    FILE *idle_file = fopen("/tmp/lockhome/.config/lock-idle", "w");
-    if (idle_file)
-        fputs("2\n", idle_file), fclose(idle_file);
     setenv("HOME", "/tmp/lockhome", 1);
+    vel_setting_set("lock-idle", "2");
     char *idlewm[] = { "/bin/wm", "/bin/test", "--wm-idle", NULL };
     status = run_capture(idlewm, out, sizeof(out));
     unsetenv("HOME");
-    check(exited_with(status, 0) && strcmp(out, "wm-idle: ok\n") == 0, "wm: the screen locks after the idle time in ~/.config/lock-idle");
+    check(exited_with(status, 0) && strcmp(out, "wm-idle: ok\n") == 0, "wm: the screen locks after the idle time in the settings (lock-idle)");
     printf("%s", out);
-    unlink("/tmp/confhome/.config/wallpaper-image"); // (a second run of the tests)
     mkdir("/tmp/confhome", 0700);
-    mkdir("/tmp/confhome/.config", 0700);
-    FILE *conf = fopen("/tmp/confhome/.config/wallpaper", "w");
-    if (conf)
-        fputs("123456\n", conf), fclose(conf);
-    conf = fopen("/tmp/confhome/.config/autostart", "w");
+    setenv("HOME", "/tmp/confhome", 1);
+    vel_setting_set("wallpaper", "123456");
+    vel_setting_set("wallpaper-image", ""); // (a second run of the tests)
+    FILE *conf = fopen("/tmp/confhome/.config/autostart", "w");
     if (conf)
         fputs("# a comment\n/bin/test --autostarted\n", conf), fclose(conf);
     setenv("HOME", "/tmp/confhome", 1);
     char *confwm[] = { "/bin/wm", "/bin/test", "--wm-conf", NULL };
     status = run_capture(confwm, out, sizeof(out));
     unsetenv("HOME");
-    check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop has the colour in ~/.config/wallpaper; ~/.config/autostart programs start");
+    check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop has the colour in the settings; ~/.config/autostart programs start");
     printf("%s", out);
     // a picture over the colour: a 2x2 PPM covers the screen with its one colour
     FILE *pic = fopen("/tmp/confhome/pic.ppm", "w");
@@ -1679,14 +1731,12 @@ static void test_graphics(void)
             fwrite("\x65\x43\x21", 1, 3, pic);
         fclose(pic);
     }
-    conf = fopen("/tmp/confhome/.config/wallpaper-image", "w");
-    if (conf)
-        fputs("/tmp/confhome/pic.ppm\n", conf), fclose(conf);
     setenv("HOME", "/tmp/confhome", 1);
+    vel_setting_set("wallpaper-image", "/tmp/confhome/pic.ppm");
     char *picwm[] = { "/bin/wm", "/bin/test", "--wm-pic", NULL };
     status = run_capture(picwm, out, sizeof(out));
     unsetenv("HOME");
-    check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop shows the picture named in ~/.config/wallpaper-image");
+    check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop shows the picture named in the settings");
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
@@ -4606,6 +4656,7 @@ int main(int argc, char **argv)
     GROUP(test_shared_memory);
     GROUP(test_memory_pressure);
     GROUP(test_userland);
+    GROUP(test_settings);
     GROUP(test_sandbox);
     GROUP(test_media);
     GROUP(test_vsvc);
