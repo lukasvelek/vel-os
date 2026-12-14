@@ -18,6 +18,7 @@ struct area {
 
 static vui_widget *name_box;
 static struct area *area;
+static bool unsaved; // M37b: closing (or a log out) asks first
 
 static bool cont(char c) { return ((unsigned char)c & 0xC0) == 0x80; }
 
@@ -91,6 +92,7 @@ static void insert(struct area *a, const char *s, size_t n)
     memcpy(a->buf + a->cur, s, n);
     a->len += n;
     a->cur += n;
+    unsaved = true;
 }
 
 static void erase(struct area *a, size_t from, size_t to)
@@ -98,6 +100,7 @@ static void erase(struct area *a, size_t from, size_t to)
     memmove(a->buf + from, a->buf + to, a->len - to);
     a->len -= to - from;
     a->cur = from;
+    unsaved = true;
 }
 
 static int rows(struct area *a) { return (a->w.h - 2 * PAD) / ROW; }
@@ -257,6 +260,7 @@ static void load(const char *path, void *ctx)
     area->len = fread(area->buf, 1, area->cap - 1, f); // shortcut: the first 64 KiB of a file
     fclose(f);
     area->cur = area->top = 0;
+    unsaved = false;
     vui_invalidate(&area->w);
 }
 
@@ -270,8 +274,30 @@ static void save(const char *path, void *ctx)
         return;
     }
     vui_textbox_set_text(name_box, path);
-    fwrite(area->buf, 1, area->len, f);
-    fclose(f);
+    bool ok = fwrite(area->buf, 1, area->len, f) == area->len;
+    if (fclose(f) == 0 && ok)
+        unsaved = false;
+    else
+        vui_message_box("Save", "Writing that file failed.");
+}
+
+static void quit_now(void *win)
+{
+    vui_quit(win);
+}
+
+// the close box, or wm asking every window to close for a log out
+static void on_close(vui_window *win, void *ctx)
+{
+    (void)ctx;
+    if (!unsaved)
+    {
+        vui_quit(win);
+        return;
+    }
+    char text[128];
+    snprintf(text, sizeof(text), "Close without saving the changes to %s?", vui_textbox_text(name_box));
+    vui_confirm("Unsaved changes", text, quit_now, win);
 }
 
 static void on_open(vui_widget *w, void *ctx)
@@ -329,6 +355,7 @@ int main(int argc, char **argv)
     if (argc > 1)
         load(argv[1], NULL);
     vui_on_drop(win, on_drop, NULL);
+    vui_on_close(win, on_close, NULL);
     vui_focus(&area->w);
     return vui_run(win);
 }

@@ -1,4 +1,5 @@
 // libvui (M26g): see vui.h. One file: the window and event loop, drawing, and the built-in widgets.
+#define _GNU_SOURCE // program_invocation_short_name
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,12 +30,13 @@ static void tip_fire(vui_window *win, void *ctx);
 static vui_widget *tip_owner(vui_widget *w);
 static void dirty_rect(vui_window *win, int x, int y, int width, int height);
 static void theme_tick(vui_window *win, void *ctx);
+static void menubar_pick(void *item, int index);
 static void scale_check(void);
 
 struct vui_theme vui_theme = { // theme.h's dark palette until theme_load reads the file
     .bg = 0x2F343C, .fg = 0xD4D7DC, .button = 0x353A43, .button_hot = 0x3B414B, .button_down = 0x454B55,
     .border = 0x4A505A, .field = 0x1C1F24, .field_fg = 0xD4D7DC, .accent = 0x8FA9C4, .accent_fg = 0x1C1F24,
-    .disabled = 0x5C626B,
+    .disabled = 0x5C626B, .strong = 0xECEEF1, .accent_on = 0x6F8BA8, .knob = 0xECEEF1, .knob_ring = 0xECEEF1, .icon = 0xC4C8CF,
 };
 
 struct timer {
@@ -74,6 +76,8 @@ struct vui_window {
     int tip_x, tip_y, tip_w;    // where (the height is one line)
     vui_window_cb on_close;
     void *close_ctx;
+    struct { void *bar_item; int item; } menu_items[32]; // M37b: its menubar items as wm (and the panel) know them
+    int nmenu_items;
     vui_key_cb on_key;
     void *key_ctx;
     vui_event_cb on_event;
@@ -652,6 +656,34 @@ void vui_label_set_text(vui_widget *label, const char *text)
     vui_changed(label);
 }
 
+// A rectangle with corners of radius r cut (UI.md's shapes); covered or not, no blending, like wm's
+static void fill_round(vui_window *win, int x, int y, int w, int h, int r, uint32_t colour)
+{
+    r = imin(r, imin(w, h) / 2);
+    for (int row = 0; row < h; row++)
+    {
+        int d = row < r ? r - row : row >= h - r ? row - (h - r) + 1 : 0, cut = 0; // d: rows into a corner
+        if (d > 0) // a pixel is in when its centre is in the circle: (2r-2c-1)^2 + (2d-1)^2 <= 4r^2
+            while (cut < r && (2 * r - 2 * cut - 1) * (2 * r - 2 * cut - 1) + (2 * d - 1) * (2 * d - 1) > 4 * r * r)
+                cut++;
+        vui_fill(win, x + cut, y + row, w - 2 * cut, 1, colour);
+    }
+}
+
+// fill_round with a 1 px outline when `ring` differs from the face
+static void fill_round_ring(vui_window *win, int x, int y, int w, int h, int r, uint32_t face, uint32_t ring)
+{
+    if (ring == face)
+        return fill_round(win, x, y, w, h, r, face);
+    fill_round(win, x, y, w, h, r, ring);
+    fill_round(win, x + 1, y + 1, w - 2, h - 2, r - 1, face);
+}
+
+void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour)
+{
+    fill_round(win, x, y, width, height, radius, colour);
+}
+
 // ---- button ----
 
 struct button {
@@ -659,26 +691,23 @@ struct button {
     char *text;
     vui_callback on_click;
     void *ctx;
-    bool hot, down;
+    bool hot, down, is_default;
 };
 
 static void button_measure(vui_widget *w, int *pw, int *ph)
 {
-    *pw = vui_text_width(((struct button *)w)->text) + 24;
-    *ph = VUI_FONT_H + 12;
+    *pw = vui_text_width(((struct button *)w)->text) + 24; // UI.md: 12 px each side, 26 high
+    *ph = 26;
 }
 
 static void button_draw(vui_widget *w)
 {
     struct button *b = (struct button *)w;
-    uint32_t face = b->down ? vui_theme.button_down : b->hot ? vui_theme.button_hot : vui_theme.button;
-    vui_fill(w->win, w->x, w->y, w->w, w->h, face);
-    vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
-    if (vui_has_focus(w))
-        vui_frame(w->win, w->x + 1, w->y + 1, w->w - 2, w->h - 2, vui_theme.accent);
-    int off = b->down; // pressed: the label moves a pixel
-    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2 + off, w->y + (w->h - VUI_FONT_H) / 2 + off, b->text,
-             vui_theme.fg);
+    uint32_t face = b->down ? vui_theme.button_down : b->is_default ? vui_theme.accent_on
+                    : b->hot ? vui_theme.button_hot : vui_theme.button;
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, face, vui_has_focus(w) ? vui_theme.accent : face);
+    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2, w->y + (w->h - VUI_FONT_H) / 2, b->text,
+             b->is_default ? vui_theme.strong : vui_theme.fg);
 }
 
 static int button_event(vui_widget *w, const struct vui_event *e)
@@ -746,6 +775,20 @@ vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_cli
     return &b->base;
 }
 
+void vui_button_set_text(vui_widget *button, const char *text)
+{
+    struct button *b = (struct button *)button;
+    free(b->text);
+    b->text = xstrdup(text);
+    vui_changed(button);
+}
+
+void vui_button_set_default(vui_widget *button)
+{
+    ((struct button *)button)->is_default = true;
+    vui_invalidate(button);
+}
+
 // ---- checkbox ----
 
 struct checkbox {
@@ -756,23 +799,27 @@ struct checkbox {
     void *ctx;
 };
 
-#define CHECK 14
+#define TOGGLE_W 30 // UI.md's toggle: 30 x 16, a 12 px knob 2 px in
+#define TOGGLE_H 16
 
 static void checkbox_measure(vui_widget *w, int *pw, int *ph)
 {
-    *pw = CHECK + 6 + vui_text_width(((struct checkbox *)w)->text);
+    *pw = vui_text_width(((struct checkbox *)w)->text) + 12 + TOGGLE_W;
     *ph = VUI_FONT_H + 4;
 }
 
 static void checkbox_draw(vui_widget *w)
 {
     struct checkbox *c = (struct checkbox *)w;
-    int by = w->y + (w->h - CHECK) / 2;
-    vui_fill(w->win, w->x, by, CHECK, CHECK, vui_theme.field);
-    vui_frame(w->win, w->x, by, CHECK, CHECK, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    int tx = w->x + w->w - TOGGLE_W, ty = w->y + (w->h - TOGGLE_H) / 2;
+    uint32_t track = c->checked ? vui_theme.accent_on : vui_theme.border;
+    fill_round_ring(w->win, tx, ty, TOGGLE_W, TOGGLE_H, TOGGLE_H / 2, track, vui_has_focus(w) ? vui_theme.accent : track);
+    int kx = c->checked ? tx + TOGGLE_W - 14 : tx + 2;
     if (c->checked)
-        vui_fill(w->win, w->x + 3, by + 3, CHECK - 6, CHECK - 6, vui_theme.accent);
-    vui_text(w->win, w->x + CHECK + 6, w->y + (w->h - VUI_FONT_H) / 2, c->text, vui_theme.fg);
+        fill_round_ring(w->win, kx, ty + 2, 12, 12, 6, vui_theme.knob, vui_theme.knob_ring);
+    else
+        fill_round(w->win, kx, ty + 2, 12, 12, 6, vui_theme.icon);
+    vui_text(w->win, w->x, w->y + (w->h - VUI_FONT_H) / 2, c->text, vui_theme.fg);
 }
 
 static void checkbox_toggle(vui_widget *w)
@@ -827,6 +874,106 @@ void vui_checkbox_set(vui_widget *checkbox, bool checked)
     }
 }
 
+// ---- slider (M37a) ----
+
+struct slider {
+    vui_widget base;
+    int min, max, value;
+    vui_callback on_change;
+    void *ctx;
+    bool drag;
+};
+
+#define THUMB 14 // UI.md: a 14 px thumb on a 4 px track
+
+static void slider_measure(vui_widget *w, int *pw, int *ph)
+{
+    (void)w;
+    *pw = 120;
+    *ph = THUMB + 2;
+}
+
+static int slider_x(vui_widget *w) // the thumb's left edge
+{
+    struct slider *s = (struct slider *)w;
+    return w->x + (s->max > s->min ? (int)((long)(s->value - s->min) * (w->w - THUMB) / (s->max - s->min)) : 0);
+}
+
+static void slider_draw(vui_widget *w)
+{
+    int tx = slider_x(w), ty = w->y + (w->h - THUMB) / 2, cy = w->y + w->h / 2 - 2;
+    fill_round(w->win, w->x, cy, w->w, 4, 2, vui_theme.border);
+    fill_round(w->win, w->x, cy, tx - w->x + THUMB / 2, 4, 2, vui_theme.accent);
+    fill_round_ring(w->win, tx, ty, THUMB, THUMB, THUMB / 2, vui_theme.knob, vui_has_focus(w) ? vui_theme.accent : vui_theme.knob_ring);
+}
+
+static void slider_move(vui_widget *w, int value)
+{
+    struct slider *s = (struct slider *)w;
+    value = imax(s->min, imin(s->max, value));
+    if (value == s->value)
+        return;
+    s->value = value;
+    vui_invalidate(w);
+    if (s->on_change)
+        s->on_change(w, s->ctx);
+}
+
+static int slider_event(vui_widget *w, const struct vui_event *e)
+{
+    struct slider *s = (struct slider *)w;
+    int span = s->max - s->min, step = imax(1, span / 20);
+    switch (e->type)
+    {
+    case VUI_POINTER_DOWN:
+        if (e->button != 0)
+            return 0;
+        s->drag = true;
+        /* fall through */
+    case VUI_POINTER_MOVE:
+        if (s->drag && w->w > THUMB)
+            slider_move(w, s->min + (int)((long)(e->x - w->x - THUMB / 2) * span / (w->w - THUMB)));
+        return 1;
+    case VUI_POINTER_UP:
+        s->drag = false;
+        return 1;
+    case VUI_KEY:
+        if (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT)
+        {
+            slider_move(w, s->value + (e->key == VUI_KEY_LEFT ? -step : step));
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static const struct vui_ops slider_ops = { slider_measure, NULL, slider_draw, slider_event, NULL };
+
+vui_widget *vui_slider(vui_widget *parent, int min, int max, int value, vui_callback on_change, void *ctx)
+{
+    struct slider *s = new_widget(sizeof(*s), parent, &slider_ops);
+    s->min = min;
+    s->max = max > min ? max : min;
+    s->value = imax(s->min, imin(s->max, value));
+    s->on_change = on_change;
+    s->ctx = ctx;
+    s->base.flags = VUI_FOCUSABLE;
+    return &s->base;
+}
+
+int vui_slider_value(vui_widget *slider)
+{
+    return ((struct slider *)slider)->value;
+}
+
+void vui_slider_set(vui_widget *slider, int value)
+{
+    struct slider *s = (struct slider *)slider;
+    s->value = imax(s->min, imin(s->max, value));
+    vui_invalidate(slider);
+}
+
 // ---- clipboard ----
 // A text clipboard shared by the user's programs: the file /tmp/clipboard-<uid>, at most 64 KiB.
 // shortcut: no notification when it changes, and anyone who can read the user's files sees it
@@ -877,6 +1024,7 @@ struct textbox {
 };
 
 #define FIELD_PAD 4
+#define TEXT_PAD 8 // UI.md's text field: 8 px each side
 
 // the text's bytes: boundaries between characters (UTF-8; a byte that isn't valid is a character)
 static int tb_next(struct textbox *t, int i)
@@ -915,7 +1063,7 @@ static void textbox_scroll(vui_widget *w)
     struct textbox *t = (struct textbox *)w;
     if (w->w == 0)
         return; // not laid out yet: layout scrolls
-    int inner = w->w - 2 * FIELD_PAD - 2; // room for the cursor
+    int inner = w->w - 2 * TEXT_PAD - 2; // room for the cursor
     if (t->cur < t->scroll)
         t->scroll = t->cur;
     while (t->scroll < t->cur && tb_width(t, t->scroll, t->cur) > inner)
@@ -924,8 +1072,8 @@ static void textbox_scroll(vui_widget *w)
 
 static void textbox_measure(vui_widget *w, int *pw, int *ph)
 {
-    *pw = ((struct textbox *)w)->columns * VUI_FONT_W + 2 * FIELD_PAD;
-    *ph = VUI_FONT_H + 2 * FIELD_PAD;
+    *pw = ((struct textbox *)w)->columns * VUI_FONT_W + 2 * TEXT_PAD;
+    *ph = 26; // UI.md's text field
 }
 
 static void textbox_layout(vui_widget *w)
@@ -936,9 +1084,8 @@ static void textbox_layout(vui_widget *w)
 static void textbox_draw(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
-    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
-    vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
-    int x0 = w->x + FIELD_PAD, y = w->y + FIELD_PAD, x = x0, right = w->x + w->w - FIELD_PAD;
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
+    int x0 = w->x + TEXT_PAD, y = w->y + (w->h - VUI_FONT_H) / 2, x = x0, right = w->x + w->w - TEXT_PAD;
     int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
     for (int i = t->scroll; i < t->len && x < right; i = tb_next(t, i))
     {
@@ -1004,7 +1151,7 @@ static void textbox_insert(struct textbox *t, const char *text, int n)
 static int textbox_column(vui_widget *w, int x) // the nearest gap between characters
 {
     struct textbox *t = (struct textbox *)w;
-    int at = x - w->x - FIELD_PAD, acc = 0, i = t->scroll;
+    int at = x - w->x - TEXT_PAD, acc = 0, i = t->scroll;
     for (; i < t->len; i = tb_next(t, i))
     {
         int adv = tb_adv(t, i);
@@ -1616,6 +1763,7 @@ vui_window *vui_window_new(const char *title, int width, int height)
     theme_load(); // M32c: the user's theme, and a check once a second for a change
     vui_timer(win, 1000, true, theme_tick, NULL);
     windows[nwindows++] = win;
+    wm_window_send(&win->wm, WM_REQ_APP, 0, program_invocation_short_name); // M37c: the dock groups windows by program
     return win;
 }
 
@@ -1647,6 +1795,22 @@ void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx)
 void vui_window_panel(vui_window *win)
 {
     wm_window_send(&win->wm, WM_REQ_PANEL, 0, NULL);
+}
+
+void vui_window_dock(vui_window *win, bool autohide)
+{
+    wm_window_send(&win->wm, WM_REQ_DOCK, autohide, NULL);
+}
+
+void vui_window_fit(vui_window *win)
+{
+    win->sized = false; // measured again: the window takes its content's size
+    win->need_layout = true;
+}
+
+void vui_window_popup(vui_window *win)
+{
+    wm_window_send(&win->wm, WM_REQ_POPUP, 0, NULL);
 }
 
 void vui_quit(vui_window *win)
@@ -1929,6 +2093,15 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         win->active = e->a != 0;
         if (win->focus)
             vui_invalidate(win->focus);
+        break;
+    case WM_MENU:
+        if (e->c == 1) // an item picked in the panel
+        {
+            if (e->a >= 0 && e->a < win->nmenu_items)
+                menubar_pick(win->menu_items[e->a].bar_item, win->menu_items[e->a].item);
+        }
+        else if (win->on_event)
+            win->on_event(win, e, win->event_ctx);
         break;
     case WM_CLOSE:
         if (win->on_close)
@@ -2263,7 +2436,7 @@ vui_window *vui_message_box(const char *title, const char *text)
     if (win)
     {
         vui_label(vui_root(win), text);
-        vui_button(vui_root(win), "OK", message_ok, win);
+        vui_button_set_default(vui_button(vui_root(win), "OK", message_ok, win));
         modal_win = win;
     }
     return win;
@@ -2300,7 +2473,7 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
     c->win = win, c->yes = yes, c->ctx = ctx;
     vui_label(vui_root(win), text);
     vui_widget *row = vui_hbox(vui_root(win));
-    vui_button(row, "Yes", confirm_yes, c);
+    vui_button_set_default(vui_button(row, "Yes", confirm_yes, c));
     vui_button(row, "No", confirm_no, c);
     modal_win = win;
     return win;
@@ -2475,7 +2648,7 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     d->name = vui_textbox(row, 24);
     vui_expand(d->name);
     vui_textbox_on_enter(d->name, dialog_choose, d);
-    vui_button(row, save ? "Save" : "Open", dialog_choose, d);
+    vui_button_set_default(vui_button(row, save ? "Save" : "Open", dialog_choose, d));
     vui_button(row, "Cancel", dialog_cancel, d);
     dialog_show(d);
     vui_focus(d->name);
@@ -2493,9 +2666,12 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
 static struct vui_theme from_palette(const struct vel_theme *t)
 {
     return (struct vui_theme){ .bg = t->window, .fg = t->text, .button = t->tile, .button_hot = t->hover,
-                               .button_down = t->tile_pressed, .border = t->control_off, .field = t->content_dark,
+                               .button_down = t->tile_pressed, .border = t->control_off, .field = t->chrome,
                                .field_fg = t->text, .accent = t->accent, .accent_fg = t->content_dark,
-                               .disabled = t->text_faint };
+                               .disabled = t->text_faint, .strong = t->text_strong, .accent_on = t->accent_on,
+                               // UI.md: in light mode the knobs are white with a 1 px OUTLINE ring
+                               .knob = t == &vel_theme_light ? 0xFFFFFF : t->text_strong,
+                               .knob_ring = t == &vel_theme_light ? t->outline : t->text_strong, .icon = t->icon };
 }
 
 static long long theme_seen = -1; // the file's time when it was last read
@@ -2892,11 +3068,29 @@ vui_widget *vui_menubar(vui_widget *parent)
     return bar;
 }
 
-// `items` must stay valid (a static array). shortcut: the item is not freed; the menu opens at the pointer, not under the button
+static void menubar_pick(void *item, int index)
+{
+    struct menubar_item *m = item;
+    m->cb(index, m->ctx);
+}
+
+// `items` must stay valid (a static array). shortcut: the item is not freed; the menu opens at the pointer, not under the button.
+// M37b: the items also go to wm, which shows them in the panel while the window has the keys
+// shortcut: the window keeps its own menubar too, and has no separators, submenus or shortcuts in its menus
 vui_widget *vui_menubar_add(vui_widget *bar, const char *label, const char *const *items, int count, vui_menu_cb cb, void *ctx)
 {
     struct menubar_item *m = xcalloc(sizeof(*m));
     *m = (struct menubar_item){ label, items, count, cb, ctx };
+    vui_window *win = bar->win;
+    for (int i = 0; i < count && win->nmenu_items < 32; i++)
+    {
+        struct wm_request r = { .type = WM_REQ_MENU, .height = win->nmenu_items, .y0 = win->nmenu_items == 0 };
+        snprintf(r.text, sizeof(r.text), "%s\t%s", label, items[i]);
+        if (write(win->wm.requests, &r, sizeof(r)) != sizeof(r))
+            break;
+        win->menu_items[win->nmenu_items].bar_item = m;
+        win->menu_items[win->nmenu_items++].item = i;
+    }
     return vui_button(bar, label, menubar_open, m);
 }
 

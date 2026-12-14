@@ -75,9 +75,18 @@
 // WM_REQ_KILL: (M37b, panel only) Force quit: the program of window `width` (a WM_WINDOW id) is killed (SIGKILL); its
 //   windows go away. A window of a program wm didn't start (a second window opened over WM_SOCKET) is left alone.
 // WM_REQ_LOCK: (M37b, panel only) locks the screen, as Ctrl+Alt+L does.
+// WM_REQ_MENU: (M37b) one item of the window's menus, `text` "Menu\tItem" (23 bytes are kept), `height` its number
+//   (0, 1, ... in order; `y0` = 1 starts the list again); wm passes them to the panel while the window has the keys
+// WM_REQ_MENU_PICK: (panel only) the user picked item `height` of window `width`'s menus: wm sends it a WM_MENU.
+// WM_REQ_DOCK: (M37c) before the first present: this window is the dock: no bar, centred at the bottom, on top; maximized
+//   windows end above it. `width` = 1: it hides until the pointer reaches the bottom 2 px (sent again to change it)
+// WM_REQ_APP: (M37c) the window's program name (`text`), for the dock (wm knows it already for programs it started)
+// WM_REQ_CLOSE: (M37c, panel and dock only) sends window `width` a WM_CLOSE, as its close control does
+// WM_REQ_QUIT asks every window to close first (WM_CLOSE) and ends wm when they are gone; if one is still open
+//   after 30 s (its program asked about unsaved work and the user kept it), the log out is cancelled.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
        WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY,
-       WM_REQ_KILL, WM_REQ_LOCK };
+       WM_REQ_KILL, WM_REQ_LOCK, WM_REQ_MENU, WM_REQ_MENU_PICK, WM_REQ_DOCK, WM_REQ_APP, WM_REQ_CLOSE };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -86,7 +95,7 @@ struct wm_request {
     char text[64];                  // TITLE and SPAWN: NUL-terminated (longer ones are cut)
 };
 
-enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE, WM_DROP };
+enum { WM_KEY = 1, WM_POINTER, WM_CLOSE, WM_FOCUS, WM_WINDOW, WM_SCROLL, WM_RESIZE, WM_DROP, WM_MENU, WM_FORCE_QUIT, WM_APP };
 struct wm_event {
     uint32_t type;
     int32_t a, b, c; // WM_KEY: a = Linux key code, b = 1 pressed, 0 released; a held key repeats as presses.
@@ -102,6 +111,10 @@ struct wm_event {
                      //   it): redraw at that size and present it (a program that ignores this keeps its size)
                      // WM_WINDOW (to the panel): window a opened or changed (b = 1; 2 if it is minimized) or is gone (b = 0);
                      //   c = 1 if it has the keys; text is its title
+                     // WM_MENU (M37b): to a window (c = 1): item a of its menus was picked. To the panel (c = 0): item a of window b's
+                     //   menus, text "Menu\tItem"; a = -1: window b's menus start again (b = -1: no window has the keys)
+                     // WM_FORCE_QUIT (to the panel): Ctrl+Alt+Esc was pressed
+                     // WM_APP (to the panel, M37c): window a's program is `text`; sent before each WM_WINDOW that opens or changes it
     char text[24];
 };
 
@@ -240,6 +253,8 @@ static inline int wm_notify(const char *text)     { return wm_send(WM_REQ_NOTIFY
 static inline int wm_drag(const char *label)      { return wm_send(WM_REQ_DRAG, 0, label); }
 static inline int wm_kill(uint32_t id)            { return wm_send(WM_REQ_KILL, id, NULL); }
 static inline int wm_lock(void)                   { return wm_send(WM_REQ_LOCK, 0, NULL); }
+static inline int wm_close(uint32_t id)           { return wm_send(WM_REQ_CLOSE, id, NULL); }
+static inline int wm_menu_pick(uint32_t id, uint32_t item) { struct wm_request r = { .type = WM_REQ_MENU_PICK, .width = id, .height = item }; return write(WM_FD_REQUESTS, &r, sizeof(r)) == sizeof(r) ? 0 : -1; }
 
 static inline int wm_event(struct wm_event *e)
 {

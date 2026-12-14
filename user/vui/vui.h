@@ -108,10 +108,17 @@ vui_widget *vui_label(vui_widget *parent, const char *text);
 void vui_label_set_text(vui_widget *label, const char *text);
 
 vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx);
+void vui_button_set_default(vui_widget *button); // the dialog's default: ACCENT_ON
+void vui_button_set_text(vui_widget *button, const char *text);
 
 vui_widget *vui_checkbox(vui_widget *parent, const char *text, bool checked, vui_callback on_toggle, void *ctx);
 bool vui_checkbox_checked(vui_widget *checkbox);
-void vui_checkbox_set(vui_widget *checkbox, bool checked); // does not call on_toggle
+void vui_checkbox_set(vui_widget *checkbox, bool checked); // does not call on_toggle (drawn as UI.md's toggle, right of the text)
+
+// A slider from min to max (M37a); on_change runs as it moves (arrow keys move it a twentieth)
+vui_widget *vui_slider(vui_widget *parent, int min, int max, int value, vui_callback on_change, void *ctx);
+int vui_slider_value(vui_widget *slider);
+void vui_slider_set(vui_widget *slider, int value); // does not call on_change
 
 vui_widget *vui_textbox(vui_widget *parent, int columns); // a line of text, columns wide at least
 void vui_textbox_set_password(vui_widget *tb, bool password); // shows * for each character
@@ -201,10 +208,12 @@ void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int heig
 // ---- drawing, for draw ops; clipped to the window and to what is being redrawn ----
 struct vui_theme {
     uint32_t bg, fg, button, button_hot, button_down, border, field, field_fg, accent, accent_fg, disabled;
+    uint32_t strong, accent_on, knob, knob_ring, icon; // M37a: default button, toggle on, knobs (ring = knob: none), knob off
 };
 extern struct vui_theme vui_theme; // change it before building the widgets, or call vui_changed on them
 void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour);
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour); // 1 pixel outline
+void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour); // corners cut
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
@@ -237,6 +246,9 @@ void vui_list_on_drag(vui_widget *list, vui_list_drag_cb cb, void *ctx);
 void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx);
 // this window is the desktop's panel (WM_REQ_PANEL in wm.h): call it before the first vui_update
 void vui_window_panel(vui_window *win);
+void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM_REQ_DOCK); again to change auto-hide
+void vui_window_fit(vui_window *win);   // its size follows its content again at the next update
+void vui_window_popup(vui_window *win); // before its first update: no bar, at the pointer, closed by a click elsewhere (M37b)
 
 // timers and descriptors, so that programs never write their own loop. Callbacks run from vui_run.
 int vui_timer(vui_window *win, int ms, bool repeat, vui_window_cb cb, void *ctx); // returns an id, or -1 when full

@@ -55,13 +55,17 @@ struct client {
     char title[32];     // shown in its bar
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
-    bool panel;         // the panel: no bar, at (0, 0), on top of everything
+    bool panel;         // the panel: no bar, at (0, 0), on top of everything (and the dock)
+    bool dock;          // M37c: the dock: like the panel, centred at the bottom
+    char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
     bool minimized, maximized;
     bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
     bool lock;          // the lock screen (M32c): the only window shown and given input while wm is locked
     int sx, sy;         // maximized: where and how big the window was
     uint32_t sw, sh;
     int cursor;         // the shape it asked for
+    char menus[32][24]; // M37b: its menu items (WM_REQ_MENU), "Menu\tItem"
+    int nmenus;
     uint8_t partial[sizeof(struct wm_request)]; // a request read in part
     size_t npartial;
 };
@@ -69,6 +73,8 @@ struct client {
 static struct client clients[MAX_CLIENTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
+static int dock_idx = -1;                // M37c: the dock, a second surface of the panel's program
+static bool dock_autohide, dock_up;      // auto-hide: shown only while the pointer is at the bottom or over it
 static bool locked;                      // M32c: only the lock screen is drawn and gets input
 static int lock_idx = -1;                // the client wm started as the lock screen; -1 while it is being restarted
 static int popup_idx = -1;                // at most one popup
@@ -108,6 +114,8 @@ static int layout;                        // index in layouts[]
 static int repeat_code, repeat_target = -1;
 static long long repeat_due;
 static bool quit;
+static long long quit_deadline;          // M37b: a log out waits for the windows to close until then (0: none asked)
+static int menus_shown = -1;             // the window whose menus the panel shows
 
 // pointer shapes (WM_CURSOR_*, then the ones wm uses for the frame): the arrow is X black and . white;
 // the others are X only and get a white outline when drawn
@@ -148,6 +156,25 @@ static void dirty_window(struct client *c)
 static int top_edge(void)
 {
     return panel_idx >= 0 ? (int)clients[panel_idx].h : 0;
+}
+
+#define DOCK_GAP 6 // the dock floats this far above the bottom
+
+static bool dock_shown(void)
+{
+    return dock_idx >= 0 && clients[dock_idx].w > 0 && !locked && (!dock_autohide || dock_up);
+}
+
+// where windows end: above the dock (the whole screen when it hides itself)
+static int bottom_edge(void)
+{
+    return dock_idx >= 0 && clients[dock_idx].w > 0 && !dock_autohide ? clients[dock_idx].y - DOCK_GAP : (int)screen.height;
+}
+
+// the panel and the dock are the shell: they may raise, hide, close and kill windows
+static bool is_shell(int idx)
+{
+    return idx >= 0 && (idx == panel_idx || idx == dock_idx);
 }
 
 // ---- drawing, clipped to the screen and to rows [lo, hi) ----
@@ -412,6 +439,8 @@ static void redraw(void)
         draw_window(&clients[order[i]], i == norder - 1);
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx]);
+    if (dock_shown())
+        draw_picture(&clients[dock_idx]);
     if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0)
     {
         struct client *p = &clients[popup_idx];
@@ -479,7 +508,20 @@ static void tell_panel(int idx, bool open)
 {
     if (panel_idx < 0 || clients[panel_idx].pid == 0 || idx == panel_idx)
         return;
+    if (open)
+        send_event(&clients[panel_idx], WM_APP, idx, 0, 0, clients[idx].app);
     send_event(&clients[panel_idx], WM_WINDOW, idx, open ? (clients[idx].minimized ? 2 : 1) : 0, idx == focused, clients[idx].title);
+}
+
+// M37b: the panel shows window idx's menus (-1: none)
+static void show_menus(int idx)
+{
+    menus_shown = idx;
+    if (panel_idx < 0 || clients[panel_idx].pid == 0)
+        return;
+    send_event(&clients[panel_idx], WM_MENU, -1, idx, 0, NULL);
+    for (int i = 0; idx >= 0 && i < clients[idx].nmenus; i++)
+        send_event(&clients[panel_idx], WM_MENU, i, idx, 0, clients[idx].menus[i]);
 }
 
 // tells the window that lost the top, and the one that got it (WM_FOCUS)
@@ -498,6 +540,8 @@ static void update_focus(void)
         tell_panel(old, true);
     if (t >= 0)
         tell_panel(t, true);
+    if (t < 0 || (!clients[t].popup && !clients[t].lock)) // a menu that opens keeps the menus of the window under it
+        show_menus(t);
 }
 
 static void raise_window(int idx)
@@ -523,6 +567,9 @@ static void forget(int idx)
     struct client *c = &clients[idx];
     if (c->w > 0)
         dirty_window(c);
+    c->nmenus = 0;
+    if (menus_shown == idx)
+        show_menus(-1);
     int j = 0;
     for (int i = 0; i < norder; i++)
         if (order[i] != idx)
@@ -562,9 +609,10 @@ static void forget(int idx)
         relock = locked;
         dirty(0, screen.height);
     }
-    if (idx == panel_idx)
+    if (idx == panel_idx || idx == dock_idx)
     {
-        panel_idx = -1;
+        panel_idx = idx == panel_idx ? -1 : panel_idx;
+        dock_idx = idx == dock_idx ? -1 : dock_idx;
         dirty(0, screen.height);
     }
     else
@@ -612,7 +660,7 @@ static void maximize(int idx, bool on)
         c->sx = c->x; c->sy = c->y; c->sw = c->w; c->sh = c->h;
         c->x = 0;
         c->y = top_edge() + BAR;
-        tell(c, WM_RESIZE, screen.width, screen.height - c->y, 0);
+        tell(c, WM_RESIZE, screen.width, bottom_edge() - c->y, 0);
     }
     else
     {
@@ -700,6 +748,7 @@ static int spawn(int idx, char **argv)
     c->pid = pid;
     const char *name = strrchr(argv[0], '/');
     snprintf(c->title, sizeof(c->title), "%s", name ? name + 1 : argv[0]);
+    snprintf(c->app, sizeof(c->app), "%s", c->title);
     return 0;
 }
 
@@ -812,7 +861,7 @@ static void place(struct client *c)
     if (norder == 0)
     {
         c->x = ((int)screen.width - (int)c->w) / 2;
-        c->y = edge + ((int)screen.height - edge - (int)c->h) / 2;
+        c->y = edge + (bottom_edge() - edge - (int)c->h) / 2;
     }
     else
     {
@@ -858,6 +907,12 @@ static void present(int idx, const struct wm_request *r)
         c->h = r->height;
         if (first && !c->panel)
             place(c);
+        if (c->dock && !same) // centred at the bottom, whatever its size
+        {
+            c->x = ((int)screen.width - (int)c->w) / 2;
+            c->y = (int)screen.height - (int)c->h - DOCK_GAP;
+            dirty(0, screen.height); // the work area changed
+        }
         if (same)
             dirty(c->y + (int)y0, c->y + (int)y1);
         else
@@ -921,7 +976,7 @@ static void read_requests(int idx)
                 spawn_line(r.text);
                 break;
             case WM_REQ_RAISE:
-                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && clients[r.width].w > 0
+                if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && clients[r.width].w > 0
                     && !clients[r.width].panel)
                     raise_window(r.width);
                 break;
@@ -933,11 +988,11 @@ static void read_requests(int idx)
                 maximize(idx, r.width != 0);
                 break;
             case WM_REQ_MINIMIZE:
-                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0)
+                if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid != 0)
                     minimize_window(r.width);
                 break;
             case WM_REQ_KILL: // M37b: Force quit; wm notices the death as for any program that exits
-                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && !clients[r.width].panel
+                if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && !clients[r.width].panel
                     && !clients[r.width].lock)
                     kill(clients[r.width].pid, SIGKILL);
                 break;
@@ -981,12 +1036,54 @@ static void read_requests(int idx)
                     dirty(0, screen.height);
                 }
                 break;
-            case WM_REQ_QUIT:
+            case WM_REQ_QUIT: // the windows are asked to close; the main loop ends wm when they have
                 if (idx == panel_idx)
                 {
                     exit_status = (int)r.width;
-                    quit = true;
+                    quit_deadline = now_ms() + 30000;
+                    for (int i = 0; i < MAX_CLIENTS; i++)
+                        if (clients[i].pid > 0 && !clients[i].panel && !clients[i].lock)
+                            tell(&clients[i], WM_CLOSE, 0, 0, 0);
                 }
+                break;
+            case WM_REQ_DOCK: // M37c
+                if (dock_idx < 0 && c->w == 0 && !c->panel && !c->popup && !c->lock)
+                {
+                    dock_idx = idx;
+                    c->panel = c->dock = true;
+                    dock_autohide = r.width != 0;
+                }
+                else if (idx == dock_idx && dock_autohide != (r.width != 0))
+                {
+                    dock_autohide = r.width != 0;
+                    dirty(0, screen.height);
+                }
+                break;
+            case WM_REQ_APP:
+                snprintf(c->app, sizeof(c->app), "%s", r.text);
+                if (c->w > 0 && !c->panel && !c->popup)
+                    tell_panel(idx, true);
+                break;
+            case WM_REQ_CLOSE: // M37c: the dock's Quit
+                if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && !clients[r.width].panel)
+                    tell(&clients[r.width], WM_CLOSE, 0, 0, 0);
+                break;
+            case WM_REQ_MENU:
+                if (r.y0 == 1)
+                    c->nmenus = 0;
+                if (r.height == (uint32_t)c->nmenus && c->nmenus < 32)
+                {
+                    snprintf(c->menus[c->nmenus], sizeof(c->menus[0]), "%s", r.text);
+                    if (menus_shown == idx && panel_idx >= 0)
+                        send_event(&clients[panel_idx], WM_MENU, c->nmenus, idx, 0, c->menus[c->nmenus]);
+                    c->nmenus++;
+                }
+                else if (r.y0 == 1 && menus_shown == idx)
+                    show_menus(idx);
+                break;
+            case WM_REQ_MENU_PICK:
+                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && r.height < (uint32_t)clients[r.width].nmenus)
+                    tell(&clients[r.width], WM_MENU, (int)r.height, 0, 1);
                 break;
             default:
                 break; // a request from a newer client: ignored (and not acked)
@@ -1008,14 +1105,20 @@ static int top(void)
     return norder > 0 ? order[norder - 1] : -1;
 }
 
-static bool over_panel(int x, int y)
+// the panel or the dock under the pointer, or -1
+static int shell_at(int x, int y)
 {
     if (locked)
-        return false;
-    if (panel_idx < 0 || clients[panel_idx].w == 0)
-        return false;
-    struct client *c = &clients[panel_idx];
-    return x >= 0 && x < (int)c->w && y >= 0 && y < (int)c->h;
+        return -1;
+    if (panel_idx >= 0 && clients[panel_idx].w > 0 && x < (int)clients[panel_idx].w && y < (int)clients[panel_idx].h)
+        return panel_idx;
+    if (dock_shown())
+    {
+        struct client *c = &clients[dock_idx];
+        if (x >= c->x && x < c->x + (int)c->w && y >= c->y && y < c->y + (int)c->h)
+            return dock_idx;
+    }
+    return -1;
 }
 
 static bool in_picture(struct client *c, int x, int y)
@@ -1051,8 +1154,8 @@ static int cursor_wanted(void)
         return sizing_mode == 1 ? SHAPE_WE : sizing_mode == 2 ? SHAPE_NS : SHAPE_NWSE;
     if (dragging >= 0)
         return SHAPE_ARROW;
-    if (over_panel(px, py))
-        return clients[panel_idx].cursor;
+    if (shell_at(px, py) >= 0)
+        return clients[shell_at(px, py)].cursor;
     int t = window_at(px, py);
     if (t < 0)
         return SHAPE_ARROW;
@@ -1140,10 +1243,15 @@ static void set_resolution(const char *mode)
         struct client *c = &clients[i];
         if (c->pid == 0 || c->w == 0)
             continue;
-        if (c->panel)
+        if (c->dock)
+        {
+            c->x = ((int)screen.width - (int)c->w) / 2;
+            c->y = (int)screen.height - (int)c->h - DOCK_GAP;
+        }
+        else if (c->panel)
             tell(c, WM_RESIZE, screen.width, c->h, 0);
         else if (c->maximized)
-            tell(c, WM_RESIZE, screen.width, screen.height - top_edge() - BAR, 0);
+            tell(c, WM_RESIZE, screen.width, bottom_edge() - top_edge() - BAR, 0);
         else
         {
             if (c->x + (int)c->w > (int)screen.width)
@@ -1224,9 +1332,9 @@ static void click(bool left)
         }
         tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0); // a click elsewhere: the click goes on
     }
-    if (over_panel(px, py))
+    if (shell_at(px, py) >= 0)
     {
-        grab = panel_idx;
+        grab = shell_at(px, py);
         return;
     }
     int idx = window_at(px, py);
@@ -1283,7 +1391,7 @@ static void click(bool left)
 static void scroll(int notches)
 {
     int t = !locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py) ? popup_idx
-            : over_panel(px, py) ? panel_idx : window_at(px, py);
+            : shell_at(px, py) >= 0 ? shell_at(px, py) : window_at(px, py);
     if (t >= 0 && py >= clients[t].y)
         tell(&clients[t], WM_SCROLL, notches, px - clients[t].x, py - clients[t].y);
 }
@@ -1296,8 +1404,8 @@ static void report_pointer(void)
         t = grab;
     else if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
         t = popup_idx;
-    else if (over_panel(px, py))
-        t = panel_idx;
+    else if (shell_at(px, py) >= 0)
+        t = shell_at(px, py);
     else if (dragging < 0 && sizing < 0 && top() >= 0 && window_at(px, py) == top() && in_picture(&clients[top()], px, py))
         t = top();
     if (pointer_in >= 0 && pointer_in != t && clients[pointer_in].pid != 0)
@@ -1362,7 +1470,7 @@ static void finish_drag(void)
     dirty(py - 8, py + 40);
     if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
         t = popup_idx;
-    else if (!over_panel(px, py))
+    else if (shell_at(px, py) < 0)
         t = window_at(px, py);
     if (t >= 0 && t != src && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
@@ -1539,6 +1647,12 @@ static bool handle_input(void)
                         start_lock();
                     continue;
                 }
+                if (ctrl && alt && e->code == 1) // Ctrl+Alt+Esc: the panel's Force quit (M37b)
+                {
+                    if (e->value == 1 && !locked && panel_idx >= 0)
+                        tell(&clients[panel_idx], WM_FORCE_QUIT, 0, 0, 0);
+                    continue;
+                }
                 if (e->code == 1 && popup_idx >= 0 && !locked) // Escape closes a popup (M32b)
                 {
                     if (e->value == 1)
@@ -1590,6 +1704,15 @@ static bool handle_input(void)
                 py = py < 0 ? 0 : py >= (int)screen.height ? (int)screen.height - 1 : py;
                 pointer_moved(old_y);
                 move_hw_cursor();
+                if (dock_autohide && dock_idx >= 0) // M37c: the bottom 2 px show it; it hides when the pointer leaves it
+                {
+                    bool up = py >= (int)screen.height - 2 || (dock_up && py >= clients[dock_idx].y - DOCK_GAP);
+                    if (up != dock_up)
+                    {
+                        dock_up = up;
+                        dirty(clients[dock_idx].y, (int)screen.height);
+                    }
+                }
                 moved = true;
             }
         }
@@ -1682,6 +1805,19 @@ int main(int argc, char **argv)
             ;
         if (alive == 0 || quit)
             break;
+        if (quit_deadline) // M37b: a log out ends wm once only the panel (and the lock screen) are left
+        {
+            int left = 0;
+            for (int i = 0; i < MAX_CLIENTS; i++)
+                left += clients[i].pid > 0 && !clients[i].panel && !clients[i].lock;
+            if (left == 0)
+                break;
+            if (now_ms() >= quit_deadline)
+            {
+                quit_deadline = 0;
+                show_note(exit_status == 0 ? "Log out cancelled" : exit_status == WM_EXIT_REBOOT ? "Restart cancelled" : "Shut down cancelled");
+            }
+        }
         static long long lock_started_ms;
         if (relock && now_ms() - lock_started_ms >= 1000) // a lock screen that was killed: another, at most one a second
         {
