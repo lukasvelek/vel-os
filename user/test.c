@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <netinet/tcp.h>
 #include <sched.h>
 #include <signal.h>
@@ -3006,9 +3007,70 @@ static void test_epoll(void)
     close(s);
 }
 
+// inotify (M50a's, pulled forward for search and app bundles): create, write, rename and delete in a watched directory
+static int inotify_next(int fd, char *buf, int *pos, int *len, struct inotify_event **ev)
+{
+    if (*pos >= *len)
+    {
+        struct pollfd pf = { .fd = fd, .events = POLLIN };
+        if (poll(&pf, 1, 1000) != 1 || (*len = (int)read(fd, buf, 4096)) <= 0)
+            return 0;
+        *pos = 0;
+    }
+    *ev = (struct inotify_event *)(buf + *pos);
+    *pos += (int)sizeof(**ev) + (int)(*ev)->len;
+    return 1;
+}
+
+static void test_inotify(void)
+{
+    mkdir("/tmp/inw", 0755);
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    int wd = inotify_add_watch(fd, "/tmp/inw", IN_CREATE | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE);
+    check(fd >= 0 && wd > 0, "inotify_init1 and inotify_add_watch");
+    char buf[4096] __attribute__((aligned(8)));
+    check(read(fd, buf, sizeof(buf)) < 0 && errno == EAGAIN, "an empty inotify queue reads EAGAIN");
+
+    int f = open("/tmp/inw/a", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    write(f, "x", 1);
+    close(f);
+    rename("/tmp/inw/a", "/tmp/inw/b");
+    unlink("/tmp/inw/b");
+    mkdir("/tmp/inw/d", 0755);
+
+    const uint32_t want[] = { IN_CREATE, IN_CLOSE_WRITE, IN_MOVED_FROM, IN_MOVED_TO, IN_DELETE, IN_CREATE | IN_ISDIR };
+    const char *names[] = { "a", "a", "a", "b", "b", "d" };
+    int pos = 0, len = 0, good = 0;
+    uint32_t cookie = 0;
+    struct inotify_event *ev;
+    for (int i = 0; i < 6 && inotify_next(fd, buf, &pos, &len, &ev); i++)
+    {
+        if (ev->wd == wd && ev->mask == want[i] && strcmp(ev->name, names[i]) == 0)
+            good++;
+        else
+            printf("test: inotify event %d: wd %d mask %x name %s\n", i, ev->wd, ev->mask, ev->len ? ev->name : "");
+        if (ev->mask == IN_MOVED_FROM)
+            cookie = ev->cookie;
+        else if (ev->mask == IN_MOVED_TO && ev->cookie != cookie)
+            good--;
+    }
+    check(good == 6, "inotify reports create, close-write, a paired move and delete, with names");
+
+    check(inotify_rm_watch(fd, wd) == 0 && inotify_next(fd, buf, &pos, &len, &ev) && ev->mask == IN_IGNORED,
+          "inotify_rm_watch queues IN_IGNORED");
+    mkdir("/tmp/inw/e", 0755);
+    check(read(fd, buf, sizeof(buf)) < 0 && errno == EAGAIN, "a removed watch reports nothing");
+    check(inotify_add_watch(fd, "/tmp/nope-inw", IN_CREATE) < 0 && errno == ENOENT, "a watch on a missing path is ENOENT");
+    close(fd);
+    rmdir("/tmp/inw/d");
+    rmdir("/tmp/inw/e");
+    rmdir("/tmp/inw");
+}
+
 static void test_threads(void)
 {
     test_epoll();
+    test_inotify();
     test_fd_lifetime();
     pthread_t t[4];
     void *ret = NULL;

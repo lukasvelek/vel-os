@@ -116,6 +116,10 @@
 #define SYS_SHMCTL      98 // shmctl(id, IPC_STAT / IPC_SET / IPC_RMID, struct sys_shmid_ds *)
 #define SYS_UTIMENS    102 // utimens(path, atime, mtime): seconds, or SYS_UTIME_NOW / SYS_UTIME_OMIT (M37f); the owner or root
 #define SYS_UTIME_NOW  (-1)
+// inotify (M50a's, pulled forward): Linux's masks and struct inotify_event
+#define SYS_INOTIFY_INIT 103 // inotify_init(flags: SYS_SOCK_NONBLOCK, SYS_SOCK_CLOEXEC) -> fd
+#define SYS_INOTIFY_ADD  104 // inotify_add(fd, path, mask) -> watch descriptor
+#define SYS_INOTIFY_RM   105 // inotify_rm(fd, wd)
 #define SYS_UTIME_OMIT (-2)
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
@@ -144,6 +148,7 @@
 #define SYS_STAT_LINK       9 // a symlink (lstat, readdir)
 #define SYS_STAT_EPOLL      10
 #define SYS_STAT_EVENTFD    11
+#define SYS_STAT_INOTIFY    12
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
 #define SYS_TCGETS      0x5401     // struct sys_termios *

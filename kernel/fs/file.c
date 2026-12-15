@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "fs/file.h"
+#include "fs/inotify.h"
 #include "core/spinlock.h"
 #include "fs/devfs.h"
 #include "core/kprintf.h"
@@ -52,6 +53,8 @@ void file_unref(struct file *f)
 
     if (f->ops->close != NULL)
         f->ops->close(f);
+    if (f->written && f->path != NULL) // inotify: a file written through this open is done
+        inotify_path(f->path, IN_CLOSE_WRITE, 0);
     if (f->vnode != NULL)
         vfs_put(f->vnode);
     if (f->path != NULL)
@@ -87,6 +90,11 @@ static int64_t vnode_write(struct file *f, const void *buf, uint64_t len)
     if (n > 0)
         f->offset = at + n;
     mutex_unlock(&f->lock);
+    if (n > 0 && f->path != NULL)
+    {
+        f->written = true;
+        inotify_path(f->path, IN_MODIFY, 0);
+    }
     return n;
 }
 

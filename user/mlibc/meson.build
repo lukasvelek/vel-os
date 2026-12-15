@@ -28,6 +28,7 @@ libc_sources += files(
 	'signal.S',
 	'thread.cpp', # threads (M26b): the clone stub calls back into libc, so not in ld.so
 	'thread.S',
+	'inotify.cpp', # inotify (M50a's, pulled forward): mlibc's comes with its whole Linux option
 )
 
 if not no_headers
@@ -47,6 +48,7 @@ if not no_headers
 	endforeach
 	install_headers(abi_files, subdir: 'abi-bits', follow_symlinks: true)
 	install_headers('include/velos/syscall.h', subdir: 'velos')
+	install_headers('include/sys/inotify.h', subdir: 'sys')
 endif
 
 if not headers_only

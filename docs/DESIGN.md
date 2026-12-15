@@ -171,7 +171,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M48 | Proposed | Releases and project | The licence (§12; MIT or BSD-2 fits what is vendored) and a third-party notice file in the image for the GPL programs; CI (left in M30c) that runs `make test` on every push and builds the ports once a day with a cached tree; versioned releases: a tag builds an ISO and a raw USB image, a changelog from the milestone rows, and the update manifest of M36b from the same build; man pages for VEL OS's own commands (mandoc, M35a) | A pushed tag produces a release with an ISO, a USB image, a changelog and signed update files, without a manual step |
 | M49a | Planned | Swift: cross-compiled programs | Swift brings its own LLVM fork (swiftlang/llvm-project), so the M22 LLVM cannot be reused: build a Swift toolchain on the host (WSL) with a VEL OS target. Swift's static Linux SDK targets musl, which is close to mlibc: start from it (target `x86_64-unknown-linux-musl` with an mlibc sysroot, as Chromium does, or a `velos` OS in the compiler if the differences pile up). Static linking first (no `dlopen` of the runtime); libc++/libc++abi and libunwind from the LLVM port; the stdlib, then `swift-foundation` (FoundationEssentials needs no ICU; FoundationInternationalization ships its own ICU) and `libdispatch` on epoll and eventfd (M30b). Foundation's networking uses libcurl (M34a-1) | A Swift program built on the host with `swift build --swift-sdk velos` uses Foundation (files, JSON, dates, `URLSession` over https) and async/await, and runs on VEL OS |
 | M49b | Planned | Swift: native toolchain and apps | `swiftc`, `swift-driver` and SwiftPM running on VEL OS (they need `sqlite` and the build tools of M47b, git with https from M30c); a Swift package `VelUI` over libvui's C API (a module map for `<velos/vui.h>`, then Swift-friendly widgets and closures instead of callback-plus-ctx); one real app rewritten in Swift as the proof (the calculator of M37f) | `swift build` on VEL OS builds a package with a dependency fetched from git, and the Swift calculator opens from the dock |
-| M50a | Planned | Linux binaries: 64-bit ABI | Steam and Linux games are glibc programs built for Linux; recompiling them is not possible. A Linux personality in the kernel, like FreeBSD's Linuxulator (which runs Steam): ELF binaries with a Linux ABI note (or under `/compat/linux`) get Linux's syscall numbers, structs, errno values and signal layout; a Linux root in `/compat/linux` with glibc and `ld-linux-x86-64.so.2` from a distribution; `/proc` and `/sys` with what glibc, SDL and Mesa read (`/proc/self/maps`, `/proc/cpuinfo`, `/sys/devices/system/cpu`); `futex_waitv`, `memfd_create`, `timerfd`, `signalfd`, `inotify`, `prctl`, `clone3`. Needs M45a and M45b's shared anonymous memory | An unmodified Linux build of a SDL2 game and of `python3` from a distribution run from `/compat/linux` |
+| M50a | Planned | Linux binaries: 64-bit ABI | Steam and Linux games are glibc programs built for Linux; recompiling them is not possible. A Linux personality in the kernel, like FreeBSD's Linuxulator (which runs Steam): ELF binaries with a Linux ABI note (or under `/compat/linux`) get Linux's syscall numbers, structs, errno values and signal layout; a Linux root in `/compat/linux` with glibc and `ld-linux-x86-64.so.2` from a distribution; `/proc` and `/sys` with what glibc, SDL and Mesa read (`/proc/self/maps`, `/proc/cpuinfo`, `/sys/devices/system/cpu`); `futex_waitv`, `memfd_create`, `timerfd`, `signalfd`, `inotify`, `prctl`, `clone3`. Needs M45a and M45b's shared anonymous memory | An unmodified Linux build of a SDL2 game and of `python3` from a distribution run from `/compat/linux` | **As built (inotify, pulled forward for M53d and M54a):** `kernel/fs/inotify.c`: `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` with Linux's masks and `struct inotify_event` (mlibc's copy needs its whole Linux option, so VEL OS has its own `<sys/inotify.h>` and `user/mlibc/inotify.cpp`). The VFS reports create, delete, a paired move (one cookie), attribute changes, writes and the close after a write; the directory hears them with the name, the file itself without. Works with poll and epoll |
 | M50b | Planned | Linux binaries: 32-bit and desktop services | 32-bit x86 code: the Steam client for Linux has long needed 32-bit libraries, and older games are 32-bit (check what Valve ships when this starts). Compatibility mode in the kernel (a 32-bit code segment in the GDT, `int 0x80` and `sysenter` entries, a compat syscall table with 32-bit structs, 32-bit signal frames, addresses below 4 GiB); `/compat/linux` gets the i386 libraries. Then what Linux desktop programs expect around them: evdev-compatible `/dev/input/event*` (Linux `input_event`, `EVIOC*` ioctls, gamepads through USB HID) with a `libudev` that enumerates them, a PulseAudio-compatible server in front of soundd (or PipeWire's pulse server), D-Bus | A 32-bit Linux program runs; a USB gamepad works in a Linux SDL2 game with sound |
 | M50c | Planned | Linux binaries: X11 for compatibility | §7 keeps X11 and Wayland out of VEL OS's own desktop; for Linux programs there is no way around it, since Steam and nearly every game open an X11 or Wayland window. A rootless X server as a wm client (each X window a wm window, as XQuartz does on macOS) from Xorg's server code, with GLX and Vulkan's X11 surface on the M40 drivers; Wayland (Xwayland inside a small compositor in a wm window) only if X11 is not enough. It lives in `/compat/linux` and nothing of VEL OS uses it | A Linux X11 program and a Vulkan game from `/compat/linux` open as ordinary wm windows with the clipboard shared |
 | M50d | Planned | Steam | The Steam client in `/compat/linux`. Its runtime (pressure-vessel) starts games in a container made with bubblewrap, which needs user and mount namespaces (M38b); Proton (Wine) wants `futex_waitv` or `/dev/ntsync`, Vulkan (M40d), shared memory and 32-bit (M50b) for older games. Games with kernel anti-cheat will not run, and Valve does not support the platform: say so. Real hardware with an Intel or AMD GPU (M40b) is required; QEMU with venus is only for bring-up | Steam installs, logs in and updates; a native Linux game and a Windows game through Proton start and play with sound and a gamepad |
@@ -1520,7 +1520,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/arch/x86_64/apic.c:336` | IRQs are spread over CPUs round robin, not by load (no irqbalance); pin busy devices to CPUs if it matters |
 | `kernel/arch/x86_64/idt.c:185` | a file's read or write into the user's buffer that faults outside any area can't fail back to the call (only explicit user copies have the exception table), so it gets a page of its own and the process is killed |
 | `kernel/arch/x86_64/idt.h:23` | handlers get no argument, so a driver with several devices looks them up by irq; add a void * when one needs it |
-| `kernel/arch/x86_64/percpu.c:69` | without RDRAND this is the timestamp counter through splitmix64, which an attacker can guess; seed a real generator (RTC, interrupt timing) if that matters |
+| `kernel/arch/x86_64/percpu.c:70` | without RDRAND this is the timestamp counter through splitmix64, which an attacker can guess; seed a real generator (RTC, interrupt timing) if that matters |
 | `kernel/arch/x86_64/uacpi_port.c:180` | one ACPI interrupt (the SCI, an ISA IRQ) is all uACPI asks for on PCs; a table when there are more |
 | `kernel/arch/x86_64/uacpi_port.c:200` | the IOAPIC uses ISA defaults (edge, active high) unless the MADT overrides the IRQ; the SCI is level/active low, and firmware (QEMU too) gives it an override |
 | `kernel/arch/x86_64/uacpi_port.c:259` | GPE work should run on CPU 0 (firmware SMI bugs); the worker runs wherever it is scheduled |
@@ -1541,13 +1541,13 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/sched.c:80` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
 | `kernel/core/sched.c:85` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
 | `kernel/core/spinlock.c:14` | LOCK_ANY locks taken in both orders (ABBA) aren't caught; give subsystem locks levels of their own when that bites |
-| `kernel/core/syscall.c:731` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
-| `kernel/core/syscall.c:828` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
-| `kernel/core/syscall.c:673` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
-| `kernel/core/syscall.h:512` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
-| `kernel/core/syscall.c:1096` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
-| `kernel/core/syscall.c:1152` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
-| `kernel/core/syscall.c:1155` | AF_UNIX sockets can't be sent through SCM_RIGHTS (no cycle collector) |
+| `kernel/core/syscall.c:755` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
+| `kernel/core/syscall.c:852` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
+| `kernel/core/syscall.c:697` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
+| `kernel/core/syscall.h:520` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
+| `kernel/core/syscall.c:1120` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
+| `kernel/core/syscall.c:1176` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
+| `kernel/core/syscall.c:1179` | AF_UNIX sockets can't be sent through SCM_RIGHTS (no cycle collector) |
 
 ### Memory
 
@@ -1630,19 +1630,19 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/ext2.c:371` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
 | `kernel/fs/ext2.c:1683` | devices and fifos are listed but can't be opened; add them when a program needs one |
 | `kernel/fs/ext2.c:1703` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
-| `kernel/fs/ext2.c:2328` | leaks the half-made fs; only a broken disk gets here |
+| `kernel/fs/ext2.c:2344` | leaks the half-made fs; only a broken disk gets here |
 | `kernel/fs/ext2.c:1007` | ext4: writing into a preallocated (unwritten) extent zeroes all of it (up to 128 MiB) instead of splitting it |
 | `kernel/fs/ext2.c:1054` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
 | `kernel/fs/exfat.c:983` | exFAT: the allocation bitmap must be one run of clusters (mkfs.exfat and Windows make it so) |
-| `kernel/core/kernel.c:261` | every partition of the other disks is mounted at boot on /media, owned by root; M53c's devices daemon mounts them for the console's user |
-| `kernel/core/syscall.c:1595` | two threads installing system call filters at once may lose one; filter before starting threads |
+| `kernel/core/kernel.c:262` | every partition of the other disks is mounted at boot on /media, owned by root; M53c's devices daemon mounts them for the console's user |
+| `kernel/core/syscall.c:1619` | two threads installing system call filters at once may lose one; filter before starting threads |
 | `kernel/fs/fat.c:370` | no times for stat |
 | `kernel/fs/fat.c:557` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
 | `kernel/fs/fat.c:777` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
-| `kernel/fs/file.c:83` | O_APPEND reads the size, then writes; two writers appending to one file at once can land on the same offset. Move the append into the filesystem's lock if that matters |
-| `kernel/fs/file.c:135` | devices ignore the access mode (a read-only /dev/null can be written) |
-| `kernel/fs/file.c:186` | stops at a NUL byte in the data; fine for text |
-| `kernel/fs/file.h:35` | one wait queue for everything, so every change wakes every poll; fine for a few pollers |
+| `kernel/fs/file.c:86` | O_APPEND reads the size, then writes; two writers appending to one file at once can land on the same offset. Move the append into the filesystem's lock if that matters |
+| `kernel/fs/file.c:143` | devices ignore the access mode (a read-only /dev/null can be written) |
+| `kernel/fs/file.c:193` | stops at a NUL byte in the data; fine for text |
+| `kernel/fs/file.h:36` | one wait queue for everything, so every change wakes every poll; fine for a few pollers |
 | `kernel/fs/pcache.c:25` | one lock for every file's page cache (not held while a page is read in), so lookups in different files contend for it; give each vnode a lock if that shows |
 | `kernel/fs/pcache.c:152` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
 | `kernel/fs/procfs.c:133` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
@@ -1650,8 +1650,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/rlock.c:22` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
 | `kernel/fs/rlock.c:112` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
 | `kernel/fs/sysvshm.c:29` | SysV shm: a fixed table of 128 segments and one lock |
-| `kernel/fs/vfs.c:186` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
-| `kernel/fs/vfs.h:99` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
+| `kernel/fs/vfs.c:188` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
+| `kernel/fs/vfs.h:101` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
 
 ### Networking
 
@@ -1668,40 +1668,41 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 |---|---|
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
 | `root/etc/vsvc/ntpdate:2` | a fixed wait for DHCP; ask the kernel whether a card is configured if 5 s is too short |
-| `user/mlibc/sysdeps.cpp:838` | flock grants every lock (fcntl record locks are real since M45a); map it onto them if a program relies on flock |
-| `user/mlibc/sysdeps.cpp:217` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
-| `user/mlibc/sysdeps.cpp:209` | AT_SYMLINK_NOFOLLOW is ignored by fchmodat too (a symlink's target changes mode) |
-| `user/mlibc/sysdeps.cpp:245` | the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow |
-| `user/mlibc/sysdeps.cpp:634` | AT_EACCESS is ignored (the real ids are checked) |
-| `user/mlibc/sysdeps.cpp:675` | AT_SYMLINK_FOLLOW is ignored: a hard link to a symlink links the symlink |
-| `user/mlibc/sysdeps.cpp:725` | no resource accounting; wait4 callers get the struct unchanged |
-| `user/mlibc/sysdeps.cpp:758` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
+| `user/mlibc/sysdeps.cpp:863` | flock grants every lock (fcntl record locks are real since M45a); map it onto them if a program relies on flock |
+| `user/mlibc/sysdeps.cpp:242` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
+| `user/mlibc/sysdeps.cpp:214` | AT_SYMLINK_NOFOLLOW is ignored by fchmodat too (a symlink's target changes mode) |
+| `user/mlibc/sysdeps.cpp:270` | the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow |
+| `user/mlibc/sysdeps.cpp:659` | AT_EACCESS is ignored (the real ids are checked) |
+| `user/mlibc/sysdeps.cpp:700` | AT_SYMLINK_FOLLOW is ignored: a hard link to a symlink links the symlink |
+| `user/mlibc/sysdeps.cpp:750` | no resource accounting; wait4 callers get the struct unchanged |
+| `user/mlibc/sysdeps.cpp:783` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
 | `user/mlibc/sysdeps.cpp:170` | the *at calls use the path a directory was opened by (SYS_FDPATH): one renamed while open leaves the old path; real kernel *at calls if a program depends on that |
-| `user/mlibc/sysdeps.cpp:779` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
-| `user/mlibc/sysdeps.cpp:765` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
+| `user/mlibc/sysdeps.cpp:804` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
+| `user/mlibc/sysdeps.cpp:790` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
 | `ports/toybox/compat/sys/syscall.h:1` | toybox's raw `syscall()`, inotify, extended attributes and `sysinfo` are stubs that fail (ENOSYS, ENOTSUP): the commands that need them (`inotifyd`, `getfattr`, `free`) are left out of the build. Real ones come with M50a's inotify |
 | `kernel/arch/x86_64/percpu.c:37` | M46a: no KPTI, retpolines, IBRS or STIBP; the kernel trusts that whoever shares the cpu is the machine's owner |
 | `user/pdf.h:3` | M43: printed text is ASCII in Courier (other characters print as `?`) and pictures go uncompressed |
+| `kernel/fs/inotify.c:16` | inotify: no IN_DELETE_SELF, IN_MOVE_SELF or IN_UNMOUNT; truncates and writes through a mapping are not reported; while any watch exists every write looks its path up twice |
 | `user/ipp.h:5` | M43: printing is plain HTTP (no `ipps://`), printers are typed (no DNS-SD), and the document is always a PDF |
 | `user/sudo.c:37` | M46b: sudo's five minutes are keyed by the session id, which a later boot may hand out again (the uptime clock makes a stale stamp unlikely to pass) |
 | `user/sudo.c:18` | M46b: `/etc/sudoers` understands only `ALL`; a line that names commands is ignored |
-| `user/vui/vui.c:22` | fixed tables of 16 timers and 8 watched descriptors; `vui_timer` and `vui_watch_fd` fail when full |
-| `user/vui/vui.c:98` | a failed allocation aborts: a toolkit that can't allocate can't draw |
-| `user/vui/vui.c:316` | one dirty rectangle, the union of everything invalidated; a list of rectangles if a window often changes in far apart places |
-| `user/vui/vui.c:1167` | the textbox is ASCII only, with no selection, clipboard or undo; M28 brings the clipboard |
+| `user/vui/vui.c:27` | fixed tables of 16 timers and 8 watched descriptors; `vui_timer` and `vui_watch_fd` fail when full |
+| `user/vui/vui.c:106` | a failed allocation aborts: a toolkit that can't allocate can't draw |
+| `user/vui/vui.c:600` | one dirty rectangle, the union of everything invalidated; a list of rectangles if a window often changes in far apart places |
+| `user/vui/vui.c:1517` | the textbox is ASCII only, with no selection, clipboard or undo; M28 brings the clipboard |
 | `user/layout.h:7` | caps lock changes only a-z (and ASCII-looking letters), AltGr has a few symbols per layout, the Russian layout has none; add more when someone needs them |
-| `user/vui/vui.c:174` | M39a: libvui's text has one size, no kerning across font changes, a line's direction from its first strong character, a layout cache keyed on the text (64 lines), and a caret in right-to-left text where the logical prefix ends; no emoji font |
-| `user/wm.c:34` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
+| `user/vui/vui.c:176` | M39a: libvui's text has one size, no kerning across font changes, a line's direction from its first strong character, a layout cache keyed on the text (64 lines), and a caret in right-to-left text where the logical prefix ends; no emoji font |
+| `user/wm.c:35` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
 | `ports/qt/velos/velos.cpp:5` | M41: Qt windows have no drag and drop, cursor shapes or HiDPI scale, popups open where wm puts them (at the pointer), and global positions are window-local (wm does not tell a window where it is) |
 | `user/ime.c:7` | M39b: the pinyin table is a small hand-written one of common syllables and words, nine candidates with no paging, not clickable; a full open table (libpinyin's, Unihan's readings) when someone types Chinese daily |
-| `user/vui/vui.c:2440` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
+| `user/vui/vui.c:2453` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
 | `kernel/drivers/virtio_gpu.c:19` | only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory); a bigger one needs a new framebuffer and a console that can move |
-| `user/wm.c:683` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
-| `user/wm.c:311` | rounded corners are cut, not blended; an anti-aliased edge needs the colour under it |
-| `user/wm.c:361` | only a window's top corners are round; rounding the bottom ones would hide the program's corner pixels |
+| `user/wm.c:716` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
+| `user/wm.c:330` | rounded corners are cut, not blended; an anti-aliased edge needs the colour under it |
+| `user/wm.c:380` | only a window's top corners are round; rounding the bottom ones would hide the program's corner pixels |
 | `user/passwd.c:5` | passwd takes no lock on `/etc/shadow` and `/etc/passwd`: two runs at once can lose one change. Add a lock file if several users change passwords at once |
-| `user/wm.c:42` | M37e: wm's own menus, the dragged label and the pointer stay at 100 %, and SDL programs draw at 100 %. Scale them when someone uses 200 % daily |
-| `kernel/fs/file.c:148` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
+| `user/wm.c:45` | M37e: wm's own menus, the dragged label and the pointer stay at 100 %, and SDL programs draw at 100 %. Scale them when someone uses 200 % daily |
+| `kernel/fs/file.c:156` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
 | `user/files.c:7` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept only until the folder changes. A cache in ~/.cache and a background queue when folders of photos get big |
@@ -1716,7 +1717,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/panel.c:10` | M37b: libvui's menus are lists: no submenus (so no Recent apps), separators, 200 ms opening or flips at the screen edge, and apps keep their own menubar as well as the panel's; the volume and network are text, not icons; a menu item is cut to 23 bytes. Write the menu component when Settings or Editor (M37d) need submenus |
 | `user/test.c:1502` | M37a: no window shadow (UI.md's optional one, which needs measuring in QEMU without KVM first), no monospace font (the terminal keeps the 8x16 bitmap font, `vui.c:150`), and no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/test.c:3819` | cmake dies at its start of mlibc heap corruption in about half the boots (consistently within one boot); not found: file checksums match, fds and signals it inherits, memory pressure and SA_RESTART ruled out. `make test` reports it as KNOWN instead of failing; find it before relying on cmake on VEL OS |
-| `user/vui/vui.c:979` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
+| `user/vui/vui.c:1281` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:283` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
 
 ## 11. Suggested additions

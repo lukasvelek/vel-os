@@ -434,7 +434,7 @@ test: build/test.img build/overflow-limine.conf $(DISKS)
 	@rm -f build/serial.log $(QMP_SOCK) build/printer/*
 	@mkdir -p build/printer
 	@python3 tools/test-host.py build/serial.log $(QMP_SOCK) > build/test-host.log 2>&1 &
-	$(call run_headless,1500,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes
+	$(call run_headless,2100,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes; 1500 s ran out on a busy host
 	@sh tools/fs-test-disk.sh check build/fs-test.img
 	@[ $$(ls build/printer/*.pdf 2>/dev/null | wc -l) -ge 3 ] || { echo "make test: the printer got fewer than 3 jobs (M43)"; exit 1; }
 	@python3 tools/check-pdf.py build/printer/*.pdf

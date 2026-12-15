@@ -19,6 +19,7 @@
 #include "lib/string.h"
 #include "net/socket.h"
 #include "fs/epoll.h"
+#include "fs/inotify.h"
 #include "net/unix.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -641,6 +642,22 @@ static int64_t sys_utimens(uint64_t user_path, uint64_t atime, uint64_t mtime)
     char path[PATH_MAX];
     int64_t err = copy_path_from_user(path, user_path);
     return err < 0 ? err : vfs_utimens(path, (int64_t)atime, (int64_t)mtime);
+}
+
+static int64_t sys_inotify_add(int64_t fd, uint64_t user_path, uint64_t mask)
+{
+    char path[PATH_MAX];
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+    AUTO_FILE struct file *f = fd_get(fd);
+    return f == NULL ? -EBADF : inotify_add(f, path, (uint32_t)mask);
+}
+
+static int64_t sys_inotify_rm(int64_t fd, int64_t wd)
+{
+    AUTO_FILE struct file *f = fd_get(fd);
+    return f == NULL ? -EBADF : inotify_rm(f, (int)wd);
 }
 
 static int64_t sys_umask(uint64_t mask)
@@ -1742,6 +1759,10 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_CHMOD:       result = sys_chmod(a1, a2); break;
         case SYS_CHOWN:       result = sys_chown(a1, a2, a3); break;
         case SYS_UTIMENS:     result = sys_utimens(a1, a2, a3); break;
+        case SYS_INOTIFY_INIT: result = (a1 & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)) ? -EINVAL
+                                        : fd_install(inotify_new(a1 & SYS_SOCK_NONBLOCK), a1 & SYS_SOCK_CLOEXEC); break;
+        case SYS_INOTIFY_ADD: result = sys_inotify_add((int64_t)a1, a2, a3); break;
+        case SYS_INOTIFY_RM:  result = sys_inotify_rm((int64_t)a1, (int64_t)a2); break;
         case SYS_UMASK:       result = sys_umask(a1); break;
         case SYS_TTY_ECHO:    result = tty_echo((int64_t)a1 < 0 ? -1 : a1 != 0); break;
         case SYS_CHDIR:       result = sys_chdir(a1); break;

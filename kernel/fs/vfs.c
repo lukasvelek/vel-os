@@ -1,4 +1,5 @@
 #include "fs/vfs.h"
+#include "fs/inotify.h"
 #include "fs/pcache.h"
 #include "mm/heap.h"
 #include "core/kprintf.h"
@@ -310,6 +311,7 @@ int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **ou
     vfs_put(dir);
     if (err < 0)
         return err;
+    inotify_path(path, IN_CREATE, 0);
     if (out != NULL)
         *out = node;
     else
@@ -340,6 +342,8 @@ int vfs_unlink(const char *path, bool dir_wanted)
     if (node != NULL)
         vfs_put(node);
     vfs_put(dir);
+    if (err == 0)
+        inotify_path(path, IN_DELETE | (dir_wanted ? IN_ISDIR : 0), 0);
     return err;
 }
 
@@ -373,6 +377,8 @@ int vfs_link(const char *old_path, const char *new_path)
         err = dir->ops->link != NULL ? dir->ops->link(dir, name, len, node) : -EPERM;
     vfs_put(dir);
     vfs_put(node);
+    if (err == 0)
+        inotify_path(new_path, IN_CREATE, 0);
     return err;
 }
 
@@ -401,6 +407,8 @@ int vfs_symlink(const char *target, const char *path)
     else
         err = dir->ops->symlink != NULL ? dir->ops->symlink(dir, name, len, target, tlen, c->euid, c->egid) : -EPERM;
     vfs_put(dir);
+    if (err == 0)
+        inotify_path(path, IN_CREATE, 0);
     return err;
 }
 
@@ -460,6 +468,12 @@ int vfs_rename(const char *old_path, const char *new_path)
         vfs_put(node);
     vfs_put(ndir);
     vfs_put(odir);
+    if (err == 0 && target != node)
+    {
+        uint32_t cookie = inotify_cookie();
+        inotify_path(old_path, IN_MOVED_FROM, cookie);
+        inotify_path(new_path, IN_MOVED_TO, cookie);
+    }
     return err;
 }
 
@@ -473,6 +487,8 @@ int vfs_chmod(const char *path, uint32_t mode)
     int err = (euid != 0 && euid != v->uid) || v->ops->setattr == NULL ? -EPERM
             : v->ops->setattr(v, mode & 07777, v->uid, v->gid);
     vfs_put(v);
+    if (err == 0)
+        inotify_path(path, IN_ATTRIB, 0);
     return err;
 }
 
@@ -487,6 +503,8 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
     int err = current_cred()->euid != 0 || v->ops->setattr == NULL ? -EPERM
             : v->ops->setattr(v, mode, uid != UINT32_MAX ? uid : v->uid, gid != UINT32_MAX ? gid : v->gid);
     vfs_put(v);
+    if (err == 0)
+        inotify_path(path, IN_ATTRIB, 0);
     return err;
 }
 
@@ -505,6 +523,8 @@ int vfs_utimens(const char *path, int64_t atime, int64_t mtime)
     else if (err == 0)
         v->atime = atime, v->mtime = mtime;
     vfs_put(v);
+    if (err == 0)
+        inotify_path(path, IN_ATTRIB, 0);
     return err;
 }
 

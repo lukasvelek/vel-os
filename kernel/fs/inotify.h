@@ -1,0 +1,34 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+struct file;
+
+// Linux's inotify masks (the values programs use)
+#define IN_ACCESS        0x00000001
+#define IN_MODIFY        0x00000002
+#define IN_ATTRIB        0x00000004
+#define IN_CLOSE_WRITE   0x00000008
+#define IN_CLOSE_NOWRITE 0x00000010
+#define IN_OPEN          0x00000020
+#define IN_MOVED_FROM    0x00000040
+#define IN_MOVED_TO      0x00000080
+#define IN_CREATE        0x00000100
+#define IN_DELETE        0x00000200
+#define IN_DELETE_SELF   0x00000400
+#define IN_MOVE_SELF     0x00000800
+#define IN_ALL_EVENTS    0x00000fff
+#define IN_Q_OVERFLOW    0x00004000
+#define IN_IGNORED       0x00008000
+#define IN_ONLYDIR       0x01000000
+#define IN_DONT_FOLLOW   0x02000000
+#define IN_MASK_ADD      0x20000000
+#define IN_ISDIR         0x40000000
+
+struct file *inotify_new(bool nonblock);
+int64_t inotify_add(struct file *f, const char *path, uint32_t mask); // a watch descriptor, or -errno
+int64_t inotify_rm(struct file *f, int wd);
+// the VFS's report: path (absolute) changed; its directory hears it with the name, the file itself without.
+// cookie ties an IN_MOVED_FROM to its IN_MOVED_TO (inotify_cookie), 0 otherwise
+void inotify_path(const char *path, uint32_t mask, uint32_t cookie);
+uint32_t inotify_cookie(void);
