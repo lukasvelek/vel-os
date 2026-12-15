@@ -1,0 +1,69 @@
+# Qt 6 (M41): qtbase's Core, Gui and Widgets as static libraries (an SDK in the build directory, sdk/, for ports
+# that use Qt; not in the image) and /usr/bin/qttest, with VEL OS's platform plug-in (velos/: windows from wm, the theme's palette, the
+# panel's menus, libvui's clipboard). Fonts through the FreeType and HarfBuzz ports; no OpenGL (M40a), network, SQL,
+# D-Bus or printing. Cross-building Qt needs Qt's tools (moc, rcc, uic) for the host: built first, in host/.
+version=6.8.3-1
+desc="Qt 6 (qtbase: Core, Gui, Widgets; static) and qttest"
+url=https://download.qt.io/archive/qt/6.8/6.8.3/submodules/qtbase-everywhere-src-6.8.3.tar.xz
+sha256=56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80
+
+build() {
+	export VELOS_CXX_ROOT=$(cd ../../llvm/build/cxx && pwd) # libc++, built by the llvm port
+	ft=$(cd $DESTDIR/../../freetype/root/usr && pwd) hb=$(cd $DESTDIR/../../harfbuzz/root/usr && pwd)
+	# VEL OS: the platform plug-in, and a unix with no OS macro of its own (velos-cc has no __linux__)
+	rm -rf $tree/src/plugins/platforms/velos
+	cp -R $ports/velos $tree/src/plugins/platforms/velos
+	sed -i '/velos/d' $tree/src/plugins/platforms/CMakeLists.txt # only for VEL OS, not in the host's build
+	printf 'if(CMAKE_CROSSCOMPILING) # velos\n    add_subdirectory(velos) # velos\nendif() # velos\n' >> $tree/src/plugins/platforms/CMakeLists.txt
+	grep -q 'VEL OS' $tree/src/corelib/global/qsystemdetection.h ||
+		sed -i 's|^#elif defined(__MAKEDEPEND__)|#elif defined(__unix__) // VEL OS (M41): a POSIX unix, without an OS macro of its own\n&|' \
+			$tree/src/corelib/global/qsystemdetection.h
+	# CMake calls VEL OS Linux (for the unix defaults), but the Linux-only sources need Q_OS_LINUX: the unix ones
+	sed -i 's|^        io/qstorageinfo_linux.cpp$|        io/qstorageinfo_unix.cpp|' $tree/src/corelib/CMakeLists.txt
+	sed -i '/^#define QT_USE_XOPEN_LFS_EXTENSIONS/d' $tree/mkspecs/linux-g++/qplatformdefs.h $tree/mkspecs/linux-clang/qplatformdefs.h # off_t is 64 bits: no open64
+
+	# the host's tools
+	host=$(pwd)/host-inst
+	if [ ! -x $host/libexec/moc ]; then
+		cmake -G Ninja -S $tree -B host -DCMAKE_INSTALL_PREFIX=$host -DCMAKE_BUILD_TYPE=Release -DQT_BUILD_EXAMPLES=OFF \
+			-DQT_BUILD_TESTS=OFF -DINPUT_opengl=no -DFEATURE_xcb=OFF -DFEATURE_wayland=OFF -DFEATURE_sql=OFF \
+			-DFEATURE_network=OFF -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF -DFEATURE_testlib=OFF -DFEATURE_icu=OFF \
+			-DFEATURE_glib=OFF -DFEATURE_fontconfig=OFF -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF
+		cmake --build host --parallel $JOBS
+		DESTDIR= cmake --install host # port.sh exports DESTDIR for the image: not for these
+	fi
+
+	# Qt for VEL OS
+	cat > toolchain.cmake <<EOT
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER $(command -v velos-cc))
+set(CMAKE_CXX_COMPILER $(command -v velos-c++))
+set(CMAKE_CXX_FLAGS_INIT "-I$(cd $ports/../../llvm/recipe/include && pwd) -I$ports/compat -DTIOCNOTTY=0x5422") # libc++'s glue (nl_types.h) from the llvm port; compat/: Linux headers mlibc lacks
+set(CMAKE_FIND_ROOT_PATH $VELOS_SYSROOT $ft $hb $DESTDIR/usr)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+EOT
+	args="-DCMAKE_TOOLCHAIN_FILE=$(pwd)/toolchain.cmake -DQT_HOST_PATH=$host -DCMAKE_INSTALL_PREFIX=/usr/lib/qt6
+		-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF
+		-DQT_QPA_DEFAULT_PLATFORM=velos -DINPUT_opengl=no -DFEATURE_xcb=OFF -DFEATURE_wayland=OFF -DFEATURE_linuxfb=OFF
+		-DFEATURE_vnc=OFF -DFEATURE_eglfs=OFF -DFEATURE_evdev=OFF -DFEATURE_libinput=OFF -DFEATURE_tslib=OFF
+		-DFEATURE_vulkan=OFF -DFEATURE_sql=OFF -DFEATURE_network=OFF -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF
+		-DFEATURE_testlib=OFF -DFEATURE_icu=OFF -DFEATURE_glib=OFF -DFEATURE_fontconfig=OFF -DFEATURE_concurrent=OFF
+		-DFEATURE_xml=OFF -DFEATURE_inotify=OFF -DFEATURE_largefile=OFF -DFEATURE_system_freetype=ON -DFEATURE_system_harfbuzz=ON
+		-DFEATURE_system_zlib=OFF -DFEATURE_system_pcre2=OFF -DFEATURE_system_png=OFF -DFEATURE_jpeg=OFF
+		-DFEATURE_sessionmanager=OFF -DFEATURE_mtdev=OFF -DFEATURE_journald=OFF -DFEATURE_slog2=OFF -DFEATURE_syslog=OFF"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { rm -rf qt && cmake -G Ninja -S $tree -B qt $args && echo "$args" > configured; }
+	cmake --build qt --parallel $JOBS
+	DESTDIR= cmake --install qt --prefix $(pwd)/sdk # the SDK stays here, for ports that use Qt: the image gets only programs
+
+	# qttest, built as a port would be: with Qt's CMake files
+	cmake -G Ninja -S $ports/qttest -B qttest -DCMAKE_TOOLCHAIN_FILE=$(pwd)/sdk/lib/cmake/Qt6/qt.toolchain.cmake \
+		-DCMAKE_BUILD_TYPE=Release
+	cmake --build qttest
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/qttest qttest/qttest
+}

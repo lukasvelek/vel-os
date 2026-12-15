@@ -855,6 +855,60 @@ static int wm_victim_client(void)
     return 0;
 }
 
+// test --qt-panel, run by wm with qttest --selftest (M41): this is the panel. The Qt window's menus arrive here
+// (WM_MENU); picking Edit > Copy puts its line on libvui's clipboard file, then Edit > Paste takes back what this
+// wrote there, and qttest prints it
+static int qt_panel_client(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL)
+        return printf("qt-panel: no window\n"), 1;
+    wm_panel();
+    for (int i = 0; i < 64 * 16; i++)
+        px[i] = 0;
+    wm_present(64, 16);
+    int copy = -1, paste = -1, window = -1;
+    char clip[64] = "", path[64];
+    snprintf(path, sizeof(path), "/tmp/clipboard-%d", (int)getuid());
+    struct pollfd p = { .fd = WM_FD_EVENTS, .events = POLLIN };
+    int step = 0;
+    for (int round = 0; round < 60 && step < 3; round++) // up to 18 s
+    {
+        struct wm_event e;
+        if (poll(&p, 1, 300) > 0)
+            while (wm_event(&e))
+                if (e.type == WM_MENU && e.c == 0 && e.a >= 0)
+                {
+                    e.text[sizeof(e.text) - 1] = 0;
+                    if (strcmp(e.text, "Edit\tCopy") == 0)
+                        copy = e.a, window = e.b;
+                    if (strcmp(e.text, "Edit\tPaste") == 0)
+                        paste = e.a;
+                }
+        if (step == 0 && copy >= 0 && paste >= 0)
+        {
+            struct wm_request r = { .type = WM_REQ_MENU_PICK, .width = (uint32_t)window, .height = (uint32_t)copy };
+            write(WM_FD_REQUESTS, &r, sizeof(r));
+            step = 1;
+        }
+        else if (step == 1 && read_file(path, clip, sizeof(clip)) > 0 && strcmp(clip, "from qt") == 0)
+        {
+            write_file(path, "from vel");
+            struct wm_request r = { .type = WM_REQ_MENU_PICK, .width = (uint32_t)window, .height = (uint32_t)paste };
+            write(WM_FD_REQUESTS, &r, sizeof(r));
+            step = 2;
+        }
+        else if (step == 2)
+        {
+            usleep(1000 * 1000); // qttest pastes, prints and quits
+            step = 3;
+        }
+    }
+    printf(step == 3 ? "qt-panel: ok\n" : "qt-panel: copy %d paste %d clipboard '%s'\n", copy, paste, clip);
+    return step != 3;
+}
+
 // test --wm-ime, run by wm with /bin/ime (M39b): Ctrl+Space turns the input method on; pinyin n i h a o shows as
 // pre-edit text in the focused textbox and Space commits 你好; u 4 e 2 d Space types 中 by its code; Ctrl+Space
 // again turns it off, and a is a again
@@ -1958,6 +2012,11 @@ static void test_graphics(void)
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
         printf("%s", out);
     }
+    char *qtwm[] = { "/bin/wm", "/bin/test", "--qt-panel", "+", "qttest", "--selftest", NULL };
+    status = run_capture(qtwm, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "qttest: themed\n") && strstr(out, "qttest: pasted from vel\n")
+          && strstr(out, "qt-panel: ok\n"), "Qt: a Widgets window in the theme's colours, its menus in the panel, text copied both ways with libvui's clipboard");
+    printf("%s", out);
     char *sdlime[] = { "/bin/wm", "sdltest", "--ime", "+", "/bin/ime", NULL };
     status = run_capture(sdlime, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "sdltest-ime: ok\n") == 0, "SDL: pinyin through the input method as text editing and input");
@@ -4811,6 +4870,8 @@ int main(int argc, char **argv)
         return wm_idle_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
+    if (argc == 2 && strcmp(argv[1], "--qt-panel") == 0)
+        return qt_panel_client();
     if (argc == 2 && strcmp(argv[1], "--wm-ime") == 0)
         return wm_ime_client();
     if (argc == 2 && strcmp(argv[1], "--wm-lock") == 0)

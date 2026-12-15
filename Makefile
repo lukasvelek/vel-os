@@ -195,7 +195,7 @@ PORT_STAMPS := $(PORTS:%=build/ports/%/installed)
 # mlibc only has to exist (order-only): ports link libc.so, so a libc change reaches them at run time,
 # and rebuilding every port (LLVM: an hour) for each change of syscall.h is too slow. Deleting a
 # port's installed stamp rebuilds it against the new libc anyway.
-$(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/*) tools/port.sh tools/velos-cc | $(MLIBC)
+$(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) sh tools/port.sh $* build/ports/$*/root
 	touch $@
@@ -211,6 +211,7 @@ build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/installed # C++: the llvm port's libc++
 build/ports/harfbuzz/installed: build/ports/llvm/installed build/ports/freetype/installed # M39a: libc++ headers, FreeType
+build/ports/qt/installed: build/ports/llvm/installed build/ports/freetype/installed build/ports/harfbuzz/installed # M41: libc++, fonts
 build/ports/autoconf/installed: build/ports/m4/installed # builds its own m4 from the m4 port's sources
 build/ports/libtool/installed build/ports/automake/installed: build/ports/autoconf/installed
 

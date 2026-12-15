@@ -155,7 +155,7 @@ static inline uint32_t *wm_window_pixels(const struct wm_window *w, size_t *size
     if (p == MAP_FAILED || fcntl(w->events, F_SETFL, O_NONBLOCK) < 0)
         return NULL;
     *size = st.st_size;
-    return p;
+    return (uint32_t *)p; // a cast, for C++ (M41: Qt's plug-in)
 }
 
 // only rows [y0, y1) changed since the last present of this size (everything if y0 >= y1)
