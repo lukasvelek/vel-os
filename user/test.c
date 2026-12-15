@@ -4554,8 +4554,69 @@ static int filter_open_rdonly(void)
 }
 
 // M38a: the system call filter and no_new_privs
+// M38b: a child in new namespaces; each failed check sets a bit of its exit status
+static int namespaced_child(void)
+{
+    int bad = 0;
+    if (RAW0(SYS_NO_NEW_PRIVS) < 0 || RAW1(SYS_UNSHARE, SYS_CLONE_NEWNS | SYS_CLONE_NEWPID | SYS_CLONE_NEWNET) < 0)
+        return 255;
+    int pids = 0, self = 0;
+    DIR *d = opendir("/proc");
+    for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+        if (e->d_name[0] >= '0' && e->d_name[0] <= '9')
+            pids++, self += atoi(e->d_name) == getpid();
+    if (d != NULL)
+        closedir(d);
+    if (pids != 1 || self != 1)
+        bad |= 1;
+    if (kill(1, 0) == 0 || errno != ESRCH)
+        bad |= 2;
+    int s = socket(AF_INET, SOCK_STREAM, 0), u = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s >= 0 || u < 0)
+        bad |= 4;
+    close(u);
+    if (RAW2(SYS_PIVOT_ROOT, "/tmp/nsroot", SYS_ROOT_RDONLY) < 0)
+        return bad | 128;
+    int names = 0;
+    d = opendir("/home");
+    for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+        names += e->d_name[0] != '.';
+    if (d == NULL || names != 0)
+        bad |= 8;
+    if (d != NULL)
+        closedir(d);
+    char cwd[64];
+    if (access("/etc/passwd", F_OK) == 0 || access("/tmp/nsroot", F_OK) == 0 || getcwd(cwd, sizeof(cwd)) == NULL
+        || strcmp(cwd, "/") != 0 || access("/home", F_OK) != 0)
+        bad |= 16;
+    if (mkdir("/new", 0755) == 0 || chmod("/home", 0700) == 0 || errno != EROFS)
+        bad |= 32;
+    return bad;
+}
+
 static void test_sandbox(void)
 {
+    mkdir("/tmp/nsroot", 0755);
+    mkdir("/tmp/nsroot/home", 0755);
+    int ns = fork();
+    if (ns == 0)
+        _exit(namespaced_child());
+    int nstatus = -1;
+    waitpid(ns, &nstatus, 0);
+    if (!exited_with(nstatus, 0))
+        printf("test: namespaced child status %d\n", WIFEXITED(nstatus) ? WEXITSTATUS(nstatus) : -1);
+    check(exited_with(nstatus, 0), "namespaces: only its own pid, no network, an empty /home in a read-only root");
+    rmdir("/tmp/nsroot/home");
+    rmdir("/tmp/nsroot");
+    ns = fork();
+    if (ns == 0)
+    {
+        setuid(1000);
+        _exit(RAW1(SYS_UNSHARE, SYS_CLONE_NEWNS) == -EPERM ? 7 : 8);
+    }
+    waitpid(ns, &nstatus, 0);
+    check(exited_with(nstatus, 7), "namespaces: refused to a user without no_new_privs");
+
     int status = filtered_child(SYS_FILTER_KILL, -1, call_getpid);
     check(WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS, "filter: a forbidden system call kills with SIGSYS");
     status = filtered_child(SYS_FILTER_EPERM, -1, call_getpid);

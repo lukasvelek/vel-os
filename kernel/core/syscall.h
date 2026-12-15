@@ -120,6 +120,13 @@
 #define SYS_INOTIFY_INIT 103 // inotify_init(flags: SYS_SOCK_NONBLOCK, SYS_SOCK_CLOEXEC) -> fd
 #define SYS_INOTIFY_ADD  104 // inotify_add(fd, path, mask) -> watch descriptor
 #define SYS_INOTIFY_RM   105 // inotify_rm(fd, wd)
+// namespaces (M38b), for sandboxes; root, or after no_new_privs. Linux's flag values
+#define SYS_UNSHARE     106 // unshare(SYS_CLONE_NEWNS | SYS_CLONE_NEWPID | SYS_CLONE_NEWNET): the caller and its new children
+#define SYS_CLONE_NEWNS  0x00020000 // its own root: pivot_root may follow
+#define SYS_CLONE_NEWPID 0x20000000 // sees and signals only its own pid namespace (/proc, kill)
+#define SYS_CLONE_NEWNET 0x40000000 // no network: AF_INET and AF_INET6 sockets are refused (AF_UNIX stays)
+#define SYS_PIVOT_ROOT  107 // pivot_root(dir, flags): dir becomes "/" (after SYS_CLONE_NEWNS; the working directory moves to it)
+#define SYS_ROOT_RDONLY  1  // pivot_root's flag: nothing under the new root may be changed (EROFS)
 #define SYS_UTIME_OMIT (-2)
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others

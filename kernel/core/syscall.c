@@ -72,13 +72,43 @@ static int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
 }
 
 // Copies a user path and makes it absolute and canonical (vfs_abspath): 0 or -errno.
+// M38b: a canonical path inside the process's root -> the path in the whole tree
+// shortcut: symlinks with absolute targets and directories opened before pivot_root still lead out of the root;
+// a sandbox's new root should hold neither (Chromium's is an empty directory)
+static int64_t under_root(char path[PATH_MAX])
+{
+    const char *root = thread_current_process()->root;
+    if (root[0] == '\0')
+        return 0;
+    size_t rl = strlen(root), pl = strlen(path);
+    if (rl + pl >= PATH_MAX)
+        return -ENAMETOOLONG;
+    if (strcmp(path, "/") == 0)
+        pl = 0; // "/" is the root itself
+    memmove(path + rl, path, pl + 1);
+    memcpy(path, root, rl);
+    return 0;
+}
+
+// the reverse, for paths the process reads back (the working directory, an fd's path)
+static const char *inside_root(const char *path)
+{
+    const char *root = thread_current_process()->root;
+    size_t rl = strlen(root);
+    if (rl == 0 || strncmp(path, root, rl) != 0)
+        return path;
+    return path[rl] == '\0' ? "/" : path + rl;
+}
+
 static int64_t copy_path_from_user(char path[PATH_MAX], uint64_t user)
 {
     char raw[PATH_MAX];
     int64_t err = copy_string_from_user(raw, user, sizeof(raw));
     if (err == -E2BIG)
         return -ENAMETOOLONG;
-    return err < 0 ? err : vfs_abspath(thread_current_process()->cwd, raw, path);
+    if (err == 0)
+        err = vfs_abspath(thread_current_process()->cwd, raw, path);
+    return err < 0 ? err : under_root(path);
 }
 
 // Copies a user string array (NULL-terminated pointers; a NULL array means empty) into
@@ -273,8 +303,9 @@ static int64_t sys_fdpath(int64_t fd, uint64_t buf, uint64_t size)
     int64_t r = -ENOTDIR;
     if (f->path != NULL)
     {
-        uint64_t n = strlen(f->path) + 1;
-        r = n > size ? -ERANGE : copy_to_user(buf, f->path, n) < 0 ? -EFAULT : (int64_t)n - 1;
+        const char *path = inside_root(f->path);
+        uint64_t n = strlen(path) + 1;
+        r = n > size ? -ERANGE : copy_to_user(buf, path, n) < 0 ? -EFAULT : (int64_t)n - 1;
     }
     file_unref(f);
     return r;
@@ -541,7 +572,7 @@ static int64_t sys_chdir(uint64_t user_path)
     err = v->type != VFS_DIR ? -ENOTDIR : !vfs_permitted(v, VFS_X) ? -EACCES : 0;
     vfs_put(v);
     if (err == 0)
-        memcpy(thread_current_process()->cwd, path, PATH_MAX);
+        ksnprintf(thread_current_process()->cwd, PATH_MAX, "%s", inside_root(path));
     return err;
 }
 
@@ -658,6 +689,29 @@ static int64_t sys_inotify_rm(int64_t fd, int64_t wd)
 {
     AUTO_FILE struct file *f = fd_get(fd);
     return f == NULL ? -EBADF : inotify_rm(f, (int)wd);
+}
+
+static int64_t sys_pivot_root(uint64_t user_path, uint64_t flags)
+{
+    struct process *p = thread_current_process();
+    char path[PATH_MAX];
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+    if (!p->own_root || (flags & ~(uint64_t)SYS_ROOT_RDONLY))
+        return -EINVAL;
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+    err = v->type != VFS_DIR ? -ENOTDIR : !vfs_permitted(v, VFS_X) ? -EACCES : 0;
+    vfs_put(v);
+    if (err < 0)
+        return err;
+    ksnprintf(p->root, sizeof(p->root), "%s", strcmp(path, "/") == 0 ? "" : path);
+    ksnprintf(p->cwd, sizeof(p->cwd), "/");
+    if (flags & SYS_ROOT_RDONLY)
+        p->root_rdonly = true;
+    return 0;
 }
 
 static int64_t sys_umask(uint64_t mask)
@@ -850,7 +904,8 @@ static int64_t copy_un_from_user(char path[PATH_MAX], uint64_t user, uint64_t le
     raw[sizeof(a.path)] = '\0'; // a path may fill the whole array
     if (raw[0] == '\0')
         return -ENOENT; // shortcut: no abstract names (a leading NUL); a path in the VFS is needed
-    return vfs_abspath(thread_current_process()->cwd, raw, path);
+    int64_t err = vfs_abspath(thread_current_process()->cwd, raw, path);
+    return err < 0 ? err : under_root(path);
 }
 
 // as copy_addr_to_user, for an AF_UNIX name ("" for an unnamed socket: just the family)
@@ -869,6 +924,8 @@ static int64_t copy_un_to_user(uint64_t user, uint64_t user_len, const char *pat
 
 static int64_t sys_socket(int64_t domain, int64_t type, int64_t protocol)
 {
+    if (domain != SYS_AF_UNIX && thread_current_process()->no_net)
+        return -EACCES; // M38b: a network namespace with no interfaces
     int64_t err;
     struct file *f = domain == SYS_AF_UNIX ? unix_open(type, &err) : socket_open(domain, type, protocol, &err);
     return f != NULL ? fd_install(f, type & SYS_SOCK_CLOEXEC) : err;
@@ -1763,6 +1820,8 @@ void syscall_dispatch(struct interrupt_frame *f)
                                         : fd_install(inotify_new(a1 & SYS_SOCK_NONBLOCK), a1 & SYS_SOCK_CLOEXEC); break;
         case SYS_INOTIFY_ADD: result = sys_inotify_add((int64_t)a1, a2, a3); break;
         case SYS_INOTIFY_RM:  result = sys_inotify_rm((int64_t)a1, (int64_t)a2); break;
+        case SYS_UNSHARE:     result = process_unshare(a1); break;
+        case SYS_PIVOT_ROOT:  result = sys_pivot_root(a1, a2); break;
         case SYS_UMASK:       result = sys_umask(a1); break;
         case SYS_TTY_ECHO:    result = tty_echo((int64_t)a1 < 0 ? -1 : a1 != 0); break;
         case SYS_CHDIR:       result = sys_chdir(a1); break;

@@ -497,6 +497,11 @@ int64_t process_fork(struct interrupt_frame *f)
     child->cred = parent->cred;
     child->umask = parent->umask;
     child->no_new_privs = parent->no_new_privs;
+    child->pidns = parent->pidns;
+    child->no_net = parent->no_net;
+    child->own_root = parent->own_root;
+    child->root_rdonly = parent->root_rdonly;
+    memcpy(child->root, parent->root, sizeof(child->root));
     child->filter = sysfilter_ref(parent->filter);
     memcpy(child->cloexec, parent->cloexec, sizeof(child->cloexec));
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
@@ -896,9 +901,18 @@ void process_exit(int status)
 
 // may the current process signal p? Linux's rule without capabilities: root, or a real or
 // effective id that is p's real or saved id. Called with process_lock held
+// M38b: a process in a pid namespace sees only that namespace's processes; the first one sees all
+static bool visible(const struct process *p)
+{
+    uint32_t ns = current()->pidns;
+    return ns == 0 || p->pidns == ns;
+}
+
 static bool may_signal(const struct process *p)
 {
     const struct cred *c = current_cred();
+    if (!visible(p))
+        return false;
     return c->euid == 0 || c->ruid == p->cred.ruid || c->ruid == p->cred.suid
         || c->euid == p->cred.ruid || c->euid == p->cred.suid;
 }
@@ -914,7 +928,7 @@ static int64_t kill_matching(int64_t pgid, int sig, bool checked)
     uint64_t flags = spin_lock_irqsave(&process_lock);
     for (struct process *p = processes; p != NULL; p = p->next)
     {
-        if (p->zombie || (pgid != 0 ? p->pgid != pgid : p == init_process || p == current()))
+        if (p->zombie || !visible(p) || (pgid != 0 ? p->pgid != pgid : p == init_process || p == current()))
             continue;
         if (checked && !may_signal(p))
         {
@@ -949,7 +963,7 @@ int64_t process_kill(int64_t pid, int sig)
     uint64_t flags = spin_lock_irqsave(&process_lock);
     for (struct process *p = processes; p != NULL; p = p->next)
     {
-        if (p->pid == pid && !p->zombie)
+        if (p->pid == pid && !p->zombie && visible(p))
         {
             err = may_signal(p) ? 0 : -EPERM;
             if (err == 0)
@@ -1407,9 +1421,11 @@ int process_snapshot(struct process_info *out, int max)
 {
     int n = 0;
     uint64_t flags = spin_lock_irqsave(&process_lock);
-    for (struct process *p = processes; p != NULL && n < max; p = p->next, n++)
+    for (struct process *p = processes; p != NULL && n < max; p = p->next)
     {
-        struct process_info *i = &out[n];
+        if (!visible(p))
+            continue;
+        struct process_info *i = &out[n++];
         *i = (struct process_info){ .pid = p->pid, .ppid = p->parent != NULL ? p->parent->pid : 0, .pgid = p->pgid,
                                     .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads,
                                     .state = p->zombie ? 'Z' : p->stopped ? 'T' : 'R' };
@@ -1418,6 +1434,23 @@ int process_snapshot(struct process_info *out, int max)
     }
     spin_unlock_irqrestore(&process_lock, flags);
     return n;
+}
+
+int process_unshare(uint64_t flags)
+{
+    static uint32_t next_pidns = 1;
+    struct process *p = current();
+    if (flags & ~(uint64_t)(SYS_CLONE_NEWNS | SYS_CLONE_NEWPID | SYS_CLONE_NEWNET))
+        return -EINVAL;
+    if (p->cred.euid != 0 && !p->no_new_privs)
+        return -EPERM; // a setuid program must never run in a tree someone else arranged
+    if (flags & SYS_CLONE_NEWPID)
+        p->pidns = __atomic_fetch_add(&next_pidns, 1, __ATOMIC_RELAXED);
+    if (flags & SYS_CLONE_NEWNET)
+        p->no_net = true;
+    if (flags & SYS_CLONE_NEWNS)
+        p->own_root = true;
+    return 0;
 }
 
 int64_t process_getsid(int64_t pid)

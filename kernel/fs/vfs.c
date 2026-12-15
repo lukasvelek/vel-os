@@ -112,6 +112,8 @@ bool vfs_permitted_as(struct vnode *node, uint32_t want, uint32_t uid, uint32_t 
 
 bool vfs_permitted(struct vnode *node, uint32_t want)
 {
+    if ((want & VFS_W) && thread_current_process() != NULL && thread_current_process()->root_rdonly)
+        return false; // M38b: a read-only root
     const struct cred *c = current_cred();
     return vfs_permitted_as(node, want, c->euid, c->egid);
 }
@@ -479,6 +481,8 @@ int vfs_rename(const char *old_path, const char *new_path)
 
 int vfs_chmod(const char *path, uint32_t mode)
 {
+    if (thread_current_process() != NULL && thread_current_process()->root_rdonly)
+        return -EROFS;
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
@@ -494,6 +498,8 @@ int vfs_chmod(const char *path, uint32_t mode)
 
 int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
 {
+    if (thread_current_process() != NULL && thread_current_process()->root_rdonly)
+        return -EROFS;
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
@@ -510,6 +516,8 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
 
 int vfs_utimens(const char *path, int64_t atime, int64_t mtime)
 {
+    if (thread_current_process() != NULL && thread_current_process()->root_rdonly)
+        return -EROFS;
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;

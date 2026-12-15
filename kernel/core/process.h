@@ -62,6 +62,12 @@ struct process {
     uint32_t umask;             // permission bits open and mkdir leave out
     struct sysfilter *filter;   // the system call filters (M38a), newest first; NULL: none
     bool no_new_privs;          // execve ignores setuid and setgid bits
+    // namespaces (M38b), inherited by children
+    uint32_t pidns;             // 0: the first one, which sees every process; others see only their own
+    bool no_net;                // SYS_CLONE_NEWNET: no AF_INET sockets
+    bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
+    bool root_rdonly;           // nothing under root may be changed
+    char root[VFS_PATH_MAX];    // "" or the canonical directory that is "/" for it; cwd is inside it, written without it
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
     uint64_t start_fs_base;
@@ -102,6 +108,7 @@ struct process_info {
     char name[64];
 };
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
+int process_unshare(uint64_t flags); // SYS_UNSHARE
 int process_snapshot(struct process_info *out, int max); // how many it filled
 int64_t process_getsid(int64_t pid);
 // controlling terminals (M26d), for tty.c: the caller's
