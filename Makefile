@@ -3,6 +3,7 @@ include kernel.mk # the kernel: CC, LD, CFLAGS, build/kernel.elf
 
 OVMF ?= /usr/share/ovmf/OVMF.fd
 LIMINE := build/limine-binary
+include aarch64.mk # M44: the aarch64 kernel and test-aarch64
 
 # The C library: mlibc, pinned, with our sysdeps (user/mlibc), built with meson into a sysroot:
 # libc.a for the user programs, and ld.so + libc.so (installed in /lib) for the ports.
@@ -441,6 +442,7 @@ test: build/test.img build/overflow-limine.conf $(DISKS)
 	@for f in build/virtio-snd.wav build/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
+	@$(MAKE) --no-print-directory test-aarch64-if-there
 	@mcopy -o -i $<@@1048576 build/overflow-limine.conf ::/boot/limine/limine.conf
 	@grep -a 'kaslr:' build/serial.log > build/kaslr-first.log
 	$(call run_headless,60,make test (the stack overflow),3)

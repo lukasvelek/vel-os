@@ -15,7 +15,7 @@ LDFLAGS := -m elf_x86_64 -nostdlib -pie --no-dynamic-linker -z text -z max-page-
 
 # $(call rwildcard,dir,patterns): the files under dir, at any depth, that match
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
-SRCS := $(call rwildcard,kernel,*.c *.S)
+SRCS := $(filter-out kernel/arch/aarch64/%,$(call rwildcard,kernel,*.c *.S)) # aarch64.mk builds those (M44)
 OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 
 # vendored code (not ours to edit) calls callbacks through pointers of a compatible-in-practice
