@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <velos/theme.h>
 #include <velos/vui.h>
+#include "ipp.h"
+#include "pdf.h"
 
 #define ROW 18
 #define PAD 4
@@ -966,7 +968,36 @@ static void show_bar(int mode)
 // ---- menus ----
 
 enum { CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_CLOSE_TAB, CMD_NONE, CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE,
-       CMD_ALL, CMD_FIND, CMD_GOTO, CMD_SAVE_AS, CMD_NUMBERS };
+       CMD_ALL, CMD_FIND, CMD_GOTO, CMD_SAVE_AS, CMD_NUMBERS, CMD_PRINT };
+
+// M43: the document's text as a PDF (pdf.h) to the printer at uri (ipp.h); the job's id, or -1
+static int print_doc(struct doc *d, const char *uri)
+{
+    char *text = malloc(d->len + 1);
+    if (text == NULL)
+        return -1;
+    memcpy(text, d->buf, d->len);
+    text[d->len] = '\0';
+    size_t n = 0;
+    char *pdf = pdf_text(text, &n);
+    free(text);
+    const char *name = d->path[0] ? (strrchr(d->path, '/') ? strrchr(d->path, '/') + 1 : d->path) : "Untitled";
+    int job = pdf ? ipp_print(uri, name, pdf, n) : -1;
+    free(pdf);
+    return job;
+}
+
+static void printed(const char *uri, void *ctx)
+{
+    (void)ctx;
+    char text[80];
+    int job = print_doc(D, uri);
+    if (job < 0)
+        snprintf(text, sizeof(text), "The printer did not take it.");
+    else
+        snprintf(text, sizeof(text), "Sent to the printer (job %d).", job);
+    vui_message_box("Print", text);
+}
 
 static void command(int item)
 {
@@ -980,6 +1011,7 @@ static void command(int item)
     case CMD_OPEN: vui_file_dialog("Open", false, ".", NULL, opened, NULL); break;
     case CMD_SAVE: save(d); break;
     case CMD_SAVE_AS: vui_file_dialog("Save As", true, ".", NULL, saved_as, d); break;
+    case CMD_PRINT: vui_print_dialog("Print", printed, NULL); break;
     case CMD_CLOSE_TAB: close_tab(current); return;
     case CMD_UNDO: undo(d); break;
     case CMD_REDO: redo(d); break;
@@ -998,7 +1030,7 @@ static void command(int item)
 static void on_file(int item, void *ctx)
 {
     (void)ctx;
-    static const int map[] = { CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_SAVE_AS, CMD_CLOSE_TAB };
+    static const int map[] = { CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_SAVE_AS, CMD_PRINT, CMD_CLOSE_TAB };
     command(map[item]);
 }
 
@@ -1074,6 +1106,17 @@ static int selftest(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && strcmp(argv[1], "--print") == 0) // edit --print PRINTER FILE: what File > Print does, with no window
+    {
+        static struct doc d; // big (its undo steps): not on the stack
+        if (load(&d, argv[3]) < 0)
+            return 1;
+        snprintf(d.path, sizeof(d.path), "%s", argv[3]);
+        int job = print_doc(&d, argv[2]);
+        if (job >= 0)
+            printf("edit: printed job %d\n", job);
+        return job < 0;
+    }
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
     win = vui_window_new("Editor", 760, 520);
     if (win == NULL)
@@ -1081,10 +1124,10 @@ int main(int argc, char **argv)
     vui_widget *root = vui_root(win);
     vui_box_set(root, 0, 0);
     vui_widget *bar = vui_menubar(root);
-    static const char *const file_items[] = { "New", "Open…", "Save", "Save As…", "Close tab" };
+    static const char *const file_items[] = { "New", "Open…", "Save", "Save As…", "Print…", "Close tab" };
     static const char *const edit_items[] = { "Undo", "Redo", "Cut", "Copy", "Paste", "Select all", "Find…", "Go to line…" };
     static const char *const view_items[] = { "Line numbers" };
-    vui_menubar_add(bar, "File", file_items, 5, on_file, NULL);
+    vui_menubar_add(bar, "File", file_items, 6, on_file, NULL);
     vui_menubar_add(bar, "Edit", edit_items, 8, on_edit, NULL);
     vui_menubar_add(bar, "View", view_items, 1, on_view, NULL);
     tabs_w = calloc(1, sizeof(vui_widget));

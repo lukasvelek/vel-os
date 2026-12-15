@@ -367,12 +367,13 @@ build/%.img:
 # The AHCI disk goes on port 1 of the q35 controller. The boot disk ($<) comes after the
 # scratch virtio disk, so it is vdb. The three network cards (virtio-net, e1000e and e1000, the
 # one without MSI) sit on one hub with QEMU's user network
-# (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test.
+# (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test, and
+# 10.0.2.101:631 is an IPP printer (M43: tools/ipp-printer.py, its jobs in build/printer).
 # SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
 QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand
 
 QEMU_DEVICES = -device edu -vga none -device virtio-vga \
-	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh,guestfwd=tcp:10.0.2.100:443-cmd:python3 tools/https-test.py' \
+	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh,guestfwd=tcp:10.0.2.100:443-cmd:python3 tools/https-test.py,guestfwd=tcp:10.0.2.101:631-cmd:python3 tools/ipp-printer.py build/printer' \
 	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
 	-netdev hubport,id=hub-vnet,hubid=0 -device virtio-net-pci,netdev=hub-vnet,disable-legacy=on \
 	-netdev hubport,id=hub-e1000e,hubid=0 -device e1000e,netdev=hub-e1000e \
@@ -430,10 +431,13 @@ TEST_FS = -drive file=build/fs-test.img,if=none,id=fstest,format=raw -device vir
 test: build/test.img build/overflow-limine.conf $(DISKS)
 	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY)
 	@sh tools/fs-test-disk.sh build/fs-test.img
-	@rm -f build/serial.log $(QMP_SOCK)
+	@rm -f build/serial.log $(QMP_SOCK) build/printer/*
+	@mkdir -p build/printer
 	@python3 tools/test-host.py build/serial.log $(QMP_SOCK) > build/test-host.log 2>&1 &
 	$(call run_headless,1500,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes
 	@sh tools/fs-test-disk.sh check build/fs-test.img
+	@[ $$(ls build/printer/*.pdf 2>/dev/null | wc -l) -ge 3 ] || { echo "make test: the printer got fewer than 3 jobs (M43)"; exit 1; }
+	@python3 tools/check-pdf.py build/printer/*.pdf
 	@for f in build/virtio-snd.wav build/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)

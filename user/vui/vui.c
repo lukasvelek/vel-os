@@ -2853,6 +2853,60 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
     return win;
 }
 
+// M43: where to print. The printer's URI, from $PRINTER or /etc/printer to start with; Print calls cb with it
+struct print_dialog
+{
+    vui_window *win;
+    vui_widget *uri;
+    vui_path_cb cb;
+    void *ctx;
+};
+
+static void print_go(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct print_dialog *p = ctx;
+    char uri[256];
+    snprintf(uri, sizeof(uri), "%s", vui_textbox_text(p->uri));
+    vui_quit(p->win);
+    if (uri[0])
+        p->cb(uri, p->ctx);
+}
+
+static void print_cancel(vui_widget *w, void *ctx)
+{
+    (void)w;
+    vui_quit(((struct print_dialog *)ctx)->win);
+}
+
+vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx)
+{
+    vui_window *win = vui_window_new(title, 0, 0);
+    if (win == NULL)
+        return NULL;
+    struct print_dialog *p = xcalloc(sizeof(*p)); // shortcut: not freed (a few bytes per print)
+    p->win = win, p->cb = cb, p->ctx = ctx;
+    char uri[256] = "";
+    const char *env = getenv("PRINTER");
+    FILE *f = env && env[0] ? NULL : fopen("/etc/printer", "r");
+    if (env && env[0])
+        snprintf(uri, sizeof(uri), "%s", env);
+    else if (f && fgets(uri, sizeof(uri), f))
+        uri[strcspn(uri, "\r\n")] = '\0';
+    if (f)
+        fclose(f);
+    vui_label(vui_root(win), "Printer (ipp://host/path):");
+    p->uri = vui_textbox(vui_root(win), 36);
+    vui_textbox_set_text(p->uri, uri);
+    vui_textbox_on_enter(p->uri, print_go, p);
+    vui_widget *row = vui_hbox(vui_root(win));
+    vui_button_set_default(vui_button(row, "Print", print_go, p));
+    vui_button(row, "Cancel", print_cancel, p);
+    vui_focus(p->uri);
+    modal_win = win;
+    return win;
+}
+
 struct dialog
 {
     vui_window *win;

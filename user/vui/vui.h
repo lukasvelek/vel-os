@@ -164,6 +164,8 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
 // pointer, key, wheel or drop events. vui_confirm asks Yes or No and calls yes(ctx) on Yes; the file dialog asks before
 // it chooses a file that exists (Save As). shortcut: the blocked windows are not raised over the dialog.
 vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx);
+// M43: asks which printer (an ipp:// URI, $PRINTER or /etc/printer filled in); Print calls cb with it. Modal too
+vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx);
 vui_window *vui_modal_window(void); // the dialog that blocks the others, or NULL
 
 // Tabs (M32b): a row of buttons over pages, one page shown. vui_tabs_add returns the page, a vertical box to fill (NULL

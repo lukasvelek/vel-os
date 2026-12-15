@@ -4050,6 +4050,33 @@ static void test_key_revocation(void)
     write_file("/etc/vpkg.conf", conf);
 }
 
+// M43: printing to make test's IPP printer (tools/ipp-printer.py at 10.0.2.101:631): lp and lpstat, and Edit and the image
+// viewer printing as their Print commands do. The printer keeps a job "processing" for 3 s; make test checks the PDFs after
+static void test_print(void)
+{
+    const char *printer = "ipp://10.0.2.101:631/ipp/print";
+    char out[512], want[64];
+    char *lp[] = { "/bin/lp", "-d", (char *)printer, "/etc/motd", NULL };
+    int status = run_capture(lp, out, sizeof(out));
+    int job = 0;
+    check(exited_with(status, 0) && sscanf(out, "request id is %d", &job) == 1 && job > 0, "lp: the printer takes a text file (as a PDF)");
+    char *lpstat[] = { "/bin/lpstat", "-d", (char *)printer, NULL };
+    status = run_capture(lpstat, out, sizeof(out));
+    snprintf(want, sizeof(want), "%d processing motd\n", job);
+    check(exited_with(status, 0) && strstr(out, want) != NULL, "lpstat: lists the job while it prints");
+    sleep(4);
+    status = run_capture(lpstat, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, want) == NULL, "lpstat: and not once it is done");
+    char *edit[] = { "/bin/edit", "--print", (char *)printer, "/etc/motd", NULL };
+    status = run_capture(edit, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "edit: printed job ") != NULL, "edit: File > Print sends the document");
+    char *view[] = { "/bin/view", "--print", (char *)printer, "/usr/share/images/gradient.png", NULL };
+    status = run_capture(view, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "view: printed job ") != NULL, "view: Ctrl+P sends the picture");
+    char *nowhere[] = { "/bin/lp", "-d", "ipp://10.0.2.2:9/ipp/print", "/etc/motd", NULL };
+    check(exited_with(run_capture(nowhere, out, sizeof(out)), 1), "lp: a printer that does not answer is an error");
+}
+
 
 // ---- M22: what compilers and make need ----
 
@@ -5030,6 +5057,7 @@ int main(int argc, char **argv)
     GROUP(test_ports);
     GROUP(test_vpkg);
     GROUP(test_vupdate_fetch);
+    GROUP(test_print);
     GROUP(test_key_revocation);
     GROUP(test_cli_ports);
     GROUP(test_vupdate);
