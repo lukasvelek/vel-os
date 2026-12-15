@@ -17,11 +17,16 @@ int main(void)
         ask("login: ", name, sizeof(name), 1);
         ask("password: ", password, sizeof(password), 0);
 
+        long wait = 0;
+        int ok = auth_check("login", name, password, &wait); // wipes password
         pw = getpwnam(name);
-        int ok = pw != NULL && password_ok(name, password);
-        memset(password, 0, sizeof(password));
-        if (ok)
+        if (ok == 1 && pw != NULL)
             break;
+        if (ok < 0)
+        {
+            printf("Too many wrong passwords: try again in %ld s\n", wait);
+            continue;
+        }
         sleep(1); // slows down guessing
         printf("Login incorrect\n");
     }

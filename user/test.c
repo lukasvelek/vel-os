@@ -566,7 +566,7 @@ static int as_user(void)
 static void test_users(void)
 {
     struct stat st;
-    char out[128];
+    char out[512];
 
     check(getuid() == 0 && geteuid() == 0, "the test suite runs as root");
     check(stat("/tmp", &st) == 0 && (st.st_mode & 07777) == 01777 && st.st_uid == 0, "/tmp is root's, 1777");
@@ -599,15 +599,36 @@ static void test_users(void)
     capture_input = "user\n";
     status = run_capture(sudo_id, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "uid=0 euid=0 gid=0 egid=0\n") == 0, "sudo: user's password gives root");
-    capture_input = "wrong\n";
+    capture_input = "wrong\n"; // M46b: not asked again within five minutes in the same session
     status = run_capture(sudo_id, out, sizeof(out));
-    check(exited_with(status, 1) && out[0] == '\0', "sudo: a wrong password doesn't");
+    check(exited_with(status, 0) && strcmp(out, "uid=0 euid=0 gid=0 egid=0\n") == 0, "sudo: the password holds for five minutes");
+    char *sudo_k[] = { "/bin/sudo", "-k", NULL };
+    run_capture(sudo_k, out, sizeof(out));
+    status = run_capture(sudo_id, out, sizeof(out));
+    check(exited_with(status, 1) && out[0] == '\0', "sudo: after sudo -k a wrong password doesn't");
     capture_uid = 1001; // in no group
     capture_input = "user\n";
     status = run_capture(sudo_id, out, sizeof(out));
     check(exited_with(status, 1) && out[0] == '\0', "sudo: nor does a user outside wheel");
     capture_input = NULL;
     capture_uid = -1;
+
+    // M46b: after five wrong passwords the next try waits, the right password too; every try is in the auth log
+    unlink("/var/lib/auth/user");
+    char *login[] = { "/bin/login", NULL };
+    capture_input = "user\nwrong\nuser\nwrong\nuser\nwrong\nuser\nwrong\nuser\nwrong\nuser\nuser\n";
+    status = run_capture(login, out, sizeof(out));
+    capture_input = NULL;
+    char log[8192] = "";
+    read_file("/var/log/auth.log", log, sizeof(log));
+    check(exited_with(status, 1) && strstr(out, "Too many wrong passwords: try again in ") != NULL,
+          "login: five wrong passwords make the next try wait, the right one too");
+    check(strstr(log, "login: user: wrong password") != NULL && strstr(log, "login: user: refused: too many wrong passwords") != NULL
+          && strstr(log, "sudo: user: accepted") != NULL && stat("/var/log/auth.log", &st) == 0 && (st.st_mode & 0777) == 0600,
+          "the auth log (root's, 0600) has every try, login's and sudo's");
+    unlink("/var/lib/auth/user");
+    check(stat("/etc/sudoers", &st) == 0 && (st.st_mode & 07777) == 0440 && st.st_uid == 0, "/etc/sudoers is root's, 0440");
+
     check(chown("/tmp/suid-id", 1000, 1000) == 0 && stat("/tmp/suid-id", &st) == 0 && st.st_uid == 1000
           && (st.st_mode & 07777) == 0755, "chown clears setuid");
 
@@ -3936,6 +3957,16 @@ static void test_vpkg(void)
           && exited_with(vpkg("remove", "deplib", out, sizeof(out)), 0)
           && stat("/usr/share/deptest", &st) == -1 && stat("/usr/share/deplib", &st) == -1,
           "vpkg remove deletes the files and the directories it emptied");
+    // M46b: files a power cut left behind are named in the package's journal, so the next install takes them over
+    mkdir("/var/lib/vpkg/deplib", 0755);
+    mkdir("/usr/share/deplib", 0755);
+    write_file("/usr/share/deplib/data", "half\n");
+    write_file("/var/lib/vpkg/deplib/journal", "/usr/share/deplib/data\n");
+    char data[32] = "";
+    check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 0) && read_file("/usr/share/deplib/data", data, sizeof(data)) > 0
+          && strcmp(data, "deplib\n") == 0 && access("/var/lib/vpkg/deplib/journal", F_OK) != 0,
+          "vpkg: an install cut short is finished by the next one (its journal)");
+    check(exited_with(vpkg("remove", "deplib", out, sizeof(out)), 0) && stat("/usr/share/deplib", &st) == -1, "vpkg: and removed again");
 
     read_file("/etc/motd", motd, sizeof(motd));
     check(exited_with(vpkg("install", "clash", out, sizeof(out)), 1) && read_file("/etc/motd", motd_after, sizeof(motd_after)) > 0
@@ -3977,7 +4008,7 @@ static void test_vupdate_fetch(void)
     snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
     status = run_capture(plain, out, sizeof(out));
     read_file(path, result, sizeof(result));
-    check(exited_with(status, 0) && strcmp(result, "update available: 1000\n") == 0,
+    check(exited_with(status, 0) && strncmp(result, "update available: 1000\nsigned 1", 31) == 0, // M46b: and when it was signed
           "vupdate check with no argument asks the configured repository and leaves its answer for the panel and the store");
     char *good[] = { "/bin/vupdate", "fetch", NULL };
     status = run_capture(good, out, sizeof(out));

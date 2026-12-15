@@ -492,18 +492,20 @@ static int do_check(const char *arg)
     char *manifest = signed_manifest(dir);
     if (!manifest)
         return 1;
-    char version[16], line[64];
+    char version[16], line[96], date[24] = "0";
     if (manifest_get(manifest, "version", version, sizeof(version)) && atoi(version) > installed_version())
         snprintf(line, sizeof(line), "update available: %s\n", version);
     else
         snprintf(line, sizeof(line), "up to date: %d\n", installed_version());
+    manifest_get(manifest, "date", date, sizeof(date)); // M46b: when the server last signed, for freeze detection
     free(manifest);
     fputs(line, stdout);
     if (arg == NULL || strncmp(arg, "http", 4) == 0) // the panel and the store read the answer from here
     {
-        char result[300];
+        char result[300], text[140];
         snprintf(result, sizeof(result), "%s/result", dir);
-        write_file(result, line, (long)strlen(line));
+        snprintf(text, sizeof(text), "%ssigned %s\n", line, date);
+        write_file(result, text, (long)strlen(text));
     }
     return 0;
 }

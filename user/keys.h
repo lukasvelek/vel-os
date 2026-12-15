@@ -79,7 +79,7 @@ static int keys_line(const char *list, const char *word, int n, uint8_t pub[32])
     return 0;
 }
 
-static long keys_serial(const char *list)
+__attribute__((unused)) static long keys_serial(const char *list) // (vupdate only)
 {
     const char *p = list ? strstr(list, "serial ") : NULL;
     return p != NULL && (p == list || p[-1] == '\n') ? atol(p + 7) : 0;

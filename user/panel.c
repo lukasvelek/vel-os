@@ -293,6 +293,7 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
 // the next 6 hours
 static pid_t check_pid;
 static char noticed[16];
+static int warned_stale; // M46b: said once per session that the server's newest update is old
 
 static void check_updates(int ticks)
 {
@@ -303,11 +304,32 @@ static void check_updates(int ticks)
         char path[64], line[64] = "";
         snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
         FILE *f = fopen(path, "r");
+        long signed_at = 0;
         if (f)
         {
             if (fgets(line, sizeof(line), f) == NULL)
                 line[0] = '\0';
+            if (fscanf(f, "signed %ld", &signed_at) != 1)
+                signed_at = 0;
             fclose(f);
+        }
+        // M46b: a check that worked says when; a server whose newest signed update is a month old may be held back
+        // (someone replaying old files keeps updates away without breaking a signature)
+        time_t now = time(NULL);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && noticed[0] == '\0')
+        {
+            char when[16];
+            strftime(when, sizeof(when), "%H:%M", localtime(&now));
+            snprintf(packages_item, sizeof(packages_item), "Packages\u2026  (checked %s)", when);
+        }
+        if (signed_at > 0 && now - signed_at > 30L * 86400 && !warned_stale)
+        {
+            warned_stale = 1;
+            char text[64], day[16];
+            time_t t = (time_t)signed_at;
+            strftime(day, sizeof(day), "%d %b %Y", localtime(&t));
+            snprintf(text, sizeof(text), "No system update signed since %s", day);
+            wm_notify(text);
         }
         char version[16];
         if (sscanf(line, "update available: %15s", version) == 1 && strcmp(version, noticed) != 0)

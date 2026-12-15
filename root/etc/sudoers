@@ -1,0 +1,2 @@
+# who may run commands as root with sudo (M46b): a user's name or %group, then ALL
+%wheel ALL

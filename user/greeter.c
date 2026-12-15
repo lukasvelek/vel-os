@@ -18,9 +18,17 @@ static void log_in(vui_widget *w, void *ctx)
     char password[128];
     snprintf(password, sizeof(password), "%s", vui_textbox_text(password_box));
     vui_textbox_set_text(password_box, ""); // the next try starts empty, win or lose
+    long wait = 0;
+    int ok = auth_check("greeter", vui_textbox_text(user_box), password, &wait); // wipes password
     struct passwd *pw = getpwnam(vui_textbox_text(user_box));
-    int ok = pw != NULL && password_ok(pw->pw_name, password); // wipes password
-    if (ok)
+    if (ok < 0)
+    {
+        char text[64];
+        snprintf(text, sizeof(text), "Too many tries: wait %ld s", wait);
+        vui_label_set_text(message, text);
+        return;
+    }
+    if (ok == 1 && pw != NULL)
     {
         dprintf(result_fd, "%s\n", pw->pw_name);
         vui_quit(win);

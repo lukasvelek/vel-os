@@ -217,14 +217,20 @@ static int installed(const char *name, struct pkg *p)
     return found;
 }
 
+// the package's files: its record, plus the journal of an install that was cut short (M46b)
 static void read_files(const char *name, struct list *l)
 {
-    char path[256];
-    snprintf(path, sizeof(path), DB "/%s/files", name);
-    char *text = read_all(path, NULL);
-    for (char *line = text ? strtok(text, "\n") : NULL; line != NULL; line = strtok(NULL, "\n"))
-        list_add(l, line);
-    free(text);
+    static const char *const lists[] = { "files", "journal" };
+    for (int k = 0; k < 2; k++)
+    {
+        char path[256];
+        snprintf(path, sizeof(path), DB "/%s/%s", name, lists[k]);
+        char *text = read_all(path, NULL);
+        for (char *line = text ? strtok(text, "\n") : NULL; line != NULL; line = strtok(NULL, "\n"))
+            if (!list_has(l, line))
+                list_add(l, line);
+        free(text);
+    }
 }
 
 // the names of the installed packages, sorted
@@ -430,6 +436,21 @@ static void skip_data(gzFile gz, const struct entry *e)
     seek_ahead(gz, padded(e->size));
 }
 
+// a list of paths, a line each, written whole or not at all
+static void write_list(const char *path, const struct list *l)
+{
+    size_t len = 0;
+    for (int i = 0; i < l->n; i++)
+        len += strlen(l->v[i]) + 1;
+    char *text = malloc(len + 1), *w = text;
+    if (text == NULL)
+        die("out of memory");
+    for (int i = 0; i < l->n; i++)
+        w += sprintf(w, "%s\n", l->v[i]);
+    write_atomic(path, text, len);
+    free(text);
+}
+
 static void install_one(const struct pkg *p)
 {
     char rel[160], file[256];
@@ -459,9 +480,7 @@ static void install_one(const struct pkg *p)
 
     // first pass: the file list, and no file of the system's or another package's in it
     struct list old = { 0 }, new = { 0 };
-    struct pkg current;
-    if (installed(p->name, &current))
-        read_files(p->name, &old);
+    read_files(p->name, &old); // a package's own files may be overwritten, a half-installed one's too
     struct stat st;
     while (next_entry(gz, &e, rel))
     {
@@ -473,6 +492,13 @@ static void install_one(const struct pkg *p)
         }
         skip_data(gz, &e);
     }
+
+    // M46b: the journal names every file before any is written, so a power cut leaves files the package owns
+    char journal[256];
+    snprintf(journal, sizeof(journal), DB "/%s/", p->name);
+    mkdir_parents(journal);
+    snprintf(journal, sizeof(journal), DB "/%s/journal", p->name);
+    write_list(journal, &new);
 
     // second pass: each file goes to a temporary name and is renamed into place
     gzrewind(gz);
@@ -514,25 +540,13 @@ static void install_one(const struct pkg *p)
         if (!list_has(&new, old.v[i]))
             remove_file(old.v[i]);
 
-    // shortcut: the record is written after the files, so a power cut mid-install leaves files no
-    // package owns (installing again then refuses them); write a journal first once that matters
     char path[256];
-    snprintf(path, sizeof(path), DB "/%s/", p->name);
-    mkdir_parents(path);
-    size_t len = 0;
-    for (int i = 0; i < new.n; i++)
-        len += strlen(new.v[i]) + 1;
-    char *files = malloc(len + 1), *w = files;
-    for (int i = 0; files != NULL && i < new.n; i++)
-        w += sprintf(w, "%s\n", new.v[i]);
-    if (files == NULL)
-        die("out of memory");
     snprintf(path, sizeof(path), DB "/%s/files", p->name);
-    write_atomic(path, files, len);
+    write_list(path, &new);
     snprintf(path, sizeof(path), DB "/%s/PKGINFO", p->name);
     write_atomic(path, pkginfo, strlen(pkginfo));
+    unlink(journal); // the record has it all now
     printf("installed %s %s\n", p->name, p->version);
-    free(files);
     free(pkginfo);
     free(copy);
 }
