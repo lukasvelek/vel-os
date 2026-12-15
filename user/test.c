@@ -4801,6 +4801,62 @@ static void test_app_updates(void)
     sh("rm -rf /tmp/au");
 }
 
+// M55a: login sessions (SYS_LOGIN) end every process of a login, and /proc shows a user only their own processes
+static void test_logins(void)
+{
+    char out[256];
+    char *look[] = { "/bin/dash", "-c", "test -e /proc/1/status && echo init; test -e /proc/$$/status && echo self", NULL };
+    capture_uid = 1000;
+    run_capture(look, out, sizeof(out));
+    capture_uid = -1;
+    check(strstr(out, "self") != NULL && strstr(out, "init") == NULL, "proc: a user sees only their own processes");
+
+    long id = RAW3(SYS_LOGIN, SYS_LOGIN_NEW, 0, 0);
+    int fds[2];
+    pipe(fds);
+    int child = fork();
+    if (child == 0)
+    {
+        RAW3(SYS_LOGIN, SYS_LOGIN_JOIN, id, 0);
+        int grandchild = fork();
+        if (grandchild == 0)
+        {
+            setsid(); // leaves the session and the process group, not the login
+            for (;;)
+                pause();
+        }
+        write(fds[1], &grandchild, sizeof(grandchild));
+        for (;;)
+            pause();
+    }
+    int grandchild = 0;
+    read(fds[0], &grandchild, sizeof(grandchild));
+    close(fds[0]);
+    close(fds[1]);
+    char path[64], status[512] = { 0 }, want[32];
+    snprintf(path, sizeof(path), "/proc/%d/status", grandchild);
+    read_file(path, status, sizeof(status));
+    snprintf(want, sizeof(want), "Login:\t%ld\n", id);
+    bool marked = id > 0 && strstr(status, want) != NULL;
+    RAW3(SYS_LOGIN, SYS_LOGIN_KILL, id, SIGKILL);
+    waitpid(child, NULL, 0);
+    bool gone = false;
+    for (int i = 0; i < 50 && !(gone = !process_alive(grandchild)); i++)
+        usleep(20000);
+    check(marked && gone, "logins: ending a login ends its processes, also one that called setsid");
+
+    int user = fork();
+    if (user == 0)
+    {
+        if (setuid(1000) < 0)
+            _exit(2);
+        _exit(RAW3(SYS_LOGIN, SYS_LOGIN_JOIN, id, 0) == -EPERM ? 0 : 1);
+    }
+    int st = -1;
+    waitpid(user, &st, 0);
+    check(exited_with(st, 0), "logins: a user cannot join or end a login");
+}
+
 // M53c: crash reports (crashd) and the graphical admin prompt (vauth)
 static void test_desktop_agents(void)
 {
@@ -5570,6 +5626,7 @@ int main(int argc, char **argv)
         test_bundles();
         test_velimg();
         test_app_updates();
+        test_logins();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5671,6 +5728,7 @@ int main(int argc, char **argv)
     GROUP(test_bundles);
     GROUP(test_velimg);
     GROUP(test_app_updates);
+    GROUP(test_logins);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 

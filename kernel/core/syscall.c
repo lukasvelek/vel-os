@@ -1822,6 +1822,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_INOTIFY_RM:  result = sys_inotify_rm((int64_t)a1, (int64_t)a2); break;
         case SYS_UNSHARE:     result = process_unshare(a1); break;
         case SYS_PIVOT_ROOT:  result = sys_pivot_root(a1, a2); break;
+        case SYS_LOGIN:       result = process_login(a1, a2, a3); break;
         case SYS_UMASK:       result = sys_umask(a1); break;
         case SYS_TTY_ECHO:    result = tty_echo((int64_t)a1 < 0 ? -1 : a1 != 0); break;
         case SYS_CHDIR:       result = sys_chdir(a1); break;

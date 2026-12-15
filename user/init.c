@@ -15,7 +15,9 @@
 #include <string.h>
 #include <sys/reboot.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include "raw_syscall.h"
 #include "wm.h"
 
 static int wait_for(int pid)
@@ -91,24 +93,38 @@ static int greeter(char *user, size_t size)
 }
 
 // in a child: become the user who logged in, with their environment and home
+static long login_id; // M55a: the session's, which its processes inherit
+
 static void become(struct passwd *pw)
 {
+    RAW3(SYS_LOGIN, SYS_LOGIN_JOIN, login_id, 0);
     // group first: after setuid we are no longer root and may not change it
     if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
         _exit(126);
     setenv("HOME", pw->pw_dir, 1);
     setenv("USER", pw->pw_name, 1);
     setenv("SHELL", pw->pw_shell, 1);
+    char run[64];
+    snprintf(run, sizeof(run), "/run/user/%u", (unsigned)pw->pw_uid);
+    setenv("XDG_RUNTIME_DIR", run, 1);
     chdir(pw->pw_dir);
 }
 
 // the user's session; what wm's exit status asked for (wm.h), or -1
+// shortcut: one desktop at a time (no headless wm, fast user switching, or CPU shares and limits per user); M55a part 2
 static int session(struct passwd *pw)
 {
     // the console's user gets the screen and the raw input devices (root's, 0600, at boot); sound goes through soundd
     static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input" };
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
         chown(devices[i], pw->pw_uid, pw->pw_gid);
+    // M55a: a login session for everything the user runs, and their /run/user/UID for sockets
+    login_id = RAW3(SYS_LOGIN, SYS_LOGIN_NEW, 0, 0);
+    char run[64];
+    snprintf(run, sizeof(run), "/run/user/%u", (unsigned)pw->pw_uid);
+    mkdir("/run/user", 0755);
+    mkdir(run, 0700);
+    chown(run, pw->pw_uid, pw->pw_gid);
 
     // M53b: the user's services (~/.config/vsvc) run for as long as the session; log out stops them
     int services = fork();
@@ -129,6 +145,18 @@ static int session(struct passwd *pw)
     int status = pid < 0 ? -1 : wait_for(pid);
     if (services > 0 && kill(services, SIGTERM) == 0)
         waitpid(services, NULL, 0); // ECHILD at once if wait_for already collected it
+    // log out ends every process of the session, also those that left wm's tree; what ignores SIGTERM gets SIGKILL
+    if (login_id > 0)
+    {
+        RAW3(SYS_LOGIN, SYS_LOGIN_KILL, login_id, SIGTERM);
+        sleep(2);
+        RAW3(SYS_LOGIN, SYS_LOGIN_KILL, login_id, SIGKILL);
+    }
+    if (fork() == 0)
+    {
+        execl("/bin/dash", "sh", "-c", "rm -rf \"$1\"", "sh", run, (char *)NULL);
+        _exit(127);
+    }
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
         chown(devices[i], 0, 0);
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;

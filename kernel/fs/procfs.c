@@ -172,9 +172,9 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
                 return 0; // gone since it was looked up
             const char *base = strrchr(p.name, '/'); // Linux shows the program's file name, not its path
             // Path (not Linux's): the program's path, its first 63 characters (M54c: is a bundle's app open)
-            return ksnprintf(buf, size, "Name:\t%s\nState:\t%s\nPid:\t%ld\nPPid:\t%ld\nPgid:\t%ld\nSid:\t%ld\nUid:\t%u\nThreads:\t%u\nPath:\t%s\n",
+            return ksnprintf(buf, size, "Name:\t%s\nState:\t%s\nPid:\t%ld\nPPid:\t%ld\nPgid:\t%ld\nSid:\t%ld\nUid:\t%u\nThreads:\t%u\nPath:\t%s\nLogin:\t%u\n",
                              base != NULL ? base + 1 : p.name, p.state == 'Z' ? "Z (zombie)" : p.state == 'T' ? "T (stopped)" : "R (running)", p.pid, p.ppid, p.pgid, p.sid,
-                             p.uid, p.nthreads, p.name);
+                             p.uid, p.nthreads, p.name, p.login);
         }
         default:
             return 0;

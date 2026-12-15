@@ -64,6 +64,7 @@ struct process {
     bool no_new_privs;          // execve ignores setuid and setgid bits
     // namespaces (M38b), inherited by children
     uint32_t pidns;             // 0: the first one, which sees every process; others see only their own
+    uint32_t login;             // M55a: its login session (0: none), inherited; only root changes it
     bool no_net;                // SYS_CLONE_NEWNET: no AF_INET sockets
     bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
     bool root_rdonly;           // nothing under root may be changed
@@ -103,12 +104,13 @@ int64_t process_setsid(void);
 // /proc (M26f): what ps shows of a process, copied out from under the process lock
 struct process_info {
     int64_t pid, ppid, pgid, sid;
-    uint32_t uid, nthreads;
+    uint32_t uid, nthreads, login;
     char state;   // 'R' alive (running or sleeping: not told apart), 'T' stopped, 'Z' a zombie
     char name[64];
 };
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
 int process_unshare(uint64_t flags); // SYS_UNSHARE
+int64_t process_login(uint64_t op, uint64_t id, uint64_t sig); // SYS_LOGIN
 int process_snapshot(struct process_info *out, int max); // how many it filled
 int64_t process_getsid(int64_t pid);
 // controlling terminals (M26d), for tty.c: the caller's

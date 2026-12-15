@@ -498,6 +498,7 @@ int64_t process_fork(struct interrupt_frame *f)
     child->umask = parent->umask;
     child->no_new_privs = parent->no_new_privs;
     child->pidns = parent->pidns;
+    child->login = parent->login;
     child->no_net = parent->no_net;
     child->own_root = parent->own_root;
     child->root_rdonly = parent->root_rdonly;
@@ -1417,17 +1418,19 @@ int64_t process_setsid(void)
     return p->sid;
 }
 
+// M55a: /proc shows a user only their own processes (Linux's hidepid=2); root sees all
 int process_snapshot(struct process_info *out, int max)
 {
     int n = 0;
+    const struct cred *c = current_cred();
     uint64_t flags = spin_lock_irqsave(&process_lock);
     for (struct process *p = processes; p != NULL && n < max; p = p->next)
     {
-        if (!visible(p))
+        if (!visible(p) || (c->euid != 0 && p->cred.ruid != c->ruid && p->cred.ruid != c->euid))
             continue;
         struct process_info *i = &out[n++];
         *i = (struct process_info){ .pid = p->pid, .ppid = p->parent != NULL ? p->parent->pid : 0, .pgid = p->pgid,
-                                    .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads,
+                                    .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads, .login = p->login,
                                     .state = p->zombie ? 'Z' : p->stopped ? 'T' : 'R' };
         memcpy(i->name, p->name, sizeof(i->name));
         i->name[sizeof(i->name) - 1] = '\0';
@@ -1450,6 +1453,30 @@ int process_unshare(uint64_t flags)
         p->no_net = true;
     if (flags & SYS_CLONE_NEWNS)
         p->own_root = true;
+    return 0;
+}
+
+int64_t process_login(uint64_t op, uint64_t id, uint64_t sig)
+{
+    static uint32_t next_login = 1;
+    if (current_cred()->euid != 0)
+        return -EPERM;
+    if (op == SYS_LOGIN_NEW)
+        return __atomic_fetch_add(&next_login, 1, __ATOMIC_RELAXED);
+    if (id == 0 || id >= next_login)
+        return -EINVAL;
+    if (op == SYS_LOGIN_JOIN)
+    {
+        current()->login = id;
+        return 0;
+    }
+    if (op != SYS_LOGIN_KILL || sig >= NSIG)
+        return -EINVAL;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct process *p = processes; p != NULL; p = p->next)
+        if (!p->zombie && p->login == id && p != current() && p != init_process)
+            send_signal(p, sig);
+    spin_unlock_irqrestore(&process_lock, flags);
     return 0;
 }
 

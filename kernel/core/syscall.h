@@ -127,6 +127,12 @@
 #define SYS_CLONE_NEWNET 0x40000000 // no network: AF_INET and AF_INET6 sockets are refused (AF_UNIX stays)
 #define SYS_PIVOT_ROOT  107 // pivot_root(dir, flags): dir becomes "/" (after SYS_CLONE_NEWNS; the working directory moves to it)
 #define SYS_ROOT_RDONLY  1  // pivot_root's flag: nothing under the new root may be changed (EROFS)
+// login sessions (M55a): a login's processes share an id they inherit across fork and cannot leave (setsid keeps it),
+// so log out can end every one of them. Root only
+#define SYS_LOGIN       108 // login(op, id, sig)
+#define SYS_LOGIN_NEW    0  // -> a new id, nobody's yet
+#define SYS_LOGIN_JOIN   1  // the caller (and so its children) belongs to id
+#define SYS_LOGIN_KILL   2  // sig to every process of id but the caller
 #define SYS_UTIME_OMIT (-2)
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
