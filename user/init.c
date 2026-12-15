@@ -9,6 +9,7 @@
 #include <grp.h>
 #include <fcntl.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,18 @@ static int greeter(char *user, size_t size)
     return status;
 }
 
+// in a child: become the user who logged in, with their environment and home
+static void become(struct passwd *pw)
+{
+    // group first: after setuid we are no longer root and may not change it
+    if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
+        _exit(126);
+    setenv("HOME", pw->pw_dir, 1);
+    setenv("USER", pw->pw_name, 1);
+    setenv("SHELL", pw->pw_shell, 1);
+    chdir(pw->pw_dir);
+}
+
 // the user's session; what wm's exit status asked for (wm.h), or -1
 static int session(struct passwd *pw)
 {
@@ -97,21 +110,25 @@ static int session(struct passwd *pw)
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
         chown(devices[i], pw->pw_uid, pw->pw_gid);
 
+    // M53b: the user's services (~/.config/vsvc) run for as long as the session; log out stops them
+    int services = fork();
+    if (services == 0)
+    {
+        become(pw);
+        execl("/bin/vsvc", "vsvc", "--user", (char *)NULL);
+        _exit(127);
+    }
     int pid = fork();
     if (pid == 0)
     {
-        // group first: after setuid we are no longer root and may not change it
-        if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
-            _exit(126);
-        setenv("HOME", pw->pw_dir, 1);
-        setenv("USER", pw->pw_name, 1);
-        setenv("SHELL", pw->pw_shell, 1);
-        chdir(pw->pw_dir);
+        become(pw);
         char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/term", NULL };
         execv(argv[0], argv);
         _exit(127);
     }
     int status = pid < 0 ? -1 : wait_for(pid);
+    if (services > 0 && kill(services, SIGTERM) == 0)
+        waitpid(services, NULL, 0); // ECHILD at once if wait_for already collected it
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
         chown(devices[i], 0, 0);
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;

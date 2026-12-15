@@ -15,12 +15,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
 #include <velos/settings.h>
+#include "session.h"
 #include "sound.h"
 #include "wm.h"
 
@@ -818,6 +820,42 @@ static void dock_tick(void)
     }
 }
 
+// M53b: an app added a background item (a file in ~/.config/vsvc): say so once, as macOS does
+static void on_background(vui_window *w, int fd, void *ctx)
+{
+    (void)w, (void)ctx;
+    char buf[2048] __attribute__((aligned(8)));
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0)
+        for (char *p = buf; p < buf + n;)
+        {
+            struct inotify_event *e = (struct inotify_event *)p;
+            p += sizeof(*e) + e->len;
+            size_t len = e->len ? strlen(e->name) : 0;
+            if (len == 0 || e->name[0] == '.' || (len > 4 && strcmp(e->name + len - 4, ".off") == 0))
+                continue;
+            if (background_item_is_new(e->name))
+            {
+                char text[48];
+                snprintf(text, sizeof(text), "Runs in background: %.24s", e->name);
+                wm_notify(text);
+            }
+        }
+}
+
+static void watch_background(vui_window *w)
+{
+    char path[256];
+    if (session_path(path, sizeof(path), ".config") == NULL)
+        return;
+    mkdir(path, 0755);
+    session_path(path, sizeof(path), ".config/vsvc");
+    mkdir(path, 0755);
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd >= 0 && (inotify_add_watch(fd, path, IN_CLOSE_WRITE | IN_MOVED_TO) < 0 || vui_watch_fd(w, fd, on_background, NULL) < 0))
+        close(fd);
+}
+
 int main(void)
 {
     struct { uint32_t width, height, pitch, bpp; } screen;
@@ -866,5 +904,6 @@ int main(void)
     }
     tick(win, NULL);
     vui_timer(win, 1000, true, tick, NULL);
+    watch_background(win);
     return vui_run(win) < 0;
 }

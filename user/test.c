@@ -42,6 +42,7 @@
 #include <pwd.h>
 #include "raw_syscall.h"
 #include "png.h"
+#include "session.h"
 #include "sound.h"
 #include "trash.h"
 #include "wm.h"
@@ -4436,12 +4437,57 @@ static int vsvc(char *cmd, char *name, char *out, size_t size)
     return run_capture(argv, out, size);
 }
 
+// gone, or a zombie nobody has collected yet
+static bool process_alive(int pid)
+{
+    char path[32], status[256] = { 0 };
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    return read_file(path, status, sizeof(status)) > 0 && strstr(status, "State:\tZ") == NULL;
+}
+
 static int service_pid(const char *name)
 {
     char out[512];
     vsvc("status", (char *)name, out, sizeof(out));
     char *p = strstr(out, "pid ");
     return p != NULL ? atoi(p + 4) : 0;
+}
+
+// M53b: login items and background items as Settings and the panel change them (session.h)
+static void test_session_items(void)
+{
+    char out[256], lines[SESSION_MAX][64], names[SESSION_MAX][64];
+    int on[SESSION_MAX];
+    const char *home = getenv("HOME");
+    char saved[128];
+    snprintf(saved, sizeof(saved), "%s", home ? home : "/");
+    mkdir("/tmp/sess", 0755);
+    setenv("HOME", "/tmp/sess", 1);
+    login_item_set("calc", 1);
+    login_item_set("paint", 1);
+    login_item_set("calc", 1); // there already
+    int n = login_items(lines, SESSION_MAX);
+    login_item_set("calc", 0);
+    int left = login_items(lines, SESSION_MAX);
+    check(n == 2 && left == 1 && strcmp(lines[0], "paint") == 0, "login items: added once each, and removed");
+
+    mkdir("/tmp/sess/.config/vsvc", 0755);
+    write_file("/tmp/sess/.config/vsvc/agent", "command=/bin/sleep 1000\n");
+    n = background_items(names, on, SESSION_MAX);
+    bool listed = n == 1 && strcmp(names[0], "agent") == 0 && on[0];
+    background_item_set("agent", 0);
+    n = background_items(names, on, SESSION_MAX);
+    bool off = n == 1 && strcmp(names[0], "agent") == 0 && !on[0] && access("/tmp/sess/.config/vsvc/agent.off", F_OK) == 0;
+    background_item_set("agent", 1);
+    check(listed && off && access("/tmp/sess/.config/vsvc/agent", F_OK) == 0,
+          "background items: listed, switched off and on again");
+    check(background_item_set("../x", 0) < 0, "background items: a name with a slash is refused");
+    int first = background_item_is_new("agent"), second = background_item_is_new("agent");
+    check(first == 1 && second == 0, "background items: the user is told about a new one once");
+
+    setenv("HOME", saved, 1);
+    char *rm[] = { "/usr/bin/rm", "-rf", "/tmp/sess", NULL };
+    run_capture(rm, out, sizeof(out));
 }
 
 // M53a: the service manager, on a tree of its own (VSVC_ROOT)
@@ -4509,8 +4555,28 @@ static void test_vsvc(void)
     vsvc("status", "second", out, sizeof(out));
     check(exited_with(st, 0) && strstr(out, "stopped") != NULL, "vsvc stop stops a service");
 
+    // M53b: an app adds a background item; switched off (NAME.off) it stops
+    service_file("agent", "command=/bin/sleep 1000\n");
+    int agent = 0;
+    for (int i = 0; i < 40 && (agent = service_pid("agent")) == 0; i++)
+        usleep(100000);
+    check(agent > 0, "vsvc: a service file that appears starts");
+    rename("/tmp/vs/services/agent", "/tmp/vs/services/agent.off");
+    bool agent_gone = false;
+    for (int i = 0; i < 40 && !agent_gone; i++, usleep(100000))
+        agent_gone = agent > 0 && kill(agent, 0) < 0;
+    check(agent_gone, "vsvc: a service switched off (NAME.off) stops");
+
+    service_file("last", "command=/bin/sleep 1000\n");
+    int keeps = 0;
+    for (int i = 0; i < 40 && (keeps = service_pid("last")) == 0; i++)
+        usleep(100000);
     kill(pid, SIGTERM);
     waitpid(pid, NULL, 0);
+    bool all_gone = false;
+    for (int i = 0; i < 40 && !all_gone; i++, usleep(100000))
+        all_gone = keeps > 0 && !process_alive(keeps);
+    check(all_gone, "vsvc: its services stop with it (log out)");
     unsetenv("VSVC_ROOT");
     char *rm[] = { "/usr/bin/rm", "-rf", "/tmp/vs", NULL };
     run_capture(rm, out, sizeof(out));
@@ -4553,7 +4619,6 @@ static int filter_open_rdonly(void)
     return r >= 0 && w == -EPERM ? 7 : 8;
 }
 
-// M38a: the system call filter and no_new_privs
 // M38b: a child in new namespaces; each failed check sets a bit of its exit status
 static int namespaced_child(void)
 {
@@ -4594,6 +4659,7 @@ static int namespaced_child(void)
     return bad;
 }
 
+// M38a: the system call filter and no_new_privs; M38b: namespaces
 static void test_sandbox(void)
 {
     mkdir("/tmp/nsroot", 0755);
@@ -5098,6 +5164,7 @@ int main(int argc, char **argv)
         test_userland();
         test_sandbox();
         test_vsvc();
+        test_session_items();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5193,6 +5260,7 @@ int main(int argc, char **argv)
     GROUP(test_sandbox);
     GROUP(test_media);
     GROUP(test_vsvc);
+    GROUP(test_session_items);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 

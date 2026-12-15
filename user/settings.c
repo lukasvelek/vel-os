@@ -4,6 +4,7 @@
 // are wm requests, the volume goes to the sound server, the network to netconf, the password and full name to passwd.
 // shortcut: the sidebar is libvui's list (no icons, its own width), and the content is rebuilt on every change of section
 #define _DEFAULT_SOURCE
+#include "session.h"
 #include "sound.h"
 #include <ctype.h>
 #include <limits.h>
@@ -168,9 +169,9 @@ static void on_password(vui_widget *w, void *ctx)
 
 // ---- rows and sections ----
 
-enum { DISPLAY, APPEARANCE, KEYBOARD, MOUSE, SOUND, NETWORK, USERS, ABOUT, NSECTIONS };
+enum { DISPLAY, APPEARANCE, KEYBOARD, MOUSE, SOUND, NETWORK, USERS, LOGIN, ABOUT, NSECTIONS };
 static const char *const section_names[NSECTIONS] = { "Display", "Appearance", "Keyboard", "Mouse", "Sound", "Network",
-                                                      "Users", "About" };
+                                                      "Users", "Login items", "About" };
 
 static unsigned screen_w, screen_h, boot_w, boot_h;
 
@@ -333,6 +334,69 @@ static void row_zone(vui_widget *r)
     vui_button(r, "New York", on_zone, "EST5EDT,M3.2.0,M11.1.0");
 }
 
+// ---- login items and background items (M53b, session.h) ----
+
+static void show(void);
+static void reshow(vui_window *win, void *ctx) { (void)win, (void)ctx; show(); }
+static char login_lines[SESSION_MAX][64], bg_names[SESSION_MAX][64];
+static int bg_on[SESSION_MAX];
+static vui_widget *login_new;
+
+// changes are shown after the click's event: the button that was clicked goes with the rows
+static void on_login_remove(vui_widget *w, void *ctx)
+{
+    login_item_set(login_lines[(long)ctx], 0);
+    vui_timer(w->win, 1, false, reshow, NULL);
+}
+
+static void on_login_add(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    login_item_set(vui_textbox_text(login_new), 1);
+    vui_timer(w->win, 1, false, reshow, NULL);
+}
+
+static void on_background_switch(vui_widget *w, void *ctx)
+{
+    long i = (long)ctx;
+    background_item_set(bg_names[i], !bg_on[i]);
+    vui_timer(w->win, 1, false, reshow, NULL);
+}
+
+static void row_login_items(vui_widget *r)
+{
+    vui_widget *list = vui_vbox(r);
+    int n = login_items(login_lines, SESSION_MAX);
+    for (long i = 0; i < n; i++)
+    {
+        vui_widget *item = vui_hbox(list);
+        vui_expand(vui_label(item, login_lines[i]));
+        vui_button(item, "Remove", on_login_remove, (void *)i);
+    }
+    if (n == 0)
+        vui_label(list, "None");
+}
+
+static void row_login_add(vui_widget *r)
+{
+    login_new = vui_textbox(r, 16);
+    vui_button(r, "Add", on_login_add, NULL);
+}
+
+static void row_background(vui_widget *r)
+{
+    vui_widget *list = vui_vbox(r);
+    int n = background_items(bg_names, bg_on, SESSION_MAX);
+    for (long i = 0; i < n; i++)
+    {
+        vui_widget *item = vui_hbox(list);
+        vui_expand(vui_label(item, bg_names[i]));
+        vui_button(item, bg_on[i] ? "On" : "Off", on_background_switch, (void *)i);
+    }
+    if (n == 0)
+        vui_label(list, "None");
+}
+
 static const struct row {
     int section;
     const char *label;
@@ -348,6 +412,8 @@ static const struct row {
     { NETWORK, "Status", row_net_status }, { NETWORK, "Card and address/prefix", row_net_address },
     { NETWORK, "Gateway and DNS", row_net_gateway }, { NETWORK, "Apply", row_net_buttons },
     { USERS, "Full name", row_full_name }, { USERS, "Password", row_password },
+    { LOGIN, "Open at login", row_login_items }, { LOGIN, "Add a program", row_login_add },
+    { LOGIN, "Allow in background", row_background },
     { ABOUT, "System", row_system }, { ABOUT, "Kernel", row_kernel }, { ABOUT, "Memory", row_memory },
     { ABOUT, "Time zone", row_zone },
 };

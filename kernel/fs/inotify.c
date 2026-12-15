@@ -11,10 +11,11 @@
 #include "mm/heap.h"
 
 // inotify (M50a's, pulled forward for search and app bundles): a file whose reads return Linux's struct
-// inotify_event records for the files and directories it watches. A watch names a file by (dev, ino); the VFS
-// reports changes by path (inotify_path), which tells both the parent directory (with the name) and the file itself.
+// inotify_event records for the files and directories it watches. A watch names a file by its canonical path; the VFS
+// reports changes by path (inotify_path), which tells both the parent directory (with the name) and the file itself,
+// so a write nobody watches costs a string compare per watch, never a lookup.
 // shortcut: no IN_DELETE_SELF, IN_MOVE_SELF or IN_UNMOUNT, a changed mmap'd page or a truncate is not reported, and
-// while any watch exists every write looks its path up twice; index watches by path if the indexer makes writes slow
+// a watch follows its path, not the file (a watched directory renamed away is not followed); by inode if that matters
 
 #define QUEUE_BYTES 16384
 
@@ -29,8 +30,7 @@ struct inotify {
 struct watch {
     struct inotify *in;
     int wd;
-    uint32_t dev;
-    uint64_t ino;
+    char *path; // canonical, kmalloc'd
     uint32_t mask;
     struct watch *next;
 };
@@ -64,12 +64,23 @@ static void queue(struct inotify *in, int wd, uint32_t mask, uint32_t cookie, co
     in->used += sizeof(h) + padded;
 }
 
-static void notify(struct vnode *v, uint32_t mask, uint32_t cookie, const char *name, size_t len)
+// whether a watch wants mask on path
+static bool watched(const char *path, uint32_t mask)
+{
+    bool any = false;
+    uint64_t flags = spin_lock_irqsave(&watches_lock);
+    for (struct watch *w = watches; w != NULL && !any; w = w->next)
+        any = (w->mask & mask & IN_ALL_EVENTS) && strcmp(w->path, path) == 0;
+    spin_unlock_irqrestore(&watches_lock, flags);
+    return any;
+}
+
+static void notify(const char *path, uint32_t mask, uint32_t cookie, const char *name, size_t len)
 {
     bool any = false;
     uint64_t flags = spin_lock_irqsave(&watches_lock);
     for (struct watch *w = watches; w != NULL; w = w->next)
-        if (w->dev == v->dev && w->ino == v->ino && (w->mask & mask & IN_ALL_EVENTS))
+        if ((w->mask & mask & IN_ALL_EVENTS) && strcmp(w->path, path) == 0)
         {
             spin_lock(&w->in->lock);
             queue(w->in, w->wd, mask & (IN_ALL_EVENTS | IN_ISDIR), cookie, name, len);
@@ -92,20 +103,20 @@ void inotify_path(const char *path, uint32_t mask, uint32_t cookie)
     size_t plen = slash == path ? 1 : (size_t)(slash - path);
     memcpy(parent, path, plen);
     parent[plen] = '\0';
+    bool dir_wants = watched(parent, mask), self_wants = watched(path, mask);
+    if (!dir_wants && !self_wants)
+        return;
     struct vnode *node = vfs_lookup_link(path); // not there after a delete or a move away
-    if (node != NULL && node->type == VFS_DIR)
-        mask |= IN_ISDIR;
-    struct vnode *dir = vfs_lookup(parent);
-    if (dir != NULL)
-    {
-        notify(dir, mask, cookie, slash + 1, strlen(slash + 1));
-        vfs_put(dir);
-    }
     if (node != NULL)
     {
-        notify(node, mask, cookie, NULL, 0);
+        if (node->type == VFS_DIR)
+            mask |= IN_ISDIR;
         vfs_put(node);
     }
+    if (dir_wants)
+        notify(parent, mask, cookie, slash + 1, strlen(slash + 1));
+    if (self_wants)
+        notify(path, mask, cookie, NULL, 0);
 }
 
 uint32_t inotify_cookie(void)
@@ -175,6 +186,7 @@ static void inotify_close(struct file *f)
         if (w->in == in)
         {
             *link = w->next;
+            kfree(w->path);
             kfree(w);
             nwatches--;
         }
@@ -220,28 +232,31 @@ int64_t inotify_add(struct file *f, const char *path, uint32_t mask)
         vfs_put(v);
         return -EACCES;
     }
+    vfs_put(v);
     struct inotify *in = f->priv;
     struct watch *fresh = kmalloc(sizeof(*fresh));
+    char *copy = kmalloc(strlen(path) + 1);
+    memcpy(copy, path, strlen(path) + 1);
     int64_t wd = -1;
     uint64_t flags = spin_lock_irqsave(&watches_lock);
     for (struct watch *w = watches; w != NULL; w = w->next)
-        if (w->in == in && w->dev == v->dev && w->ino == v->ino)
+        if (w->in == in && strcmp(w->path, path) == 0)
         {
             w->mask = (mask & IN_MASK_ADD ? w->mask : 0) | (mask & IN_ALL_EVENTS);
             wd = w->wd;
         }
     if (wd < 0)
     {
-        *fresh = (struct watch){ .in = in, .wd = in->next_wd++, .dev = v->dev, .ino = v->ino, .mask = mask & IN_ALL_EVENTS,
-                                 .next = watches };
+        *fresh = (struct watch){ .in = in, .wd = in->next_wd++, .path = copy, .mask = mask & IN_ALL_EVENTS, .next = watches };
         watches = fresh;
         nwatches++;
         wd = fresh->wd;
         fresh = NULL;
+        copy = NULL;
     }
     spin_unlock_irqrestore(&watches_lock, flags);
     kfree(fresh);
-    vfs_put(v);
+    kfree(copy);
     return wd;
 }
 
@@ -257,6 +272,7 @@ int64_t inotify_rm(struct file *f, int wd)
         {
             struct watch *w = *link;
             *link = w->next;
+            kfree(w->path);
             kfree(w);
             nwatches--;
             spin_lock(&in->lock);

@@ -16,6 +16,8 @@
 //   every=6h / at=03:00            a timer: runs the command then (s, m, h, d); one missed while the
 //                                  machine was off runs at the next start
 //   sandbox=no-new-privs|no-network   no_new_privs, or that and a filter refusing sockets (M38a)
+// A file named NAME.off is switched off (M53b): vsvc watches the directory, so a file that appears starts and one
+// removed or renamed away stops.
 // Output goes to <logs>/NAME.log, which moves to NAME.log.1 past 256 KiB.
 // The root (config, logs, state, control socket) is /etc/vsvc, /var/log, /var/lib/vsvc and
 // /run/vsvc.sock; for --user ~/.config/vsvc and ~/.local/state/vsvc; VSVC_ROOT=dir puts all four
@@ -31,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -493,6 +496,46 @@ static void mkdir_p(const char *path)
     mkdir(p, 0755);
 }
 
+// M53b: a name a service may have: not hidden, not switched off
+static int service_name(const char *name)
+{
+    size_t len = strlen(name);
+    return name[0] != '.' && !(len > 4 && strcmp(name + len - 4, ".off") == 0);
+}
+
+// M53b: the directory changed: a new service file starts, a removed one stops
+// shortcut: a service file that is edited in place keeps its old settings until vsvc restarts
+static void services_changed(int fd)
+{
+    char buf[4096] __attribute__((aligned(8)));
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0)
+        for (char *p = buf; p < buf + n;)
+        {
+            struct inotify_event *e = (struct inotify_event *)p;
+            p += sizeof(*e) + e->len;
+            if (e->len == 0 || !service_name(e->name))
+                continue;
+            struct svc *s = find(e->name);
+            if (e->mask & (IN_CLOSE_WRITE | IN_MOVED_TO))
+            {
+                if (s == NULL && load(e->name) == 0)
+                    s = &svcs[nsvc - 1];
+                if (s != NULL && s->state == STOPPED)
+                {
+                    s->state = WAITING;
+                    s->backoff = 0;
+                }
+            }
+            else if (s != NULL && (e->mask & (IN_DELETE | IN_MOVED_FROM)))
+            {
+                s->state = STOPPED;
+                if (s->pid > 0)
+                    kill(s->pid, SIGTERM);
+            }
+        }
+}
+
 static volatile sig_atomic_t quitting;
 static void on_term(int sig) { (void)sig; quitting = 1; }
 
@@ -500,10 +543,11 @@ static int run_daemon(void)
 {
     mkdir_p(log_dir);
     mkdir_p(state_dir);
+    mkdir_p(conf_dir); // a user's may not exist yet, and its watch needs it
     DIR *d = opendir(conf_dir);
     struct dirent *e;
     while (d != NULL && (e = readdir(d)) != NULL)
-        if (e->d_name[0] != '.')
+        if (service_name(e->d_name))
             load(e->d_name);
     if (d != NULL)
         closedir(d);
@@ -518,6 +562,12 @@ static int run_daemon(void)
         return 1;
     }
     chmod(sock_path, 0600); // only its owner controls it
+    int watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (watch >= 0 && inotify_add_watch(watch, conf_dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE | IN_MOVED_FROM) < 0)
+    {
+        close(watch);
+        watch = -1;
+    }
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_term); // the services go with it
 
@@ -549,11 +599,12 @@ static int run_daemon(void)
                 if (svcs[i].pid == pid)
                     exited(&svcs[i], status, now);
 
-        struct pollfd fds[MAX_SVC + 1];
+        struct pollfd fds[MAX_SVC + 2]; // the control socket, the listening services, the directory watch
         struct svc *of[MAX_SVC + 1];
         int nfds = 0;
         fds[nfds] = (struct pollfd){ ctl, POLLIN, 0 };
         of[nfds++] = NULL;
+        struct pollfd watch_fd = { watch, POLLIN, 0 };
         for (int i = 0; i < nsvc; i++)
         {
             struct svc *s = &svcs[i];
@@ -572,8 +623,11 @@ static int run_daemon(void)
         }
         // shortcut: waits in steps of half a second rather than on SIGCHLD: a service that dies is noticed
         // up to 0.5 s late
-        if (poll(fds, nfds, 500) > 0)
+        fds[nfds] = watch_fd;
+        if (poll(fds, nfds + 1, 500) > 0)
         {
+            if (fds[nfds].revents & POLLIN)
+                services_changed(watch);
             for (int i = 0; i < nfds; i++)
             {
                 if (!(fds[i].revents & POLLIN))
