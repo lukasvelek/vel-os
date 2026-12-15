@@ -74,6 +74,7 @@ struct svc {
 static struct svc svcs[MAX_SVC];
 static int nsvc;
 static char conf_dir[256], log_dir[256], state_dir[256], sock_path[256];
+static int user_instance; // vsvc --user, not on VSVC_ROOT
 
 static void set_paths(int user)
 {
@@ -87,6 +88,7 @@ static void set_paths(int user)
     }
     else if (user && home != NULL)
     {
+        user_instance = 1;
         snprintf(conf_dir, sizeof(conf_dir), "%s/.config/vsvc", home);
         snprintf(log_dir, sizeof(log_dir), "%s/.local/state/vsvc", home);
         snprintf(state_dir, sizeof(state_dir), "%s/.local/state/vsvc", home);
@@ -539,11 +541,36 @@ static void services_changed(int fd)
 static volatile sig_atomic_t quitting;
 static void on_term(int sig) { (void)sig; quitting = 1; }
 
+// M53d: a user's first session gets the services every user has (/usr/share/vsvc/user), which they may remove
+static void copy_defaults(void)
+{
+    DIR *d = opendir("/usr/share/vsvc/user");
+    for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+    {
+        char from[512], to[512], buf[4096];
+        snprintf(from, sizeof(from), "/usr/share/vsvc/user/%s", e->d_name);
+        snprintf(to, sizeof(to), "%s/%s", conf_dir, e->d_name);
+        int in = service_name(e->d_name) ? open(from, O_RDONLY) : -1;
+        ssize_t n = in >= 0 ? read(in, buf, sizeof(buf)) : -1;
+        if (in >= 0)
+            close(in);
+        int out = n > 0 ? open(to, O_WRONLY | O_CREAT | O_EXCL, 0644) : -1;
+        if (out >= 0)
+            write(out, buf, n), close(out);
+    }
+    if (d != NULL)
+        closedir(d);
+}
+
 static int run_daemon(void)
 {
     mkdir_p(log_dir);
     mkdir_p(state_dir);
+    struct stat st;
+    int first = user_instance && stat(conf_dir, &st) < 0;
     mkdir_p(conf_dir); // a user's may not exist yet, and its watch needs it
+    if (first)
+        copy_defaults();
     DIR *d = opendir(conf_dir);
     struct dirent *e;
     while (d != NULL && (e = readdir(d)) != NULL)

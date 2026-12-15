@@ -4490,6 +4490,107 @@ static void test_session_items(void)
     run_capture(rm, out, sizeof(out));
 }
 
+static int sh(const char *cmd)
+{
+    char *argv[] = { "/bin/dash", "-c", (char *)cmd, NULL };
+    char out[256];
+    return run_capture(argv, out, sizeof(out));
+}
+
+// searches the index under HOME=home for text until found is what is wanted (up to 5 s); returns found
+static bool search_until(const char *text, bool want)
+{
+    char out[512];
+    char *argv[] = { "/bin/search", (char *)text, NULL };
+    bool found = false;
+    for (int i = 0; i < 50; i++, usleep(100000))
+        if ((found = exited_with(run_capture(argv, out, sizeof(out)), 0) && strstr(out, text) != NULL) == want)
+            break;
+    return found;
+}
+
+// M53d: the search index (a user's first vsvc --user copies in indexd) and backup snapshots
+static void test_search_backup(void)
+{
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    sh("rm -rf /tmp/sb-home /tmp/sb-dest; mkdir -p /tmp/sb-home/Documents /tmp/sb-dest; echo a > /tmp/sb-home/old-letter.txt;"
+       " chown -R 1000:1000 /tmp/sb-home");
+    setenv("HOME", "/tmp/sb-home", 1);
+    int vsvc = fork();
+    if (vsvc == 0)
+    {
+        if (setgid(1000) < 0 || setuid(1000) < 0)
+            _exit(126);
+        execl("/bin/vsvc", "vsvc", "--user", (char *)NULL);
+        _exit(127);
+    }
+    struct stat st;
+    bool indexed = search_until("old-letter", true);
+    check(stat("/tmp/sb-home/.config/vsvc/indexd", &st) == 0 && indexed,
+          "search: a user's first session gets indexd, which indexes the home");
+    write_file("/tmp/sb-home/Documents/fresh-note.txt", "saved just now\n");
+    check(search_until("fresh-note", true), "search: a file saved a moment ago is found");
+    sh("mkdir /tmp/sb-home/Documents/Trip && echo x > /tmp/sb-home/Documents/Trip/map.txt");
+    check(search_until("map.txt", true), "search: a file in a new folder is found");
+    unlink("/tmp/sb-home/Documents/fresh-note.txt");
+    check(!search_until("fresh-note", false), "search: a deleted file is gone from the results");
+    kill(vsvc, SIGTERM);
+    waitpid(vsvc, NULL, 0);
+
+    // backup: two days' snapshots share unchanged files; a file deleted since comes back
+    write_file("/tmp/sb-home/gone.txt", "yesterday's\n");
+    char out[512];
+    char *backup[] = { "/bin/backup", "/tmp/sb-dest", NULL };
+    char *restore[] = { "/bin/backup", "restore", "/tmp/sb-dest", "gone.txt", NULL };
+    const long t0 = 1800000000; // 2027-01-15 08:00:00 UTC
+    setenv("BACKUP_NOW", "1800000000", 1);
+    int first = run_capture(backup, out, sizeof(out));
+    unlink("/tmp/sb-home/gone.txt");
+    setenv("BACKUP_NOW", "1800086400", 1);
+    int second = run_capture(backup, out, sizeof(out));
+    struct stat a, b;
+    check(exited_with(first, 0) && exited_with(second, 0) && stat("/tmp/sb-dest/2027-01-15-080000/old-letter.txt", &a) == 0
+              && stat("/tmp/sb-dest/2027-01-16-080000/old-letter.txt", &b) == 0 && a.st_ino == b.st_ino
+              && stat("/tmp/sb-dest/2027-01-16-080000/gone.txt", &b) < 0,
+          "backup: snapshots, an unchanged file hard linked to the last one's");
+    if (!exited_with(second, 0))
+        printf("test: backup said: %s\n", out);
+    char back[64] = { 0 };
+    check(exited_with(run_capture(restore, out, sizeof(out)), 0) && read_file("/tmp/sb-home/gone.txt", back, sizeof(back)) > 0
+              && strcmp(back, "yesterday's\n") == 0,
+          "backup: a deleted file comes back from yesterday's snapshot");
+
+    // thinning: of two snapshots in one hour today, one day 10 days ago and one week 60 days ago, the newest stay
+    const long made[] = { t0 + 2 * 86400 - 1800, t0 + 2 * 86400 - 1700, t0 - 10 * 86400, t0 - 10 * 86400 + 60,
+                          t0 - 60 * 86400 - 86400, t0 - 60 * 86400 };
+    for (int i = 0; i < 6; i++)
+    {
+        char name[64];
+        time_t t = made[i];
+        strftime(name, sizeof(name), "/tmp/sb-dest/%Y-%m-%d-%H%M%S", gmtime(&t));
+        mkdir(name, 0755);
+    }
+    setenv("BACKUP_NOW", "1800172800", 1); // t0 + 2 days
+    run_capture(backup, out, sizeof(out));
+    int left = 0;
+    DIR *d = opendir("/tmp/sb-dest");
+    for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+        left += e->d_name[0] == '2';
+    if (d != NULL)
+        closedir(d);
+    // kept: today's newest of the hour + the new one, both from t0 and t0+1d, 10 days ago's newest, 60 days ago's newest
+    check(left == 6 && stat("/tmp/sb-dest/2027-01-17-073000", &st) < 0 && stat("/tmp/sb-dest/2027-01-17-073140", &st) == 0,
+          "backup: older snapshots thin to one an hour, a day, then a week");
+    if (left != 6)
+        sh("ls /tmp/sb-dest >&2");
+    unsetenv("BACKUP_NOW");
+    if (old_home != NULL)
+        setenv("HOME", old_home, 1), free(old_home);
+    else
+        unsetenv("HOME");
+    sh("rm -rf /tmp/sb-home /tmp/sb-dest");
+}
+
 // M53c: crash reports (crashd) and the graphical admin prompt (vauth)
 static void test_desktop_agents(void)
 {
@@ -5253,6 +5354,7 @@ int main(int argc, char **argv)
         test_vsvc();
         test_session_items();
         test_desktop_agents();
+        test_search_backup();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5350,6 +5452,7 @@ int main(int argc, char **argv)
     GROUP(test_vsvc);
     GROUP(test_session_items);
     GROUP(test_desktop_agents);
+    GROUP(test_search_backup);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 

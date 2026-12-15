@@ -1,0 +1,2 @@
+command=/bin/indexd
+restart=always
