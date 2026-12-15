@@ -4634,6 +4634,93 @@ static void test_bundles(void)
     sh("rm -rf /tmp/ab-home");
 }
 
+static int velimg(const char *args, char *out, size_t size)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "/bin/velimg %s", args);
+    char *argv[] = { "/bin/dash", "-c", cmd, NULL };
+    return run_capture(argv, out, size);
+}
+
+// M54b: app images: made and signed, checked, installed; a changed one and one that reaches outside are refused
+static void test_velimg(void)
+{
+    char out[512];
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    sh("rm -rf /tmp/vi; mkdir -p /tmp/vi/home/.config/velimg /tmp/vi/home/Applications /tmp/vi/other");
+    setenv("HOME", "/tmp/vi/home", 1);
+    uint8_t seed[32], keep[32], secret[64], pub[32];
+    memset(seed, 0x42, sizeof(seed));
+    memcpy(keep, seed, sizeof(seed));
+    int fd = open("/tmp/vi/seed", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    write(fd, seed, sizeof(seed));
+    close(fd);
+    crypto_ed25519_key_pair(secret, pub, keep);
+    check(exited_with(velimg("make /tmp/vi/Hello.velimg /Applications/Hello.app /tmp/vi/seed", out, sizeof(out)), 0)
+              && exited_with(velimg("check /tmp/vi/Hello.velimg", out, sizeof(out)), 3) && strstr(out, "unknown developer") != NULL,
+          "velimg: an image signed by a key nobody knows says so");
+    char line[128];
+    for (int i = 0; i < 32; i++)
+        sprintf(line + 2 * i, "%02x", pub[i]);
+    strcat(line, " Example Developer\n");
+    write_file("/tmp/vi/home/.config/velimg/keys", line);
+    check(exited_with(velimg("check /tmp/vi/Hello.velimg", out, sizeof(out)), 0) && strstr(out, "Signed by Example Developer") != NULL,
+          "velimg: the window names who signed it");
+    char *hello[] = { "/tmp/vi/home/Applications/Hello.app/bin/hello", NULL };
+    check(exited_with(velimg("install /tmp/vi/Hello.velimg /tmp/vi/home/Applications", out, sizeof(out)), 0)
+              && exited_with(run_capture(hello, out, sizeof(out)), 0) && strstr(out, "own library") != NULL,
+          "velimg: a signed image installs and its app runs");
+    check(!exited_with(velimg("install /tmp/vi/Hello.velimg /tmp/vi/home/Applications", out, sizeof(out)), 0),
+          "velimg: an app that is there already is not overwritten");
+    // one byte changed
+    sh("cp /tmp/vi/Hello.velimg /tmp/vi/bad.velimg");
+    fd = open("/tmp/vi/bad.velimg", O_RDWR);
+    struct stat st;
+    fstat(fd, &st);
+    unsigned char byte;
+    pread(fd, &byte, 1, st.st_size - 1);
+    byte ^= 1;
+    pwrite(fd, &byte, 1, st.st_size - 1);
+    close(fd);
+    check(exited_with(velimg("check /tmp/vi/bad.velimg", out, sizeof(out)), 1)
+              && exited_with(velimg("install /tmp/vi/bad.velimg /tmp/vi/other --accept", out, sizeof(out)), 1)
+              && stat("/tmp/vi/other/Hello.app", &st) < 0,
+          "velimg: an image with one byte changed is refused");
+    // unsigned: only when accepted
+    check(exited_with(velimg("make /tmp/vi/plain.velimg /Applications/Hello.app", out, sizeof(out)), 0)
+              && exited_with(velimg("install /tmp/vi/plain.velimg /tmp/vi/other", out, sizeof(out)), 3)
+              && stat("/tmp/vi/other/Hello.app", &st) < 0
+              && exited_with(velimg("install /tmp/vi/plain.velimg /tmp/vi/other --accept", out, sizeof(out)), 0)
+              && stat("/tmp/vi/other/Hello.app/bin/hello", &st) == 0,
+          "velimg: an unsigned image installs only when the user accepts it");
+    // a tar whose file reaches out of its app
+    static unsigned char tar[2048];
+    memset(tar, 0, sizeof(tar));
+    snprintf((char *)tar, 100, "Evil.app/../../escape.txt");
+    memcpy(tar + 100, "0000644", 8);
+    memcpy(tar + 124, "00000000004", 12);
+    tar[156] = '0';
+    memcpy(tar + 257, "ustar", 6);
+    memcpy(tar + 263, "00", 2);
+    memcpy(tar + 512, "boo\n", 4);
+    fd = open("/tmp/vi/evil.tar", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    write(fd, tar, sizeof(tar));
+    close(fd);
+    unsigned char header[104] = "VELIMG1\n";
+    fd = open("/tmp/vi/evil.velimg", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    write(fd, header, sizeof(header));
+    close(fd);
+    sh("/usr/bin/zstd -q -c /tmp/vi/evil.tar >> /tmp/vi/evil.velimg");
+    check(exited_with(velimg("install /tmp/vi/evil.velimg /tmp/vi/other --accept", out, sizeof(out)), 1)
+              && stat("/tmp/escape.txt", &st) < 0 && stat("/tmp/vi/escape.txt", &st) < 0,
+          "velimg: a file that reaches outside its app is refused");
+    if (old_home != NULL)
+        setenv("HOME", old_home, 1), free(old_home);
+    else
+        unsetenv("HOME");
+    sh("rm -rf /tmp/vi");
+}
+
 // M53c: crash reports (crashd) and the graphical admin prompt (vauth)
 static void test_desktop_agents(void)
 {
@@ -5399,6 +5486,7 @@ int main(int argc, char **argv)
         test_desktop_agents();
         test_search_backup();
         test_bundles();
+        test_velimg();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5498,6 +5586,7 @@ int main(int argc, char **argv)
     GROUP(test_desktop_agents);
     GROUP(test_search_backup);
     GROUP(test_bundles);
+    GROUP(test_velimg);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 
