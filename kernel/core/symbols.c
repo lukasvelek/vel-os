@@ -14,12 +14,13 @@ struct sym  { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value
 #define SHT_SYMTAB 2
 
 static const uint8_t *elf;
-static uint64_t elf_size;
+static uint64_t elf_size, slide; // slide: where Limine put the kernel minus where it was linked (M46a: KASLR)
 
-void symbols_init(const void *file, uint64_t size)
+void symbols_init(const void *file, uint64_t size, uint64_t moved_by)
 {
     elf = file;
     elf_size = size;
+    slide = moved_by;
 }
 
 // the name of the function that contains addr, and addr's offset in it; NULL if there is none
@@ -27,6 +28,7 @@ const char *symbols_name(uint64_t addr, uint64_t *offset)
 {
     if (elf == NULL || elf_size < sizeof(struct ehdr))
         return NULL;
+    addr -= slide;
     const struct ehdr *eh = (const struct ehdr *)elf;
     if (eh->shoff == 0 || eh->shoff + (uint64_t)eh->shnum * sizeof(struct shdr) > elf_size || eh->shentsize != sizeof(struct shdr))
         return NULL;
@@ -59,10 +61,11 @@ void symbols_print(uint64_t addr)
 {
     uint64_t off = 0;
     const char *name = symbols_name(addr, &off);
+    // the linked address: addr2line takes it, and it doesn't tell where the kernel is (M46a)
     if (name != NULL)
-        kprintf("  %lx %s+0x%lx\n", addr, name, off);
+        kprintf("  %lx %s+0x%lx\n", addr - slide, name, off);
     else
-        kprintf("  %lx\n", addr);
+        kprintf("  %lx\n", addr - slide);
 }
 
 // the call chain from frame pointer rbp up (a frame is the caller's rbp, then the return address)

@@ -7,6 +7,7 @@ PHDRS
     text            PT_LOAD;
     rodata          PT_LOAD;
     data            PT_LOAD;
+    dynamic         PT_DYNAMIC;
 }
 
 SECTIONS
@@ -32,11 +33,21 @@ SECTIONS
         *(.rodata .rodata.*)
     } :rodata
 
+    /* M46a: the relocations Limine applies when it moves the kernel (KASLR) */
+    .dynsym  : { *(.dynsym) } :rodata
+    .dynstr  : { *(.dynstr) } :rodata
+    .hash    : { *(.hash) } :rodata
+    .gnu.hash : { *(.gnu.hash) } :rodata
+    .rela.dyn : { *(.rela.dyn) } :rodata
+
     . = ALIGN(CONSTANT(MAXPAGESIZE));
     __data_start = .;
     .data : {
         *(.data .data.*)
     } :data
+
+    .dynamic : { *(.dynamic) } :data :dynamic
+    .got : { *(.got .got.*) } :data
 
     /* .bss must be last in the data segment */
     .bss : {

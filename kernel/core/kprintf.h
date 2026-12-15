@@ -9,7 +9,7 @@ void vkprintf(const char *fmt, va_list args);
 // M37f: up to len bytes of the kernel log from offset off (0: the oldest kept of the last 64 KiB)
 size_t klog_copy(char *out, uint64_t off, size_t len);
 // A panic's call trace with function names, from the kernel's own ELF file (symbols.c)
-void symbols_init(const void *elf, uint64_t size);
+void symbols_init(const void *elf, uint64_t size, uint64_t slide);
 void symbols_print(uint64_t addr);        // one line: the address and the function it is in
 const char *symbols_name(uint64_t addr, uint64_t *offset); // the function addr is in and the offset; NULL if none
 void symbols_backtrace(uint64_t rbp);     // the frames above frame pointer rbp

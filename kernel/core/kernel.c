@@ -133,6 +133,7 @@ static void busy_thread(void *arg)
 
 // ---- SMP stress test: thread churn, plus page remaps that every cpu must see ----
 
+#define KERNEL_LINK_BASE 0xffffffff80000000ULL // linker.ld's; Limine moves the kernel up from there (M46a: KASLR)
 #define STRESS_THREADS 1000
 #define STRESS_REMAPS  300
 #define STRESS_VA      0xffffd00000000000ULL // unused kernel address
@@ -593,7 +594,8 @@ __attribute__((no_stack_protector)) void kmain(void)
     __stack_chk_guard = random_u64() & ~0xFFULL; // a zero byte stops string functions running past it
 
     if (executable_file_request.response != NULL) // before anything can panic
-        symbols_init(executable_file_request.response->executable_file->address, executable_file_request.response->executable_file->size);
+        symbols_init(executable_file_request.response->executable_file->address, executable_file_request.response->executable_file->size,
+                     executable_address_request.response ? executable_address_request.response->virtual_base - KERNEL_LINK_BASE : 0);
     serial_init(); // first, so we can report problems even without a screen
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
@@ -626,6 +628,7 @@ __attribute__((no_stack_protector)) void kmain(void)
 
     pmm_init(memmap_request.response, hhdm_request.response->offset);
     vmm_init(memmap_request.response, executable_address_request.response);
+    kprintf("kaslr: the kernel moved by %lx\n", executable_address_request.response->virtual_base - KERNEL_LINK_BASE);
     kprintf("paging: own page tables loaded, %lu MiB free\n", pmm_free_pages() * PAGE_SIZE / (1024 * 1024));
 
     mm_selftest();

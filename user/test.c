@@ -523,6 +523,29 @@ static int as_user(void)
     check(open("/bin/new", O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES, "user: can't create files in /bin");
     check(open("/dev/input", O_RDONLY) == -1 && errno == EACCES, "user: can't read root's keyboard and mouse");
     check(open("/dev/dsp", O_WRONLY) == -1 && errno == EACCES, "user: can't play on root's sound card");
+    // M46a: no kernel address for a normal user: the kernel log is root's, and /proc shows none
+    check(open("/dev/kmsg", O_RDONLY) == -1 && errno == EACCES, "user: can't read the kernel log");
+    {
+        const char *files[] = { "/proc/self/status", "/proc/meminfo", "/proc/cmdline" };
+        int clean = 1;
+        for (int i = 0; i < 3; i++)
+        {
+            char text[2048] = "";
+            int fd = open(files[i], O_RDONLY);
+            if (fd >= 0)
+            {
+                long n = read(fd, text, sizeof(text) - 1);
+                text[n > 0 ? n : 0] = 0;
+                close(fd);
+            }
+            if (fd < 0 || strstr(text, "ffff") != NULL)
+            {
+                printf("test: %s: %s\n", files[i], fd < 0 ? strerror(errno) : text);
+                clean = 0;
+            }
+        }
+        check(clean, "user: /proc shows no kernel address");
+    }
     check(unlink("/tmp/secret") == -1 && errno == EPERM, "user: can't remove root's file from sticky /tmp");
     check(chmod("/tmp/secret", 0666) == -1 && errno == EPERM, "user: can't chmod root's file");
     check(chown("/tmp/secret", 1000, 1000) == -1 && errno == EPERM, "user: can't chown");
@@ -2847,6 +2870,25 @@ static void *exit_thread(void *arg)
     pthread_exit(arg);
 }
 
+// M46a: a thread that recurses without end hits the guard page below its stack (SIGSEGV)
+static volatile int stop_recursing; // never set: it keeps the compiler from calling the recursion a mistake
+static void *recurse(void *arg)
+{
+    volatile char buf[512];
+    buf[0] = (char)(long)arg;
+    if (stop_recursing)
+        return arg;
+    return (char *)recurse((void *)(long)(buf[0] + 1)) + buf[1]; // not a tail call: each call keeps its frame
+}
+
+static int thread_overflows(void)
+{
+    pthread_t t;
+    pthread_create(&t, NULL, recurse, NULL);
+    pthread_join(t, NULL);
+    return 0;
+}
+
 static int main_thread_exits(void)
 {
     pthread_t t;
@@ -3005,6 +3047,7 @@ static void test_threads(void)
 
     check(exited_with(in_child(exit_from_thread), 7), "exit in one thread ends the others");
     check(exited_with(in_child(main_thread_exits), 7), "the first thread may pthread_exit; the process goes on");
+    check(killed_by(in_child(thread_overflows), SIGSEGV), "a thread's stack overflow faults on its guard page");
     check(exited_with(in_child(exec_from_thread), 0), "execve with other threads running ends them");
 
     int pid = fork();
@@ -3946,6 +3989,34 @@ static void test_vupdate_fetch(void)
     status = run_capture(good, out, sizeof(out));
     check(exited_with(status, 1), "vupdate fetch refuses a version that is not newer (a replayed manifest)");
     unsetenv("VUPDATE_BOOT");
+}
+
+// M46b: an update's key list, signed by the root key, revokes the package key: the repository that key signed is
+// refused from then on, and neither an older list nor a forged one is taken. The image's list is put back afterwards.
+static void test_key_revocation(void)
+{
+    char out[256], conf[256];
+    read_file("/etc/vpkg.conf", conf, sizeof(conf));
+    mkdir("/tmp/oldkeys", 0755);
+    mkdir("/tmp/forged", 0755);
+    check(copy_file("/etc/vpkg.keys", "/tmp/oldkeys/keys") == 0 && copy_file("/etc/vpkg.keys.sig", "/tmp/oldkeys/keys.sig") == 0,
+          "keys: the image has a key list");
+    use_repo("good");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 0), "keys: the package key in the root key's list signs the index");
+    char *take[] = { "/bin/vupdate", "keys", "http://10.0.2.100/test-repo/revoke", NULL };
+    int status = run_capture(take, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "key list 2 installed") != NULL, "keys: vupdate installs a newer list the root key signed");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 1), "keys: an index signed by the revoked key is refused");
+    char *back[] = { "/bin/vupdate", "keys", "/tmp/oldkeys", NULL };
+    check(exited_with(run_capture(back, out, sizeof(out)), 1), "keys: an older list is refused (no rolling back a revocation)");
+    write_file("/tmp/forged/keys", "serial 9\n");
+    copy_file("/tmp/oldkeys/keys.sig", "/tmp/forged/keys.sig");
+    char *forged[] = { "/bin/vupdate", "keys", "/tmp/forged", NULL };
+    check(exited_with(run_capture(forged, out, sizeof(out)), 1), "keys: a list the root key did not sign is refused");
+    copy_file("/tmp/oldkeys/keys", "/etc/vpkg.keys");
+    copy_file("/tmp/oldkeys/keys.sig", "/etc/vpkg.keys.sig");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 0), "keys: the image's list is back");
+    write_file("/etc/vpkg.conf", conf);
 }
 
 
@@ -4928,6 +4999,7 @@ int main(int argc, char **argv)
     GROUP(test_ports);
     GROUP(test_vpkg);
     GROUP(test_vupdate_fetch);
+    GROUP(test_key_revocation);
     GROUP(test_cli_ports);
     GROUP(test_vupdate);
     GROUP(test_posix);

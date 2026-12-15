@@ -19,6 +19,7 @@
 #include <sys/wait.h>
 #include <zlib.h>
 #include "monocypher-ed25519.h"
+#include "keys.h"
 
 #define DB "/var/lib/vpkg"      // per installed package: <name>/PKGINFO and <name>/files
 #define CACHE "/var/cache/vpkg" // the last index that checked, and downloads
@@ -286,12 +287,7 @@ static void read_conf(void)
     free(conf);
 }
 
-static int hex_value(char c)
-{
-    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-}
-
-// fetches the index and keeps it only if /etc/vpkg.pub signed it
+// fetches the index and keeps it only if the package key signed it (keys.h: the root key's list, M46b)
 static void load_index(void)
 {
     mkdir_parents(CACHE "/");
@@ -299,28 +295,23 @@ static void load_index(void)
     download("index.sig", CACHE "/index.sig.new");
     long len, sig_len;
     char *index = read_all(CACHE "/index.new", &len), *sig = read_all(CACHE "/index.sig.new", &sig_len);
-    char *hex = read_all("/etc/vpkg.pub", NULL);
     uint8_t pub[32];
-    for (int i = 0; i < 32; i++)
-    {
-        int hi = hex ? hex_value(hex[2 * i]) : -1, lo = hi >= 0 ? hex_value(hex[2 * i + 1]) : -1;
-        if (lo < 0)
-            die("/etc/vpkg.pub is not a 64-digit hex ed25519 key");
-        pub[i] = hi << 4 | lo;
-    }
+    if (!keys_get("vpkg", "package", pub))
+        exit(1);
     if (index == NULL || sig == NULL || sig_len != 64
         || crypto_ed25519_check((const uint8_t *)sig, pub, (const uint8_t *)index, len) != 0)
     {
         unlink(CACHE "/index.new");
         unlink(CACHE "/index.sig.new");
-        die("the repository's index is not signed by /etc/vpkg.pub: refusing it");
+        if (index != NULL && sig != NULL && sig_len == 64 && keys_signed_by_revoked((const uint8_t *)sig, index, len))
+            die("the repository's index is signed by a revoked key: refusing it");
+        die("the repository's index is not signed by the package key: refusing it");
     }
     if (rename(CACHE "/index.new", CACHE "/index") < 0 || rename(CACHE "/index.sig.new", CACHE "/index.sig") < 0)
         die("cannot keep the index: %s", strerror(errno));
     nidx = parse(index, idx, MAX_PKGS);
     free(index);
     free(sig);
-    free(hex);
 }
 
 static struct pkg *find(const char *name)

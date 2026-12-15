@@ -2,10 +2,11 @@
 # make test's package repositories, which tools/http-test.sh serves at http://10.0.2.100/test-repo/:
 # good/ has the lua port and made-up packages (deptest depends on deplib; clash has /etc/motd, a
 # file of the system's), bad-pkg/ is good/ with a package changed after signing, bad-index/ with
-# the index changed. user/test.c (test_vpkg) installs from each.
-# usage: test-repo.sh <key> <out> <lua package dir>
+# the index changed. user/test.c (test_vpkg) installs from each. revoke/ (M46b) is a key list, signed by the root
+# key, that revokes <key> for a new package key: after it, good/ is refused.
+# usage: test-repo.sh <key> <out> <lua package dir> <root key> <update key>
 set -eu
-key=$1 out=$2 lua=$3
+key=$1 out=$2 lua=$3 root=$4 update=$5
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -29,6 +30,10 @@ sed -i '/^name = deplib$/{n;s/.*/version = 1.0-2/}' "$out/bad-index/index"
 
 # update folders (M36b) with a made-up kernel; bad-pkg's has the kernel changed after signing
 echo "FETCHED KERNEL" > "$tmp/kernel"
-sh tools/update.sh "$key" "$out/good/update" "$tmp/kernel" 1000
+sh tools/keys.sh "$root" "$tmp/keys" 1 "$key" "$update"
+sh tools/update.sh "$update" "$out/good/update" "$tmp/kernel" 1000 "$tmp/keys"
 cp -r "$out/good/update" "$out/bad-pkg/update"
 printf x >> "$out/bad-pkg/update/kernel-1000"
+
+openssl genpkey -algorithm ed25519 -out "$tmp/new.key" 2> /dev/null
+sh tools/keys.sh "$root" "$out/revoke" 2 "$tmp/new.key" "$update" "$key"

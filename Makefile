@@ -163,6 +163,7 @@ build/root/bin/vpkg: build/user/vpkg.o $(VPKG_LIBS) $(MLIBC)
 
 # vupdate (M36) checks the same ed25519 signatures: Monocypher too, no zlib
 build/user/vupdate.o: USER_CFLAGS += -Iuser/monocypher
+build/user/vupdate.o build/user/vpkg.o: user/keys.h # M46b
 build/root/bin/vupdate: build/user/vupdate.o build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $^ $(BUILTINS) -o $@
@@ -230,24 +231,34 @@ $(PORT_STAMPS): | $(SYSROOT)/include/velos/wm.h
 # first use, or CI's own; every image trusts its public half (/etc/vpkg.pub) and gets VPKG_REPO
 # in /etc/vpkg.conf.
 VPKG_KEY ?= build/vpkg.key
+# M46b: an offline root key (its public half is /etc/vpkg.root) signs the key list (tools/keys.sh) that names VPKG_KEY
+# as the package key and VUPDATE_SIGN_KEY as the update key; a newer list comes in an update
+VPKG_ROOT_KEY ?= build/vpkg-root.key
+VUPDATE_SIGN_KEY ?= build/vupdate.key
 VPKG_REPO ?= http://10.0.2.100/repo
 PACKAGES := $(PORTS:%=build/ports/%/pkg/.PKGINFO)
 
 $(PACKAGES): build/ports/%/pkg/.PKGINFO: build/ports/%/installed tools/pack.sh
 	sh tools/pack.sh ports/$*/recipe build/ports/$*/root build/ports/$*/pkg
 
-$(VPKG_KEY):
+$(VPKG_KEY) $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY):
 	@mkdir -p $(dir $@)
 	openssl genpkey -algorithm ed25519 -out $@
+
+build/vpkg-keys/keys: $(VPKG_ROOT_KEY) $(VPKG_KEY) $(VUPDATE_SIGN_KEY) tools/keys.sh
+	sh tools/keys.sh $(VPKG_ROOT_KEY) build/vpkg-keys 1 $(VPKG_KEY) $(VUPDATE_SIGN_KEY)
+
+build/vpkg.root: $(VPKG_ROOT_KEY)
+	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
 
 # the raw 32-byte public key, in hex: the last 32 bytes of its DER form
 build/vpkg.pub: $(VPKG_KEY)
 	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
 
 .PHONY: repo
-repo: $(PACKAGES) $(VPKG_KEY) build/kernel.elf
+repo: $(PACKAGES) $(VPKG_KEY) build/vpkg-keys/keys build/kernel.elf
 	sh tools/repo.sh $(VPKG_KEY) build/repo $(PORTS:%=build/ports/%/pkg)
-	sh tools/update.sh $(VPKG_KEY) build/repo/update build/kernel.elf $$(git rev-list --count HEAD)
+	sh tools/update.sh $(VUPDATE_SIGN_KEY) build/repo/update build/kernel.elf $$(git rev-list --count HEAD) build/vpkg-keys
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -264,7 +275,7 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 ROOT_MB := 1024
-IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub $(SHARED_LIBS) \
+IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub build/vpkg.root build/vpkg-keys/keys $(SHARED_LIBS) \
 	$(ROOT_FILES) $(LIMINE)/limine build/vboot.efi
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
@@ -300,6 +311,9 @@ define build_img
 	cp -r $(SYSROOT)/include/. build/root/usr/include/
 	cp $(SYSROOT)/lib/crt1.o build/root/usr/lib/
 	cp build/vpkg.pub build/root/etc/vpkg.pub
+	cp build/vpkg.root build/root/etc/vpkg.root
+	cp build/vpkg-keys/keys build/root/etc/vpkg.keys
+	cp build/vpkg-keys/keys.sig build/root/etc/vpkg.keys.sig
 	echo "repo = $(VPKG_REPO)" > build/root/etc/vpkg.conf
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
@@ -414,7 +428,7 @@ TEST_QMP = -qmp unix:$(QMP_SOCK),server=on,wait=off
 # vdc to VEL OS, which mounts both on /media; Linux's e2fsck and mkexfat.py's reader check it afterwards
 TEST_FS = -drive file=build/fs-test.img,if=none,id=fstest,format=raw -device virtio-blk-pci,drive=fstest,disable-legacy=on
 test: build/test.img build/overflow-limine.conf $(DISKS)
-	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg
+	sh tools/test-repo.sh $(VPKG_KEY) build/test-repo build/ports/lua/pkg $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY)
 	@sh tools/fs-test-disk.sh build/fs-test.img
 	@rm -f build/serial.log $(QMP_SOCK)
 	@python3 tools/test-host.py build/serial.log $(QMP_SOCK) > build/test-host.log 2>&1 &
@@ -424,7 +438,9 @@ test: build/test.img build/overflow-limine.conf $(DISKS)
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
 	@mcopy -o -i $<@@1048576 build/overflow-limine.conf ::/boot/limine/limine.conf
+	@grep -a 'kaslr:' build/serial.log > build/kaslr-first.log
 	$(call run_headless,60,make test (the stack overflow),3)
+	@grep -a 'kaslr:' build/serial.log | cmp -s - build/kaslr-first.log && { echo "make test: the kernel was at the same base in both boots (M46a: KASLR)"; exit 1; } || true
 	@grep -q 'kernel stack overflow' build/serial.log || { echo "make test: a kernel stack overflow did not panic cleanly"; exit 1; }
 	@grep -A1 'call trace:' build/serial.log | grep -q '+0x' || { echo "make test: the panic has no symbolized call trace"; exit 1; }
 	@echo "make test: passed"

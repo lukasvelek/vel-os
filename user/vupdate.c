@@ -1,8 +1,9 @@
 // vupdate (M36): replaces the kernel on the ESP from a signed update, keeping the old one to fall back to.
 //
 // An update is a directory (or a repository's `update/`): `manifest` (lines "version N" and "kernel SHA512HEX"),
-// `manifest.sig` (the manifest's ed25519 signature, 64 raw bytes, by the key in /etc/vpkg.pub, the one that signs
-// packages) and `kernel`.
+// `manifest.sig` (the manifest's ed25519 signature, 64 raw bytes, by the update key: keys.h, M46b) and `kernel`.
+// It may carry `keys` and `keys.sig`, a newer key list signed by the offline root key: installed first, so an update
+// can rotate or revoke the package and update keys.
 //
 //   vupdate install DIR   checks the signature and the kernel's hash, then writes the ESP's files:
 //                         boot/kernel.old (what ran), boot/kernel (the new one), boot/version, and a marker
@@ -11,6 +12,7 @@
 //                         boots of the new kernel that were never confirmed) puts kernel.old back and reboots
 //   vupdate confirm       run by init once the greeter is up: ends the trial, the new kernel stays
 //   vupdate status        the version and whether a trial is running
+//   vupdate keys URL|DIR  installs the update's key list, if the root key signed it and its serial is newer
 //   vupdate check [URL|DIR]  prints "update available: N" if the signed manifest (the repo's update/ folder by default) is newer
 //   vupdate fetch [URL]   downloads the update (default: "repo" in /etc/vpkg.conf plus /update), checks it as install does, installs it
 //
@@ -28,6 +30,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "monocypher-ed25519.h"
+#include "keys.h"
 
 static const char *boot_dir(void)
 {
@@ -109,7 +112,49 @@ static int unhex(const char *hex, uint8_t *out, int n)
     return 0;
 }
 
-// the manifest in DIR, if /etc/vpkg.pub signed it; NULL after saying why
+// DIR's key list (keys, keys.sig), if it has one: installed over /etc/vpkg.keys when the root key signed it and its
+// serial is newer. 0 if there was none or it is in, -1 after saying why it was refused
+static int install_keys(const char *dir)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/keys", dir);
+    if (access(path, F_OK) != 0)
+        return 0;
+    long len = 0, sig_len = 0;
+    char *list = keys_checked(path), *now = keys_checked(KEYS_LIST);
+    if (!list)
+    {
+        fprintf(stderr, "vupdate: the update's key list is not signed by the root key: refusing the update\n");
+        free(now);
+        return -1;
+    }
+    long serial = keys_serial(list), installed = keys_serial(now);
+    free(now);
+    free(list);
+    if (serial == installed)
+        return 0; // the one already in
+    if (serial < installed)
+    {
+        fprintf(stderr, "vupdate: the update's key list (serial %ld) is older than the installed one (%ld): refusing it\n", serial, installed);
+        return -1;
+    }
+    list = read_file(path, &len); // checked above; the root key's signature goes with it
+    snprintf(path, sizeof(path), "%s/keys.sig", dir);
+    char *sig = read_file(path, &sig_len);
+    int ok = list && sig && write_file(KEYS_LIST ".sig.new", sig, sig_len) == 0 && write_file(KEYS_LIST ".new", list, len) == 0
+             && rename(KEYS_LIST ".sig.new", KEYS_LIST ".sig") == 0 && rename(KEYS_LIST ".new", KEYS_LIST) == 0;
+    free(list);
+    free(sig);
+    if (!ok)
+    {
+        fprintf(stderr, "vupdate: cannot write " KEYS_LIST "\n");
+        return -1;
+    }
+    printf("vupdate: key list %ld installed\n", serial);
+    return 0;
+}
+
+// the manifest in DIR, if the update key signed it; NULL after saying why
 static char *signed_manifest(const char *dir)
 {
     char path[512];
@@ -118,15 +163,17 @@ static char *signed_manifest(const char *dir)
     char *manifest = read_file(path, &len);
     snprintf(path, sizeof(path), "%s/manifest.sig", dir);
     char *sig = read_file(path, &sig_len);
-    const char *key_file = getenv("VUPDATE_KEY") ? getenv("VUPDATE_KEY") : "/etc/vpkg.pub";
-    char *hex = read_file(key_file, NULL);
+    const char *key_file = getenv("VUPDATE_KEY"); // tests: another key
+    char *hex = key_file ? read_file(key_file, NULL) : NULL;
     uint8_t pub[32];
-    if (!hex || strlen(hex) < 64 || unhex(hex, pub, 32) < 0)
+    if (key_file && (!hex || strlen(hex) < 64 || unhex(hex, pub, 32) < 0))
         fprintf(stderr, "vupdate: %s is not a 64-digit hex ed25519 key\n", key_file);
+    else if (!key_file && !keys_get("vupdate", "update", pub))
+        ;
     else if (!manifest || !sig || sig_len != 64)
         fprintf(stderr, "vupdate: %s has no manifest and manifest.sig\n", dir);
     else if (crypto_ed25519_check((const uint8_t *)sig, pub, (const uint8_t *)manifest, len) != 0)
-        fprintf(stderr, "vupdate: the manifest is not signed by %s: refusing the update\n", key_file);
+        fprintf(stderr, "vupdate: the manifest is not signed by the update key: refusing the update\n");
     else
     {
         free(sig);
@@ -192,7 +239,7 @@ static void add_previous_entry(void)
     FILE *f = fopen(path, "a");
     if (f)
     {
-        fputs("\n/VEL OS (previous kernel)\n    protocol: limine\n    path: boot():/boot/kernel.old\n", f);
+        fputs("\n/VEL OS (previous kernel)\n    protocol: limine\n    path: boot():/boot/kernel.old\n    kaslr: yes\n", f);
         fclose(f);
     }
     free(conf);
@@ -200,6 +247,8 @@ static void add_previous_entry(void)
 
 static int do_install(const char *dir)
 {
+    if (install_keys(dir) < 0)
+        return 1;
     char *manifest = signed_manifest(dir);
     if (!manifest)
         return 1;
@@ -358,7 +407,7 @@ static void mkdir_p(const char *path)
 }
 
 // url/name into dest through /bin/fetch (which also does https)
-static int download(const char *url, const char *name, const char *dest)
+static int download_maybe(const char *url, const char *name, const char *dest, int quiet)
 {
     char full[512];
     snprintf(full, sizeof(full), "%s/%s", url, name);
@@ -376,11 +425,14 @@ static int download(const char *url, const char *name, const char *dest)
     if (pid < 0 || waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
     {
         unlink(dest);
-        fprintf(stderr, "vupdate: cannot download %s\n", full);
+        if (!quiet)
+            fprintf(stderr, "vupdate: cannot download %s\n", full);
         return -1;
     }
     return 0;
 }
+
+static int download(const char *url, const char *name, const char *dest) { return download_maybe(url, name, dest, 0); }
 
 // the update's manifest and signature (and, once they check out, the kernel file) from url into dir
 static int stage(const char *url, const char *dir, int with_kernel)
@@ -393,6 +445,12 @@ static int stage(const char *url, const char *dir, int with_kernel)
     snprintf(path, sizeof(path), "%s/manifest.sig", dir);
     if (download(url, "manifest.sig", path) < 0)
         return -1;
+    snprintf(path, sizeof(path), "%s/keys", dir); // a key list is optional (M46b)
+    if (download_maybe(url, "keys", path, 1) == 0)
+    {
+        snprintf(path, sizeof(path), "%s/keys.sig", dir);
+        download(url, "keys.sig", path);
+    }
     if (!with_kernel)
         return 0;
     char *manifest = signed_manifest(dir);
@@ -464,6 +522,24 @@ int main(int argc, char **argv)
         return do_confirm();
     if (argc == 2 && strcmp(argv[1], "status") == 0)
         return do_status();
-    fprintf(stderr, "usage: vupdate install DIR | fetch [URL] | check [URL|DIR] | boot | confirm | status\n");
+    if (argc == 3 && strcmp(argv[1], "keys") == 0)
+    {
+        char dir[256];
+        snprintf(dir, sizeof(dir), "%s", argv[2]);
+        if (strncmp(argv[2], "http", 4) == 0)
+        {
+            snprintf(dir, sizeof(dir), "/var/cache/vupdate-keys");
+            mkdir_p(dir);
+            char path[300];
+            snprintf(path, sizeof(path), "%s/keys", dir);
+            if (download(argv[2], "keys", path) < 0)
+                return 1;
+            snprintf(path, sizeof(path), "%s/keys.sig", dir);
+            if (download(argv[2], "keys.sig", path) < 0)
+                return 1;
+        }
+        return install_keys(dir) < 0 ? 1 : 0;
+    }
+    fprintf(stderr, "usage: vupdate install DIR | fetch [URL] | check [URL|DIR] | keys URL|DIR | boot | confirm | status\n");
     return 2;
 }

@@ -34,6 +34,7 @@ static void protection_init(void)
     rdseed_supported = r[1] & (1u << 18);
     smep_enabled = r[1] & (1u << 7);
     smap_enabled = r[1] & (1u << 20);
+    // shortcut: no KPTI, retpolines, IBRS or STIBP (M46a: DESIGN.md has why); add them when untrusted users share a vulnerable cpu
 
     uint64_t cr0, cr4;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));

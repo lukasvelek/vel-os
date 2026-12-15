@@ -28,14 +28,23 @@ namespace mlibc {
 
 int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *arg, void *tcb,
 		size_t *stack_size, size_t *guard_size, void **stack_base) {
-	// shortcut: no guard page below a thread's stack; mprotect one when a program overflows one
-	*guard_size = 0;
 	*stack_size = *stack_size ? *stack_size : default_stack;
 	if (*stack == nullptr) {
-		*stack_base = mmap(nullptr, *stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-		if (*stack_base == MAP_FAILED)
+		// M46a: a page no one may touch below the stack, so an overflow faults instead of running into other memory
+		*guard_size = (*guard_size + 4095) & ~(size_t)4095;
+		if (*guard_size == 0)
+			*guard_size = 4096;
+		char *map = (char *)mmap(nullptr, *guard_size + *stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (map == MAP_FAILED)
 			return errno;
-	} else {
+		if (mprotect(map, *guard_size, PROT_NONE) < 0) {
+			int e = errno;
+			munmap(map, *guard_size + *stack_size);
+			return e;
+		}
+		*stack_base = map + *guard_size;
+	} else { // the caller's own stack: its guard is its business
+		*guard_size = 0;
 		*stack_base = *stack;
 	}
 

@@ -265,7 +265,7 @@ static struct dev_node nodes[] = {
     { .name = "fbcursor", .ops = &fbcursor_ops, .mode = 0600 },
     { .name = "urandom", .ops = &random_ops, .mode = 0666 },
     { .name = "random", .ops = &random_ops, .mode = 0666 },
-    { .name = "kmsg", .ops = &kmsg_ops, .mode = 0644 },     // the kernel log (M37f), as dmesg shows it on Linux
+    { .name = "kmsg", .ops = &kmsg_ops, .mode = 0600 },     // the kernel log (M37f); root only, as Linux with dmesg_restrict (M46a)
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
