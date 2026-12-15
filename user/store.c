@@ -1,8 +1,7 @@
 // Package store (M28g): the packages of the last index `vpkg update` fetched (/var/cache/vpkg/index), with
-// the installed ones marked. Install, Remove and Update Index run `sudo vpkg ...` in a terminal window (vpkg
-// needs root; sudo asks for the password there). The list refreshes every 2 seconds, so a finished install
-// shows; an app a package puts in /usr/share/apps then appears in the panel.
-// `store --run ARGS...` is that terminal's program: it runs `sudo vpkg ARGS` and waits for Enter.
+// the installed ones marked. Install, Remove and Update Index run `vpkg ...` through vauth (M53c), which asks for
+// the administrator password in a window. The list refreshes every 2 seconds, so a finished install shows; an app
+// a package puts in /usr/share/apps then appears in the panel.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,7 +85,10 @@ static void refresh(vui_window *win, void *ctx)
 static void run_vpkg(const char *verb, const char *name)
 {
     char cmd[200];
-    snprintf(cmd, sizeof(cmd), "term /bin/store --run %s %s", verb, name ? name : "");
+    if (strcmp(verb, "system-update") == 0) // M36c: the kernel update, not a package
+        snprintf(cmd, sizeof(cmd), "vauth /bin/vupdate fetch");
+    else
+        snprintf(cmd, sizeof(cmd), "vauth /bin/vpkg %s %s", verb, name ? name : "");
     wm_spawn(cmd);
 }
 
@@ -110,36 +112,8 @@ static void on_install(vui_widget *w, void *remove)
         run_vpkg(remove ? "remove" : "install", names[i]);
 }
 
-// the terminal's program
-static int run_in_terminal(char **args)
+int main(void)
 {
-    char *argv[8] = { "/bin/sudo", "/bin/vpkg" };
-    if (strcmp(args[0], "system-update") == 0) // M36c: the kernel update, not a package
-    {
-        argv[1] = "/bin/vupdate";
-        args[0] = "fetch";
-    }
-    int n = 2;
-    for (; args[n - 2] && n < 6; n++)
-        argv[n] = args[n - 2];
-    argv[n] = NULL;
-    pid_t pid = fork();
-    if (pid == 0)
-    {
-        execv(argv[0], argv);
-        _exit(127);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    printf("\n%s. Press Enter to close.\n", WIFEXITED(status) && WEXITSTATUS(status) == 0 ? "Done" : "Failed");
-    getchar();
-    return 0;
-}
-
-int main(int argc, char **argv)
-{
-    if (argc > 2 && strcmp(argv[1], "--run") == 0)
-        return run_in_terminal(argv + 2);
     vui_window *win = vui_window_new("Store", 480, 0);
     if (win == NULL)
         return 1;

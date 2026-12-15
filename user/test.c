@@ -4490,6 +4490,91 @@ static void test_session_items(void)
     run_capture(rm, out, sizeof(out));
 }
 
+// M53c: crash reports (crashd) and the graphical admin prompt (vauth)
+static void test_desktop_agents(void)
+{
+    char out[256];
+    // a program of user's crashes: crashd (started here: make test runs no services) leaves a report only user can read
+    int crashd = fork();
+    if (crashd == 0)
+    {
+        execl("/bin/crashd", "crashd", (char *)NULL);
+        _exit(127);
+    }
+    sleep(1); // it has read the log so far
+    capture_uid = 1000;
+    char *crash[] = { "/bin/test", "--crash", NULL };
+    int status = run_capture(crash, out, sizeof(out));
+    capture_uid = -1;
+    char report[256] = { 0 }, found[300] = "";
+    struct stat st;
+    for (int i = 0; i < 50 && !found[0]; i++, usleep(100000))
+    {
+        DIR *d = opendir("/var/crash");
+        for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+            if (strncmp(e->d_name, "test-", 5) == 0 && strstr(e->d_name, ".txt") != NULL && strstr(e->d_name, ".new") == NULL)
+                snprintf(found, sizeof(found), "/var/crash/%s", e->d_name);
+        if (d != NULL)
+            closedir(d);
+    }
+    bool readable = found[0] && read_file(found, report, sizeof(report)) > 0 && stat(found, &st) == 0;
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV && readable && st.st_uid == 1000 && (st.st_mode & 0777) == 0600
+              && strstr(report, "test (pid ") != NULL && strstr(report, "Page fault") != NULL,
+          "crashd: a crash leaves a report in /var/crash for its user");
+    if (!readable || strstr(report, "Page fault") == NULL)
+        printf("test: crash report %s: %s\n", found[0] ? found : "(none)", report);
+    if (found[0])
+        unlink(found);
+    kill(crashd, SIGTERM);
+    waitpid(crashd, NULL, 0);
+
+    // vauth in user's own wm: the password typed in its window runs the command as root
+    static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input" };
+    unlink("/tmp/vauth-out");
+    int wm = fork();
+    if (wm == 0)
+    {
+        for (int i = 0; i < 4; i++)
+            chown(devices[i], 1000, 1000);
+        if (setgid(1000) < 0 || setuid(1000) < 0)
+            _exit(126);
+        setenv("HOME", "/home/user", 1);
+        execl("/bin/wm", "wm", "/bin/vauth", "/bin/dash", "-c", "id > /tmp/vauth-out", (char *)NULL);
+        _exit(127);
+    }
+    lock_input = open("/dev/input", O_WRONLY);
+    sleep(5); // the window is up and has the keys (a busy host is slow to start wm and vauth)
+    static const int keys[] = { 22, 31, 18, 19, 28 }; // u s e r Enter
+    for (int i = 0; i < 5; i++)
+        lock_tap(keys[i]);
+    int wst = -1, waited = 0;
+    while (waitpid(wm, &wst, WNOHANG) == 0 && waited++ < 150)
+        usleep(100000);
+    if (waited > 150)
+        kill(wm, SIGKILL), waitpid(wm, &wst, 0);
+    close(lock_input);
+    for (int i = 0; i < 4; i++)
+        chown(devices[i], 0, 0);
+    char ran[64] = { 0 };
+    read_file("/tmp/vauth-out", ran, sizeof(ran));
+    bool as_root = strncmp(ran, "uid=0 euid=0 ", 13) == 0;
+    check(as_root, "vauth: the user's password, typed in its window, runs the command as root");
+    if (!as_root)
+    {
+        static char log[16384];
+        long n = read_file("/var/log/auth.log", log, sizeof(log));
+        printf("test: vauth: wm status %d (waited %d), out \"%s\", auth.log ends \"%s\"\n", wst, waited, ran,
+               n > 300 ? log + n - 300 : log);
+    }
+    unlink("/tmp/vauth-out");
+    char *vauth_tty[] = { "/bin/vauth", "/bin/id", NULL };
+    capture_uid = 1000;
+    status = run_capture(vauth_tty, out, sizeof(out));
+    capture_uid = -1;
+    check(exited_with(status, 1) && strstr(out, "uid=0") == NULL, "vauth: without a window there is no way in");
+    check(stat("/bin/vauth", &st) == 0 && (st.st_mode & 07777) == 04755 && st.st_uid == 0, "/bin/vauth is setuid root");
+}
+
 // M53a: the service manager, on a tree of its own (VSVC_ROOT)
 static void test_vsvc(void)
 {
@@ -5159,12 +5244,15 @@ int main(int argc, char **argv)
         close(c);
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes
+        *(volatile int *)16 = 1;
     if (argc == 2 && strcmp(argv[1], "--late") == 0) // make test-late
     {
         test_userland();
         test_sandbox();
         test_vsvc();
         test_session_items();
+        test_desktop_agents();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5261,6 +5349,7 @@ int main(int argc, char **argv)
     GROUP(test_media);
     GROUP(test_vsvc);
     GROUP(test_session_items);
+    GROUP(test_desktop_agents);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 

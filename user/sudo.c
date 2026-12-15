@@ -5,34 +5,6 @@
 #include <pwd.h>
 #include "auth.h"
 
-static int in_group(const char *group, const char *name)
-{
-    struct group *gr = getgrnam(group);
-    for (char **m = gr != NULL ? gr->gr_mem : NULL; m != NULL && *m != NULL; m++)
-        if (strcmp(*m, name) == 0)
-            return 1;
-    return 0;
-}
-
-// M46b: /etc/sudoers names who may, a line each: a user's name or %group, then what they may run.
-// shortcut: only ALL (anything) is understood; lines naming commands are ignored, until someone needs those
-static int allowed(const char *name)
-{
-    FILE *f = fopen("/etc/sudoers", "r");
-    char line[256];
-    int ok = 0;
-    while (f && !ok && fgets(line, sizeof(line), f))
-    {
-        char *who = strtok(line, " \t\n"), *what = strtok(NULL, " \t\n");
-        if (who == NULL || who[0] == '#' || what == NULL || strcmp(what, "ALL") != 0)
-            continue;
-        ok = who[0] == '%' ? in_group(who + 1, name) : strcmp(who, name) == 0;
-    }
-    if (f)
-        fclose(f);
-    return ok;
-}
-
 // the time the caller last typed their password in this session, kept in a root-only folder.
 // shortcut: keyed by the session id, which a later boot may give out again; the clock is the uptime, so a stamp from
 // before a reboot is only taken in the rare case its time is behind the new uptime and within five minutes of it
@@ -94,11 +66,11 @@ int main(int argc, char **argv)
     }
 
     struct passwd *pw = getpwuid(uid);
-    if (uid != 0 && pw != NULL && allowed(pw->pw_name) && stamp_fresh(uid))
+    if (uid != 0 && pw != NULL && auth_sudoer(pw->pw_name) && stamp_fresh(uid))
         auth_log("sudo", pw->pw_name, "ran as root (password typed in the last five minutes)");
     else if (uid != 0)
     {
-        if (pw == NULL || !allowed(pw->pw_name))
+        if (pw == NULL || !auth_sudoer(pw->pw_name))
         {
             if (pw != NULL)
                 auth_log("sudo", pw->pw_name, "refused: not in /etc/sudoers");

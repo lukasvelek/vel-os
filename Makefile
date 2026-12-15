@@ -73,7 +73,7 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test greeter lock passwd
+CRYPT_BINS := login sudo test greeter lock passwd vauth
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -82,7 +82,7 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime
+VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth
 VUI_STB := build/user/vui/stb.o
 # M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
 TEXT_PORTS := freetype harfbuzz fribidi
@@ -282,7 +282,7 @@ IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PO
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
+PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/vauth mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms

@@ -88,19 +88,19 @@ static void fb_close(struct file *f)
 static const struct file_ops null_ops = { .read = null_read, .write = sink_write };
 static const struct file_ops zero_ops = { .read = zero_read, .write = sink_write };
 
-// /dev/kmsg (M37f): what the kernel printed, the last 64 KiB, read from the start (a snapshot per read, in chunks so a
-// fault on the caller's buffer never happens under kprintf's lock)
+// /dev/kmsg (M37f): what the kernel printed, the last 64 KiB, read from the start; a reader that stays open gets what
+// comes after (M53c: the offset is the position in everything ever printed). In chunks so a fault on the caller's
+// buffer never happens under kprintf's lock
 static int64_t kmsg_read(struct file *f, void *buf, uint64_t len)
 {
     char chunk[512];
     uint64_t done = 0;
     while (done < len)
     {
-        size_t n = klog_copy(chunk, f->offset, len - done < sizeof(chunk) ? len - done : sizeof(chunk));
+        size_t n = klog_copy(chunk, &f->offset, len - done < sizeof(chunk) ? len - done : sizeof(chunk));
         if (n == 0)
             break;
         memcpy((char *)buf + done, chunk, n);
-        f->offset += n;
         done += n;
     }
     return done;

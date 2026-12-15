@@ -1,4 +1,5 @@
 // Asking for and checking passwords: shared by login and sudo, which run as root to read /etc/shadow.
+#include <grp.h>
 #include <shadow.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +121,34 @@ static void auth_count(const char *name, int ok)
         fprintf(f, "%ld %ld\n", count + 1, (long)time(NULL));
         fclose(f);
     }
+}
+
+__attribute__((unused)) static int auth_in_group(const char *group, const char *name)
+{
+    struct group *gr = getgrnam(group);
+    for (char **m = gr != NULL ? gr->gr_mem : NULL; m != NULL && *m != NULL; m++)
+        if (strcmp(*m, name) == 0)
+            return 1;
+    return 0;
+}
+
+// M46b: /etc/sudoers names who may, a line each: a user's name or %group, then what they may run.
+// shortcut: only ALL (anything) is understood; lines naming commands are ignored, until someone needs those
+__attribute__((unused)) static int auth_sudoer(const char *name)
+{
+    FILE *f = fopen("/etc/sudoers", "r");
+    char line[256];
+    int ok = 0;
+    while (f && !ok && fgets(line, sizeof(line), f))
+    {
+        char *who = strtok(line, " \t\n"), *what = strtok(NULL, " \t\n");
+        if (who == NULL || who[0] == '#' || what == NULL || strcmp(what, "ALL") != 0)
+            continue;
+        ok = who[0] == '%' ? auth_in_group(who + 1, name) : strcmp(who, name) == 0;
+    }
+    if (f)
+        fclose(f);
+    return ok;
 }
 
 // 1 if password is name's, 0 if not, -1 if it is too soon to try (too many wrong ones; *wait: the seconds left).

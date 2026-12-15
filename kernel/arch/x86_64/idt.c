@@ -160,7 +160,8 @@ void isr_handler(struct interrupt_frame *f)
         if (sig != SIGKILL && signal_fault(f, sig, f->vector == 14 ? cr2 : f->rip))
             return; // its handler runs
 
-        kprintf("\n[%s killed: %s at RIP=%lx", thread_current_name(),
+        struct process *p = thread_current_process(); // M53c: pid and uid for crashd's report
+        kprintf("\n[%s killed (pid %ld, uid %u): %s at RIP=%lx", thread_current_name(), p->pid, p->cred.ruid,
                 sig == SIGKILL ? "out of memory" : exception_names[f->vector], f->rip);
         if (f->vector == 14)
             kprintf(", address %p, error %lx", (void *)cr2, f->error_code);

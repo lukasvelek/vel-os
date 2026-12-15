@@ -843,8 +843,34 @@ static void on_background(vui_window *w, int fd, void *ctx)
         }
 }
 
+// M53c: crashd wrote a report (/var/crash/NAME-PID.txt): a program of ours quit unexpectedly, said once
+static void on_crash(vui_window *w, int fd, void *ctx)
+{
+    (void)w, (void)ctx;
+    char buf[2048] __attribute__((aligned(8)));
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0)
+        for (char *p = buf; p < buf + n;)
+        {
+            struct inotify_event *e = (struct inotify_event *)p;
+            p += sizeof(*e) + e->len;
+            char path[300], text[48];
+            struct stat st;
+            snprintf(path, sizeof(path), "/var/crash/%s", e->len ? e->name : "");
+            char *dash = e->len ? strrchr(e->name, '-') : NULL;
+            if (dash == NULL || stat(path, &st) < 0 || st.st_uid != getuid())
+                continue;
+            snprintf(text, sizeof(text), "%.*s quit unexpectedly", (int)(dash - e->name < 24 ? dash - e->name : 24), e->name);
+            wm_notify(text);
+        }
+}
+
 static void watch_background(vui_window *w)
 {
+    int crashes = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (crashes >= 0 && (inotify_add_watch(crashes, "/var/crash", IN_MOVED_TO) < 0 || vui_watch_fd(w, crashes, on_crash, NULL) < 0))
+        close(crashes);
+
     char path[256];
     if (session_path(path, sizeof(path), ".config") == NULL)
         return;

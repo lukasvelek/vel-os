@@ -133,13 +133,16 @@ void vkprintf(const char *fmt, va_list args)
     spin_unlock_irqrestore(&print_lock, flags);
 }
 
-size_t klog_copy(char *out, uint64_t off, size_t len)
+size_t klog_copy(char *out, uint64_t *off, size_t len)
 {
     uint64_t flags = spin_lock_irqsave(&print_lock);
-    uint64_t start = klog_total > KLOG_SIZE ? klog_total - KLOG_SIZE : 0, have = klog_total - start;
-    size_t n = off >= have ? 0 : len < have - off ? len : have - off;
+    uint64_t start = klog_total > KLOG_SIZE ? klog_total - KLOG_SIZE : 0;
+    if (*off < start)
+        *off = start; // what the reader had not read yet has been written over: from the oldest kept
+    size_t n = *off >= klog_total ? 0 : len < klog_total - *off ? len : klog_total - *off;
     for (size_t i = 0; i < n; i++)
-        out[i] = klog[(start + off + i) % KLOG_SIZE];
+        out[i] = klog[(*off + i) % KLOG_SIZE];
+    *off += n;
     spin_unlock_irqrestore(&print_lock, flags);
     return n;
 }
