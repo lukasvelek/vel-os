@@ -4610,8 +4610,8 @@ static void test_bundles(void)
     char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
     sh("rm -rf /tmp/ab-home; mkdir -p /tmp/ab-home/Applications /tmp/ab-home/.local/share/Trash/files");
     setenv("HOME", "/tmp/ab-home", 1);
-    check(bundle_has("org.velos.hello") == 1 && strcmp(vui_association("/tmp/notes.hello"), "/Applications/Hello.app/bin/hello") == 0
-              && strcmp(vui_association("/tmp/notes.txt"), "/Applications/Hello.app/bin/hello") != 0,
+    check(bundle_has("org.velos.hello") == 1 && strcmp(vui_association("/tmp/notes.hello"), "velrun /Applications/Hello.app") == 0
+              && strcmp(vui_association("/tmp/notes.txt"), "velrun /Applications/Hello.app") != 0,
           "bundles: one in /Applications is listed and opens its file types");
     // the user's own: copied in, it is listed and runs from there; moved to the trash, it is gone
     int inw = inotify_init1(IN_NONBLOCK);
@@ -4719,6 +4719,86 @@ static void test_velimg(void)
     else
         unsetenv("HOME");
     sh("rm -rf /tmp/vi");
+}
+
+static bool updated_to_2(void)
+{
+    struct stat st;
+    char info[512] = { 0 };
+    read_file("/tmp/au/home/Applications/Hello.app/Info", info, sizeof(info));
+    return stat("/tmp/au/home/Applications/Hello.app/share/v2", &st) == 0 && strstr(info, "version=2.0") != NULL;
+}
+
+// M54c: a bundle updates from its feed only when closed and signed by the same key; bundles get only the permissions
+// their Info declares
+static void test_app_updates(void)
+{
+    char out[512];
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    sh("rm -rf /tmp/au; mkdir -p /tmp/au/home/Applications /tmp/au/src && cp -r /Applications/Hello.app /tmp/au/src/"
+       " && cp /bin/dash /tmp/au/src/Hello.app/bin/shell");
+    setenv("HOME", "/tmp/au/home", 1);
+    uint8_t seed[32];
+    memset(seed, 0x42, sizeof(seed));
+    int fd = open("/tmp/au/seed", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    write(fd, seed, sizeof(seed));
+    close(fd);
+    memset(seed, 0x43, sizeof(seed));
+    fd = open("/tmp/au/other", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    write(fd, seed, sizeof(seed));
+    close(fd);
+    const char *info = "id=org.velos.hello\nname=Hello\nversion=%s\nexec=bin/hello\ntypes=hello\nfeed=/tmp/au/feed\n";
+    char text[256];
+    snprintf(text, sizeof(text), info, "1.0");
+    write_file("/tmp/au/src/Hello.app/Info", text);
+    struct stat st;
+    bool v1 = exited_with(velimg("make /tmp/au/v1.velimg /tmp/au/src/Hello.app /tmp/au/seed", out, sizeof(out)), 0)
+              && exited_with(velimg("install /tmp/au/v1.velimg /tmp/au/home/Applications --accept", out, sizeof(out)), 0)
+              && stat("/tmp/au/home/Applications/Hello.app/Signer", &st) == 0;
+    snprintf(text, sizeof(text), info, "2.0");
+    write_file("/tmp/au/src/Hello.app/Info", text);
+    sh("mkdir -p /tmp/au/src/Hello.app/share && echo two > /tmp/au/src/Hello.app/share/v2");
+    velimg("make /tmp/au/v2.velimg /tmp/au/src/Hello.app /tmp/au/seed", out, sizeof(out));
+    velimg("make /tmp/au/v2-other.velimg /tmp/au/src/Hello.app /tmp/au/other", out, sizeof(out));
+    char *appupdate[] = { "/bin/appupdate", NULL };
+    write_file("/tmp/au/feed", "2.0 /tmp/au/v2-other.velimg\n");
+    run_capture(appupdate, out, sizeof(out));
+    check(v1 && !updated_to_2(), "app updates: one signed by another key is refused");
+    write_file("/tmp/au/feed", "2.0 /tmp/au/v2.velimg\n");
+    int open_app = fork();
+    if (open_app == 0)
+    {
+        execl("/tmp/au/home/Applications/Hello.app/bin/shell", "shell", "-c", "sleep 5; true", (char *)NULL);
+        _exit(127);
+    }
+    usleep(300000);
+    run_capture(appupdate, out, sizeof(out));
+    check(!updated_to_2() && strstr(out, "waits until it is closed") != NULL, "app updates: an open app keeps its update");
+    kill(open_app, SIGKILL);
+    waitpid(open_app, NULL, 0);
+    int status = run_capture(appupdate, out, sizeof(out));
+    check(exited_with(status, 0) && updated_to_2() && stat("/tmp/au/home/Applications/Hello.app/Signer", &st) == 0,
+          "app updates: a closed app updates from its feed");
+    if (!updated_to_2())
+        printf("test: appupdate said: %s\n", out);
+
+    // permissions: a bundle without "network" cannot open a socket, one with it can
+    sh("mkdir -p /tmp/au/home/Applications/Probe.app/bin /tmp/au/home/Applications/NetProbe.app/bin"
+       " && cp /bin/test /tmp/au/home/Applications/Probe.app/bin/probe && cp /bin/test /tmp/au/home/Applications/NetProbe.app/bin/probe");
+    write_file("/tmp/au/home/Applications/Probe.app/Info", "id=org.velos.probe\nname=Probe\nexec=bin/probe\n");
+    write_file("/tmp/au/home/Applications/NetProbe.app/Info", "id=org.velos.netprobe\nexec=bin/probe\npermissions=network\n");
+    char *probe[] = { "/bin/velrun", "/tmp/au/home/Applications/Probe.app", "--socket", NULL };
+    char *netprobe[] = { "/bin/velrun", "/tmp/au/home/Applications/NetProbe.app", "--socket", NULL };
+    check(exited_with(run_capture(probe, out, sizeof(out)), 1) && exited_with(run_capture(netprobe, out, sizeof(out)), 0)
+              && stat("/tmp/au/home/.config/org.velos.probe", &st) == 0,
+          "app permissions: a bundle without the network permission cannot open a socket");
+    char *outside[] = { "/bin/velrun", "/tmp/au/src/Hello.app", NULL };
+    check(exited_with(run_capture(outside, out, sizeof(out)), 127), "app permissions: velrun runs only installed bundles");
+    if (old_home != NULL)
+        setenv("HOME", old_home, 1), free(old_home);
+    else
+        unsetenv("HOME");
+    sh("rm -rf /tmp/au");
 }
 
 // M53c: crash reports (crashd) and the graphical admin prompt (vauth)
@@ -5475,6 +5555,8 @@ int main(int argc, char **argv)
         close(c);
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--socket") == 0) // test_app_updates: may this program open a socket
+        return socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 0 : 1;
     if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes
         *(volatile int *)16 = 1;
     if (argc == 2 && strcmp(argv[1], "--late") == 0) // make test-late
@@ -5487,6 +5569,7 @@ int main(int argc, char **argv)
         test_search_backup();
         test_bundles();
         test_velimg();
+        test_app_updates();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5587,6 +5670,7 @@ int main(int argc, char **argv)
     GROUP(test_search_backup);
     GROUP(test_bundles);
     GROUP(test_velimg);
+    GROUP(test_app_updates);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 

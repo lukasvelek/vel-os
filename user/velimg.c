@@ -5,6 +5,8 @@
 //   velimg make OUT.velimg DIR/Name.app [SEED]   SEED: a file whose first 32 bytes are the signing key's seed
 //   velimg check IMG                             who signed it: 0 a known key, 3 unknown or unsigned, 1 a bad signature
 //   velimg install IMG DEST [--accept]           unpacks Name.app into DEST; an unknown key or none needs --accept
+//   velimg update IMG BUNDLE                     M54c: replaces BUNDLE by the image's app if the key that signed the
+//                                                installed one (its Signer file) signed it too; 4 while it is open
 //   velimg IMG                                   the installer window (the file manager opens .velimg with it)
 // Known keys: lines "HEX NAME" in /etc/velimg/keys and ~/.config/velimg/keys.
 // shortcut: Install buttons instead of dragging the icon onto the folder, no progress bar, no background picture, and
@@ -29,8 +31,9 @@
 
 static unsigned char *image;
 static long image_len;
-static char signer[160], app[128], image_path[PATH_MAX];
+static char signer[160], app[128], image_path[PATH_MAX], signer_hex[65]; // signer_hex: "" unless validly signed
 static int trust; // 0 known, 3 unknown or unsigned, 1 bad
+static const char *only_app; // update: the image must hold this app
 
 static int read_all(int fd, unsigned char **out, long max)
 {
@@ -92,6 +95,7 @@ static void check_image(void)
     char hex[65], name[128] = "", mine[PATH_MAX];
     for (int i = 0; i < 32; i++)
         sprintf(hex + 2 * i, "%02x", pub[i]);
+    memcpy(signer_hex, hex, sizeof(hex));
     known_name(hex, "/etc/velimg/keys", name, sizeof(name));
     snprintf(mine, sizeof(mine), "%s/.config/velimg/keys", getenv("HOME") ? getenv("HOME") : "");
     known_name(hex, mine, name, sizeof(name));
@@ -141,7 +145,8 @@ static int good_name(char *name, int is_dir)
         if (first)
         {
             size_t pl = strlen(part);
-            if (pl < 5 || strcmp(part + pl - 4, ".app") != 0 || part[0] == '.' || (app[0] && strcmp(app, part) != 0))
+            if (pl < 5 || strcmp(part + pl - 4, ".app") != 0 || part[0] == '.' || (app[0] && strcmp(app, part) != 0)
+                || (only_app && strcmp(only_app, part) != 0))
                 return -1;
             snprintf(app, sizeof(app), "%s", part);
         }
@@ -170,8 +175,9 @@ static void remove_tree(const char *path)
         unlink(path);
 }
 
-// unpacks the payload into dest/.Name.app.part (part: that directory), then renames it; 0 or an error message
-static const char *unpack(const char *dest, char *part, size_t part_size)
+// unpacks the payload into dest/.Name.app.part (part: that directory), then renames it into place (replace: over the
+// app of that name, which must be there); NULL or an error message
+static const char *unpack(const char *dest, char *part, size_t part_size, int replace)
 {
     char tmp[] = "/tmp/velimg-XXXXXX";
     int in = mkstemp(tmp), pipefd[2];
@@ -273,15 +279,28 @@ static const char *unpack(const char *dest, char *part, size_t part_size)
     waitpid(pid, &status, 0);
     if (err == NULL && part[0] == '\0')
         err = "the image is empty";
-    char final[PATH_MAX];
+    char final[PATH_MAX], old[PATH_MAX + 8], signer_file[PATH_MAX + 8];
+    if (err == NULL && signer_hex[0]) // M54c: the key an update must be signed by
+    {
+        snprintf(signer_file, sizeof(signer_file), "%s/Signer", part);
+        FILE *f = fopen(signer_file, "w");
+        if (f == NULL || fprintf(f, "%s\n", signer_hex) < 0 || fclose(f) != 0)
+            err = "cannot write the app's Signer";
+    }
     if (err == NULL)
     {
         snprintf(final, sizeof(final), "%s/%s", dest, app);
+        snprintf(old, sizeof(old), "%s/.%s.old", dest, app);
         struct stat st;
-        if (lstat(final, &st) == 0)
-            err = "an app of that name is there already";
+        int there = lstat(final, &st) == 0;
+        if (there != replace)
+            err = there ? "an app of that name is there already" : "the image holds another app";
+        else if (replace && (remove_tree(old), rename(final, old) < 0))
+            err = "cannot move the old app away";
         else if (rename(part, final) < 0)
-            err = "cannot put the app in place";
+            err = "cannot put the app in place", replace ? rename(old, final) : 0;
+        else if (replace)
+            remove_tree(old);
     }
     if (err != NULL && part[0])
         remove_tree(part);
@@ -297,10 +316,67 @@ static int install(const char *dest, int accept)
         return trust;
     }
     char part[PATH_MAX];
-    const char *err = unpack(dest, part, sizeof(part));
+    const char *err = unpack(dest, part, sizeof(part), 0);
     if (err != NULL)
         return fprintf(stderr, "velimg: %s\n", err), 1;
     printf("velimg: installed %s/%s\n", dest, app);
+    return 0;
+}
+
+// 1 if a program of the bundle runs (its Path in /proc/PID/status, which keeps 63 characters, starts with the bundle's)
+static int running(const char *bundle)
+{
+    char prefix[PATH_MAX + 2];
+    snprintf(prefix, sizeof(prefix), "%s/", bundle);
+    size_t len = strlen(prefix) < 63 ? strlen(prefix) : 63;
+    DIR *d = opendir("/proc");
+    int found = 0;
+    for (struct dirent *e; d != NULL && !found && (e = readdir(d)) != NULL;)
+    {
+        char path[300], line[300];
+        snprintf(path, sizeof(path), "/proc/%s/status", e->d_name);
+        FILE *f = e->d_name[0] >= '0' && e->d_name[0] <= '9' ? fopen(path, "r") : NULL;
+        int zombie = 0, mine = 0;
+        while (f != NULL && fgets(line, sizeof(line), f) != NULL)
+        {
+            if (strncmp(line, "Path:\t", 6) == 0)
+                mine = strncmp(line + 6, prefix, len) == 0;
+            zombie |= strncmp(line, "State:\tZ", 9) == 0;
+        }
+        if (f != NULL)
+            fclose(f);
+        found = mine && !zombie;
+    }
+    if (d != NULL)
+        closedir(d);
+    return found;
+}
+
+static int update(const char *bundle)
+{
+    check_image();
+    char want[80] = "", file[PATH_MAX + 8], dest[PATH_MAX];
+    snprintf(file, sizeof(file), "%s/Signer", bundle);
+    FILE *f = fopen(file, "r");
+    if (f == NULL || fscanf(f, "%79s", want) != 1)
+        want[0] = '\0';
+    if (f != NULL)
+        fclose(f);
+    if (want[0] == '\0' || strcmp(want, signer_hex) != 0)
+        return fprintf(stderr, "velimg: the update is not signed by the key that signed %s\n", bundle), 1;
+    if (running(bundle))
+        return fprintf(stderr, "velimg: %s is open; it updates once it is closed\n", bundle), 4;
+    snprintf(dest, sizeof(dest), "%s", bundle);
+    char *slash = strrchr(dest, '/');
+    if (slash == NULL)
+        return 2;
+    *slash = '\0';
+    char part[PATH_MAX];
+    only_app = slash + 1;
+    const char *err = unpack(dest, part, sizeof(part), 1);
+    if (err != NULL)
+        return fprintf(stderr, "velimg: %s\n", err), 1;
+    printf("velimg: updated %s\n", bundle);
     return 0;
 }
 
@@ -368,7 +444,7 @@ static void install_here(const char *dest, int everyone)
     }
     char part[PATH_MAX];
     mkdir(dest, 0755);
-    const char *err = unpack(dest, part, sizeof(part));
+    const char *err = unpack(dest, part, sizeof(part), 0);
     vui_label_set_text(status, err ? err : "Installed. It is in the dock's apps.");
 }
 
@@ -422,6 +498,8 @@ int main(int argc, char **argv)
     }
     if ((argc == 4 || argc == 5) && strcmp(argv[1], "install") == 0)
         return load(argv[2]) < 0 ? 1 : install(argv[3], argc == 5 && strcmp(argv[4], "--accept") == 0);
+    if (argc == 4 && strcmp(argv[1], "update") == 0)
+        return load(argv[2]) < 0 ? 1 : update(argv[3]);
     if (argc == 2 && argv[1][0] != '-')
         return load(argv[1]) < 0 ? 1 : window();
     fprintf(stderr, "usage: velimg make OUT BUNDLE [SEED] | check IMG | install IMG DEST [--accept] | IMG\n");

@@ -2797,6 +2797,12 @@ static void read_bundles_in(const char *dir, struct vui_bundle *out, int max, in
                 snprintf(exec, sizeof(exec), "%s", line + 5);
             else if (strncmp(line, "types=", 6) == 0)
                 snprintf(b->types, sizeof(b->types), "%s", line + 6);
+            else if (strncmp(line, "version=", 8) == 0)
+                snprintf(b->version, sizeof(b->version), "%s", line + 8);
+            else if (strncmp(line, "feed=", 5) == 0)
+                snprintf(b->feed, sizeof(b->feed), "%s", line + 5);
+            else if (strncmp(line, "permissions=", 12) == 0)
+                snprintf(b->permissions, sizeof(b->permissions), "%s", line + 12);
         }
         if (f)
             fclose(f);
@@ -2848,7 +2854,7 @@ const char *vui_association(const char *path)
         {
             end = t + strcspn(t, " ");
             if ((size_t)(end - t) == strlen(ext + 1) && strncasecmp(t, ext + 1, end - t) == 0)
-                snprintf(program, sizeof(program), "%s", bundles[i].exec), found = true;
+                snprintf(program, sizeof(program), "velrun %s", bundles[i].path), found = true; // M54c: its permissions
         }
     return program;
 }

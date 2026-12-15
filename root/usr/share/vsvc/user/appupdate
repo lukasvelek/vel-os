@@ -1,0 +1,2 @@
+command=/bin/appupdate
+every=1d

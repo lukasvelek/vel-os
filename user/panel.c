@@ -538,8 +538,8 @@ static void load_apps(void)
         struct app *a = &apps[napps];
         snprintf(a->file, sizeof(a->file), "%s", bundles[i].path);
         snprintf(a->name, sizeof(a->name), "%s", bundles[i].name);
-        snprintf(a->exec, sizeof(a->exec), "%s", bundles[i].exec);
-        snprintf(a->prog, sizeof(a->prog), "%s", strrchr(a->exec, '/') + 1);
+        snprintf(a->exec, sizeof(a->exec), "/bin/velrun %s", bundles[i].path); // M54c: under its permissions
+        snprintf(a->prog, sizeof(a->prog), "%s", strrchr(bundles[i].exec, '/') + 1);
     }
     qsort(apps, napps, sizeof(apps[0]), by_name);
     memset(launched_ms, 0, sizeof(launched_ms));

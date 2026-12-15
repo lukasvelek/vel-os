@@ -82,7 +82,7 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg
+VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate
 VUI_STB := build/user/vui/stb.o
 # M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
 TEXT_PORTS := freetype harfbuzz fribidi

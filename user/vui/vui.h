@@ -145,10 +145,11 @@ const char *vui_association(const char *path);
 int vui_open_file(const char *path);
 // M54a: app bundles, NAME.app folders in /Applications (everyone's) and ~/Applications with an Info file of key=value
 // lines: id (org.example.name), name, version, exec (the program's path in the bundle), types (extensions it opens,
-// space separated). A bundle's types count where /usr/share/associations names none.
+// space separated), feed (where updates are announced, M54c) and permissions (M54c: network). A bundle's types count
+// where /usr/share/associations names none; bundles start through /bin/velrun, which applies the permissions.
 struct vui_bundle
 {
-    char path[256], id[64], name[64], exec[320], types[128]; // exec as an absolute path
+    char path[256], id[64], name[64], version[32], exec[320], types[128], feed[256], permissions[128]; // exec: absolute
 };
 int vui_bundles(struct vui_bundle *out, int max); // how many were found
 // Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
