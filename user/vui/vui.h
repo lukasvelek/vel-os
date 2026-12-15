@@ -143,6 +143,14 @@ void *vui_clipboard_get_data(const char *mime, size_t *len);
 // vui_open_file starts it with the file through wm (0, or -1).
 const char *vui_association(const char *path);
 int vui_open_file(const char *path);
+// M54a: app bundles, NAME.app folders in /Applications (everyone's) and ~/Applications with an Info file of key=value
+// lines: id (org.example.name), name, version, exec (the program's path in the bundle), types (extensions it opens,
+// space separated). A bundle's types count where /usr/share/associations names none.
+struct vui_bundle
+{
+    char path[256], id[64], name[64], exec[320], types[128]; // exec as an absolute path
+};
+int vui_bundles(struct vui_bundle *out, int max); // how many were found
 // Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
 vui_window *vui_message_box(const char *title, const char *text); // the text and an OK button
 // A menu: a popup (wm's WM_REQ_POPUP: no bar, at the pointer, above the windows) of the items; a click on one calls cb

@@ -1,0 +1,24 @@
+#!/bin/sh
+# velapp (M54a): makes an app bundle from a build's staging directory.
+#   velapp STAGING OUT.app ID NAME VERSION EXEC [TYPES]
+# STAGING holds bin/, lib/ and share/ as the build installed them (DESTDIR, prefix /); EXEC is the program's path in
+# the bundle (bin/name); TYPES the extensions it opens, space separated. A bundle carries its own libraries in lib/
+# and uses only the system's stable ones (docs/DESIGN.md, M54a), so a program that links one of lib/ must find it
+# through RUNPATH $ORIGIN/../lib (-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'): checked here.
+# shortcut: no ports/ template and no icon, and the store does not install bundles; when a port ships as a bundle
+set -eu
+[ $# -ge 6 ] || { echo "usage: velapp STAGING OUT.app ID NAME VERSION EXEC [TYPES]" >&2; exit 2; }
+staging=$1 out=$2 id=$3 name=$4 version=$5 exec=$6 types=${7:-}
+case $out in *.app) ;; *) echo "velapp: $out must end in .app" >&2; exit 2 ;; esac
+rm -rf "$out"
+mkdir -p "$out"
+for d in bin lib share; do
+	[ ! -d "$staging/$d" ] || cp -r "$staging/$d" "$out/"
+done
+[ -f "$out/$exec" ] || { echo "velapp: $exec is not in $staging" >&2; rm -rf "$out"; exit 1; }
+if [ -d "$out/lib" ] && ! readelf -d "$out/$exec" | grep -q 'RUNPATH.*\$ORIGIN/\.\./lib'; then
+	echo "velapp: $exec does not look in \$ORIGIN/../lib (link it with -rpath '\$ORIGIN/../lib' --enable-new-dtags)" >&2
+	rm -rf "$out"
+	exit 1
+fi
+printf 'id=%s\nname=%s\nversion=%s\nexec=%s\ntypes=%s\n' "$id" "$name" "$version" "$exec" "$types" > "$out/Info"

@@ -184,6 +184,17 @@ $(DYN_BINS): build/root/bin/%: user/dynamic/%.c $(MLIBC)
 	$(CC) $(PORT_CFLAGS) -c $< -o build/user/dynamic/$*.o
 	$(LD) $(PORT_LDFLAGS) $(SYSROOT)/lib/crt1.o build/user/dynamic/$*.o -lc $(BUILTINS) -o $@
 
+# M54a: Hello.app, a bundle tools/velapp makes, for make test: its program finds lib/libgreet.so through $ORIGIN
+BUNDLES := build/root/Applications/Hello.app/Info
+build/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c tools/velapp $(MLIBC)
+	rm -rf build/bundle && mkdir -p build/bundle/stage/bin build/bundle/stage/lib
+	$(CC) $(PORT_CFLAGS) -fPIC -c user/bundle/greet.c -o build/bundle/greet.o
+	$(LD) -m elf_x86_64 -shared -soname libgreet.so build/bundle/greet.o -o build/bundle/stage/lib/libgreet.so
+	$(CC) $(PORT_CFLAGS) -c user/bundle/hello.c -o build/bundle/hello.o
+	$(LD) $(PORT_LDFLAGS) --enable-new-dtags -rpath '$$ORIGIN/../lib' $(SYSROOT)/lib/crt1.o build/bundle/hello.o \
+		-Lbuild/bundle/stage/lib -lgreet -lc $(BUILTINS) -o build/bundle/stage/bin/hello
+	sh tools/velapp build/bundle/stage build/root/Applications/Hello.app org.velos.hello Hello 1.0 bin/hello hello
+
 # Ports: existing programs, one recipe each (ports/<name>/recipe, built by tools/port.sh into
 # build/ports/<name>/root, which is copied into the root filesystem; DEVELOPMENT.md, "Add a port").
 # Sources are fetched pinned into build/ports and never edited; VEL OS glue sits next to the recipe.
@@ -276,7 +287,7 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 ROOT_MB := 1024
-IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub build/vpkg.root build/vpkg-keys/keys $(SHARED_LIBS) \
+IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(BUNDLES) $(PORT_STAMPS) $(PACKAGES) build/vpkg.pub build/vpkg.root build/vpkg-keys/keys $(SHARED_LIBS) \
 	$(ROOT_FILES) $(LIMINE)/limine build/vboot.efi
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
@@ -288,7 +299,7 @@ PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 01
 define set_perms
 	cd build/root && { find . -type d -printf 'sif /%P mode 040755\n'; \
 		find . -type f -printf 'sif /%P mode 0100644\n'; \
-		find bin lib $$(ls -d usr/bin usr/libexec 2>/dev/null) -type f -printf 'sif /%p mode 0100755\n'; \
+		find bin lib $$(ls -d usr/bin usr/libexec Applications 2>/dev/null) -type f -printf 'sif /%p mode 0100755\n'; \
 		find . -printf 'sif /%P uid 0\nsif /%P gid 0\n'; \
 		printf '%s\n' $(PERMS); } > $(abspath $(1)).perms
 	debugfs -w -f $(1).perms $(1) > /dev/null

@@ -26,7 +26,7 @@
 #include "sound.h"
 #include "wm.h"
 
-#define MAX_APPS 16
+#define MAX_APPS 48
 #define MAX_WINDOWS 16
 
 static vui_window *win;
@@ -42,6 +42,7 @@ static void build_dock(void);
 static vui_window *dock; // M37c
 static bool autohide;
 static void dock_tick(void);
+static int bundles_changed; // M54a: events from the Applications folders
 
 // the volume applet (M32b): - and + change the master volume of the sound server by 10 and say so in a notification.
 // shortcut: the label is read when the panel starts and after a click, not when Settings changes it
@@ -446,7 +447,7 @@ static void on_date(vui_widget *w, void *ctx)
 #define TILE_H 40
 
 static vui_widget *dock_row;
-static struct app { char file[32], name[32], exec[64], prog[24]; } apps[MAX_APPS];
+static struct app { char file[256], name[64], exec[320], prog[64]; } apps[MAX_APPS]; // file: in /usr/share/apps, or a bundle's path
 static int napps, npinned;
 static char pinned[MAX_APPS][32];
 static long long launched_ms[MAX_APPS]; // the dock started it: its dot blinks until a window shows, 10 s at most
@@ -530,6 +531,16 @@ static void load_apps(void)
     }
     if (dir)
         closedir(dir);
+    static struct vui_bundle bundles[MAX_APPS];
+    int nb = vui_bundles(bundles, MAX_APPS - napps); // M54a
+    for (int i = 0; i < nb; i++, napps++)
+    {
+        struct app *a = &apps[napps];
+        snprintf(a->file, sizeof(a->file), "%s", bundles[i].path);
+        snprintf(a->name, sizeof(a->name), "%s", bundles[i].name);
+        snprintf(a->exec, sizeof(a->exec), "%s", bundles[i].exec);
+        snprintf(a->prog, sizeof(a->prog), "%s", strrchr(a->exec, '/') + 1);
+    }
     qsort(apps, napps, sizeof(apps[0]), by_name);
     memset(launched_ms, 0, sizeof(launched_ms));
 }
@@ -797,7 +808,7 @@ static void dock_tick(void)
     static time_t apps_seen = -1, pins_seen = -1;
     struct stat st;
     char path[PATH_MAX + 32];
-    time_t apps_now = stat("/usr/share/apps", &st) == 0 ? st.st_mtime : 0;
+    time_t apps_now = (stat("/usr/share/apps", &st) == 0 ? st.st_mtime : 0) + bundles_changed;
     time_t pins_now = home_file(path, sizeof(path), "dock") && stat(path, &st) == 0 ? st.st_mtime : 0;
     if (apps_now != apps_seen || pins_now != pins_seen)
     {
@@ -865,8 +876,31 @@ static void on_crash(vui_window *w, int fd, void *ctx)
         }
 }
 
+// M54a: a bundle copied into or moved out of /Applications or ~/Applications; the dock re-reads its apps
+static void on_bundles(vui_window *w, int fd, void *ctx)
+{
+    (void)w, (void)ctx;
+    char buf[2048] __attribute__((aligned(8)));
+    while (read(fd, buf, sizeof(buf)) > 0)
+        bundles_changed++;
+    dock_tick();
+}
+
 static void watch_background(vui_window *w)
 {
+    int bundles = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    char apps_dir[300];
+    snprintf(apps_dir, sizeof(apps_dir), "%s/Applications", getenv("HOME") ? getenv("HOME") : "/");
+    mkdir(apps_dir, 0755);
+    const unsigned changes = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
+    if (bundles >= 0)
+    {
+        inotify_add_watch(bundles, "/Applications", changes);
+        inotify_add_watch(bundles, apps_dir, changes);
+        if (vui_watch_fd(w, bundles, on_bundles, NULL) < 0)
+            close(bundles);
+    }
+
     int crashes = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (crashes >= 0 && (inotify_add_watch(crashes, "/var/crash", IN_MOVED_TO) < 0 || vui_watch_fd(w, crashes, on_crash, NULL) < 0))
         close(crashes);

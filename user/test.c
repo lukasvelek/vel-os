@@ -4591,6 +4591,49 @@ static void test_search_backup(void)
     sh("rm -rf /tmp/sb-home /tmp/sb-dest");
 }
 
+static int bundle_has(const char *id)
+{
+    struct vui_bundle b[16];
+    int n = vui_bundles(b, 16), count = 0;
+    for (int i = 0; i < n; i++)
+        count += strcmp(b[i].id, id) == 0;
+    return count;
+}
+
+// M54a: app bundles (/Applications/Hello.app, made by tools/velapp)
+static void test_bundles(void)
+{
+    char out[256];
+    char *hello[] = { "/Applications/Hello.app/bin/hello", NULL };
+    check(exited_with(run_capture(hello, out, sizeof(out)), 0) && strstr(out, "hello from the bundle's own library") != NULL,
+          "bundles: a bundle's program runs on its own library ($ORIGIN)");
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    sh("rm -rf /tmp/ab-home; mkdir -p /tmp/ab-home/Applications /tmp/ab-home/.local/share/Trash/files");
+    setenv("HOME", "/tmp/ab-home", 1);
+    check(bundle_has("org.velos.hello") == 1 && strcmp(vui_association("/tmp/notes.hello"), "/Applications/Hello.app/bin/hello") == 0
+              && strcmp(vui_association("/tmp/notes.txt"), "/Applications/Hello.app/bin/hello") != 0,
+          "bundles: one in /Applications is listed and opens its file types");
+    // the user's own: copied in, it is listed and runs from there; moved to the trash, it is gone
+    int inw = inotify_init1(IN_NONBLOCK);
+    inotify_add_watch(inw, "/tmp/ab-home/Applications", IN_CREATE | IN_MOVED_FROM);
+    sh("cp -r /Applications/Hello.app /tmp/ab-home/Applications/Mine.app");
+    char *mine[] = { "/tmp/ab-home/Applications/Mine.app/bin/hello", "/tmp/notes.hello", NULL };
+    char ev[512] __attribute__((aligned(8)));
+    bool told = read(inw, ev, sizeof(ev)) > 0;
+    check(told && bundle_has("org.velos.hello") == 2 && exited_with(run_capture(mine, out, sizeof(out)), 0)
+              && strstr(out, "own library") != NULL && strstr(out, "opened /tmp/notes.hello") != NULL,
+          "bundles: one copied into ~/Applications is seen at once and runs from there");
+    sh("mv /tmp/ab-home/Applications/Mine.app /tmp/ab-home/.local/share/Trash/files/");
+    told = read(inw, ev, sizeof(ev)) > 0;
+    check(told && bundle_has("org.velos.hello") == 1, "bundles: one moved to the trash is gone");
+    close(inw);
+    if (old_home != NULL)
+        setenv("HOME", old_home, 1), free(old_home);
+    else
+        unsetenv("HOME");
+    sh("rm -rf /tmp/ab-home");
+}
+
 // M53c: crash reports (crashd) and the graphical admin prompt (vauth)
 static void test_desktop_agents(void)
 {
@@ -5355,6 +5398,7 @@ int main(int argc, char **argv)
         test_session_items();
         test_desktop_agents();
         test_search_backup();
+        test_bundles();
         unlink("/tmp/build-tools-tested");
         test_build_tools();
         printf("test: %d failure(s)\n", failures);
@@ -5453,6 +5497,7 @@ int main(int argc, char **argv)
     GROUP(test_session_items);
     GROUP(test_desktop_agents);
     GROUP(test_search_backup);
+    GROUP(test_bundles);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
 

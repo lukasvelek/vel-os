@@ -2772,21 +2772,84 @@ void *vui_clipboard_get_data(const char *mime, size_t *len)
 }
 
 // the program for a file: the line "extension program" of /usr/share/associations that matches its extension, else edit
+static void read_bundles_in(const char *dir, struct vui_bundle *out, int max, int *n)
+{
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d != NULL && *n < max && (e = readdir(d)) != NULL;)
+    {
+        size_t len = strlen(e->d_name);
+        if (e->d_name[0] == '.' || len < 5 || strcmp(e->d_name + len - 4, ".app") != 0)
+            continue;
+        struct vui_bundle *b = &out[*n];
+        memset(b, 0, sizeof(*b));
+        snprintf(b->path, sizeof(b->path), "%s/%s", dir, e->d_name);
+        char info[300], line[256], exec[128] = "";
+        snprintf(info, sizeof(info), "%s/Info", b->path);
+        FILE *f = fopen(info, "r");
+        while (f && fgets(line, sizeof(line), f))
+        {
+            line[strcspn(line, "\n")] = '\0';
+            if (strncmp(line, "id=", 3) == 0)
+                snprintf(b->id, sizeof(b->id), "%s", line + 3);
+            else if (strncmp(line, "name=", 5) == 0)
+                snprintf(b->name, sizeof(b->name), "%s", line + 5);
+            else if (strncmp(line, "exec=", 5) == 0)
+                snprintf(exec, sizeof(exec), "%s", line + 5);
+            else if (strncmp(line, "types=", 6) == 0)
+                snprintf(b->types, sizeof(b->types), "%s", line + 6);
+        }
+        if (f)
+            fclose(f);
+        if (exec[0] == '\0' || exec[0] == '/' || strstr(exec, "..")) // the program is inside the bundle
+            continue;
+        snprintf(b->exec, sizeof(b->exec), "%s/%s", b->path, exec);
+        if (b->name[0] == '\0')
+            snprintf(b->name, sizeof(b->name), "%.*s", (int)(len - 4), e->d_name);
+        (*n)++;
+    }
+    if (d)
+        closedir(d);
+}
+
+int vui_bundles(struct vui_bundle *out, int max)
+{
+    int n = 0;
+    char mine[256];
+    read_bundles_in("/Applications", out, max, &n);
+    if (getenv("HOME"))
+    {
+        snprintf(mine, sizeof(mine), "%s/Applications", getenv("HOME"));
+        read_bundles_in(mine, out, max, &n);
+    }
+    return n;
+}
+
 const char *vui_association(const char *path)
 {
-    static char program[64];
+    static char program[320];
     const char *ext = strrchr(path, '.');
     strcpy(program, "edit");
     FILE *f = ext && !strchr(ext, '/') ? fopen("/usr/share/associations", "r") : NULL;
     char line[128], name[64], prog[64];
+    bool found = false;
     while (f && fgets(line, sizeof(line), f))
         if (line[0] != '#' && sscanf(line, "%63s %63s", name, prog) == 2 && strcasecmp(name, ext + 1) == 0)
         {
             strcpy(program, prog);
+            found = true;
             break;
         }
     if (f)
         fclose(f);
+    static struct vui_bundle bundles[32];
+    int n = found || ext == NULL || strchr(ext, '/') ? 0 : vui_bundles(bundles, 32);
+    for (int i = 0; i < n && !found; i++)
+        for (char *t = bundles[i].types, *end; *t && !found; t = *end ? end + 1 : end)
+        {
+            end = t + strcspn(t, " ");
+            if ((size_t)(end - t) == strlen(ext + 1) && strncasecmp(t, ext + 1, end - t) == 0)
+                snprintf(program, sizeof(program), "%s", bundles[i].exec), found = true;
+        }
     return program;
 }
 
