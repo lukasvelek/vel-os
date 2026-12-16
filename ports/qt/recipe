@@ -18,14 +18,15 @@ build() {
 	grep -q 'VEL OS' $tree/src/corelib/global/qsystemdetection.h ||
 		sed -i 's|^#elif defined(__MAKEDEPEND__)|#elif defined(__unix__) // VEL OS (M41): a POSIX unix, without an OS macro of its own\n&|' \
 			$tree/src/corelib/global/qsystemdetection.h
-	# CMake calls VEL OS Linux (for the unix defaults), but the Linux-only sources need Q_OS_LINUX: the unix ones
-	sed -i 's|^        io/qstorageinfo_linux.cpp$|        io/qstorageinfo_unix.cpp|' $tree/src/corelib/CMakeLists.txt
+	# CMake calls VEL OS Linux (for the unix defaults), but the Linux-only sources need Q_OS_LINUX: the unix ones there,
+	# and still the Linux ones in host/, built from the same tree (VELOS_STORAGEINFO: linux for host/, unix in toolchain.cmake)
+	sed -i 's#^        io/qstorageinfo_\(linux\|unix\)\.cpp$#        io/qstorageinfo_${VELOS_STORAGEINFO}.cpp#' $tree/src/corelib/CMakeLists.txt
 	sed -i '/^#define QT_USE_XOPEN_LFS_EXTENSIONS/d' $tree/mkspecs/linux-g++/qplatformdefs.h $tree/mkspecs/linux-clang/qplatformdefs.h # off_t is 64 bits: no open64
 
 	# the host's tools
 	host=$(pwd)/host-inst
 	if [ ! -x $host/libexec/moc ]; then
-		cmake -G Ninja -S $tree -B host -DCMAKE_INSTALL_PREFIX=$host -DCMAKE_BUILD_TYPE=Release -DQT_BUILD_EXAMPLES=OFF \
+		cmake -G Ninja -S $tree -B host -DVELOS_STORAGEINFO=linux -DCMAKE_INSTALL_PREFIX=$host-DCMAKE_BUILD_TYPE=Release -DQT_BUILD_EXAMPLES=OFF \
 			-DQT_BUILD_TESTS=OFF -DINPUT_opengl=no -DFEATURE_xcb=OFF -DFEATURE_wayland=OFF -DFEATURE_sql=OFF \
 			-DFEATURE_network=OFF -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF -DFEATURE_testlib=OFF -DFEATURE_icu=OFF \
 			-DFEATURE_glib=OFF -DFEATURE_fontconfig=OFF -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF
@@ -37,6 +38,7 @@ build() {
 	cat > toolchain.cmake <<EOT
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(VELOS_STORAGEINFO unix)
 set(CMAKE_C_COMPILER $(command -v velos-cc))
 set(CMAKE_CXX_COMPILER $(command -v velos-c++))
 set(CMAKE_CXX_FLAGS_INIT "-I$(cd $ports/../../llvm/recipe/include && pwd) -I$ports/compat -DTIOCNOTTY=0x5422") # libc++'s glue (nl_types.h) from the llvm port; compat/: Linux headers mlibc lacks
