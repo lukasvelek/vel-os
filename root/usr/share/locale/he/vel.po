@@ -11,9 +11,6 @@ msgstr "טקסט פשוט"
 msgid "Untitled"
 msgstr "ללא שם"
 
-msgid "%s - Editor"
-msgstr "%s - עורך"
-
 msgid "Save"
 msgstr "שמירה"
 
@@ -220,20 +217,8 @@ msgstr "הפעלה מחדש"
 msgid "Shut down"
 msgstr "כיבוי"
 
-msgid "Volume %d%%"
-msgstr "עוצמה %d%%"
-
-msgid "vol --"
-msgstr "עוצמה --"
-
-msgid "vol %d%%"
-msgstr "עוצמה %d%%"
-
 msgid "Packages…"
 msgstr "חבילות…"
-
-msgid "Log out…"
-msgstr "יציאה…"
 
 msgid "About vel-os"
 msgstr "על vel-os"
@@ -268,24 +253,26 @@ msgstr "לכבות את המחשב? עבודה שלא נשמרה בחלונות 
 msgid ""
 "Super or Alt+F1: this menu\n"
 "Alt+Tab: the next window\n"
+"Alt+F4: close the window\n"
 "Tab, Shift+Tab: the next control\n"
 "Enter: the default button\n"
 "Esc: Cancel, or close a menu\n"
 "Ctrl+Alt+L: lock the screen\n"
 "Ctrl+Alt+Esc: force quit\n"
 "Print Screen: a screenshot\n"
-"In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\n"
+"In apps: Ctrl+N new, O open, S save, W close, Q quit, Z undo, Y redo,\n"
 "X cut, C copy, V paste, A all, F find, G go to line"
 msgstr ""
 "Super או Alt+F1: תפריט זה\n"
 "Alt+Tab: החלון הבא\n"
+"Alt+F4: סגירת החלון\n"
 "Tab, Shift+Tab: הפקד הבא\n"
 "Enter: כפתור ברירת המחדל\n"
 "Esc: ביטול או סגירת תפריט\n"
 "Ctrl+Alt+L: נעילת המסך\n"
 "Ctrl+Alt+Esc: סגירה בכפייה\n"
 "Print Screen: צילום מסך\n"
-"ביישומים, עם Ctrl: N חדש, O פתיחה, S שמירה, W סגירה, Z ביטול, Y ביצוע מחדש,\n"
+"ביישומים, עם Ctrl: N חדש, O פתיחה, S שמירה, W סגירה, Q יציאה, Z ביטול, Y ביצוע מחדש,\n"
 "X גזירה, C העתקה, V הדבקה, A הכול, F חיפוש, G מעבר לשורה"
 
 msgid "Force quit %s? Its unsaved work is lost."
@@ -297,17 +284,11 @@ msgstr "סגירה בכפייה"
 msgid "No window has the keys: click the one to quit first."
 msgstr "אין חלון פעיל: יש ללחוץ קודם על החלון לסגירה."
 
-msgid "Packages…  (checked %s)"
-msgstr "חבילות…  (נבדק %s)"
-
 msgid "No system update signed since %s"
 msgstr "אין עדכון מערכת חתום מאז %s"
 
 msgid "System update %s available"
 msgstr "עדכון מערכת %s זמין"
-
-msgid "Packages…  (update %s)"
-msgstr "חבילות…  (עדכון %s)"
 
 msgid "%s %d %s"
 msgstr "%s %d %s"
@@ -435,14 +416,8 @@ msgstr "חלון חדש"
 msgid "Show all windows"
 msgstr "הצגת כל החלונות"
 
-msgid "✓ Keep in dock"
-msgstr "✓ השארה במעגן"
-
 msgid "Keep in dock"
 msgstr "השארה במעגן"
-
-msgid "✓ Open at login"
-msgstr "✓ פתיחה בכניסה"
 
 msgid "Open at login"
 msgstr "פתיחה בכניסה"
@@ -546,12 +521,6 @@ msgstr "כחול"
 msgid "Green"
 msgstr "ירוק"
 
-msgid "Black"
-msgstr "שחור"
-
-msgid "Choose…"
-msgstr "בחירה…"
-
 msgid "None"
 msgstr "ללא"
 
@@ -620,9 +589,6 @@ msgstr "מסך"
 
 msgid "Resolution"
 msgstr "רזולוציה"
-
-msgid "Scale and text size"
-msgstr "קנה מידה וגודל טקסט"
 
 msgid "Desktop colour"
 msgstr "צבע רקע"
@@ -851,3 +817,75 @@ msgstr "חזרה"
 
 msgid "Apps that may use the network"
 msgstr "יישומים שמותר להם להשתמש ברשת"
+
+msgid "no network"
+msgstr "אין רשת"
+
+msgid "Network settings…"
+msgstr "הגדרות רשת…"
+
+msgid "Input method"
+msgstr "שיטת קלט"
+
+msgid "Log out"
+msgstr "יציאה"
+
+msgid "Recent apps"
+msgstr "יישומים אחרונים"
+
+msgid "Minimize"
+msgstr "מזעור"
+
+msgid "Close"
+msgstr "סגירה"
+
+msgid "Window"
+msgstr "חלון"
+
+msgid "Windows"
+msgstr "חלונות"
+
+msgid "Update %s"
+msgstr "עדכון %s"
+
+msgid "English (US)"
+msgstr "אנגלית (ארה״ב)"
+
+msgid "Czech"
+msgstr "צ'כית"
+
+msgid "Wallpaper"
+msgstr "טפט"
+
+msgid "Sound card"
+msgstr "כרטיס קול"
+
+msgid "%ld MiB, %ld MiB free"
+msgstr "%ld MiB, מתוכם %ld MiB פנויים"
+
+msgid "Dark mode"
+msgstr "מצב כהה"
+
+msgid "Show the date in the panel"
+msgstr "הצגת התאריך בלוח"
+
+msgid "Interface size"
+msgstr "גודל הממשק"
+
+msgid "Output device"
+msgstr "התקן פלט"
+
+msgid "Processor"
+msgstr "מעבד"
+
+msgid "Disk"
+msgstr "כונן"
+
+msgid "Default"
+msgstr "ברירת מחדל"
+
+msgid "New tab"
+msgstr "לשונית חדשה"
+
+msgid "tab"
+msgstr "לשונית"

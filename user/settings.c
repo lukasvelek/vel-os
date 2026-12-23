@@ -2,10 +2,12 @@
 // Mouse, Sound, Network, Users, About) whose rows apply a change at once. What is kept goes to the one settings file
 // (<velos/settings.h>) and wm is told (WM_REQ_RELOAD), which tells every window; the resolution and keyboard layout
 // are wm requests, the volume goes to the sound server, the network to netconf, the password and full name to passwd.
-// shortcut: the sidebar is libvui's list (no icons, its own width), and the content is rebuilt on every change of section
+// The window's title is the section's name; rows a search finds flash.
+// shortcut: the content is rebuilt on every change of section
 #define _DEFAULT_SOURCE
 #include "session.h"
 #include "sound.h"
+#include <cpuid.h>
 #include <ctype.h>
 #include <limits.h>
 #include <pwd.h>
@@ -13,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +23,8 @@
 #include <velos/theme.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
+#include "vui/round.h"
+#include "vui/stb_image.h" // built once, in stbi.o
 
 static void keep(const char *key, const char *value) // stored, and everyone reads it again
 {
@@ -36,25 +41,49 @@ static void keep_int(const char *key, int value)
 
 // ---- the controls of the rows ----
 
-static void on_mode(vui_widget *w, void *mode) { (void)w; wm_resolution(mode); }
-static void on_layout(vui_widget *w, void *name) { (void)w; wm_layout(name); }
-static void on_scale(vui_widget *w, void *scale) { (void)w; vui_scale_set(atoi(scale)); }
-static void on_wallpaper(vui_widget *w, void *hex) { (void)w; keep("wallpaper", hex); }
-static void on_zone(vui_widget *w, void *tz) { (void)w; keep("timezone", tz); }
-static void on_lock_idle(vui_widget *w, void *seconds) { (void)w; keep("lock-idle", seconds); }
-static void on_theme(vui_widget *w, void *name) { (void)w; vui_theme_set(name); }
+#define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
+
+// a choice of one value of `key` in the settings: what the menu shows and what is kept
+struct option { const char *text, *value; };
+static void on_option(vui_widget *w, void *key);
+
+static struct { const char *key; const struct option *options; int n; const char *unset; } option_keys[] = {
+#define OPTIONS(key, unset, ...) { key, (const struct option[]){ __VA_ARGS__ }, sizeof((const struct option[]){ __VA_ARGS__ }) / sizeof(struct option), unset }
+    OPTIONS("lock-idle", "0", { N_("Never"), "0" }, { N_("1 min"), "60" }, { N_("5 min"), "300" }, { N_("15 min"), "900" }),
+    OPTIONS("language", "en", { "English", "en" }, { "Čeština", "cs" }, { "עברית", "he" }), // M63: what /usr/share/locale has
+    OPTIONS("layout", "us", { N_("English (US)"), "us" }, { N_("Czech"), "cz" }),
+    OPTIONS("timezone", "UTC0", { "UTC", "UTC0" }, { N_("Prague"), "CET-1CEST,M3.5.0,M10.5.0/3" }, { N_("London"), "GMT0BST,M3.5.0/1,M10.5.0" },
+            { N_("New York"), "EST5EDT,M3.2.0,M11.1.0" }),
+};
+
+static void option_row(vui_widget *r, const char *key)
+{
+    long k = 0;
+    while (strcmp(option_keys[k].key, key) != 0)
+        k++;
+    char now[64];
+    const char *texts[8];
+    int at = -1;
+    vel_setting(key, now, sizeof(now), "");
+    for (int i = 0; i < option_keys[k].n; i++)
+    {
+        texts[i] = option_keys[k].options[i].text;
+        if (strcmp(option_keys[k].options[i].value, now[0] ? now : option_keys[k].unset) == 0)
+            at = i;
+    }
+    vui_choice(r, texts, option_keys[k].n, at, on_option, (void *)k);
+}
+
+static void on_option(vui_widget *w, void *ctx)
+{
+    long k = (long)ctx;
+    keep(option_keys[k].key, option_keys[k].options[vui_choice_selected(w)].value);
+}
+
 static void on_autohide(vui_widget *w, void *ctx) { (void)ctx; keep_int("dock-autohide", vui_checkbox_checked(w)); }
 static void on_natural(vui_widget *w, void *ctx) { (void)ctx; keep_int("natural-scroll", vui_checkbox_checked(w)); }
 static void on_slider(vui_widget *w, void *key) { keep_int(key, vui_slider_value(w)); }
 static void on_volume(vui_widget *w, void *ctx) { (void)ctx; sound_set_master(vui_slider_value(w)); }
-
-static void picture_chosen(const char *path, void *ctx) { (void)ctx; keep("wallpaper-image", path); }
-static void on_picture(vui_widget *w, void *ctx)
-{
-    (void)w, (void)ctx;
-    vui_file_dialog(_("Desktop picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
-}
-static void on_no_picture(vui_widget *w, void *ctx) { (void)w, (void)ctx; keep("wallpaper-image", ""); }
 
 // the network (M32c): the cards and their addresses from /proc/net/status; a fixed address or DHCP through the setuid
 // helper netconf (the kernel's /proc/net/config is root's). shortcut: nothing remembers the choice across a reboot
@@ -240,65 +269,263 @@ static const char *const section_names[NSECTIONS] = { N_("Display"), N_("Appeara
                                                       N_("Login items"), N_("About") };
 
 static unsigned screen_w, screen_h, boot_w, boot_h;
+static vui_window *settings_win;
+static void show(void);
+static void reshow(vui_window *win, void *ctx) { (void)win, (void)ctx; show(); }
+
+static const char *shown_modes[6];
+static void on_mode(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    const char *mode = shown_modes[vui_choice_selected(w)];
+    wm_resolution(mode);
+    sscanf(mode, "%ux%u", &screen_w, &screen_h);
+    vui_timer(settings_win, 1, false, reshow, NULL); // the Screen row says it too
+}
+
 
 static void row_resolution(vui_widget *r)
 {
     static const char *const modes[] = { "800x600", "1024x768", "1280x720", "1280x800", "1920x1080" };
-    for (int i = 0; i < 5; i++)
+    static char now[24];
+    int n = 0, at = -1;
+    snprintf(now, sizeof(now), "%ux%u", screen_w, screen_h);
+    for (int i = 0; i < COUNT(modes); i++)
     {
         unsigned mw, mh;
-        if (sscanf(modes[i], "%ux%u", &mw, &mh) == 2 && mw <= boot_w && mh <= boot_h)
-            vui_button(r, modes[i], on_mode, (void *)modes[i]);
+        if (sscanf(modes[i], "%ux%u", &mw, &mh) != 2 || mw > boot_w || mh > boot_h)
+            continue;
+        at = strcmp(modes[i], now) == 0 ? n : at;
+        shown_modes[n++] = modes[i];
     }
+    if (at < 0)
+        shown_modes[at = n++] = now;
+    vui_choice(r, shown_modes, n, at, on_mode, NULL);
+}
+
+// M37e: text and everything else, drawn at that size; applied once the slider rests, since it moves under the pointer
+static const int scales[] = { 100, 125, 150, 200 };
+static vui_widget *scale_label;
+static int scale_at, scale_timer;
+
+static void scale_apply(vui_window *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    scale_timer = 0;
+    vui_scale_set(scales[scale_at]);
+}
+
+static void show_scale(void)
+{
+    char text[16];
+    snprintf(text, sizeof(text), "%d %%", scales[scale_at]);
+    vui_label_set_text(scale_label, text);
+}
+
+static void on_scale(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    scale_at = vui_slider_value(w);
+    show_scale();
+    if (scale_timer > 0)
+        vui_timer_cancel(settings_win, scale_timer);
+    scale_timer = vui_timer(settings_win, 600, false, scale_apply, NULL);
 }
 
 static void row_scale(vui_widget *r)
 {
-    vui_button(r, "100 %", on_scale, "100"); // M37e: text and everything else, drawn at that size
-    vui_button(r, "125 %", on_scale, "125");
-    vui_button(r, "150 %", on_scale, "150");
-    vui_button(r, "200 %", on_scale, "200");
+    for (int i = 0; i < COUNT(scales); i++)
+        scale_at = vui_scale() >= scales[i] ? i : scale_at;
+    scale_label = vui_label(r, "100 %");
+    show_scale();
+    vui_slider(r, 0, COUNT(scales) - 1, scale_at, on_scale, NULL);
 }
 
-static void row_colour(vui_widget *r)
+// ---- the wallpaper picker: four colours, the picture if there is one, and a tile that chooses another ----
+#define THUMB_W 64
+#define THUMB_H 40
+#define THUMB_GAP 8
+static const char *const wallpapers[] = { "", "204060", "205040", "000000" }; // "": the theme's
+static uint32_t *thumb;      // the picture's, or NULL
+static char thumb_of[PATH_MAX];
+
+static void load_thumb(void) // wallpaper-image, scaled to cover the tile
 {
-    vui_button(r, _("Slate"), on_wallpaper, "2B3038");
-    vui_button(r, _("Blue"), on_wallpaper, "204060");
-    vui_button(r, _("Green"), on_wallpaper, "205040");
-    vui_button(r, _("Black"), on_wallpaper, "000000");
+    char path[PATH_MAX];
+    vel_setting("wallpaper-image", path, sizeof(path), "");
+    if (strcmp(path, thumb_of) == 0)
+        return;
+    snprintf(thumb_of, sizeof(thumb_of), "%s", path);
+    free(thumb);
+    thumb = NULL;
+    int w, h, n;
+    unsigned char *img = path[0] ? stbi_load(path, &w, &h, &n, 3) : NULL;
+    if (img && (thumb = malloc(THUMB_W * THUMB_H * 4)))
+    {
+        long cw = (long)w * THUMB_H > (long)h * THUMB_W ? (long)h * THUMB_W / THUMB_H : w, ch = cw * THUMB_H / THUMB_W; // the part used
+        for (long y = 0; y < THUMB_H; y++)
+            for (long x = 0; x < THUMB_W; x++)
+            {
+                const unsigned char *p = img + 3 * (((h - ch) / 2 + y * ch / THUMB_H) * w + (w - cw) / 2 + x * cw / THUMB_W);
+                thumb[y * THUMB_W + x] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
+            }
+    }
+    stbi_image_free(img);
 }
 
-static void row_picture(vui_widget *r)
+static int thumbs(void) { return COUNT(wallpapers) + (thumb ? 1 : 0) + 1; } // the last one adds
+
+static int thumb_selected(void)
 {
-    vui_button(r, _("Choose…"), on_picture, NULL);
-    vui_button(r, _("None"), on_no_picture, NULL);
+    char hex[16];
+    vel_setting("wallpaper", hex, sizeof(hex), "");
+    for (int i = 0; i < COUNT(wallpapers) && !thumb; i++)
+        if (strcmp(hex, wallpapers[i]) == 0)
+            return i;
+    return thumb ? COUNT(wallpapers) : 0;
 }
 
-static void row_theme(vui_widget *r)
+static void picker_measure(vui_widget *w, int *pw, int *ph)
 {
-    vui_button(r, _("Dark"), on_theme, "dark");
-    vui_button(r, _("Light"), on_theme, "light");
-    vui_button(r, _("High contrast"), on_theme, "contrast"); // M37e
+    (void)w;
+    *pw = (COUNT(wallpapers) + 2) * (THUMB_W + THUMB_GAP) - THUMB_GAP + 6;
+    *ph = THUMB_H + 6; // room for the outline
 }
+
+static int thumb_x(vui_widget *w, int i) // the tiles end at the row's right end
+{
+    return vui_rtl() ? w->x + 3 + i * (THUMB_W + THUMB_GAP) : w->x + w->w - 3 - THUMB_W - (thumbs() - 1 - i) * (THUMB_W + THUMB_GAP);
+}
+
+static void picker_draw(vui_widget *w)
+{
+    const struct vel_theme *t = vui_palette();
+    int y = w->y + 3, selected = thumb_selected();
+    for (int i = 0; i < thumbs(); i++)
+    {
+        int x = thumb_x(w, i);
+        if (i == selected) // 2 px, 1 px outside the tile
+        {
+            vui_fill_round(w->win, x - 3, y - 3, THUMB_W + 6, THUMB_H + 6, 8, t->accent);
+            vui_fill_round(w->win, x - 1, y - 1, THUMB_W + 2, THUMB_H + 2, 6, t->window);
+        }
+        if (i < COUNT(wallpapers))
+            vui_fill_round(w->win, x, y, THUMB_W, THUMB_H, 5, wallpapers[i][0] ? (uint32_t)strtoul(wallpapers[i], NULL, 16) : t->desktop);
+        else if (i < thumbs() - 1)
+        {
+            static uint32_t px[THUMB_W * THUMB_H];
+            memcpy(px, thumb, sizeof(px));
+            const unsigned char *m = corner_mask(5);
+            for (int k = 0; k < 25; k++)
+                for (int c = 0; c < 4; c++) // its corners, blended with the window
+                {
+                    uint32_t *p = &px[(c & 2 ? THUMB_H - 1 - k / 5 : k / 5) * THUMB_W + (c & 1 ? THUMB_W - 1 - k % 5 : k % 5)];
+                    *p = mix(t->window, *p, m[k]);
+                }
+            vui_blit(w->win, x, y, px, THUMB_W, THUMB_H);
+        }
+        else
+        {
+            for (int k = 0; k < THUMB_W; k += 6) // dashes
+                vui_fill(w->win, x + k, y, 4, 1, t->control_off), vui_fill(w->win, x + k, y + THUMB_H - 1, 4, 1, t->control_off);
+            for (int k = 0; k < THUMB_H; k += 6)
+                vui_fill(w->win, x, y + k, 1, 4, t->control_off), vui_fill(w->win, x + THUMB_W - 1, y + k, 1, 4, t->control_off);
+            vui_icon(w->win, "plus", x + THUMB_W / 2 - 7, y + THUMB_H / 2 - 7, 14, t->icon);
+        }
+    }
+    if (vui_has_focus(w))
+        vui_frame(w->win, thumb_x(w, selected) - 3, y - 3, THUMB_W + 6, THUMB_H + 6, t->text_strong);
+}
+
+static void picture_chosen(const char *path, void *ctx)
+{
+    (void)ctx;
+    keep("wallpaper-image", path);
+    vui_timer(settings_win, 1, false, reshow, NULL);
+}
+
+static void pick_wallpaper(vui_widget *w, int i)
+{
+    if (i == thumbs() - 1)
+        vui_file_dialog(_("Desktop picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
+    else if (i < COUNT(wallpapers))
+    {
+        vel_setting_set("wallpaper-image", "");
+        keep("wallpaper", wallpapers[i]);
+        load_thumb();
+    }
+    vui_invalidate(w);
+}
+
+static int picker_event(vui_widget *w, const struct vui_event *e)
+{
+    if (e->type == VUI_POINTER_DOWN && e->button == 0)
+    {
+        for (int i = 0; i < thumbs(); i++)
+            if (e->x >= thumb_x(w, i) && e->x < thumb_x(w, i) + THUMB_W)
+                return pick_wallpaper(w, i), 1;
+        return 1;
+    }
+    if (e->type != VUI_KEY)
+        return 0;
+    int step = e->key == VUI_KEY_RIGHT ? 1 : e->key == VUI_KEY_LEFT ? -1 : 0, to = thumb_selected() + step;
+    if (step && to >= 0 && to < thumbs() - 1)
+        pick_wallpaper(w, to);
+    else if (e->key == VUI_KEY_ENTER || e->key == VUI_KEY_SPACE)
+        pick_wallpaper(w, thumbs() - 1);
+    else
+        return step != 0;
+    return 1;
+}
+
+static const struct vui_ops picker_ops = { picker_measure, NULL, picker_draw, picker_event, NULL };
+
+static void row_wallpaper(vui_widget *r)
+{
+    load_thumb();
+    vui_widget *w = calloc(1, sizeof(*w));
+    vui_widget_init(w, r, &picker_ops);
+    w->flags |= VUI_FOCUSABLE;
+    vui_name(w, _("Wallpaper"));
+}
+
+static bool theme_is(const char *name)
+{
+    char now[16];
+    vel_setting("theme", now, sizeof(now), "dark");
+    return strcmp(now, name) == 0;
+}
+
+static void on_dark(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    vui_theme_set(vui_checkbox_checked(w) ? "dark" : "light");
+    vui_timer(settings_win, 1, false, reshow, NULL); // High contrast is off then
+}
+
+static void on_contrast(vui_widget *w, void *ctx) // M37e
+{
+    (void)ctx;
+    vui_theme_set(vui_checkbox_checked(w) ? "contrast" : "dark");
+    vui_timer(settings_win, 1, false, reshow, NULL);
+}
+
+static void row_dark(vui_widget *r) { vui_checkbox(r, "", !theme_is("light"), on_dark, NULL); }
+static void row_contrast(vui_widget *r) { vui_checkbox(r, "", theme_is("contrast"), on_contrast, NULL); }
+static void on_date(vui_widget *w, void *ctx) { (void)ctx; keep_int("panel-date", vui_checkbox_checked(w)); }
+static void row_date(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("panel-date", 1) != 0, on_date, NULL); }
 static void on_reader(vui_widget *w, void *ctx) { (void)ctx; keep_int("reader", vui_checkbox_checked(w)); }
 static void row_reader(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("reader", 0) == 1, on_reader, NULL); } // M64
 static void row_autohide(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("dock-autohide", 0) == 1, on_autohide, NULL); }
 
-static void row_lock(vui_widget *r)
-{
-    vui_button(r, _("Never"), on_lock_idle, "0");
-    vui_button(r, _("1 min"), on_lock_idle, "60");
-    vui_button(r, _("5 min"), on_lock_idle, "300");
-    vui_button(r, _("15 min"), on_lock_idle, "900");
-}
-
-// M63: the languages /usr/share/locale has, by their own names
-static void on_language(vui_widget *w, void *code) { (void)w; keep("language", code); }
+static void row_lock(vui_widget *r) { option_row(r, "lock-idle"); }
 static void on_language_login(vui_widget *w, void *ctx) // /etc/locale is the greeter's, and of users who chose none
 {
     (void)w, (void)ctx;
     char code[4], path[PATH_MAX], cmd[PATH_MAX + 40];
     vel_setting("language", code, sizeof(code), "en");
+    if (code[0] == '\0')
+        strcpy(code, "en");
     FILE *f = vel_settings_path(path, sizeof(path), "vel/locale") ? fopen(path, "w") : NULL;
     if (f == NULL)
         return;
@@ -307,19 +534,10 @@ static void on_language_login(vui_widget *w, void *ctx) // /etc/locale is the gr
         wm_spawn(cmd);
 }
 
-static void row_language(vui_widget *r)
-{
-    vui_button(r, "English", on_language, "en");
-    vui_button(r, "Čeština", on_language, "cs");
-    vui_button(r, "עברית", on_language, "he");
-}
+static void row_language(vui_widget *r) { option_row(r, "language"); }
 static void row_language_login(vui_widget *r) { vui_button(r, _("Use my language there too"), on_language_login, NULL); }
 
-static void row_layout(vui_widget *r)
-{
-    vui_button(r, "us", on_layout, "us");
-    vui_button(r, "cz", on_layout, "cz");
-}
+static void row_layout(vui_widget *r) { option_row(r, "layout"); }
 
 static void row_delay(vui_widget *r) { vui_slider(r, 150, 1000, (int)vel_setting_int("key-delay", 400), on_slider, "key-delay"); }
 static void row_rate(vui_widget *r) { vui_slider(r, 10, 200, (int)vel_setting_int("key-rate", 35), on_slider, "key-rate"); }
@@ -334,6 +552,15 @@ static void row_volume(vui_widget *r)
         vui_label(r, _("no sound server"));
     else
         vui_slider(r, 0, 100, v, on_volume, NULL);
+}
+
+static void row_device(vui_widget *r) // shortcut: soundd plays to the one card the kernel drives; list them when it has more
+{
+    static const char *const card[] = { N_("Sound card") };
+    if (access("/dev/dsp", F_OK) == 0)
+        vui_choice(r, card, 1, 0, NULL, NULL);
+    else
+        vui_label(r, _("None"));
 }
 
 static void row_net_status(vui_widget *r)
@@ -422,18 +649,30 @@ static void row_screen(vui_widget *r)
     vui_label(r, text);
 }
 
-static void row_zone(vui_widget *r)
+static void row_zone(vui_widget *r) { option_row(r, "timezone"); }
+
+static void row_cpu(vui_widget *r)
 {
-    vui_button(r, "UTC", on_zone, "UTC0");
-    vui_button(r, _("Prague"), on_zone, "CET-1CEST,M3.5.0,M10.5.0/3");
-    vui_button(r, _("London"), on_zone, "GMT0BST,M3.5.0/1,M10.5.0");
-    vui_button(r, _("New York"), on_zone, "EST5EDT,M3.2.0,M11.1.0");
+    unsigned regs[12] = { 0 };
+    char text[49];
+    for (unsigned i = 0; i < 3; i++)
+        __get_cpuid(0x80000002 + i, &regs[4 * i], &regs[4 * i + 1], &regs[4 * i + 2], &regs[4 * i + 3]);
+    snprintf(text, sizeof(text), "%.48s", (char *)regs);
+    char *name = text + strspn(text, " ");
+    vui_label(r, name[0] ? name : "?");
+}
+
+static void row_disk(vui_widget *r)
+{
+    struct statvfs v;
+    char text[64] = "?";
+    if (statvfs("/", &v) == 0)
+        snprintf(text, sizeof(text), _("%ld MiB, %ld MiB free"), (long)(v.f_blocks * v.f_frsize >> 20), (long)(v.f_bavail * v.f_frsize >> 20));
+    vui_label(r, text);
 }
 
 // ---- login items and background items (M53b, session.h) ----
 
-static void show(void);
-static void reshow(vui_window *win, void *ctx) { (void)win, (void)ctx; show(); }
 static char login_lines[SESSION_MAX][64], bg_names[SESSION_MAX][64];
 static int bg_on[SESSION_MAX];
 static vui_widget *login_new;
@@ -487,7 +726,7 @@ static void row_background(vui_widget *r)
     {
         vui_widget *item = vui_hbox(list);
         vui_expand(vui_label(item, bg_names[i]));
-        vui_button(item, bg_on[i] ? _("On") : _("Off"), on_background_switch, (void *)i);
+        vui_name(vui_checkbox(item, "", bg_on[i], on_background_switch, (void *)i), bg_names[i]);
     }
     if (n == 0)
         vui_label(list, _("None"));
@@ -515,7 +754,7 @@ static void row_app_network(vui_widget *r)
             continue;
         vui_widget *item = vui_hbox(list);
         vui_expand(vui_label(item, apps[i].name));
-        vui_button(item, app_network(apps[i].id, -1) ? _("On") : _("Off"), on_app_network, (void *)i);
+        vui_name(vui_checkbox(item, "", app_network(apps[i].id, -1), on_app_network, (void *)i), apps[i].name);
         shown++;
     }
     if (shown == 0)
@@ -527,15 +766,15 @@ static const struct row {
     const char *label;
     void (*make)(vui_widget *row);
 } rows[] = {
-    { DISPLAY, N_("Screen"), row_screen }, { DISPLAY, N_("Resolution"), row_resolution }, { DISPLAY, N_("Scale and text size"), row_scale },
-    { DISPLAY, N_("Desktop colour"), row_colour }, { DISPLAY, N_("Desktop picture"), row_picture },
-    { APPEARANCE, N_("Theme"), row_theme }, { APPEARANCE, N_("Screen reader (Ctrl+Alt+S)"), row_reader },
-    { APPEARANCE, N_("Hide the dock automatically"), row_autohide },
+    { DISPLAY, N_("Screen"), row_screen }, { DISPLAY, N_("Resolution"), row_resolution },
+    { APPEARANCE, N_("Wallpaper"), row_wallpaper }, { APPEARANCE, N_("Dark mode"), row_dark }, { APPEARANCE, N_("High contrast"), row_contrast },
+    { APPEARANCE, N_("Show the date in the panel"), row_date }, { APPEARANCE, N_("Hide the dock automatically"), row_autohide },
+    { APPEARANCE, N_("Interface size"), row_scale }, { APPEARANCE, N_("Screen reader (Ctrl+Alt+S)"), row_reader },
     { APPEARANCE, N_("Lock the screen after"), row_lock },
     { LANGUAGE, N_("Language, from the next login"), row_language }, { LANGUAGE, N_("Login screen"), row_language_login },
     { KEYBOARD, N_("Layout"), row_layout }, { KEYBOARD, N_("Key repeat delay"), row_delay }, { KEYBOARD, N_("Key repeat interval"), row_rate },
     { MOUSE, N_("Pointer speed"), row_speed }, { MOUSE, N_("Double-click speed"), row_double }, { MOUSE, N_("Natural scrolling"), row_natural },
-    { SOUND, N_("Volume"), row_volume },
+    { SOUND, N_("Volume"), row_volume }, { SOUND, N_("Output device"), row_device },
     { NETWORK, N_("Status"), row_net_status }, { NETWORK, N_("Card and address/prefix"), row_net_address },
     { NETWORK, N_("Gateway and DNS"), row_net_gateway }, { NETWORK, N_("Apply"), row_net_buttons },
     { SHARING, N_("Remote login (SSH, keys only)"), row_remote_login }, { SHARING, N_("Host key"), row_fingerprint },
@@ -543,7 +782,8 @@ static const struct row {
     { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
     { LOGIN, N_("Open at login"), row_login_items }, { LOGIN, N_("Add a program"), row_login_add },
     { LOGIN, N_("Allow in background"), row_background }, { LOGIN, N_("Apps that may use the network"), row_app_network },
-    { ABOUT, N_("System"), row_system }, { ABOUT, N_("Kernel"), row_kernel }, { ABOUT, N_("Memory"), row_memory },
+    { ABOUT, N_("System"), row_system }, { ABOUT, N_("Kernel"), row_kernel }, { ABOUT, N_("Processor"), row_cpu },
+    { ABOUT, N_("Memory"), row_memory }, { ABOUT, N_("Disk"), row_disk },
     { ABOUT, N_("Time zone"), row_zone },
 };
 #define NROWS (int)(sizeof(rows) / sizeof(rows[0]))
@@ -569,10 +809,16 @@ static bool row_shown(const struct row *r, const char *filter)
     return filter[0] ? matches(_(r->label), filter) || matches(_(section_names[r->section]), filter) : r->section == current;
 }
 
-// a 1 px ROW_LINE between rows
-static void line_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 1; *ph = 1; }
-static void line_draw(vui_widget *w) { vui_fill(w->win, w->x, w->y, w->w, 1, vui_theme.button); }
-static const struct vui_ops line_ops = { line_measure, NULL, line_draw, NULL, NULL };
+static int flash_timer; // rows the search found have HOVER behind them until it fires
+
+static void flash_end(vui_window *win, void *ctx)
+{
+    (void)win, (void)ctx;
+    flash_timer = 0;
+    for (vui_widget *w = content->first; w; w = w->next)
+        if (w->first) // a row
+            vui_box_colour(w, VUI_COLOUR(window)), vui_invalidate(w);
+}
 
 static void show(void)
 {
@@ -580,25 +826,41 @@ static void show(void)
     while (content->first)
         vui_destroy(content->first);
     sharing_login = sharing_key = sharing_firewall = sharing_ports = NULL;
-    bool first = true;
+    int section = -1;
+    bool flash = false;
     for (int i = 0; i < NROWS; i++)
         if (row_shown(&rows[i], filter))
         {
-            if (!first)
-                vui_widget_init(calloc(1, sizeof(vui_widget)), content, &line_ops);
-            first = false;
+            if (rows[i].section != section) // the group's label
+            {
+                if (section >= 0)
+                    vui_gap(content, 12);
+                vui_label_look(vui_label(content, _(section_names[rows[i].section])), VUI_NORMAL, VUI_COLOUR(text_secondary));
+                vui_gap(content, 4);
+            }
+            else
+                vui_line(content, VUI_COLOUR(row_line));
+            section = rows[i].section;
             vui_widget *r = vui_hbox(content); // UI.md's settings row: 36 px, the label left, the control right
+            if (filter[0] && matches(_(rows[i].label), filter))
+                vui_box_colour(r, VUI_COLOUR(hover)), flash = true;
             vui_box_set(r, 5, 8);
+            vui_box_least(r, 36);
             vui_expand(vui_label(r, _(rows[i].label)));
             rows[i].make(r);
         }
+    if (flash_timer > 0)
+        vui_timer_cancel(settings_win, flash_timer);
+    flash_timer = flash ? vui_timer(settings_win, 700, false, flash_end, NULL) : 0;
     sharing_refresh(NULL, NULL);
+    vui_window_set_title(settings_win, filter[0] ? _("Search") : _(section_names[current]));
     vui_changed(content);
 }
 
 // the sidebar: every section, or those with a row the search finds
 static void list_sections(void)
 {
+    static const char *const icons[NSECTIONS] = { "display", "appearance", "browser", "keyboard", "mouse", "sound", "network", "sharing", "users", "login", "about" };
     const char *filter = vui_textbox_text(search);
     vui_list_clear(sidebar);
     nlisted = 0;
@@ -610,7 +872,7 @@ static void list_sections(void)
         if (any)
         {
             listed[nlisted++] = s;
-            vui_list_add(sidebar, _(section_names[s]));
+            vui_list_icon(sidebar, vui_list_add(sidebar, _(section_names[s])), icons[s]);
             if (s == current)
                 vui_list_select(sidebar, nlisted - 1);
         }
@@ -648,7 +910,14 @@ static void on_search(vui_widget *w, void *ctx)
 // settings --selftest: every section laid out, and no text cut off (M63)
 static int selftest(vui_window *win)
 {
-    int cut = 0;
+    int cut = 0, found = 0;
+    vui_textbox_set_text(search, _("Wallpaper"));
+    show();
+    for (vui_widget *w = content->first; w; w = w->next)
+        found += w->first != NULL;
+    if (found != 1)
+        printf("settings-selftest: the search found %d rows\n", found), cut++;
+    vui_textbox_set_text(search, "");
     for (current = 0; current < NSECTIONS; current++)
     {
         show();
@@ -668,20 +937,41 @@ int main(int argc, char **argv)
     FILE *f = fopen("/dev/fbmode", "r");
     if (f)
         fscanf(f, "%ux%u %ux%u", &screen_w, &screen_h, &boot_w, &boot_h), fclose(f);
-    vui_window *win = vui_window_new(_("Settings"), 680, 440);
+    vui_window *win = settings_win = vui_window_new(_("Settings"), 720, 480);
     if (win == NULL)
         return 1;
+    vui_box_set(vui_root(win), 0, 0);
     vui_widget *main_row = vui_hbox(vui_root(win));
+    vui_box_set(main_row, 0, 0);
     vui_expand(main_row);
     vui_widget *side = vui_vbox(main_row);
-    vui_box_set(side, 0, 6);
-    search = vui_textbox(side, 12);
+    vui_box_set(side, 0, 0);
+    vui_box_colour(side, VUI_COLOUR(title_unfocused));
+    vui_widget *field = vui_hbox(side);
+    vui_box_set(field, 8, 0);
+    vui_box_colour(field, VUI_COLOUR(title_unfocused));
+    search = vui_textbox(field, 8);
+    vui_expand(search);
+    vui_textbox_placeholder(search, _("Search"), true);
     vui_textbox_on_change(search, on_search, NULL);
     vui_name(search, _("Search"));
     sidebar = vui_list(side, NSECTIONS, on_section, NULL);
+    vui_list_sidebar(sidebar);
+    vui_expand(sidebar);
     vui_name(sidebar, _("Settings"));
-    content = vui_scroll(main_row, 400);
-    vui_expand(content->parent); // the scroll area takes the rest of the width
+    vui_line(main_row, VUI_COLOUR(outline));
+    vui_widget *area = vui_scroll(main_row, 380); // 12 px over the content and 18 at its sides
+    vui_expand(area->parent); // the scroll area takes the rest of the width
+    vui_box_set(area, 0, 0);
+    vui_gap(area, 12);
+    vui_widget *middle = vui_hbox(area);
+    vui_box_set(middle, 0, 0);
+    vui_gap(middle, 18);
+    content = vui_vbox(middle);
+    vui_box_set(content, 0, 0);
+    vui_expand(content);
+    vui_gap(middle, 18 - 8); // the scroll bar's place is the rest
+    vui_gap(area, 12);
     list_sections();
     show();
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0)

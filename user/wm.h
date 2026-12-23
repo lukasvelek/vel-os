@@ -63,7 +63,12 @@
 // WM_REQ_POPUP: (M32b) before the first present: this window is a popup (a menu): no bar, shown at the pointer
 //   (kept on the screen), above the other windows and the panel, and it gets the pointer while it is over it.
 //   A click anywhere else, or Escape, sends it WM_CLOSE (the click goes on to what is under it). One at a time:
-//   a new popup closes the old.
+//   a new popup closes the old. `width` = 1: it gets the keys while it is open; 2: it is a tooltip, which is only shown
+//   and closes nothing.
+// WM_REQ_POPUP_AT: before the program opens a popup: the popup goes by the rectangle at (`width`, `height`) in this
+//   window, `y0` wide and `y1` high, not at the pointer. text[0] says where: 'b' under it from its left edge (above it
+//   when there is no room), 'B' the same from its right edge, 'r' or 'l' beside it (the other side when there is no
+//   room), 'a' over its middle. If this window is a popup itself, it stays open: the new one is its submenu.
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
 //   When the button goes up over another window, that window gets WM_DROP (a, b = position in it); over nothing,
@@ -75,8 +80,9 @@
 // WM_REQ_KILL: (M37b, panel only) Force quit: the program of window `width` (a WM_WINDOW id) is killed (SIGKILL); its
 //   windows go away. A window of a program wm didn't start (a second window opened over WM_SOCKET) is left alone.
 // WM_REQ_LOCK: (M37b, panel only) locks the screen, as Ctrl+Alt+L does.
-// WM_REQ_MENU: (M37b) one item of the window's menus, `text` "Menu\tItem" (23 bytes are kept), `height` its number
-//   (0, 1, ... in order; `y0` = 1 starts the list again); wm passes them to the panel while the window has the keys
+// WM_REQ_MENU: (M37b) one item of the window's menus, `text` "Menu\tItem" or "Menu\tItem\tCtrl S" with its shortcut (a "-"
+//   before the item: a separator over it), `height` its number (0, 1, ... in order; `y0` = 1 starts the list again); wm
+//   passes them to the panel while the window has the keys
 // WM_REQ_MENU_PICK: (panel only) the user picked item `height` of window `width`'s menus: wm sends it a WM_MENU.
 // WM_REQ_DOCK: (M37c) before the first present: this window is the dock: no bar, centred at the bottom, on top; maximized
 //   windows end above it. `width` = 1: it hides until the pointer reaches the bottom 2 px (sent again to change it)
@@ -98,7 +104,8 @@
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
        WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY,
        WM_REQ_KILL, WM_REQ_LOCK, WM_REQ_MENU, WM_REQ_MENU_PICK, WM_REQ_DOCK, WM_REQ_APP, WM_REQ_CLOSE, WM_REQ_RELOAD,
-       WM_REQ_IME, WM_REQ_IME_PREEDIT, WM_REQ_IME_COMMIT, WM_REQ_IME_KEY, WM_REQ_IME_TOGGLE, WM_REQ_CARET };
+       WM_REQ_IME, WM_REQ_IME_PREEDIT, WM_REQ_IME_COMMIT, WM_REQ_IME_KEY, WM_REQ_IME_TOGGLE, WM_REQ_CARET,
+       WM_REQ_POPUP_AT };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -125,7 +132,7 @@ struct wm_event {
                      // WM_WINDOW (to the panel): window a opened or changed (b = 1; 2 if it is minimized) or is gone (b = 0);
                      //   c = 1 if it has the keys; text is its title
                      // WM_MENU (M37b): to a window (c = 1): item a of its menus was picked. To the panel (c = 0): item a of window b's
-                     //   menus, text "Menu\tItem"; a = -1: window b's menus start again (b = -1: no window has the keys)
+                     //   menus, text "Menu\tItem" (c = 2: more of the text of the item before); a = -1: window b's menus start again (b = -1: no window has the keys)
                      // WM_FORCE_QUIT (to the panel): Ctrl+Alt+Esc was pressed
                      // WM_RELOAD (M37d): the settings changed (WM_REQ_RELOAD): read the ones you use again
                      // WM_VEL_MENU (M37e, to the panel): the Super key or Alt+F1: open the vel menu

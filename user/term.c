@@ -23,6 +23,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include <velos/settings.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 #include "flanterm.h"
 #define FLANTERM_IN_FLANTERM // M39a: the wide-character overlay hooks flanterm's callbacks and reads its grid
@@ -49,6 +50,7 @@ struct term {
     size_t hlen;
     int pid;
     bool ended;
+    uint32_t bg, fg; // Flanterm's
     // M39a: Flanterm's font has 256 glyphs; a character beyond them it lays out (wide ones over two cells) as a
     // placeholder. Its code point is kept here, by cell, and drawn over the placeholder with libvui's fonts.
     uint32_t *wide;
@@ -122,9 +124,9 @@ static vui_widget *tabs, *find_bar, *find_box, *find_result;
 static vui_window *win;
 static char **program; // what a new tab runs
 
-// the profiles: a name and the background and text colours (NULL: Flanterm's own)
+// the profiles: a name and the background and text colours (Default: the theme's, UI.md's CONTENT_DARK and TEXT)
 static const struct { const char *name; uint32_t bg, fg; } profiles[] = {
-    { "Default", 0, 0 }, { "Light", 0xF7F8FA, 0x1B1F24 }, { "Green", 0x000000, 0x40FF40 }, { "Contrast", 0x000000, 0xFFFFFF } };
+    { N_("Default"), 0, 0 }, { "Light", 0xF7F8FA, 0x1B1F24 }, { "Green", 0x000000, 0x40FF40 }, { "Contrast", 0x000000, 0xFFFFFF } };
 static int profile;
 
 static void free_with_size(void *p, size_t size)
@@ -137,12 +139,9 @@ static void free_with_size(void *p, size_t size)
 static bool new_screen(struct term *t, int cols, int rows)
 {
     uint32_t *px = calloc((size_t)cols * CELL_W * rows * CELL_H, 2 * 4); // and `shown`
-    bool own = profile > 0;
+    uint32_t bg = profile ? profiles[profile].bg : vui_palette()->content_dark, fg = profile ? profiles[profile].fg : vui_palette()->text;
     struct flanterm_context *ft = px ? flanterm_fb_init(malloc, free_with_size, px, cols * CELL_W, rows * CELL_H, cols * CELL_W * 4,
-                                     8, 16, 8, 8, 8, 0, NULL, NULL, NULL, own ? &profiles[profile].bg : NULL,
-                                     own ? &profiles[profile].fg : NULL, own ? &profiles[profile].bg : NULL,
-                                     own ? &profiles[profile].fg : NULL,
-                                     NULL, 0, 0, 1, 1, 1, 0, FLANTERM_FB_ROTATE_0, false) : NULL;
+                                     8, 16, 8, 8, 8, 0, NULL, NULL, NULL, &bg, &fg, &bg, &fg, NULL, 0, 0, 1, 1, 1, 0, FLANTERM_FB_ROTATE_0, false) : NULL;
     if (ft == NULL)
     {
         free(px);
@@ -162,6 +161,8 @@ static bool new_screen(struct term *t, int cols, int rows)
     }
     free(t->wide);
     t->ft = ft;
+    t->bg = bg;
+    t->fg = fg;
     t->px = px;
     t->shown = px + (size_t)cols * CELL_W * rows * CELL_H;
     t->wide = wide;
@@ -198,6 +199,12 @@ static void term_layout(vui_widget *w)
 static void term_draw(vui_widget *w)
 {
     struct term *t = (struct term *)w;
+    if (profile == 0 && (t->bg != vui_palette()->content_dark || t->fg != vui_palette()->text) && new_screen(t, t->cols, t->rows)) // the theme changed
+    {
+        flanterm_write(t->ft, t->history, t->hlen);
+        flanterm_flush(t->ft);
+    }
+    vui_fill(w->win, w->x, w->y, w->w, w->h, t->bg); // around the cells
     vui_blit(w->win, w->x, w->y, t->px, t->cols * CELL_W, t->rows * CELL_H);
     struct flanterm_fb_context *fb = (struct flanterm_fb_context *)t->ft;
     for (int i = 0; i < t->cols * t->rows; i++) // the characters Flanterm has no glyph for, over its placeholders
@@ -496,7 +503,7 @@ static void on_file(int item, void *ctx)
 int main(int argc, char **argv)
 {
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
-    win = vui_window_new("Terminal", 0, 0);
+    win = vui_window_new(_("Terminal"), 0, 0);
     if (win == NULL)
     {
         fprintf(stderr, "term: run me from wm\n");
@@ -510,10 +517,10 @@ int main(int argc, char **argv)
         if (strcmp(word, profiles[i].name) == 0)
             profile = i;
     vui_widget *bar = vui_menubar(root);
-    static const char *const file_items[] = { "New tab", "Close tab", "Find\u2026" };
-    static const char *const view_items[] = { "Default", "Light", "Green", "Contrast" };
-    vui_menubar_add(bar, "File", file_items, 3, on_file, NULL);
-    vui_menubar_add(bar, "View", view_items, 4, on_view, NULL);
+    static const char *const file_items[] = { N_("New tab") "\tCtrl Shift T", N_("Close tab") "\tCtrl Shift W", "-" N_("Find\u2026") "\tCtrl Shift F" };
+    static const char *const view_items[] = { N_("Default"), N_("Light"), N_("Green"), N_("High contrast") };
+    vui_menubar_add(bar, N_("File"), file_items, 3, on_file, NULL);
+    vui_menubar_add(bar, N_("View"), view_items, 4, on_view, NULL);
     tabs = vui_tabs(root);
     vui_expand(tabs);
     find_bar = vui_hbox(root);

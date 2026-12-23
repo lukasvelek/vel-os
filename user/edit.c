@@ -3,19 +3,25 @@
 // bar (Ctrl F), go to line (Ctrl G), and a status bar whose indent, line ending and language a click changes. Closing
 // a tab or the window with unsaved changes asks first. edit --selftest FILE... (run by make test under wm) checks
 // itself on the files it opened.
-// shortcut: lines do not wrap, the whole text is one buffer per file, undo keeps whole copies (64 steps), and the font is
-// the proportional UI font, so indentation lines up only roughly
+// shortcut: lines do not wrap, the whole text is one buffer per file, and undo keeps whole copies (64 steps)
+#define _GNU_SOURCE
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <velos/theme.h>
 #include <velos/vui.h>
+#include <wchar.h>
 #include "ipp.h"
 #include "pdf.h"
+#include "vui/round.h"
 
-#define ROW 18
-#define PAD 4
+#define ROW 20
+#define PAD 8        // over the first line
+#define GUTTER_PAD 10
+#define TAB 4        // columns
+#define BLINK 530    // ms
 #define TABS_H 28
 #define STATUS_H 22
 #define MAX_DOCS 16
@@ -23,7 +29,7 @@
 
 enum { LANG_PLAIN, LANG_C, LANG_SHELL, LANG_LUA, NLANGS };
 static const char *const lang_names[NLANGS] = { N_("Plain text"), "C", "Shell", "Lua" };
-enum { CL_TEXT, CL_KEYWORD, CL_STRING, CL_COMMENT, CL_NUMBER };
+enum { CL_TEXT, CL_TYPE, CL_KEYWORD, CL_STRING, CL_COMMENT, CL_NUMBER }; // KEYWORD: control words and the preprocessor
 
 struct snap { char *buf; size_t len, cur; };
 
@@ -83,26 +89,39 @@ static size_t start_of_line(struct doc *d, int line)
     return i;
 }
 
-static int text_w(const char *s, size_t n) // pixels
+// the character at s (n bytes left): its bytes, and its columns when it starts at column col
+static int char_at(const char *s, size_t n, int col, int *cols)
 {
-    char tmp[512];
-    n = n < sizeof(tmp) - 1 ? n : sizeof(tmp) - 1;
-    memcpy(tmp, s, n);
-    tmp[n] = '\0';
-    return vui_text_width(tmp);
+    int len = 1, cp = (unsigned char)*s;
+    if (cp >= 0xC0)
+        for (cp &= cp >= 0xF0 ? 7 : cp >= 0xE0 ? 15 : 31; (size_t)len < n && cont(s[len]); len++)
+            cp = cp << 6 | (s[len] & 63);
+    *cols = cp == '\t' ? TAB - col % TAB : cp >= 0x300 && wcwidth(cp) >= 0 ? wcwidth(cp) : 1;
+    return len;
 }
+
+static int cols_of(const char *s, size_t n) // of a line's first n bytes
+{
+    int col = 0, c;
+    for (size_t i = 0; i < n; col += c)
+        i += char_at(s + i, n - i, col, &c);
+    return col;
+}
+
+static int px(int cols) { return cols * vui_text_width_as(VUI_MONO, "0000000000", 10) / 10; } // VUI_MONO_W, or what the scale rounds it to
+static int text_w(const char *s, size_t n) { return px(cols_of(s, n)); }
 
 static size_t at_x(struct doc *d, size_t start, int x) // the byte of the line nearest x
 {
     size_t end = line_end(d, start), i = start;
+    int col = 0, c;
     while (i < end)
     {
-        size_t next = i + 1;
-        while (next < end && cont(d->buf[next]))
-            next++;
-        if (text_w(d->buf + start, next - start) > x)
+        int len = char_at(d->buf + i, end - i, col, &c);
+        if (px(2 * col + c) > 2 * x) // past the character's middle
             break;
-        i = next;
+        i += len;
+        col += c;
     }
     return i;
 }
@@ -127,21 +146,23 @@ static int lang_of(const char *path, const char *text)
     return LANG_PLAIN;
 }
 
-static bool is_keyword(int lang, const char *s, size_t n)
+static bool one_of(const char *words, const char *s, size_t n) // words: " int char "
 {
-    static const char *const c[] = { "int", "char", "void", "return", "if", "else", "for", "while", "do", "switch", "case",
-        "break", "continue", "struct", "static", "const", "unsigned", "long", "short", "sizeof", "typedef", "enum", "union",
-        "extern", "float", "double", "bool", "true", "false", "NULL", "goto", "default", "signed", "volatile", "inline",
-        "include", "define", "ifdef", "ifndef", "endif", "pragma", "size_t", NULL };
-    static const char *const sh[] = { "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "in",
-        "function", "return", "export", "local", "exit", "set", "shift", "unset", "until", "break", "continue", NULL };
-    static const char *const lua[] = { "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
-        "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while", "goto", NULL };
-    const char *const *k = lang == LANG_C ? c : lang == LANG_SHELL ? sh : lang == LANG_LUA ? lua : NULL;
-    for (; k && *k; k++)
-        if (strlen(*k) == n && memcmp(*k, s, n) == 0)
-            return true;
-    return false;
+    char w[32];
+    return n < sizeof(w) - 2 && snprintf(w, sizeof(w), " %.*s ", (int)n, s) > 0 && strstr(words, w);
+}
+
+static int word_class(int lang, const char *s, size_t n)
+{
+    static const char *const types[NLANGS] = {
+        [LANG_C] = " int char void struct static const unsigned long short sizeof typedef enum union extern float double bool true false"
+                   " NULL signed volatile inline size_t ssize_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t ",
+        [LANG_SHELL] = " export local set shift unset ", [LANG_LUA] = " false function local nil true " };
+    static const char *const control[NLANGS] = {
+        [LANG_C] = " return if else for while do switch case break continue goto default ",
+        [LANG_SHELL] = " if then else elif fi for while do done case esac in function return exit until break continue ",
+        [LANG_LUA] = " and break do else elseif end for goto if in not or repeat return then until while " };
+    return lang == LANG_PLAIN ? CL_TEXT : one_of(types[lang], s, n) ? CL_TYPE : one_of(control[lang], s, n) ? CL_KEYWORD : CL_TEXT;
 }
 
 static bool word_char(char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
@@ -153,6 +174,18 @@ static void colour_line(int lang, const char *s, size_t n, bool *in_comment, uns
     if (lang == LANG_PLAIN)
         return;
     size_t i = 0;
+    if (lang == LANG_C && !*in_comment) // #include
+    {
+        size_t j = strspn(s, " \t");
+        if (j < n && s[j] == '#')
+        {
+            i = j + 1 + strspn(s + j + 1, " \t");
+            while (i < n && word_char(s[i]))
+                i++;
+            i = i < n ? i : n;
+            memset(cls + j, CL_KEYWORD, i - j);
+        }
+    }
     while (i < n)
     {
         if (*in_comment)
@@ -195,7 +228,7 @@ static void colour_line(int lang, const char *s, size_t n, bool *in_comment, uns
             size_t j = i;
             while (j < n && word_char(s[j]))
                 j++;
-            int c = s[i] >= '0' && s[i] <= '9' ? CL_NUMBER : is_keyword(lang, s + i, j - i) ? CL_KEYWORD : CL_TEXT;
+            int c = s[i] >= '0' && s[i] <= '9' ? CL_NUMBER : word_class(lang, s + i, j - i);
             memset(cls + i, c, j - i);
             i = j;
             continue;
@@ -413,14 +446,28 @@ static int save_to(struct doc *d, const char *path)
     return 0;
 }
 
+static const char *doc_name(struct doc *d)
+{
+    const char *slash = strrchr(d->path, '/');
+    return d->path[0] == '\0' ? _("Untitled") : slash ? slash + 1 : d->path;
+}
+
 static void refresh(void)
 {
     vui_invalidate(tabs_w);
     vui_invalidate(area_w);
     vui_invalidate(status_w);
-    char title[300];
-    const char *name = D->path[0] ? (strrchr(D->path, '/') ? strrchr(D->path, '/') + 1 : D->path) : _("Untitled");
-    snprintf(title, sizeof(title), _("%s - Editor"), name);
+    char title[300], dir[PATH_MAX] = "", full[PATH_MAX]; // "hello.c — ~/user"
+    if (D->path[0])
+        snprintf(dir, sizeof(dir), "%.*s", strrchr(D->path, '/') ? (int)(strrchr(D->path, '/') - D->path) + 1 : 1, strchr(D->path, '/') ? D->path : ".");
+    const char *home = getenv("HOME");
+    size_t h = home ? strlen(home) : 0;
+    if (dir[0] == '\0' || realpath(dir, full) == NULL)
+        snprintf(title, sizeof(title), "%s", doc_name(D));
+    else if (h > 1 && strncmp(full, home, h) == 0 && (full[h] == '/' || full[h] == '\0'))
+        snprintf(title, sizeof(title), "%s \u2014 ~%s", doc_name(D), full + h);
+    else
+        snprintf(title, sizeof(title), "%s \u2014 %s", doc_name(D), full);
     vui_window_set_title(win, title);
 }
 
@@ -542,9 +589,11 @@ static void ask_save(int doc, const char *text)
     vui_widget *root = vui_root(ask_win);
     vui_label(root, text);
     vui_widget *row = vui_hbox(root);
-    vui_button_set_default(vui_button(row, _("Save"), on_ask_save, NULL));
     vui_button(row, _("Don't save"), on_ask_discard, NULL);
     vui_button(row, _("Cancel"), on_ask_cancel, NULL);
+    vui_widget *save_button = vui_button(row, _("Save"), on_ask_save, NULL);
+    vui_button_set_default(save_button);
+    vui_focus(save_button);
 }
 
 static void close_tab(int i)
@@ -555,7 +604,7 @@ static void close_tab(int i)
         return;
     }
     char text[320];
-    snprintf(text, sizeof(text), _("Save changes to %s?"), docs[i]->path[0] ? docs[i]->path : _("Untitled"));
+    snprintf(text, sizeof(text), _("Save changes to %s?"), doc_name(docs[i]));
     ask_save(i, text);
 }
 
@@ -573,7 +622,7 @@ static void on_close(vui_window *w, void *ctx) // the close box, or wm closing e
     }
     char text[320];
     if (n == 1)
-        snprintf(text, sizeof(text), _("Save changes to %s?"), docs[which]->path[0] ? docs[which]->path : _("Untitled"));
+        snprintf(text, sizeof(text), _("Save changes to %s?"), doc_name(docs[which]));
     else
         snprintf(text, sizeof(text), vui_trn("Save changes to %d file?", "Save changes to %d files?", n), n);
     ask_save(-1, text);
@@ -581,55 +630,55 @@ static void on_close(vui_window *w, void *ctx) // the close box, or wm closing e
 
 // ---- the tab strip ----
 
-static int tab_w(int i)
+static int hot_x = -1; // the pointer over the strip, or -1
+
+static int tab_at(vui_widget *w, int x, int *left) // the tab there and its left edge, or -1
 {
-    const char *name = docs[i]->path[0] ? (strrchr(docs[i]->path, '/') ? strrchr(docs[i]->path, '/') + 1 : docs[i]->path) : _("Untitled");
-    return vui_text_width(name) + 40;
+    int at = vui_rtl() ? w->x + w->w : w->x;
+    for (int i = 0; i < ndocs; i++)
+    {
+        int tw = vui_tab_width(doc_name(docs[i]));
+        at -= vui_rtl() ? tw : 0;
+        if (x >= at && x < at + tw)
+            return *left = at, i;
+        at += vui_rtl() ? 0 : tw;
+    }
+    return -1;
 }
 
 static void tabs_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 200; *ph = TABS_H; }
 
 static void tabs_draw(vui_widget *w)
 {
-    const struct vel_theme *t = pal();
-    vui_fill(w->win, w->x, w->y, w->w, w->h, t->title_unfocused);
-    vui_fill(w->win, w->x, w->y + w->h - 1, w->w, 1, t->outline);
-    int x = w->x;
+    vui_fill(w->win, w->x, w->y, w->w, w->h, pal()->title_unfocused);
+    vui_fill(w->win, w->x, w->y + w->h - 1, w->w, 1, pal()->outline);
+    int x = vui_rtl() ? w->x + w->w : w->x, left = 0, hot = hot_x < 0 ? -1 : tab_at(w, hot_x, &left);
     for (int i = 0; i < ndocs; i++)
     {
-        int tw = tab_w(i);
-        const char *name = docs[i]->path[0] ? (strrchr(docs[i]->path, '/') ? strrchr(docs[i]->path, '/') + 1 : docs[i]->path) : _("Untitled");
-        if (i == current)
-            vui_fill(w->win, x, w->y, tw, w->h, t->content_dark);
-        vui_text(w->win, x + 12, w->y + (w->h - VUI_FONT_H) / 2, name, i == current ? t->text_strong : t->text_muted);
-        int cx = x + tw - 18, cy = w->y + w->h / 2;
-        if (docs[i]->unsaved) // UI.md: a 6 px DOT where the x would be
-            vui_fill_round(w->win, cx + 2, cy - 3, 6, 6, 3, t->dot);
-        else
-            vui_text(w->win, cx, w->y + (w->h - VUI_FONT_H) / 2, "×", t->text_muted);
-        vui_fill(w->win, x + tw, w->y, 1, w->h, t->outline);
-        x += tw + 1;
+        int tw = vui_tab_width(doc_name(docs[i]));
+        x -= vui_rtl() ? tw : 0;
+        bool over = i == hot && vui_tab_close_at(doc_name(docs[i]), hot_x - left);
+        vui_tab_draw(w->win, x, w->y, doc_name(docs[i]), VUI_TAB_CLOSES | (i == current ? VUI_TAB_SHOWN : 0)
+                     | (docs[i]->unsaved ? VUI_TAB_UNSAVED : 0) | (over ? VUI_TAB_CLOSE_HOT : 0));
+        x += vui_rtl() ? 0 : tw;
     }
 }
 
 static int tabs_event(vui_widget *w, const struct vui_event *e)
 {
+    if (e->type == VUI_POINTER_MOVE || e->type == VUI_POINTER_LEAVE)
+    {
+        hot_x = e->type == VUI_POINTER_MOVE ? e->x : -1;
+        vui_invalidate(w);
+        return 1;
+    }
     if (e->type != VUI_POINTER_DOWN || e->button != 0)
         return 0;
-    int x = w->x;
-    for (int i = 0; i < ndocs; i++)
-    {
-        int tw = tab_w(i);
-        if (e->x >= x && e->x < x + tw)
-        {
-            if (e->x >= x + tw - 22)
-                close_tab(i);
-            else
-                current = i, refresh();
-            return 1;
-        }
-        x += tw + 1;
-    }
+    int left, i = tab_at(w, e->x, &left);
+    if (i >= 0 && vui_tab_close_at(doc_name(docs[i]), e->x - left))
+        close_tab(i);
+    else if (i >= 0)
+        current = i, refresh();
     return 1;
 }
 
@@ -637,8 +686,36 @@ static const struct vui_ops tabs_ops = { tabs_measure, NULL, tabs_draw, tabs_eve
 
 // ---- the text ----
 
-static int gutter(void) { return line_numbers ? vui_text_width("00000") + 8 : 0; }
-static int rows(void) { return (area_w->h - 2 * PAD) / ROW; }
+static bool caret_on = true; // it blinks
+
+static int gutter(void) // up to the text: the numbers with 10 px on each side
+{
+    int digits = 3;
+    for (int n = line_of(D, D->len) + 1; n >= 1000 && line_numbers; n /= 10)
+        digits++;
+    return line_numbers ? px(digits) + 2 * GUTTER_PAD : GUTTER_PAD;
+}
+
+static int rows(void) { return (area_w->h - PAD) / ROW; }
+
+static void blink(vui_window *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    int y = PAD + (line_of(D, D->cur) - D->top) * ROW;
+    if (!vui_has_focus(area_w) || y < 0 || y > area_w->h)
+        return;
+    caret_on = !caret_on;
+    vui_canvas_invalidate(area_w, gutter() + x_of(D, D->cur), y, 2, ROW);
+}
+
+static void restart_blink(void) // a caret that moves stays visible
+{
+    static int timer;
+    caret_on = true;
+    if (timer > 0)
+        vui_timer_cancel(win, timer);
+    timer = vui_timer(win, BLINK, true, blink, NULL);
+}
 
 static void show_cursor(void)
 {
@@ -647,19 +724,20 @@ static void show_cursor(void)
         D->top = line;
     if (line >= D->top + rows())
         D->top = line - rows() + 1;
+    restart_blink();
     vui_invalidate(area_w);
     vui_invalidate(status_w);
     vui_invalidate(tabs_w);
 }
 
-static void area_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 64 * VUI_FONT_W; *ph = 24 * ROW; }
+static void area_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 64 * VUI_FONT_W; *ph = 10 * ROW; } // the least; it expands
 
 static void area_draw(vui_widget *w)
 {
     const struct vel_theme *t = pal();
     struct doc *d = D;
     vui_fill(w->win, w->x, w->y, w->w, w->h, t->content_dark);
-    int gx = gutter(), x0 = w->x + gx + PAD;
+    int gx = gutter(), x0 = w->x + gx;
     bool in_comment = false;
     unsigned char cls[1024];
     size_t i = 0;
@@ -671,35 +749,51 @@ static void area_draw(vui_widget *w)
     }
     int cur_line = line_of(d, d->cur);
     size_t lo = d->anchor < d->cur ? d->anchor : d->cur, hi = d->anchor < d->cur ? d->cur : d->anchor;
-    const uint32_t colours[] = { t->text, t->accent, t->sage, t->text_muted, t->sand };
+    const uint32_t colours[] = { [CL_TEXT] = t->text, [CL_TYPE] = t->accent, [CL_KEYWORD] = t->sand, [CL_STRING] = t->sage,
+                                 [CL_COMMENT] = t->text_muted, [CL_NUMBER] = t->text };
+    uint32_t selected = mix(t->content_dark, t->accent, t == &vel_theme_light ? 51 : 77); // 20 %, 30 %
     for (int r = 0; r < rows() + 1 && i <= d->len; r++)
     {
         int y = w->y + PAD + r * ROW, line = d->top + r;
         size_t end = line_end(d, i), n = end - i < sizeof(cls) ? end - i : sizeof(cls);
         if (line == cur_line)
-            vui_fill(w->win, w->x + gx, y - 1, w->w - gx, ROW, t->current_line);
+            vui_fill(w->win, w->x, y, w->w, ROW, t->current_line);
         if (line_numbers)
         {
             char num[16];
             snprintf(num, sizeof(num), "%d", line + 1);
-            vui_text(w->win, w->x + gx - 6 - vui_text_width(num), y, num, line == cur_line ? t->text_secondary : t->text_faint);
+            vui_text_as(w->win, VUI_MONO, x0 - GUTTER_PAD - px((int)strlen(num)), y + 2, num, 16, line == cur_line ? t->text_secondary : t->text_faint);
         }
         if (hi > lo && hi > i && lo <= end) // the selected part of this line
         {
             size_t a = lo > i ? lo : i, b = hi < end ? hi : end;
-            vui_fill(w->win, x0 + text_w(d->buf + i, a - i), y - 1, text_w(d->buf + a, b - a) + (hi > end ? 4 : 0), ROW, t->hover);
+            int from = text_w(d->buf + i, a - i);
+            vui_fill(w->win, x0 + from, y, text_w(d->buf + i, b - i) - from + (hi > end ? 4 : 0), ROW, selected);
         }
         colour_line(d->lang, d->buf + i, n, &in_comment, cls);
-        for (size_t k = 0; k < n;) // a run of one colour at a time
+        int col = 0, c;
+        for (size_t k = 0; k < n;) // a run of one colour, up to a tab or a wide character
         {
             size_t j = k;
-            while (j < n && cls[j] == cls[k])
-                j++;
-            vui_text_n(w->win, x0 + text_w(d->buf + i, k), y, d->buf + i + k, (int)(j - k), colours[cls[k]]);
-            k = j;
+            int at = col;
+            while (j < n && cls[j] == cls[k] && d->buf[i + j] != '\t')
+            {
+                int len = char_at(d->buf + i + j, n - j, col, &c);
+                if (c > 1 && j > k)
+                    break;
+                j += len;
+                col += c;
+                if (c > 1)
+                    break;
+            }
+            if (j > k)
+                vui_text_as(w->win, VUI_MONO, x0 + px(at), y + 2, d->buf + i + k, (int)(j - k), colours[cls[k]]);
+            else
+                k++, col += TAB - col % TAB;
+            k = j > k ? j : k;
         }
-        if (d->cur >= i && d->cur <= end && vui_has_focus(w))
-            vui_fill(w->win, x0 + text_w(d->buf + i, d->cur - i), y, 1, ROW - 2, t->text_strong);
+        if (caret_on && d->cur >= i && d->cur <= end && vui_has_focus(w))
+            vui_fill(w->win, x0 + text_w(d->buf + i, d->cur - i), y + 1, 2, ROW - 2, t->text_strong);
         i = end + 1;
     }
 }
@@ -715,8 +809,28 @@ static int utf8(char *u, int ch)
     return u[0] = 0xF0 | ch >> 18, u[1] = 0x80 | (ch >> 12 & 63), u[2] = 0x80 | (ch >> 6 & 63), u[3] = 0x80 | (ch & 63), 4;
 }
 
+enum { CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_CLOSE_TAB, CMD_NONE, CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE,
+       CMD_ALL, CMD_FIND, CMD_GOTO, CMD_SAVE_AS, CMD_NUMBERS, CMD_PRINT };
 static void show_bar(int mode);
 static void command(int item);
+
+static bool shortcut_key(const struct vui_event *e) // the menus'
+{
+    static const char keys[] = "nosw zyxcvafg"; // CMD_NEW and on
+    const char *k = (e->mods & VUI_CTRL) && e->ch > ' ' && e->ch < 128 ? strchr(keys, e->ch | 0x20) : NULL;
+    if (k == NULL)
+        return false;
+    bool shift = e->mods & VUI_SHIFT;
+    command(shift && *k == 'z' ? CMD_REDO : shift && *k == 's' ? CMD_SAVE_AS : (int)(k - keys));
+    return true;
+}
+
+static void on_key(vui_window *w, const struct vui_event *e, void *ctx) // what the find bar didn't use
+{
+    (void)w, (void)ctx;
+    if (!shortcut_key(e) && e->key == VUI_KEY_ESC)
+        show_bar(0);
+}
 
 static int area_event_input(vui_widget *w, const struct vui_event *e)
 {
@@ -742,7 +856,7 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
         vui_focus(w);
         int line = d->top + (e->y - w->y - PAD) / ROW;
         size_t s = start_of_line(d, line < 0 ? 0 : line);
-        d->cur = at_x(d, s, e->x - w->x - gutter() - PAD);
+        d->cur = at_x(d, s, e->x - w->x - gutter());
         if (!extend)
             d->anchor = d->cur;
         d->last_op = 0;
@@ -751,15 +865,8 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
     }
     if (e->type != VUI_KEY)
         return 0;
-    if (e->mods & VUI_CTRL) // the shortcuts of the menus
-    {
-        static const char keys[] = "nosw zyxcvafg";
-        const char *k = e->ch > 0 && e->ch < 128 ? strchr(keys, e->ch | 0x20) : NULL;
-        if (k == NULL || *k == ' ')
-            return 0;
-        command((int)(k - keys));
-        return 1;
-    }
+    if (e->mods & VUI_CTRL)
+        return shortcut_key(e);
     bool shift = e->mods & VUI_SHIFT, moved = true;
     switch (e->key)
     {
@@ -882,9 +989,9 @@ static int area_event(vui_widget *w, const struct vui_event *e)
 
 static const struct vui_ops area_ops = { area_measure, NULL, area_draw, area_event, NULL };
 
-// ---- the status bar: a click on the indent, the line ending or the language changes it ----
+// ---- the status bar: the position on the left (a click: go to line), and four items on the right that open menus ----
 
-static int seg_x[6];
+static int seg_x[5], seg_w[5]; // where status_draw put them
 
 static void status_text(int seg, char *out, size_t n)
 {
@@ -908,36 +1015,66 @@ static void status_draw(vui_widget *w)
     const struct vel_theme *t = pal();
     vui_fill(w->win, w->x, w->y, w->w, w->h, t->title_unfocused);
     vui_fill(w->win, w->x, w->y, w->w, 1, t->outline);
-    int x = w->x + 12;
-    for (int s = 0; s < 5; s++)
+    for (int s = 0, x = w->x + w->w - 12; s < 5; s++) // the right ones from the right
     {
         char text[48];
-        status_text(s, text, sizeof(text));
-        seg_x[s] = x;
-        vui_text(w->win, x, w->y + (w->h - VUI_FONT_H) / 2 + 1, text, t->text_muted);
-        x += vui_text_width(text) + 16;
+        int k = s == 4 ? 0 : 4 - s;
+        status_text(k, text, sizeof(text));
+        seg_w[k] = vui_text_width_as(VUI_SMALL, text, sizeof(text));
+        seg_x[k] = k ? x - seg_w[k] : w->x + 12;
+        x = seg_x[k] - 16;
+        vui_text_as(w->win, VUI_SMALL, seg_x[k], w->y + (w->h - VUI_FONT_H) / 2 + 1, text, sizeof(text), t->text_muted);
     }
-    seg_x[5] = x;
+}
+
+static void on_status_pick(int id, void *seg)
+{
+    static const int indents[] = { 2, 4, 8, 0 };
+    if ((long)seg == 1)
+        D->indent = indents[id];
+    else if ((long)seg == 3 && D->crlf != id)
+        D->crlf = id, D->unsaved = true;
+    else if ((long)seg == 4)
+        D->lang = id;
+    refresh();
 }
 
 static int status_event(vui_widget *w, const struct vui_event *e)
 {
-    (void)w;
     if (e->type != VUI_POINTER_DOWN || e->button != 0)
         return 0;
-    struct doc *d = D;
-    int s = 0;
-    while (s < 5 && e->x >= seg_x[s + 1])
+    long s = 0;
+    while (s < 5 && (e->x < seg_x[s] - 8 || e->x >= seg_x[s] + seg_w[s] + 8))
         s++;
     if (s == 0)
         show_bar(2);
-    else if (s == 1)
-        d->indent = d->indent == 4 ? 2 : d->indent == 2 ? 0 : 4;
+    if (s == 0 || s == 5)
+        return 1;
+    struct vui_menu_item items[4] = { 0 };
+    char spaces[3][32];
+    int n = 0;
+#define ITEM(label, on) (items[n] = (struct vui_menu_item){ .text = label, .id = n, .flags = on ? VUI_MENU_CHECKED : 0 }, n++)
+    if (s == 1)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            snprintf(spaces[i], sizeof(spaces[i]), _("Spaces: %d"), 2 << i);
+            ITEM(spaces[i], D->indent == 2 << i);
+        }
+        ITEM(_("Tabs"), D->indent == 0);
+    }
+    else if (s == 2)
+        ITEM("UTF-8", true);
     else if (s == 3)
-        d->crlf = !d->crlf, d->unsaved = true;
-    else if (s == 4)
-        d->lang = (d->lang + 1) % NLANGS;
-    refresh();
+    {
+        ITEM("LF", !D->crlf);
+        ITEM("CRLF", D->crlf);
+    }
+    else
+        for (int i = 0; i < NLANGS; i++)
+            ITEM(_(lang_names[i]), D->lang == i);
+#undef ITEM
+    vui_menu_open(w->win, seg_x[s], w->y - 4, seg_w[s], 0, 'a', items, n, on_status_pick, (void *)s);
     return 1;
 }
 
@@ -992,9 +1129,6 @@ static void show_bar(int mode)
 
 // ---- menus ----
 
-enum { CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_CLOSE_TAB, CMD_NONE, CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE,
-       CMD_ALL, CMD_FIND, CMD_GOTO, CMD_SAVE_AS, CMD_NUMBERS, CMD_PRINT };
-
 // M43: the document's text as a PDF (pdf.h) to the printer at uri (ipp.h); the job's id, or -1
 static int print_doc(struct doc *d, const char *uri)
 {
@@ -1006,8 +1140,7 @@ static int print_doc(struct doc *d, const char *uri)
     size_t n = 0;
     char *pdf = pdf_text(text, &n);
     free(text);
-    const char *name = d->path[0] ? (strrchr(d->path, '/') ? strrchr(d->path, '/') + 1 : d->path) : _("Untitled");
-    int job = pdf ? ipp_print(uri, name, pdf, n) : -1;
+    int job = pdf ? ipp_print(uri, doc_name(d), pdf, n) : -1;
     free(pdf);
     return job;
 }
@@ -1096,8 +1229,11 @@ static int selftest(void)
     bool in_comment = false;
     const char *line = "int main(void) { return printf(\"hi\") + 0; } // done";
     colour_line(LANG_C, line, strlen(line), &in_comment, cls);
-    ECHECK(cls[0] == CL_KEYWORD && cls[17] == CL_KEYWORD && cls[32] == CL_STRING && cls[39] == CL_NUMBER && cls[strlen(line) - 1] == CL_COMMENT
+    ECHECK(cls[0] == CL_TYPE && cls[17] == CL_KEYWORD && cls[32] == CL_STRING && cls[39] == CL_NUMBER && cls[strlen(line) - 1] == CL_COMMENT
            && cls[4] == CL_TEXT);
+    colour_line(LANG_C, "#include <a.h>", 14, &in_comment, cls);
+    ECHECK(cls[0] == CL_KEYWORD && cls[7] == CL_KEYWORD && cls[9] == CL_TEXT);
+    ECHECK(cols_of("\ta\tb", 4) == 2 * TAB + 1 && cols_of("a日č", 6) == 4); // tab stops, a wide character
     char *before = malloc(d->len + 1);
     memcpy(before, d->buf, d->len);
     size_t before_len = d->len;
@@ -1124,6 +1260,10 @@ static int selftest(void)
     ECHECK(memcmp(d->buf, "ab", 2) != 0);
     command(CMD_PASTE);
     ECHECK(memcmp(d->buf, "ab", 2) == 0);
+    const struct vui_event undo_key = { .type = VUI_KEY, .ch = 'z', .mods = VUI_CTRL }, redo_key = { .type = VUI_KEY, .ch = 'Z', .mods = VUI_CTRL | VUI_SHIFT };
+    ECHECK(shortcut_key(&undo_key) && memcmp(d->buf, "ab", 2) != 0 && shortcut_key(&redo_key) && memcmp(d->buf, "ab", 2) == 0);
+    size_t second = start_of_line(d, 0);
+    ECHECK(at_x(d, second, px(1) - 1) == second + 1 && at_x(d, second, 1) == second); // the nearer side of a character
     free(before);
     printf(bad ? "edit-selftest: %d failed\n" : "edit-selftest: ok\n", bad);
     return bad != 0;
@@ -1149,21 +1289,23 @@ int main(int argc, char **argv)
     vui_widget *root = vui_root(win);
     vui_box_set(root, 0, 0);
     vui_widget *bar = vui_menubar(root);
-    static const char *const file_items[] = { N_("New"), N_("Open…"), N_("Save"), N_("Save As…"), N_("Print…"), N_("Close tab") };
-    static const char *const edit_items[] = { N_("Undo"), N_("Redo"), N_("Cut"), N_("Copy"), N_("Paste"), N_("Select all"), N_("Find…"), N_("Go to line…") };
+    static const char *const file_items[] = { N_("New") "\tCtrl N", N_("Open…") "\tCtrl O", "-" N_("Save") "\tCtrl S",
+                                              N_("Save As…") "\tCtrl Shift S", "-" N_("Print…"), "-" N_("Close tab") "\tCtrl W" };
+    static const char *const edit_items[] = { N_("Undo") "\tCtrl Z", N_("Redo") "\tCtrl Shift Z", "-" N_("Cut") "\tCtrl X", N_("Copy") "\tCtrl C",
+                                              N_("Paste") "\tCtrl V", N_("Select all") "\tCtrl A", "-" N_("Find…") "\tCtrl F", N_("Go to line…") "\tCtrl G" };
     static const char *const view_items[] = { N_("Line numbers") };
     vui_menubar_add(bar, N_("File"), file_items, 6, on_file, NULL);
     vui_menubar_add(bar, N_("Edit"), edit_items, 8, on_edit, NULL);
     vui_menubar_add(bar, N_("View"), view_items, 1, on_view, NULL);
     tabs_w = calloc(1, sizeof(vui_widget));
     vui_widget_init(tabs_w, root, &tabs_ops);
+    bars = vui_vbox(root);
+    vui_box_set(bars, 0, 0);
     area_w = calloc(1, sizeof(vui_widget));
     vui_widget_init(area_w, root, &area_ops);
     vui_name(area_w, _("Text"));
     area_w->flags |= VUI_FOCUSABLE | VUI_EXPAND | VUI_WANTS_TAB;
     area_w->cursor = 1;
-    bars = vui_vbox(root);
-    vui_box_set(bars, 0, 0);
     status_w = calloc(1, sizeof(vui_widget));
     vui_widget_init(status_w, root, &status_ops);
     for (int i = 1 + test; i < argc; i++)
@@ -1179,7 +1321,9 @@ int main(int argc, char **argv)
         return selftest();
     vui_on_drop(win, on_drop, NULL);
     vui_on_close(win, on_close, NULL);
+    vui_on_key(win, on_key, NULL);
     vui_focus(area_w);
+    restart_blink();
     refresh();
     return vui_run(win);
 }

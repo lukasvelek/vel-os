@@ -11,9 +11,6 @@ msgstr "Prostý text"
 msgid "Untitled"
 msgstr "Bez názvu"
 
-msgid "%s - Editor"
-msgstr "%s - Editor"
-
 msgid "Save"
 msgstr "Uložit"
 
@@ -221,20 +218,8 @@ msgstr "Restartovat"
 msgid "Shut down"
 msgstr "Vypnout"
 
-msgid "Volume %d%%"
-msgstr "Hlasitost %d%%"
-
-msgid "vol --"
-msgstr "hlas. --"
-
-msgid "vol %d%%"
-msgstr "hlas. %d%%"
-
 msgid "Packages…"
 msgstr "Balíčky…"
-
-msgid "Log out…"
-msgstr "Odhlásit…"
 
 msgid "About vel-os"
 msgstr "O systému vel-os"
@@ -269,24 +254,26 @@ msgstr "Vypnout počítač? Neuložená práce v otevřených oknech se ztratí.
 msgid ""
 "Super or Alt+F1: this menu\n"
 "Alt+Tab: the next window\n"
+"Alt+F4: close the window\n"
 "Tab, Shift+Tab: the next control\n"
 "Enter: the default button\n"
 "Esc: Cancel, or close a menu\n"
 "Ctrl+Alt+L: lock the screen\n"
 "Ctrl+Alt+Esc: force quit\n"
 "Print Screen: a screenshot\n"
-"In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\n"
+"In apps: Ctrl+N new, O open, S save, W close, Q quit, Z undo, Y redo,\n"
 "X cut, C copy, V paste, A all, F find, G go to line"
 msgstr ""
 "Super nebo Alt+F1: tato nabídka\n"
 "Alt+Tab: další okno\n"
+"Alt+F4: zavřít okno\n"
 "Tab, Shift+Tab: další prvek\n"
 "Enter: výchozí tlačítko\n"
 "Esc: Zrušit, nebo zavřít nabídku\n"
 "Ctrl+Alt+L: zamknout obrazovku\n"
 "Ctrl+Alt+Esc: vynutit ukončení\n"
 "Print Screen: snímek obrazovky\n"
-"V aplikacích: Ctrl+N nový, O otevřít, S uložit, W zavřít, Z zpět, Y znovu,\n"
+"V aplikacích: Ctrl+N nový, O otevřít, S uložit, W zavřít, Q ukončit, Z zpět, Y znovu,\n"
 "X vyjmout, C kopírovat, V vložit, A vše, F najít, G přejít na řádek"
 
 msgid "Force quit %s? Its unsaved work is lost."
@@ -298,17 +285,11 @@ msgstr "Vynutit ukončení"
 msgid "No window has the keys: click the one to quit first."
 msgstr "Žádné okno není aktivní: nejdřív klikněte na to, které chcete ukončit."
 
-msgid "Packages…  (checked %s)"
-msgstr "Balíčky…  (kontrola %s)"
-
 msgid "No system update signed since %s"
 msgstr "Žádná aktualizace systému podepsaná od %s"
 
 msgid "System update %s available"
 msgstr "K dispozici je aktualizace systému %s"
-
-msgid "Packages…  (update %s)"
-msgstr "Balíčky…  (aktualizace %s)"
 
 msgid "%s %d %s"
 msgstr "%s %d. %s"
@@ -436,14 +417,8 @@ msgstr "Nové okno"
 msgid "Show all windows"
 msgstr "Zobrazit všechna okna"
 
-msgid "✓ Keep in dock"
-msgstr "✓ Ponechat v doku"
-
 msgid "Keep in dock"
 msgstr "Ponechat v doku"
-
-msgid "✓ Open at login"
-msgstr "✓ Otevřít po přihlášení"
 
 msgid "Open at login"
 msgstr "Otevřít po přihlášení"
@@ -547,12 +522,6 @@ msgstr "Modrá"
 msgid "Green"
 msgstr "Zelená"
 
-msgid "Black"
-msgstr "Černá"
-
-msgid "Choose…"
-msgstr "Vybrat…"
-
 msgid "None"
 msgstr "Žádné"
 
@@ -621,9 +590,6 @@ msgstr "Obrazovka"
 
 msgid "Resolution"
 msgstr "Rozlišení"
-
-msgid "Scale and text size"
-msgstr "Měřítko a velikost textu"
 
 msgid "Desktop colour"
 msgstr "Barva plochy"
@@ -852,3 +818,75 @@ msgstr "Zpět"
 
 msgid "Apps that may use the network"
 msgstr "Aplikace, které smějí používat síť"
+
+msgid "no network"
+msgstr "žádná síť"
+
+msgid "Network settings…"
+msgstr "Nastavení sítě…"
+
+msgid "Input method"
+msgstr "Metoda vstupu"
+
+msgid "Log out"
+msgstr "Odhlásit"
+
+msgid "Recent apps"
+msgstr "Nedávné aplikace"
+
+msgid "Minimize"
+msgstr "Minimalizovat"
+
+msgid "Close"
+msgstr "Zavřít"
+
+msgid "Window"
+msgstr "Okno"
+
+msgid "Windows"
+msgstr "Okna"
+
+msgid "Update %s"
+msgstr "Aktualizace %s"
+
+msgid "English (US)"
+msgstr "angličtina (USA)"
+
+msgid "Czech"
+msgstr "čeština"
+
+msgid "Wallpaper"
+msgstr "Tapeta"
+
+msgid "Sound card"
+msgstr "Zvuková karta"
+
+msgid "%ld MiB, %ld MiB free"
+msgstr "%ld MiB, volných %ld MiB"
+
+msgid "Dark mode"
+msgstr "Tmavý režim"
+
+msgid "Show the date in the panel"
+msgstr "Zobrazit datum v panelu"
+
+msgid "Interface size"
+msgstr "Velikost rozhraní"
+
+msgid "Output device"
+msgstr "Výstupní zařízení"
+
+msgid "Processor"
+msgstr "Procesor"
+
+msgid "Disk"
+msgstr "Disk"
+
+msgid "Default"
+msgstr "Výchozí"
+
+msgid "New tab"
+msgstr "Nová karta"
+
+msgid "tab"
+msgstr "karta"

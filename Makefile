@@ -91,7 +91,7 @@ TEXT_LIBS := build/ports/harfbuzz/root/usr/lib/libharfbuzz.a build/ports/freetyp
 TEXT_CFLAGS := -Ibuild/ports/freetype/root/usr/include/freetype2 -Ibuild/ports/harfbuzz/root/usr/include/harfbuzz \
 	-Ibuild/ports/fribidi/root/usr/include/fribidi
 $(TEXT_LIBS): $(TEXT_PORTS:%=build/ports/%/installed)
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=build/ports/%/installed)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/round.h user/vui/icons.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=build/ports/%/installed)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -fPIE -Iuser/vui $(TEXT_CFLAGS) -c $< -o $@ # PIE: ports that link it are (M34a)
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
@@ -110,7 +110,10 @@ $(SYSROOT)/include/velos/settings.h: user/vui/settings.h $(MLIBC)
 	cp $< $@
 $(addprefix build/user/,vinstall.o passwd.o welcome.o): user/account.h
 build/user/reader.o: user/vui/reader.h user/sound.h
-build/user/wm.o: user/vui/theme.h user/vui/settings.h user/vui/reader.h
+build/user/edit.o build/user/settings.o: user/vui/round.h
+build/root/bin/settings: LINK_EXTRA += build/user/vui/stbi.o # the wallpaper picker
+build/root/bin/settings: build/user/vui/stbi.o
+build/user/wm.o: user/vui/theme.h user/vui/round.h user/vui/settings.h user/vui/reader.h
 $(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=build/root/bin/%): $(VUI_LIB) $(TEXT_LIBS)

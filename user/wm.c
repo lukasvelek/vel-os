@@ -38,22 +38,27 @@
 #include "settings.h"
 #include "reader.h"
 #include "theme.h"
+#include "round.h"
 #include "wm.h"
 
 #define MAX_CLIENTS 16
 #define MAX_WORDS 8 // the words of a spawned program's command line
 // M37e: the settings' scale in quarters; the bars, controls and titles are multiplied by it
-// shortcut: wm's own menus (the panel's app menus), the dragged label and the pointer stay at 100 %, and SDL programs
-// draw at 100 % in a window of the same size; scale them when someone uses 200 % daily
+// shortcut: the pointer stays at 100 %, and SDL programs draw at 100 % in a window of the same size; scale them when
+// someone uses 200 % daily
 static int ui_scale = 4;
 #define SC(v) ((v) * ui_scale / 4)
 #define BAR    (SC(THEME_TITLE_H) + 1) // the title bar and the line under it, above the picture
-#define BORDER 4  // the frame's reach beside and below the picture: a 1 px outline and 3 px outside it to grab
-                  // for resizing (its right and bottom edges)
+#define BORDER 4  // the frame's reach around the picture and the bar: a 1 px outline and 3 px outside it to grab for
+                  // resizing, with 3 px inside it
+#define CORNER 12 // this far along an edge from a corner, both edges move
 #define KEY_LEFTCTRL 29
 #define KEY_LEFTALT  56
 #define KEY_BACKSPACE 14
 #define KEY_SYSRQ 99 // Print Screen
+
+// where a popup goes: by a rectangle in another window of its program (WM_REQ_POPUP_AT), or at the pointer
+struct anchor { bool set; int parent, x, y, w, h; char side; };
 
 struct client {
     int pid;            // 0: slot free
@@ -62,7 +67,7 @@ struct client {
     size_t size;
     uint32_t *frame;    // our copy of what it presented last: what we draw, so it never tears
     size_t frame_size;
-    char title[32];     // shown in its bar
+    char title[64];     // shown in its bar
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
     bool panel;         // the panel: no bar, at (0, 0), on top of everything (and the dock)
@@ -70,13 +75,16 @@ struct client {
     char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
     bool minimized, maximized;
     bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
+    bool keys, tip;     // a popup that gets the keys while it is open; one that is a tooltip (only shown)
+    struct anchor anchor;
+    int pinned, pin_x, pin_y; // being resized by its left (4) or top (8) edge: where its right and bottom edges stay
     bool lock;          // the lock screen (M32c): the only window shown and given input while wm is locked
     bool ime;           // M39b: the input method's candidates: no bar, under the caret, on top, never given the keys
     int caret_x, caret_y, caret_h; // M39b: its text caret (WM_REQ_CARET), in the window
     int sx, sy;         // maximized: where and how big the window was
     uint32_t sw, sh;
     int cursor;         // the shape it asked for
-    char menus[32][24]; // M37b: its menu items (WM_REQ_MENU), "Menu\tItem"
+    char menus[32][64]; // M37b: its menu items (WM_REQ_MENU), "Menu\tItem\tCtrl S"
     int nmenus;
     uint8_t partial[sizeof(struct wm_request)]; // a request read in part
     size_t npartial;
@@ -91,10 +99,15 @@ static bool ime_on, ime_shown;           // it gets the keys; its candidates sho
 static int top(void);
 static bool ime_visible(void);
 static void ime_dirty(void);
+static void read_requests(int idx);
+static bool in_picture(struct client *c, int x, int y);
 static bool dock_autohide, dock_up;      // auto-hide: shown only while the pointer is at the bottom or over it
 static bool locked;                      // M32c: only the lock screen is drawn and gets input
 static int lock_idx = -1;                // the client wm started as the lock screen; -1 while it is being restarted
-static int popup_idx = -1;                // at most one popup
+static int popups[8], npopups;            // the open menu and its submenus: each opened from the one before
+static int tip_idx = -1;                  // the tooltip
+static struct anchor next_anchor;         // for the next popup
+static int pressed_idx = -1, pressed_control; // the window control the button went down on: it acts on release
 static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ_DRAG) is on: its payload is in a file it wrote
 static char drag_label[64];
 static char note[48];                    // M32b: the notification on the screen, if any
@@ -112,11 +125,12 @@ static uint32_t *back;                    // what we draw, then copy to fb0
 static int fb, input;
 static int px, py, buttons;               // the pointer
 static int dragging = -1, drag_dx, drag_dy; // a client whose window follows the pointer
-static int sizing = -1, sizing_mode;       // a client whose window is being resized by its edge: 1 right, 2 bottom, 3 both
+static int sizing = -1, sizing_mode;       // a client whose window is being resized by its edges: 1 right, 2 bottom, 4 left, 8 top
 static int size_px, size_py;               // the pointer when the resize began
 static uint32_t size_w, size_h;            // and the window's size then
 static int bar_click_idx = -1;             // the last click on a bar, for double clicks
 static long long bar_click_ms;
+static int double_click_ms = 400;
 static int shape;                          // the pointer's shape now
 static uint32_t max_w, max_h;              // the screen's size at the start: a window's buffer is that big
 static int cursorfd = -1;                  // /dev/fbcursor: the host draws the pointer
@@ -142,7 +156,7 @@ static int menus_shown = -1;             // the window whose menus the panel sho
 
 // pointer shapes (WM_CURSOR_*, then the ones wm uses for the frame): the arrow is X black and . white;
 // the others are X only and get a white outline when drawn
-enum { SHAPE_ARROW, SHAPE_TEXT, SHAPE_WE, SHAPE_NS, SHAPE_NWSE };
+enum { SHAPE_ARROW, SHAPE_TEXT, SHAPE_WE, SHAPE_NS, SHAPE_NWSE, SHAPE_NESW };
 static const char *const arrow[] = {
     "X", "XX", "X.X", "X..X", "X...X", "X....X", "X.....X", "X......X", "X.......X", "X........X",
     "X.....XXXXX", "X..X..X", "X.X X..X", "XX  X..X", "X    X..X", "     X..X", "      XX", NULL,
@@ -154,8 +168,10 @@ static const char *const size_ns[] = { "..X..", ".XXX.", "XXXXX", "..X..", "..X.
                                        "..X..", "XXXXX", ".XXX.", "..X..", NULL };
 static const char *const size_nwse[] = { "XXXX.....", "XXX......", "XXXX.....", "X..XX....", "....XX...", ".....XX.X",
                                          "......XXX", ".....XXXX", "....XXXXX", NULL };
+static const char *const size_nesw[] = { ".....XXXX", "......XXX", ".....XXXX", "....XX..X", "...XX....", "X.XX.....",
+                                         "XXX......", "XXXX.....", "XXXXX....", NULL };
 static const struct { const char *const *rows; int hx, hy; bool outline; } shapes[] = {
-    { arrow, 0, 0, false }, { ibeam, 2, 7, true }, { size_we, 6, 2, true }, { size_ns, 2, 6, true }, { size_nwse, 4, 4, true },
+    { arrow, 0, 0, false }, { ibeam, 2, 7, true }, { size_we, 6, 2, true }, { size_ns, 2, 6, true }, { size_nwse, 4, 4, true }, { size_nesw, 4, 4, true },
 };
 #define ARROW_H 17
 
@@ -187,10 +203,21 @@ static void dirty(int y0, int y1) // whole rows
     dirty_rect(0, y0, screen.width, y1);
 }
 
+// UI.md's cheap shadow, under windows, menus and the dock: three rounded rectangles of black at growing size and falling
+// strength, 4 px down. `shadow` 0 in the settings turns it off
+static bool shadows = true;
+static const int shadow_grows[] = { 3, 8, 14 }, shadow_parts[] = { 4, 2, 1 }; // of 7: 20, 10 and 5 % of the dark theme's 35 %
+#define SHADOW_DOWN SC(4)
+
+static int shadow_reach(void) // how far from a window's outline there may be some
+{
+    return shadows && theme->shadow_alpha ? SC(14) + SHADOW_DOWN : 0;
+}
+
 static void dirty_window(struct client *c)
 {
-    int e = c->panel ? 0 : BORDER; // the outline
-    dirty_rect(c->x - e, c->y - (c->panel ? 0 : BAR + 1), c->x + (int)c->w + e, c->y + (int)c->h + e);
+    int e = c->panel && !c->dock ? 0 : BORDER + shadow_reach(); // the outline
+    dirty_rect(c->x - e, c->y - (c->panel || c->popup ? e : BAR + e), c->x + (int)c->w + e, c->y + (int)c->h + e);
 }
 
 static void dirty_bar(struct client *c)
@@ -202,7 +229,7 @@ static void dirty_bar(struct client *c)
 static void dirty_pointer(int x, int y)
 {
     if (drag_src >= 0)
-        dirty_rect(x - 8, y - 8, screen.width, y + 40);
+        dirty_rect(x - 8, y - 8, screen.width, y + 12 + SC(20));
     else
         dirty_rect(x - 8, y - 8, x + ARROW_H + 3, y + ARROW_H + 3);
 }
@@ -213,7 +240,7 @@ static int top_edge(void)
     return panel_idx >= 0 ? (int)clients[panel_idx].h : 0;
 }
 
-#define DOCK_GAP 6 // the dock floats this far above the bottom
+#define DOCK_GAP SC(10) // the dock floats this far above the bottom (its picture has a 1 px outline around it)
 
 static bool dock_shown(void)
 {
@@ -223,7 +250,7 @@ static bool dock_shown(void)
 // where windows end: above the dock (the whole screen when it hides itself)
 static int bottom_edge(void)
 {
-    return dock_idx >= 0 && clients[dock_idx].w > 0 && !dock_autohide ? clients[dock_idx].y - DOCK_GAP : (int)screen.height;
+    return dock_idx >= 0 && clients[dock_idx].w > 0 && !dock_autohide ? clients[dock_idx].y - 1 : (int)screen.height;
 }
 
 // the panel and the dock are the shell: they may raise, hide, close and kill windows
@@ -367,14 +394,6 @@ static int title_width(const char *s, size_t n)
     return w;
 }
 
-static uint32_t mix(uint32_t bg, uint32_t fg, unsigned a)
-{
-    uint32_t r = (((fg >> 16) & 255) * a + ((bg >> 16) & 255) * (255 - a)) / 255;
-    uint32_t g = (((fg >> 8) & 255) * a + ((bg >> 8) & 255) * (255 - a)) / 255;
-    uint32_t b = ((fg & 255) * a + (bg & 255) * (255 - a)) / 255;
-    return r << 16 | g << 8 | b;
-}
-
 // n bytes of s with the top of the line at y, blended onto bg
 static void draw_title(int x, int y, const char *s, size_t n, uint32_t fg, uint32_t bg)
 {
@@ -401,42 +420,96 @@ static void draw_title(int x, int y, const char *s, size_t n, uint32_t fg, uint3
     }
 }
 
-// how far row i (0: the outermost) of a corner of radius r is cut in
-static int corner_inset(int r, int i)
-{
-    if (i >= r)
-        return 0;
-    double d = r - i - 0.5;
-    int in = 0;
-    while (in < r && (r - in - 0.5) * (r - in - 0.5) + d * d > (double)r * r)
-        in++;
-    return in;
-}
-
-// a rectangle with its top (top) and bottom (bottom) corners rounded to radius r
-// shortcut: corners are cut, not blended: an anti-aliased edge needs the colour under it, which is being drawn over
+// a rectangle with its top (top) and bottom (bottom) corners rounded to radius r, blended with what is under them
 static void fill_round(int x0, int y0, int x1, int y1, int r, bool top, bool bottom, uint32_t colour)
 {
-    for (int y = y0; y < y1; y++)
+    const unsigned char *m = r > 0 ? corner_mask(r) : NULL;
+    for (int y = y0 < lo ? lo : y0; y < y1 && y < hi; y++)
     {
-        int in = top && y - y0 < r ? corner_inset(r, y - y0) : bottom && y1 - 1 - y < r ? corner_inset(r, y1 - 1 - y) : 0;
+        int row = top && y - y0 < r ? y - y0 : bottom && y1 - 1 - y < r ? y1 - 1 - y : r;
+        int in = row < r ? r : 0;
         fill(x0 + in, y, x1 - in, y + 1, colour);
+        for (int k = 0; k < in; k++)
+            for (int side = 0; side < 2; side++)
+            {
+                int x = side ? x1 - 1 - k : x0 + k;
+                if (x >= xlo && x < xhi)
+                    back[y * screen.width + x] = mix(back[y * screen.width + x], colour, m[row * r + k]);
+            }
     }
 }
 
 static void fill_circle(int cx, int cy, int d, uint32_t colour)
 {
-    fill_round(cx - d / 2, cy - d / 2, cx - d / 2 + d, cy - d / 2 + d, d / 2, true, true, colour);
+    fill_round(cx - d / 2, cy - d / 2, cx - d / 2 + d, cy - d / 2 + d, (d + 1) / 2, true, true, colour);
 }
 
-// c's picture, clipped, at its place on the screen
-static void draw_picture(struct client *c)
+// c's picture, clipped, at its place on the screen, with its bottom (and top) corners rounded to radius r
+static void draw_picture(struct client *c, int r, bool top)
 {
-    int right = c->x + (int)c->w;
+    const unsigned char *m = r > 0 ? corner_mask(r) : NULL;
+    int right = c->x + (int)c->w, bottom = c->y + (int)c->h;
     int x0 = c->x < xlo ? xlo : c->x, x1 = right > xhi ? xhi : right;
-    int y0 = c->y < lo ? lo : c->y, y1 = c->y + (int)c->h > hi ? hi : c->y + (int)c->h;
+    int y0 = c->y < lo ? lo : c->y, y1 = bottom > hi ? hi : bottom;
     for (int y = y0; y < y1 && x0 < x1; y++)
-        memcpy(&back[y * screen.width + x0], &c->frame[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
+    {
+        uint32_t *to = &back[y * screen.width];
+        const uint32_t *from = &c->frame[(y - c->y) * c->w];
+        int row = top && y - c->y < r ? y - c->y : bottom - 1 - y;
+        if (row >= r)
+        {
+            memcpy(&to[x0], &from[x0 - c->x], (x1 - x0) * 4);
+            continue;
+        }
+        for (int x = x0; x < x1; x++)
+        {
+            int col = x - c->x < right - 1 - x ? x - c->x : right - 1 - x;
+            to[x] = col < r ? mix(to[x], from[x - c->x], m[row * r + col]) : from[x - c->x];
+        }
+    }
+}
+
+// the shadow of a frame with corners of radius r, but not under its opaque part; strength is in quarters
+static void draw_shadow(int x0, int y0, int x1, int y1, int r, int strength)
+{
+    if (shadow_reach() == 0)
+        return;
+    for (int k = 0; k < 3; k++)
+    {
+        int g = SC(shadow_grows[k]), left = x0 - g, right = x1 + g, top = y0 - g + SHADOW_DOWN, bottom = y1 + g + SHADOW_DOWN;
+        int R = r + g > 64 ? 64 : r + g;
+        unsigned a = theme->shadow_alpha * shadow_parts[k] * strength / 28;
+        const unsigned char *m = corner_mask(R);
+        for (int y = top < lo ? lo : top; y < bottom && y < hi; y++)
+        {
+            int row = y - top < R ? y - top : bottom - 1 - y < R ? bottom - 1 - y : R;
+            int inset = y < y0 + r || y >= y1 - r ? r : 0;
+            int in = y < y0 || y >= y1 ? right : x0 + inset, out = in == right ? right : x1 - inset; // the frame covers these
+            for (int x = left < xlo ? xlo : left; x < right && x < xhi; x++)
+            {
+                if (x >= in && x < out && (x = out) >= xhi)
+                    break;
+                int col = x - left < right - 1 - x ? x - left : right - 1 - x;
+                unsigned keep = 256 - (row < R && col < R ? a * m[row * R + col] / 255 : a);
+                uint32_t p = back[y * screen.width + x];
+                back[y * screen.width + x] = ((p & 0xFF00FF) * keep >> 8 & 0xFF00FF) | ((p & 0x00FF00) * keep >> 8 & 0x00FF00);
+            }
+        }
+    }
+}
+
+// the dock, a popup, the candidates: a picture with rounded corners and a 1 px outline around it
+static void draw_framed(struct client *c, int r)
+{
+    if (c->dock || c->popup)
+        draw_shadow(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, c->popup ? 5 : 4); // a menu's is stronger
+    fill_round(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, true, true, theme->outline);
+    draw_picture(c, r - 1, true);
+}
+
+static int window_radius(const struct client *c)
+{
+    return c->maximized ? 0 : SC(THEME_RADIUS_WINDOW);
 }
 
 // the centres of a window's three controls (close, minimize, maximize) and the bar's middle
@@ -464,11 +537,13 @@ static void draw_window(struct client *c, bool top)
     int left = c->x - 1, right = c->x + (int)c->w + 1, ytop = c->y - BAR - 1, ybot = c->y + (int)c->h + 1;
     uint32_t bar = top ? theme->title_focused : theme->title_unfocused;
     // the outline, the bar inside it with the line under it, then the picture
-    // shortcut: only the top corners are round; rounding the bottom ones would hide the program's corner pixels
-    fill_round(left, ytop, right, ybot, SC(THEME_RADIUS_WINDOW), true, false, theme->outline);
-    fill_round(left + 1, ytop + 1, right - 1, c->y - 1, SC(THEME_RADIUS_WINDOW) - 1, true, false, bar);
+    int r = window_radius(c);
+    if (!c->maximized)
+        draw_shadow(left, ytop, right, ybot, r, 4);
+    fill_round(left, ytop, right, ybot, r, true, true, theme->outline);
+    fill_round(left + 1, ytop + 1, right - 1, c->y - 1, r ? r - 1 : 0, true, false, bar);
     fill(c->x, c->y - 1, c->x + (int)c->w, c->y, theme->title_line);
-    draw_picture(c);
+    draw_picture(c, r ? r - 1 : 0, false);
 
     bool hover = hover_controls == (int)(c - clients);
     const uint32_t on[3] = { theme->close, theme->minimize, theme->maximize };
@@ -476,18 +551,22 @@ static void draw_window(struct client *c, bool top)
     for (int i = 0; i < 3; i++)
     {
         int cx = control_x(c, i), cy = bar_mid(c);
-        fill_circle(cx, cy, SC(THEME_CONTROL_D), top || hover ? on[i] : theme->control_off);
+        bool pressed = pressed_idx == (int)(c - clients) && pressed_control == i;
+        uint32_t face = top || hover ? on[i] : theme->control_off;
+        fill_circle(cx, cy, SC(THEME_CONTROL_D), pressed ? mix(face, 0, 38) : face); // 15 % darker
         if (!hover)
             continue;
+        int arm = SC(3), thick = ui_scale >= 6 ? 2 : 1;
         if (i == 0) // ×
-            for (int k = -3; k <= 3; k++)
+            for (int k = -arm; k <= arm; k++)
             {
-                fill(cx + k, cy + k, cx + k + 1, cy + k + 1, glyph[i]);
-                fill(cx + k, cy - k, cx + k + 1, cy - k + 1, glyph[i]);
+                fill(cx + k, cy + k, cx + k + thick, cy + k + 1, glyph[i]);
+                fill(cx + k, cy - k, cx + k + thick, cy - k + 1, glyph[i]);
             }
-        fill(cx - 3, cy, cx + 4, cy + 1, glyph[i]); // – (and +'s bar; × gets its middle again)
+        else // – and +'s bar
+            fill(cx - arm, cy, cx + arm + 1, cy + thick, glyph[i]);
         if (i == 2)
-            fill(cx, cy - 3, cx + 1, cy + 4, glyph[i]);
+            fill(cx, cy - arm, cx + thick, cy + arm + 1, glyph[i]);
     }
 
     // the title, centred on the window with room kept for the controls, cut with "..." if too long
@@ -495,11 +574,13 @@ static void draw_window(struct client *c, bool top)
     {
         size_t n = strlen(c->title);
         int room = right - left - 2 * SC(THEME_TITLE_RESERVE);
-        bool cut = false;
+        bool cut = false, centred = title_width(c->title, n) <= room;
+        if (!centred) // a small dialog's: what is right of the controls
+            room = right - left - SC(THEME_TITLE_RESERVE) - SC(12);
         while (n > 0 && title_width(c->title, n) + (cut ? title_width("...", 3) : 0) > room)
             do n--; while (cut = true, n > 0 && (c->title[n] & 0xC0) == 0x80);
         int w = title_width(c->title, n) + (cut ? title_width("...", 3) : 0);
-        int x = left + (right - left - w) / 2, y = c->y - BAR + (SC(THEME_TITLE_H) - SC(16)) / 2 + 1;
+        int x = centred ? left + (right - left - w) / 2 : left + SC(THEME_TITLE_RESERVE), y = c->y - BAR + (SC(THEME_TITLE_H) - SC(16)) / 2 + 1;
         uint32_t fg = top ? theme->text_strong : theme->text_muted;
         if (room > 0)
         {
@@ -536,7 +617,9 @@ static void compose(void)
     for (; first >= 0; first--)
     {
         struct client *c = &clients[order[first]];
-        if (c->x <= xlo && c->y <= lo && c->x + (int)c->w >= xhi && c->y + (int)c->h >= hi)
+        int r = window_radius(c); // its bottom corners show what is below
+        if (c->x <= xlo && c->y <= lo && c->x + (int)c->w >= xhi && c->y + (int)c->h >= hi
+            && (hi <= c->y + (int)c->h - r || (xlo >= c->x + r && xhi <= c->x + (int)c->w - r)))
             break;
     }
     if (first >= 0 && !locked)
@@ -549,39 +632,36 @@ static void compose(void)
     for (int i = first < 0 ? 0 : first; !locked && i < norder; i++)
     {
         struct client *c = &clients[order[i]];
-        if (c->x - 1 < xhi && c->x + (int)c->w + 1 > xlo && c->y - BAR - 1 < hi && c->y + (int)c->h + 1 > lo)
+        int e = 1 + shadow_reach();
+        if (c->x - e < xhi && c->x + (int)c->w + e > xlo && c->y - BAR - e < hi && c->y + (int)c->h + e > lo)
             draw_window(c, i == norder - 1);
     }
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
-        draw_picture(&clients[panel_idx]);
+        draw_picture(&clients[panel_idx], 0, false);
     if (dock_shown())
-        draw_picture(&clients[dock_idx]);
-    if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0)
-    {
-        struct client *p = &clients[popup_idx];
-        fill(p->x - 1, p->y - 1, p->x + (int)p->w + 1, p->y + (int)p->h + 1, theme->outline);
-        draw_picture(p);
-    }
+        draw_framed(&clients[dock_idx], SC(14));
+    for (int i = 0; !locked && i < npopups; i++)
+        if (clients[popups[i]].w > 0)
+            draw_framed(&clients[popups[i]], SC(THEME_RADIUS_MENU));
+    if (!locked && tip_idx >= 0 && clients[tip_idx].w > 0)
+        draw_framed(&clients[tip_idx], SC(THEME_RADIUS_ITEM));
     if (ime_visible()) // M39b: the input method's candidates
-    {
-        struct client *m = &clients[ime_idx];
-        fill(m->x - 1, m->y - 1, m->x + (int)m->w + 1, m->y + (int)m->h + 1, theme->outline);
-        draw_picture(m);
-    }
+        draw_framed(&clients[ime_idx], SC(THEME_RADIUS_MENU));
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
-        draw_picture(&clients[lock_idx]);
+        draw_picture(&clients[lock_idx], 0, false);
+    title_font_ready();
     if (note[0] && !locked)
     {
-        int w = (int)strlen(note) * 8 + 16, x = (int)screen.width - w - 10, y = top_edge() + 8;
-        fill_round(x - 1, y - 1, x + w + 1, y + 27, THEME_RADIUS_MENU, true, true, theme->outline);
-        fill_round(x, y, x + w, y + 26, THEME_RADIUS_MENU - 1, true, true, theme->menu);
-        draw_text(x + 8, y + 5, note, x + w, theme->text);
+        int w = title_width(note, sizeof(note)) + SC(24), x = (int)screen.width - w - 10, y = top_edge() + 8;
+        fill_round(x - 1, y - 1, x + w + 1, y + SC(26) + 1, SC(THEME_RADIUS_MENU), true, true, theme->outline);
+        fill_round(x, y, x + w, y + SC(26), SC(THEME_RADIUS_MENU) - 1, true, true, theme->menu);
+        draw_title(x + SC(12), y + SC(6), note, sizeof(note), theme->text, theme->menu);
     }
     if (drag_src >= 0 && !locked) // the label of what is being dragged, by the pointer
     {
-        int len = (int)strlen(drag_label) * 8;
-        fill(px + 10, py + 10, px + 14 + len, py + 30, theme->menu);
-        draw_text(px + 12, py + 12, drag_label, screen.width, theme->text);
+        int w = title_width(drag_label, sizeof(drag_label)) + SC(12);
+        fill_round(px + 10, py + 10, px + 10 + w, py + 10 + SC(20), SC(THEME_RADIUS_ITEM), true, true, theme->menu);
+        draw_title(px + 10 + SC(6), py + 10 + SC(3), drag_label, sizeof(drag_label), theme->text, theme->menu);
     }
     draw_pointer();
 }
@@ -618,7 +698,7 @@ static void show_note(const char *text)
     snprintf(note, sizeof(note), "%s", text);
     note_until = now_ms() + 4000;
     reader_send(READER_THEN, note);
-    dirty(top_edge() + 7, top_edge() + 36);
+    dirty(top_edge() + 7, top_edge() + 10 + SC(26));
 }
 
 // ---- clients ----
@@ -646,6 +726,15 @@ static void tell_panel(int idx, bool open)
     send_event(&clients[panel_idx], WM_WINDOW, idx, open ? (clients[idx].minimized ? 2 : 1) : 0, idx == focused, clients[idx].title);
 }
 
+// a menu item to the panel: as many events as its text needs
+static void tell_menu(int idx, int item)
+{
+    const char *s = clients[idx].menus[item];
+    size_t n = strlen(s);
+    for (size_t at = 0; at == 0 || at < n; at += 23)
+        send_event(&clients[panel_idx], WM_MENU, item, idx, at ? 2 : 0, s + at);
+}
+
 // M37b: the panel shows window idx's menus (-1: none)
 static void show_menus(int idx)
 {
@@ -654,7 +743,7 @@ static void show_menus(int idx)
         return;
     send_event(&clients[panel_idx], WM_MENU, -1, idx, 0, NULL);
     for (int i = 0; idx >= 0 && i < clients[idx].nmenus; i++)
-        send_event(&clients[panel_idx], WM_MENU, i, idx, 0, clients[idx].menus[i]);
+        tell_menu(idx, i);
 }
 
 // tells the window that lost the top, and the one that got it (WM_FOCUS)
@@ -695,6 +784,34 @@ static void raise_window(int idx)
     update_focus();
 }
 
+static void drop_popup(int idx)
+{
+    int j = 0;
+    for (int i = 0; i < npopups; i++)
+        if (popups[i] != idx)
+            popups[j++] = popups[i];
+    npopups = j;
+    dirty_window(&clients[idx]);
+}
+
+// asks the popups to close that were not opened from popup `keep` (or from one before it); -1: all of them
+static void close_popups(int keep)
+{
+    while (npopups > 0 && popups[npopups - 1] != keep)
+    {
+        tell(&clients[popups[npopups - 1]], WM_CLOSE, 0, 0, 0);
+        drop_popup(popups[npopups - 1]);
+    }
+}
+
+static int popup_at(int x, int y)
+{
+    for (int i = npopups - 1; i >= 0 && !locked; i--)
+        if (clients[popups[i]].w > 0 && in_picture(&clients[popups[i]], x, y))
+            return popups[i];
+    return -1;
+}
+
 static void forget(int idx)
 {
     struct client *c = &clients[idx];
@@ -726,14 +843,14 @@ static void forget(int idx)
     munmap(c->pixels, c->size);
     free(c->frame);
     c->pid = 0;
-    c->w = 0;
     c->lock = false;
+    if (idx == tip_idx)
+        tip_idx = -1;
+    if (idx == pressed_idx)
+        pressed_idx = -1;
+    drop_popup(idx);
+    c->w = 0;
     c->popup = false;
-    if (idx == popup_idx)
-    {
-        popup_idx = -1;
-        dirty(0, screen.height);
-    }
     if (idx == drag_src)
         drag_src = -1;
     if (idx == lock_idx)
@@ -796,6 +913,7 @@ static void maximize(int idx, bool on)
         return;
     dirty_window(c);
     c->maximized = on;
+    c->pinned = 0;
     if (on)
     {
         c->sx = c->x; c->sy = c->y; c->sw = c->w; c->sh = c->h;
@@ -920,6 +1038,9 @@ static void accept_window(void)
     int conn = accept(listener, NULL, NULL);
     if (conn < 0)
         return;
+    for (int i = 0; i < MAX_CLIENTS; i++) // what its program asked before it (WM_REQ_POPUP_AT)
+        if (clients[i].pid != 0)
+            read_requests(i);
     for (int idx = 0; idx < MAX_CLIENTS; idx++)
         if (clients[idx].pid == 0)
         {
@@ -967,8 +1088,7 @@ static int spawn_line(const char *line)
 // M32c: the lock screen is `lock`, started by wm (so nothing else can claim the part); false if it can't start
 static bool start_lock(void)
 {
-    if (popup_idx >= 0)
-        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0);
+    close_popups(-1);
     drag_src = -1;
     int idx = spawn_line("lock");
     if (idx < 0)
@@ -980,39 +1100,57 @@ static bool start_lock(void)
     return true;
 }
 
-// where a window's picture goes the first time it is shown: the middle of the screen if it is the
-// only one, else a step below the one before
+static int clamp(int v, int least, int most) { return v < least || most < least ? least : v > most ? most : v; }
+
+// where a window's picture goes the first time it is shown: the middle of the work area, each next one 24 px right and
+// down of the one before until it would leave the area
 static void place(struct client *c)
 {
+    int sw = (int)screen.width, sh = (int)screen.height, w = (int)c->w, h = (int)c->h;
     if (c->popup)
     {
-        c->x = px + (int)c->w > (int)screen.width ? (int)screen.width - (int)c->w : px;
-        c->y = py + (int)c->h > (int)screen.height ? (int)screen.height - (int)c->h : py;
-        c->x = c->x < 0 ? 0 : c->x;
-        c->y = c->y < 0 ? 0 : c->y;
+        struct anchor a = c->anchor;
+        if (!a.set || clients[a.parent].pid == 0)
+            a = (struct anchor){ .x = px, .y = py, .side = 'p' };
+        else
+            a.x += clients[a.parent].x, a.y += clients[a.parent].y;
+        int right = a.x + a.w, below = a.y + a.h;
+        if (a.side == 'r' || a.side == 'l') // beside it: a submenu
+        {
+            bool fits_right = right + w <= sw, fits_left = a.x - w >= 0;
+            c->x = a.side == 'r' ? (fits_right || !fits_left ? right : a.x - w) : (fits_left || !fits_right ? a.x - w : right);
+            c->y = a.y;
+        }
+        else if (a.side == 'a') // over its middle
+            c->x = a.x + (a.w - w) / 2, c->y = a.y - h < 0 ? below : a.y - h;
+        else
+        {
+            c->x = a.side == 'B' ? right - w : a.side == 'p' && a.x + w > sw ? a.x - w : a.x;
+            c->y = below + h > sh && a.y - h >= 0 ? a.y - h : below;
+        }
+        c->x = clamp(c->x, SC(6), sw - w - SC(6));
+        c->y = clamp(c->y, 0, sh - h);
         return;
     }
     if (c->lock)
     {
-        c->x = ((int)screen.width - (int)c->w) / 2;
-        c->y = ((int)screen.height - (int)c->h) / 2;
+        c->x = (sw - w) / 2;
+        c->y = (sh - h) / 2;
         return;
     }
-    int edge = top_edge() + BAR;
-    if (norder == 0)
-    {
-        c->x = ((int)screen.width - (int)c->w) / 2;
-        c->y = edge + (bottom_edge() - edge - (int)c->h) / 2;
-    }
-    else
-    {
-        c->x = 40 + 30 * (norder % 8);
-        c->y = edge + 20 + 30 * (norder % 8);
-    }
-    if (c->x < 0)
-        c->x = 0;
-    if (c->y < edge)
-        c->y = edge;
+    static int step;
+    int edge = top_edge() + BAR, x = (sw - w) / 2, y = edge + (bottom_edge() - edge - h) / 2;
+    step = norder == 0 ? 0 : step + SC(24);
+    if (x + step + w > sw || y + step + h > bottom_edge())
+        step = 0;
+    c->x = x + step < 0 ? 0 : x + step;
+    c->y = y + step < edge ? edge : y + step;
+}
+
+static void place_dock(struct client *c) // centred at the bottom, whatever its size
+{
+    c->x = ((int)screen.width - (int)c->w) / 2;
+    c->y = (int)screen.height - (int)c->h - DOCK_GAP - 1;
 }
 
 // ---- the input method (M39b) ----
@@ -1091,14 +1229,24 @@ static void present(int idx, const struct wm_request *r)
         if (!same && c->w > 0)
             dirty_window(c); // where it was, if it shrinks
         bool first = c->w == 0;
+        bool grew = !first && !c->panel && !c->popup && !c->maximized && !c->pinned && sizing != idx;
+        bool over_x = grew && r->width > c->w && c->x + (int)c->w <= (int)screen.width && c->x + (int)r->width > (int)screen.width;
+        bool over_y = grew && r->height > c->h && c->y + (int)c->h <= bottom_edge() && c->y + (int)r->height > bottom_edge();
         c->w = r->width;
         c->h = r->height;
+        if (over_x) // it grew past the screen's edge by itself (a new scale): back as far as there is room
+            c->x = c->w < screen.width ? (int)(screen.width - c->w) / 2 : 0;
+        if (over_y)
+            c->y = clamp(bottom_edge() - (int)c->h, top_edge() + BAR, (int)screen.height);
         if (first && !c->panel)
             place(c);
-        if (c->dock && !same) // centred at the bottom, whatever its size
+        if (c->pinned & 4)
+            c->x = c->pin_x - (int)c->w;
+        if (c->pinned & 8)
+            c->y = c->pin_y - (int)c->h;
+        if (c->dock && !same)
         {
-            c->x = ((int)screen.width - (int)c->w) / 2;
-            c->y = (int)screen.height - (int)c->h - DOCK_GAP;
+            place_dock(c);
             dirty(0, screen.height); // the work area changed
         }
         if (same)
@@ -1201,13 +1349,26 @@ static void read_requests(int idx)
                 show_note(r.text);
                 break;
             case WM_REQ_POPUP:
-                if (c->w == 0 && !c->panel && !c->lock && idx != popup_idx)
+                if (c->w == 0 && !c->panel && !c->lock && !c->popup)
                 {
-                    if (popup_idx >= 0)
-                        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0);
-                    popup_idx = idx;
                     c->popup = true;
+                    c->keys = r.width == 1;
+                    c->tip = r.width == 2;
+                    c->anchor = next_anchor;
+                    next_anchor.set = false;
+                    if (c->tip)
+                    {
+                        tip_idx = idx;
+                        break;
+                    }
+                    close_popups(c->anchor.set ? c->anchor.parent : -1);
+                    if (npopups == (int)(sizeof(popups) / sizeof(popups[0])))
+                        close_popups(-1);
+                    popups[npopups++] = idx;
                 }
+                break;
+            case WM_REQ_POPUP_AT:
+                next_anchor = (struct anchor){ true, idx, (int)r.width, (int)r.height, (int)r.y0, (int)r.y1, r.text[0] };
                 break;
             case WM_REQ_DRAG:
                 if (grab == idx && (buttons & 1) && !locked) // only while its left button is down
@@ -1271,7 +1432,7 @@ static void read_requests(int idx)
                 {
                     snprintf(c->menus[c->nmenus], sizeof(c->menus[0]), "%s", r.text);
                     if (menus_shown == idx && panel_idx >= 0)
-                        send_event(&clients[panel_idx], WM_MENU, c->nmenus, idx, 0, c->menus[c->nmenus]);
+                        tell_menu(idx, c->nmenus);
                     c->nmenus++;
                 }
                 else if (r.y0 == 1 && menus_shown == idx)
@@ -1360,35 +1521,44 @@ static int window_at(int x, int y)
     for (int i = norder - 1; i >= 0; i--)
     {
         struct client *c = &clients[order[i]];
-        if (x >= c->x - BORDER && x < c->x + (int)c->w + BORDER && y >= c->y - BAR && y < c->y + (int)c->h + BORDER)
+        if (x >= c->x - BORDER && x < c->x + (int)c->w + BORDER && y >= c->y - BAR - BORDER && y < c->y + (int)c->h + BORDER)
             return order[i];
     }
     return -1;
 }
 
-// what the frame under the pointer is for: 1 right edge, 2 bottom, 3 both (a corner), 0 neither
+// the edges the pointer is at (sizing_mode's bits), 0 for none: 3 px to each side of the outline
 static int edge_at(struct client *c, int x, int y)
 {
-    if (c->maximized || y < c->y || in_picture(c, x, y))
+    int left = x - (c->x - 1), right = c->x + (int)c->w - x, top = y - (c->y - BAR - 1), bottom = c->y + (int)c->h - y;
+    if (c->maximized || (left >= 3 && right >= 3 && top >= 3 && bottom >= 3))
         return 0;
-    return (x >= c->x + (int)c->w ? 1 : 0) | (y >= c->y + (int)c->h ? 2 : 0);
+    int near_x = top < 3 || bottom < 3 ? CORNER : 3, near_y = left < 3 || right < 3 ? CORNER : 3;
+    return (right < near_x ? 1 : left < near_x ? 4 : 0) | (bottom < near_y ? 2 : top < near_y ? 8 : 0);
+}
+
+static int edge_shape(int mode)
+{
+    return mode == 1 || mode == 4 ? SHAPE_WE : mode == 2 || mode == 8 ? SHAPE_NS : mode == 3 || mode == 12 ? SHAPE_NWSE
+           : mode ? SHAPE_NESW : SHAPE_ARROW;
 }
 
 static int cursor_wanted(void)
 {
     if (sizing >= 0)
-        return sizing_mode == 1 ? SHAPE_WE : sizing_mode == 2 ? SHAPE_NS : SHAPE_NWSE;
+        return edge_shape(sizing_mode);
     if (dragging >= 0)
         return SHAPE_ARROW;
+    if (popup_at(px, py) >= 0)
+        return clients[popup_at(px, py)].cursor;
     if (shell_at(px, py) >= 0)
         return clients[shell_at(px, py)].cursor;
     int t = window_at(px, py);
     if (t < 0)
         return SHAPE_ARROW;
-    if (in_picture(&clients[t], px, py))
+    if (locked || (in_picture(&clients[t], px, py) && !edge_at(&clients[t], px, py)))
         return clients[t].cursor;
-    int mode = edge_at(&clients[t], px, py);
-    return mode == 1 ? SHAPE_WE : mode == 2 ? SHAPE_NS : mode == 3 ? SHAPE_NWSE : SHAPE_ARROW;
+    return edge_shape(edge_at(&clients[t], px, py));
 }
 
 // the shape as the host's 64x64 ARGB pointer: X black with a white outline (the arrow has its own white)
@@ -1470,10 +1640,7 @@ static void set_resolution(const char *mode)
         if (c->pid == 0 || c->w == 0)
             continue;
         if (c->dock)
-        {
-            c->x = ((int)screen.width - (int)c->w) / 2;
-            c->y = (int)screen.height - (int)c->h - DOCK_GAP;
-        }
+            place_dock(c);
         else if (c->panel)
             tell(c, WM_RESIZE, screen.width, c->h, 0);
         else if (c->maximized)
@@ -1515,9 +1682,11 @@ static void pointer_moved(int old_x, int old_y)
     if (sizing >= 0)
     {
         struct client *c = &clients[sizing];
-        int nw = (int)size_w + (sizing_mode & 1 ? px - size_px : 0), nh = (int)size_h + (sizing_mode & 2 ? py - size_py : 0);
+        int dx = px - size_px, dy = py - size_py, tallest = sizing_mode & 8 ? c->pin_y - top_edge() - BAR : (int)screen.height - c->y;
+        int nw = (int)size_w + (sizing_mode & 1 ? dx : sizing_mode & 4 ? -dx : 0);
+        int nh = (int)size_h + (sizing_mode & 2 ? dy : sizing_mode & 8 ? -dy : 0);
         nw = nw < THEME_MIN_W ? THEME_MIN_W : nw > (int)screen.width ? (int)screen.width : nw;
-        nh = nh < THEME_MIN_H ? THEME_MIN_H : nh > (int)screen.height - c->y ? (int)screen.height - c->y : nh;
+        nh = nh < THEME_MIN_H ? THEME_MIN_H : nh > tallest ? tallest : nh;
         static int asked_w, asked_h;
         if (nw != asked_w || nh != asked_h) // the program redraws and presents; until then the window keeps its size
         {
@@ -1527,14 +1696,20 @@ static void pointer_moved(int old_x, int old_y)
         }
     }
     update_cursor();
+    if (dragging >= 0 && clients[dragging].maximized && abs(px - size_px) < 4 && abs(py - size_py) < 4)
+        return; // not yet dragged off
     if (dragging >= 0)
     {
         struct client *c = &clients[dragging];
+        if (c->maximized) // back to its size, with the pointer as far along the bar as it was
+        {
+            drag_dx = (int)((long)drag_dx * c->sw / (c->w ? c->w : 1));
+            maximize(dragging, false);
+        }
         dirty_window(c);
-        c->x = px - drag_dx;
-        c->y = py - drag_dy;
-        if (c->y < top_edge() + BAR) // never under the panel
-            c->y = top_edge() + BAR;
+        int w = c->w == (uint32_t)screen.width ? (int)c->sw : (int)c->w;
+        c->x = clamp(px - drag_dx, SC(40) - w, (int)screen.width - SC(40)); // some of the bar stays in reach
+        c->y = clamp(py - drag_dy, top_edge() + BAR, (int)screen.height);   // and never under the panel
         dirty_window(c);
     }
 }
@@ -1544,15 +1719,12 @@ static void pointer_moved(int old_x, int old_y)
 // it (a double click maximizes), or on its edge resizes it
 static void click(bool left)
 {
-    if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0) // M32b
+    if (popup_at(px, py) >= 0) // M32b
     {
-        if (in_picture(&clients[popup_idx], px, py))
-        {
-            grab = popup_idx;
-            return;
-        }
-        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0); // a click elsewhere: the click goes on
+        grab = popup_at(px, py);
+        return;
     }
+    close_popups(-1); // a click elsewhere: the click goes on
     if (shell_at(px, py) >= 0)
     {
         grab = shell_at(px, py);
@@ -1563,24 +1735,25 @@ static void click(bool left)
         return;
     struct client *c = &clients[idx];
     int control = left && py < c->y ? control_at(c, px, py) : -1;
-    if (control == 0) // the controls act on a back window without raising it
-        return tell(c, WM_CLOSE, 0, 0, 0);
-    if (control == 1)
-        return minimize_window(idx);
-    if (control == 2)
-        return maximize(idx, !c->maximized);
+    if (control >= 0) // it acts when the button goes up over it (release_control), without raising a back window
+    {
+        pressed_idx = idx;
+        pressed_control = control;
+        return dirty_bar(c);
+    }
     if (left && idx != top())
         raise_window(idx);
-    if (in_picture(c, px, py))
+    int edge = left && !locked ? edge_at(c, px, py) : 0;
+    if (in_picture(c, px, py) && !edge)
     {
         grab = idx;
         return;
     }
     if (!left)
         return;
-    if (py < c->y) // the bar
+    if (py < c->y && !edge) // the bar
     {
-        if (bar_click_idx == idx && now_ms() - bar_click_ms < 400)
+        if (bar_click_idx == idx && now_ms() - bar_click_ms < double_click_ms)
         {
             bar_click_idx = -1;
             maximize(idx, !c->maximized);
@@ -1589,18 +1762,21 @@ static void click(bool left)
         {
             bar_click_idx = idx;
             bar_click_ms = now_ms();
-            if (!c->maximized)
-            {
-                dragging = idx;
-                drag_dx = px - c->x;
-                drag_dy = py - c->y;
-            }
+            dragging = idx;
+            drag_dx = px - c->x;
+            drag_dy = py - c->y;
+            size_px = px;
+            size_py = py;
+            c->pinned = 0;
         }
     }
-    else if (edge_at(c, px, py))
+    else if (edge)
     {
         sizing = idx;
-        sizing_mode = edge_at(c, px, py);
+        sizing_mode = edge;
+        c->pinned = edge & 12;
+        c->pin_x = c->x + (int)c->w;
+        c->pin_y = c->y + (int)c->h;
         size_px = px;
         size_py = py;
         size_w = c->w;
@@ -1608,11 +1784,28 @@ static void click(bool left)
     }
 }
 
+static void release_control(void)
+{
+    int idx = pressed_idx;
+    if (idx < 0)
+        return;
+    pressed_idx = -1;
+    struct client *c = &clients[idx];
+    dirty_bar(c);
+    if (window_at(px, py) != idx || control_at(c, px, py) != pressed_control)
+        return; // the pointer left it: nothing
+    if (pressed_control == 0)
+        tell(c, WM_CLOSE, 0, 0, 0);
+    else if (pressed_control == 1)
+        minimize_window(idx);
+    else
+        maximize(idx, !c->maximized);
+}
+
 // the wheel turned: to the window under the pointer
 static void scroll(int notches)
 {
-    int t = !locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py) ? popup_idx
-            : shell_at(px, py) >= 0 ? shell_at(px, py) : window_at(px, py);
+    int t = popup_at(px, py) >= 0 ? popup_at(px, py) : shell_at(px, py) >= 0 ? shell_at(px, py) : window_at(px, py);
     if (t >= 0 && py >= clients[t].y)
         tell(&clients[t], WM_SCROLL, notches, px - clients[t].x, py - clients[t].y);
 }
@@ -1621,13 +1814,13 @@ static void scroll(int notches)
 static void report_pointer(void)
 {
     int t = -1;
-    if (grab >= 0) // also for the release: it is cleared after this
+    if (popup_at(px, py) >= 0) // also while the button is down that opened the menu: press, drag, release
+        t = popup_at(px, py);
+    else if (grab >= 0) // also for the release: it is cleared after this
         t = grab;
-    else if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
-        t = popup_idx;
     else if (shell_at(px, py) >= 0)
         t = shell_at(px, py);
-    else if (dragging < 0 && sizing < 0 && top() >= 0 && window_at(px, py) == top() && in_picture(&clients[top()], px, py))
+    else if (dragging < 0 && sizing < 0 && pressed_idx < 0 && top() >= 0 && window_at(px, py) == top() && in_picture(&clients[top()], px, py))
         t = top();
     if (pointer_in >= 0 && pointer_in != t && clients[pointer_in].pid != 0)
         tell(&clients[pointer_in], WM_POINTER, -1, -1, 0); // it left that window
@@ -1646,19 +1839,28 @@ static long long now_ms(void)
 static int key_mods; // 1 shift, 2 caps lock, 4 AltGr
 static bool ctrl, alt;
 
+// who gets the keys: the open menu, if it wants them, else the top window
+static int key_target(void)
+{
+    return !locked && npopups > 0 && clients[popups[npopups - 1]].keys ? popups[npopups - 1] : top();
+}
+
 // a key press or release to the top window, with its text (M39b: a press to the input method while it is on)
 static void send_key(int code, bool pressed)
 {
-    if (top() < 0)
+    int target = key_target();
+    if (target < 0)
         return;
-    struct client *c = &clients[top()];
+    struct client *c = &clients[target];
     static struct layout_keys keys; // M39a: a dead key or Compose waiting for the next key
     char both[24];
     const char *text = pressed ? layout_text(layout, code, key_mods & 1, key_mods >> 1 & 1, key_mods >> 2 & 1) : "";
     if (pressed)
         text = layout_feed(&keys, code, text, both);
     bool modifier = code == 42 || code == 54 || code == 29 || code == 97 || code == 56 || code == 100 || code == 58;
-    if (ime_on && ime_idx >= 0 && pressed && !locked && !modifier && !ctrl && !alt && code != 15)
+    if (modifier && !pressed && target != top() && top() >= 0) // it may have seen the press, before the menu opened
+        tell(&clients[top()], WM_KEY, code, 0, 1);
+    if (ime_on && ime_idx >= 0 && pressed && !locked && target == top() && !modifier && !ctrl && !alt && code != 15)
         c = &clients[ime_idx];
     send_event(c, WM_KEY, code, pressed, 1, text);
 }
@@ -1675,7 +1877,7 @@ static int repeat_tick(void)
     if (repeat_code == 0)
         return -1;
     long long now = now_ms();
-    if (repeat_target != top())
+    if (repeat_target != key_target())
     {
         repeat_code = 0;
         return -1;
@@ -1697,8 +1899,8 @@ static void finish_drag(void)
     int src = drag_src, t = -1;
     drag_src = -1;
     dirty_pointer(px, py);
-    if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
-        t = popup_idx;
+    if (popup_at(px, py) >= 0)
+        t = popup_at(px, py);
     else if (shell_at(px, py) < 0)
         t = window_at(px, py);
     if (t >= 0 && t != src && in_picture(&clients[t], px, py))
@@ -1801,6 +2003,11 @@ static void read_settings(void)
         theme = want;
         dirty(0, screen.height);
     }
+    if (shadows != (vel_setting_int("shadow", 1) != 0))
+    {
+        shadows = !shadows;
+        dirty(0, screen.height);
+    }
     if (getenv("HOME"))
         run_reader(vel_setting_int("reader", 0) == 1);
     char hex[16];
@@ -1812,11 +2019,15 @@ static void read_settings(void)
         wallpaper = c & 0xFFFFFF;
         dirty(0, screen.height);
     }
+    if (vel_setting("layout", word, sizeof(word), "") && layout_find(word) >= 0) // else /etc/keymap's
+        layout = layout_find(word);
     vel_setting("wallpaper-image", pic, sizeof(pic), "");
     if (strcmp(pic, wall_path) != 0)
         load_wall(pic);
     long v = vel_setting_int("lock-idle", 0);
     idle_secs = v > 0 && v < 100000 ? (int)v : 0;
+    v = vel_setting_int("double-click", 400);
+    double_click_ms = v >= 150 && v <= 1500 ? (int)v : 400;
     v = vel_setting_int("key-delay", 400);
     repeat_delay = v >= 100 && v <= 2000 ? (int)v : 400;
     v = vel_setting_int("key-rate", 35);
@@ -1907,9 +2118,11 @@ static bool handle_input(void)
                 if (e->value)
                     click(e->code == SYS_BTN_LEFT);
                 if (e->code == SYS_BTN_LEFT && !e->value)
+                {
                     finish_drag();
-                if (e->code == SYS_BTN_LEFT && !e->value)
                     dragging = sizing = -1;
+                    release_control();
+                }
                 clicked = true;
             }
             else if (e->type == SYS_EV_KEY)
@@ -1955,10 +2168,10 @@ static bool handle_input(void)
                         ime_set(!ime_on);
                     continue;
                 }
-                if (e->code == 1 && popup_idx >= 0 && !locked) // Escape closes a popup (M32b)
+                if (e->code == 1 && npopups > 0 && !locked) // Escape closes a popup (M32b), a submenu before its menu
                 {
                     if (e->value == 1)
-                        tell(&clients[popup_idx], WM_CLOSE, 0, 0, 0);
+                        close_popups(npopups > 1 ? popups[npopups - 2] : -1);
                     continue;
                 }
                 if (e->code == KEY_SYSRQ)
@@ -1973,6 +2186,12 @@ static bool handle_input(void)
                         raise_window(order[0]);
                     continue;
                 }
+                if (alt && e->code == 62 && !locked) // Alt+F4
+                {
+                    if (e->value == 1 && top() >= 0)
+                        tell(&clients[top()], WM_CLOSE, 0, 0, 0);
+                    continue;
+                }
                 if (e->code == 42 || e->code == 54)
                     key_mods = e->value ? key_mods | 1 : key_mods & ~1;
                 else if (e->code == 100)
@@ -1982,10 +2201,10 @@ static bool handle_input(void)
                 if (e->value == 2) // the kernel's own repeat, if a device sends it: wm repeats
                     continue;
                 send_key(e->code, e->value != 0);
-                if (e->value && repeats(e->code) && top() >= 0)
+                if (e->value && repeats(e->code) && key_target() >= 0)
                 {
                     repeat_code = e->code;
-                    repeat_target = top();
+                    repeat_target = key_target();
                     repeat_due = now_ms() + repeat_delay;
                 }
                 else if (!e->value && e->code == repeat_code)
@@ -2089,6 +2308,9 @@ int main(int argc, char **argv)
 
     last_input_ms = now_ms();
     read_settings();
+    for (int i = 0; i < count; i++) // libvui leaves a window's menus to the panel then
+        if (strcmp(basename(programs[i][0]), "panel") == 0)
+            setenv("WM_PANEL", "1", 1);
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
             fprintf(stderr, "wm: cannot start %s\n", programs[i][0]);
@@ -2139,7 +2361,7 @@ int main(int argc, char **argv)
         if (note[0] && now_ms() >= note_until)
         {
             note[0] = '\0';
-            dirty(top_edge() + 7, top_edge() + 36);
+            dirty(top_edge() + 7, top_edge() + 10 + SC(26));
         }
         int idle = locked ? 0 : idle_seconds();
         if (idle > 0 && now_ms() - last_input_ms >= idle * 1000LL)

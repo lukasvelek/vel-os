@@ -441,5 +441,4 @@ As M26e lands, these messages can move from pipes to AF\_UNIX sockets without ch
 
 ### Open questions
 
-- Which font to ship. Inter is suggested, but anything OFL licensed with good small sizes works.
-- Whether the shadow stays on by default on slow machines.
+None. DejaVu Sans and DejaVu Sans Mono are shipped, and the shadow is on by default: a dragged frame takes about 0.7 ms more in QEMU without KVM (`shadow=0` in `~/.config/vel/settings` turns it off).

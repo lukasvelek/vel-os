@@ -764,8 +764,12 @@ static long count_on_screen(uint32_t colour)
     return found;
 }
 
-// test --wm-client N, run by wm: a 32x24 window of colour WM_TEST_COLOUR + N, which must show up
-// whole (wm's first windows don't overlap at this size). Waits until it's gone, to be beside the others
+// a 32x24 window's pixels, less those its round corners blend (radius 8: 18 of each; a window's upper ones are its bar's)
+#define ALL_BUT_CORNERS(corners) (32 * 24 - 20 * (corners))
+
+// test --wm-client N, run by wm: a 32x24 window of colour WM_TEST_COLOUR + N, which must show up: whole when it is alone
+// (N = 0), else at least the part that a window 24 px right of it and lower, and its shadow (14 px), leave. Waits, to be
+// beside the others
 static int wm_client(int n)
 {
     size_t size;
@@ -783,8 +787,9 @@ static int wm_client(int n)
     usleep(300000); // wm draws it
     long found = count_on_screen(WM_TEST_COLOUR + n);
     usleep(200000); // still there while the others look
-    printf(found == 32 * 24 ? "wm-client: ok\n" : "wm-client: %ld pixels, expected 768\n", found);
-    return found != 32 * 24;
+    int least = n == 0 ? ALL_BUT_CORNERS(2) : 8 * 24 - 20;
+    printf(found >= least ? "wm-client: ok\n" : "wm-client: %ld pixels, expected %d\n", found, least);
+    return found < least;
 }
 
 // the next WM_RESIZE (other events are skipped), waiting up to 2 s; 1 and *e, or 0
@@ -861,8 +866,9 @@ static int wm_two_client(void)
     usleep(300000);
     long a = count_on_screen(WM_TEST_COLOUR + 10), b = count_on_screen(WM_TEST_COLOUR + 11);
     wm_close_window(&second); // wm sees the end and drops the window
-    printf(a == 32 * 24 && b == 32 * 24 ? "wm-two: ok\n" : "wm-two: %ld and %ld pixels, expected 768 each\n", a, b);
-    return !(a == 32 * 24 && b == 32 * 24);
+    bool ok = a >= 8 * 24 - 20 && a < 24 * 24 && b >= ALL_BUT_CORNERS(2); // the second covers 9 columns of the first, its shadow 14
+    printf(ok ? "wm-two: ok\n" : "wm-two: %ld and %ld pixels\n", a, b);
+    return !ok;
 }
 
 static bool dnd_wait(const struct wm_window *w, int type, int ms, struct wm_event *out);
@@ -1272,7 +1278,7 @@ static int wm_dnd_client(void)
     uint32_t *p2 = wm_window_pixels(&two, &size2);
     for (int i = 0; i < 32 * 24; i++)
         p1[i] = p2[i] = WM_TEST_COLOUR + 14;
-    wm_window_present_rows(&one, 32, 24, 0, 0); // the first window is centred, the second at (70, 81) (a 31 px bar)
+    wm_window_present_rows(&one, 32, 24, 0, 0); // the first window is centred, the second 24 px right and down
     wm_window_present_rows(&two, 32, 24, 0, 0);
     usleep(200000);
     // M37a: the focused window's 30 px bar is TITLE_FOCUSED, and only its close control is CLOSE (dark or light palette)
@@ -1285,7 +1291,8 @@ static int wm_dnd_client(void)
     dnd_button(1);
     wm_window_send(&one, WM_REQ_DRAG, 0, "label");
     usleep(100000);
-    dnd_abs(80, 93);
+    int top = 31 + ((int)screen[1] - 31 - 24) / 2; // the first one's picture, under its 31 px bar
+    dnd_abs(screen[0] / 2 - 16 + 24 + 10, top + 24 + 12);
     usleep(100000);
     dnd_button(0);
     bool dropped = dnd_wait(&two, WM_DROP, 1000, &e);
@@ -1350,7 +1357,7 @@ static int wm_dnd_client(void)
             closedir(d);
     }
 
-    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen == 32 * 24 && closed && escaped && toast > 300 && shot && chrome;
+    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -1554,6 +1561,7 @@ static int vui_client(void)
     vui_window *win = vui_window_new("vui test", 0, 0);
     if (win == NULL)
         return printf("vui-client: no window\n"), 1;
+    setvbuf(stdout, NULL, _IOLBF, 0); // what it said shows even if it crashes
     vui_widget *root = vui_root(win);
     vui_widget *label = vui_label(root, "libvui");
     vui_widget *text = vui_textbox(root, 12);
@@ -1734,6 +1742,24 @@ static int vui_client(void)
         VCHECK(menu_picked == 1);
         vui_window_close(menu);
     }
+    // UI.md's menus: "-" puts a separator before an item, which Down skips; what follows a tab is its shortcut
+    static const char *const rich[] = { "one\tCtrl O", "-two", "three" };
+    struct vui_menu_item parsed[6];
+    VCHECK(vui_menu_items(rich, 3, parsed) == 4 && strcmp(parsed[0].text, "one") == 0 && strcmp(parsed[0].keys, "Ctrl O") == 0
+           && parsed[1].text == NULL && strcmp(parsed[2].text, "two") == 0 && parsed[2].id == 1);
+    menu_picked = -1;
+    menu = vui_menu("Menu", rich, 3, menu_done, NULL);
+    VCHECK(menu != NULL && vui_update(menu) == 0);
+    if (menu)
+    {
+        vui_key(menu, 108);
+        vui_key(menu, 108);
+        vui_key(menu, VUI_KEY_ENTER);
+        VCHECK(menu_picked == 1);
+        vui_window_close(menu);
+    }
+    VCHECK(vui_text_width_as(VUI_MONO, "iiii", 4) == vui_text_width_as(VUI_MONO, "WWWW", 4) && vui_icon(win, "files", 0, 0, 14, 0)
+           && !vui_icon(win, "no such icon", 0, 0, 14, 0));
     // M32b: a menu bar: a click on its button opens the menu; Down twice, Enter picks the second item
     vui_window *bw = vui_window_new("bar", 0, 0);
     VCHECK(bw != NULL);
@@ -1752,6 +1778,7 @@ static int vui_client(void)
             vui_key(m, 108);
             vui_key(m, 108);
             vui_key(m, VUI_KEY_ENTER);
+            vui_window_close(m); // vui_run would: it is over the other windows
         }
         VCHECK(menu_picked == 1);
     }
@@ -1818,7 +1845,8 @@ static int vui_client(void)
                 usleep(200000);
                 seen = count_on_screen(0x123499);
             }
-            VCHECK(seen == 400);
+            if (seen != 400)
+                bad++, printf("vui-client: scaled canvas: %ld pixels, expected 400\n", seen);
             vui_send(sw, WM_POINTER, (cv->x + 6) * 2, (cv->y + 6) * 2, 1); // the canvas gets (6, 6)
             // M37e: 150 %: each logical pixel 1.5 physical ones, so the canvas covers 15 x 15
             vui_scale_set(150);
@@ -1829,7 +1857,8 @@ static int vui_client(void)
                 usleep(200000);
                 seen = count_on_screen(0x123499);
             }
-            VCHECK(seen == 225);
+            if (seen != 225)
+                bad++, printf("vui-client: scaled canvas: %ld pixels, expected 225\n", seen);
             vui_window_screen_width(sw, 601); // the panel's way: 401 logical pixels are 601
             VCHECK(vui_update(sw) == 0 && vui_root(sw)->w == 401);
             vui_scale_set(1); // M32c's value still means 100 %
@@ -1840,7 +1869,8 @@ static int vui_client(void)
                 usleep(200000);
                 seen = count_on_screen(0x123499);
             }
-            VCHECK(seen == 100);
+            if (seen != 100)
+                bad++, printf("vui-client: scaled canvas: %ld pixels, expected 100\n", seen);
             vui_window_close(sw);
             if (old_home)
                 setenv("HOME", old_home, 1);

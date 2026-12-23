@@ -16,7 +16,7 @@
 // vui_widget and has four operations (struct vui_ops): measure (preferred size), layout (place
 // the children), draw and event. Changing a widget invalidates the part of the window it covers;
 // vui_run (or vui_update) draws only that and presents only the rows it touches.
-// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (DejaVu Sans, 14 pixels, lines of
+// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (DejaVu Sans, 12 pixels, lines of
 // VUI_FONT_H = 16) when /usr/share/fonts/DejaVuSans.ttf is there, else in Flanterm's 8x16 bitmap font (ASCII).
 #include <stdbool.h>
 #include <stddef.h>
@@ -121,14 +121,26 @@ vui_widget *vui_root(vui_window *win);            // the window's vertical box
 vui_widget *vui_vbox(vui_widget *parent);         // children top to bottom, each as wide as the box
 vui_widget *vui_hbox(vui_widget *parent);         // children left to right, each as tall as the box
 void vui_box_set(vui_widget *box, int padding, int spacing); // default 8 and 6
+void vui_box_least(vui_widget *box, int height); // it is at least so high
 void vui_expand(vui_widget *w);                   // w.flags |= VUI_EXPAND
+// a colour by its name in the palette (theme.h), so it follows the theme: vui_box_colour(box, VUI_COLOUR(chrome))
+#define VUI_COLOUR(name) (int)offsetof(struct vel_theme, name)
+void vui_box_colour(vui_widget *box, int colour);
+vui_widget *vui_line(vui_widget *parent, int colour); // 1 px across a vertical box
+vui_widget *vui_gap(vui_widget *parent, int size);    // so many empty pixels between a box's children
 
 vui_widget *vui_label(vui_widget *parent, const char *text);
 void vui_label_set_text(vui_widget *label, const char *text);
+void vui_label_look(vui_widget *label, int style, int colour); // VUI_STRONG and so on, VUI_COLOUR(name)
 
 vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx);
 void vui_button_set_default(vui_widget *button); // the dialog's default: ACCENT_ON
 void vui_button_set_text(vui_widget *button, const char *text);
+
+// One of n items: a button with the chosen one's text that opens a menu of them; on_change runs when another is picked.
+// The items are copied, each as _() gives it
+vui_widget *vui_choice(vui_widget *parent, const char *const *items, int n, int selected, vui_callback on_change, void *ctx);
+int vui_choice_selected(vui_widget *choice);
 
 vui_widget *vui_checkbox(vui_widget *parent, const char *text, bool checked, vui_callback on_toggle, void *ctx);
 bool vui_checkbox_checked(vui_widget *checkbox);
@@ -143,6 +155,7 @@ vui_widget *vui_textbox(vui_widget *parent, int columns); // a line of text, col
 void vui_textbox_set_password(vui_widget *tb, bool password); // shows * for each character
 const char *vui_textbox_text(vui_widget *tb);
 void vui_textbox_set_text(vui_widget *tb, const char *text);
+void vui_textbox_placeholder(vui_widget *tb, const char *text, bool search); // shown while empty; a search icon before it
 void vui_textbox_on_enter(vui_widget *tb, vui_callback cb, void *ctx);
 void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx);
 
@@ -176,11 +189,42 @@ int vui_bundles(struct vui_bundle *out, int max); // how many were found
 void vui_first_window_taken(void);
 // Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
 vui_window *vui_message_box(const char *title, const char *text); // the text and an OK button
-// A menu: a popup (wm's WM_REQ_POPUP: no bar, at the pointer, above the windows) of the items; a click on one calls cb
-// with its index (once) and closes it; a click elsewhere or Escape closes it and calls nothing.
-typedef void (*vui_menu_cb)(int index, void *ctx);
+// A menu: a popup (wm's WM_REQ_POPUP) that gets the pointer and the keys. A pick (the button released on an item, or
+// Enter) closes it and calls cb (once) with the item's id; a click elsewhere or Escape closes it and calls nothing.
+typedef void (*vui_menu_cb)(int id, void *ctx);
+enum { VUI_MENU_SECTION = 1, VUI_MENU_DISABLED = 2, VUI_MENU_CHECKED = 4, VUI_MENU_MUTED = 8 };
+struct vui_menu_item
+{
+    const char *text;   // NULL: a separator
+    int id;
+    unsigned flags;     // a small label over a group, one that can't be picked, a check mark, a faded one
+    const char *keys;   // its shortcut, "Ctrl Q", or NULL
+    const char *icon;   // icons.h, or NULL
+    const char *badge;  // "2 updates", or NULL
+    const struct vui_menu_item *sub; // a submenu of nsub items, or NULL
+    int nsub;
+};
+// The items are copied. It opens by the rectangle (x, y, w, h) of window `from`: `side` 'b' under it (over it if there is
+// no room), 'r' beside it, 'a' over its middle; from = NULL: at the pointer
+vui_window *vui_menu_open(vui_window *from, int x, int y, int w, int h, char side, const struct vui_menu_item *items, int count,
+                          vui_menu_cb cb, void *ctx);
+void vui_menu_on_close(vui_window *menu, vui_window_cb cb, void *ctx); // cb runs when it closes, before a pick's
+// A menu at the pointer from texts, each an item whose id is its index: "Save\tCtrl S" has a shortcut, and one that
+// starts with "-" has a separator before it. Mark the text alone: "-" N_("Save") "\tCtrl S"
 vui_window *vui_menu(const char *title, const char *const *items, int count, vui_menu_cb cb, void *ctx);
-// A menu bar (M32b): a row of buttons, each opening a vui_menu of `items` (a static array) that calls cb with the index.
+// Fills out (room for 2 * count) with the items such texts mean; how many. They point into a buffer the next call reuses
+int vui_menu_items(const char *const *texts, int count, struct vui_menu_item *out);
+// A text or an icon that opens a menu when it is pressed (the panel's items): `open` makes it with vui_menu_under. While
+// one is open, the pointer over another of the window's opens that one's instead. style: VUI_STRONG is TEXT_STRONG, the
+// others TEXT_SECONDARY
+typedef vui_window *(*vui_menu_opener)(vui_widget *button, void *ctx);
+vui_widget *vui_menu_button(vui_widget *parent, int style, const char *text, const char *icon, vui_menu_opener open, void *ctx);
+void vui_menu_button_set(vui_widget *button, const char *text, const char *icon);
+void vui_menu_button_press(vui_widget *button); // opens or closes it, as a click does
+vui_window *vui_menu_under(vui_widget *button, const struct vui_menu_item *items, int count, vui_menu_cb cb, void *ctx);
+vui_window *vui_popup_under(vui_widget *button); // the same for other widgets than a menu: an empty popup to fill
+// A menu bar (M32b): menus of texts as vui_menu's (static arrays), calling cb with the index. The panel shows them while
+// the window has the keys (M37b); without a panel the window has a row of buttons.
 vui_widget *vui_menubar(vui_widget *parent);
 vui_widget *vui_menubar_add(vui_widget *bar, const char *label, const char *const *items, int count, vui_menu_cb cb, void *ctx);
 vui_window *vui_menubar_menu(void); // the menu opened last, for tests
@@ -200,17 +244,23 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
 vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx);
 vui_window *vui_modal_window(void); // the dialog that blocks the others, or NULL
 
-// Tabs (M32b): a row of buttons over pages, one page shown. vui_tabs_add returns the page, a vertical box to fill (NULL
-// after 16); the tab shown has brackets around its name. A click on a tab, or vui_tabs_select, shows its page.
+// Tabs (M32b): UI.md's strip of tabs over pages, one page shown. vui_tabs_add returns the page, a vertical box to fill
+// (NULL after 16). A click on a tab, or vui_tabs_select, shows its page; with vui_tabs_on_close each has a ×.
 vui_widget *vui_tabs(vui_widget *parent);
 vui_widget *vui_tabs_add(vui_widget *tabs, const char *name);
 int vui_tabs_selected(vui_widget *tabs);
 void vui_tabs_select(vui_widget *tabs, int index);
+void vui_tabs_on_close(vui_widget *tabs, void (*cb)(vui_widget *tabs, int index, void *ctx), void *ctx);
+// the same tab for a program that keeps its own (28 px high)
+enum { VUI_TAB_SHOWN = 1, VUI_TAB_UNSAVED = 2, VUI_TAB_CLOSES = 4, VUI_TAB_CLOSE_HOT = 8 };
+int vui_tab_width(const char *name);
+void vui_tab_draw(vui_window *win, int x, int y, const char *name, int state);
+bool vui_tab_close_at(const char *name, int dx); // whether its × is at dx from its left
 // A scroll area `height` pixels tall: returns the vertical box to put widgets in, which may be taller; the wheel over
 // the area scrolls it (a widget that scrolls itself, like a list, gets the wheel first)
 vui_widget *vui_scroll(vui_widget *parent, int height);
 int vui_scroll_offset(vui_widget *content); // how far its content is scrolled up, in pixels
-// A tooltip: the text shows by the pointer after it rests on the widget (or what is in it) for 600 ms
+// A tooltip: the text shows over the widget after the pointer rests on it (or what is in it) for 600 ms
 void vui_tooltip(vui_widget *w, const char *text);
 const char *vui_tooltip_shown(vui_window *win); // its text while one is showing, else NULL
 // The scale (M32c, `scale` in the settings; M37e): the scale in percent (100, 125, 150 or 200): fonts are drawn at that size and every logical pixel is that much
@@ -224,6 +274,8 @@ void vui_theme_set(const char *name);
 
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
+void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 150 wide, rows of 26
+void vui_list_icon(vui_widget *list, int index, const char *icon); // icons.h; the name is kept, not copied
 void vui_list_clear(vui_widget *list);
 int vui_list_count(vui_widget *list);
 const char *vui_list_item(vui_widget *list, int index);
@@ -248,9 +300,17 @@ struct vui_theme {
 extern struct vui_theme vui_theme; // change it before building the widgets, or call vui_changed on them
 void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour);
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour); // 1 pixel outline
-void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour); // corners cut
+void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour); // blended corners
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
+// UI.md's text: 12 px, the same in medium weight, 11 px, a 15 px heading, and DejaVu Sans Mono 12 px (every character
+// VUI_MONO_W wide). y is the top of a line of VUI_FONT_H for all of them; n bytes at most
+enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO };
+#define VUI_MONO_W 7
+void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int n, uint32_t colour);
+int vui_text_width_as(int style, const char *text, int n);
+void vui_text_fit(vui_window *win, int style, int x, int y, const char *text, int width, uint32_t colour); // cut with … to fit
+bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_t colour); // icons.h; false: no such icon
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
 int vui_text_width(const char *text);
 // M39a: where the character at byte starts on the screen (logical pixels; a right-to-left one's right edge, where a caret
@@ -267,7 +327,7 @@ vui_window *vui_window_new(const char *title, int width, int height);
 void vui_window_set_title(vui_window *win, const char *title);
 void vui_window_screen_width(vui_window *win, int pixels); // as wide as so many pixels of the screen, whatever the scale (the panel)
 void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx); // the close box; the default quits the loop
-// keys no widget used (Escape, for one), with the same fields as VUI_KEY
+// keys no widget used (Escape, for one; Ctrl+W and Ctrl+Q then close the window and the program), with the same fields as VUI_KEY
 typedef void (*vui_key_cb)(vui_window *win, const struct vui_event *e, void *ctx);
 void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx);
 // wm events vui doesn't handle itself (the ones it doesn't know: the panel's WM_WINDOW)
