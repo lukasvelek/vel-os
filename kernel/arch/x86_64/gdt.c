@@ -39,6 +39,7 @@ void gdt_init(struct cpu *cpu)
             | (((limit >> 16) & 0xF) << 48)
             | (((base >> 24) & 0xFF) << 56);
     cpu->gdt[6] = base >> 32;
+    cpu->gdt[GDT_USER_CODE32 / 8] = 0x00CFFA000000FFFF; // present, ring 3, executable, 32-bit, 4 GiB
 
     struct gdtr gdtr = { sizeof(cpu->gdt) - 1, (uint64_t)cpu->gdt };
 

@@ -1,10 +1,13 @@
 #include <stdint.h>
 #include "fs/file.h"
 #include "fs/inotify.h"
+#include "fs/rlock.h"
 #include "core/spinlock.h"
 #include "fs/devfs.h"
 #include "core/kprintf.h"
 #include "core/syscall.h"
+#include "drivers/timer.h"
+#include "core/process.h"
 #include "drivers/tty.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -18,26 +21,148 @@ uint64_t poll_generation(void)
     return __atomic_load_n(&poll_gen, __ATOMIC_ACQUIRE);
 }
 
+struct timerfd {
+    struct timerfd *next_timer; // every open one, under poll_lock like all of this
+    uint64_t at, interval;      // at 0: off
+    bool told;                  // that `at` has come, to who is sleeping in poll_wait
+};
+static struct timerfd *timers;
+
+static void notify_locked(void)
+{
+    __atomic_add_fetch(&poll_gen, 1, __ATOMIC_RELEASE);
+    wake_all(&poll_wq);
+}
+
+// when the next timer runs out; those that have are told to all sleepers, once
+static uint64_t next_timer(void)
+{
+    uint64_t now = timers != NULL ? timer_ns() : 0, next = UINT64_MAX;
+    for (struct timerfd *t = timers; t != NULL; t = t->next_timer)
+        if (t->at > now && t->at < next)
+            next = t->at;
+        else if (t->at != 0 && t->at <= now && !t->told)
+        {
+            t->told = true;
+            notify_locked();
+        }
+    return next;
+}
+
 void poll_wait(uint64_t generation, uint64_t deadline_ns)
 {
     uint64_t flags = spin_lock_irqsave(&poll_lock);
+    uint64_t next = next_timer();
     if (poll_gen == generation)
-        wait_on_until(&poll_wq, &poll_lock, deadline_ns);
+        wait_on_until(&poll_wq, &poll_lock, next < deadline_ns ? next : deadline_ns);
     spin_unlock_irqrestore(&poll_lock, flags);
 }
 
 void poll_notify(void)
 {
     uint64_t flags = spin_lock_irqsave(&poll_lock);
-    __atomic_add_fetch(&poll_gen, 1, __ATOMIC_RELEASE);
-    wake_all(&poll_wq);
+    notify_locked();
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+static int64_t timerfd_read(struct file *f, void *buf, uint64_t len)
+{
+    struct timerfd *t = f->priv;
+    if (len < 8)
+        return -EINVAL;
+    for (;;)
+    {
+        uint64_t generation = poll_generation(), flags = spin_lock_irqsave(&poll_lock), now = timer_ns(), n = 0;
+        if (t->at != 0 && t->at <= now)
+        {
+            n = t->interval != 0 ? 1 + (now - t->at) / t->interval : 1;
+            t->at = t->interval != 0 ? t->at + n * t->interval : 0;
+            t->told = false;
+        }
+        spin_unlock_irqrestore(&poll_lock, flags);
+        if (n > 0)
+        {
+            memcpy(buf, &n, 8);
+            return 8;
+        }
+        if (f->flags & O_NONBLOCK)
+            return -EAGAIN;
+        if (signal_pending())
+            return -EINTR;
+        poll_wait(generation, timer_ns() + 100000000ULL);
+    }
+}
+
+static int64_t timerfd_write(struct file *f, const void *buf, uint64_t len)
+{
+    (void)f, (void)buf, (void)len;
+    return -EINVAL;
+}
+
+static int16_t timerfd_poll(struct file *f, int16_t events)
+{
+    struct timerfd *t = f->priv;
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    bool due = t->at != 0 && t->at <= timer_ns();
+    spin_unlock_irqrestore(&poll_lock, flags);
+    return due ? events & SYS_POLLIN : 0;
+}
+
+static void timerfd_close(struct file *f)
+{
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    struct timerfd **p = &timers;
+    while (*p != f->priv)
+        p = &(*p)->next_timer;
+    *p = (*p)->next_timer;
+    spin_unlock_irqrestore(&poll_lock, flags);
+    kfree(f->priv);
+}
+
+static const struct file_ops timerfd_ops = { .read = timerfd_read, .write = timerfd_write, .close = timerfd_close, .poll = timerfd_poll };
+
+struct file *timerfd_new(void)
+{
+    struct timerfd *t = kmalloc(sizeof(*t));
+    struct file *f = file_alloc(&timerfd_ops, SYS_STAT_EVENTFD);
+    f->priv = t;
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    *t = (struct timerfd){ .next_timer = timers };
+    timers = t;
+    spin_unlock_irqrestore(&poll_lock, flags);
+    return f;
+}
+
+bool is_timerfd(struct file *f)
+{
+    return f->ops == &timerfd_ops;
+}
+
+void timerfd_set(struct file *f, uint64_t next, uint64_t interval)
+{
+    struct timerfd *t = f->priv;
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    t->at = next;
+    t->interval = interval;
+    t->told = false;
+    notify_locked(); // sleepers look at the timers again
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+void timerfd_get(struct file *f, uint64_t *left, uint64_t *interval)
+{
+    struct timerfd *t = f->priv;
+    uint64_t flags = spin_lock_irqsave(&poll_lock), now = timer_ns();
+    *interval = t->interval;
+    *left = t->at == 0 ? 0 : t->at > now ? t->at - now : t->interval != 0 ? t->interval - (now - t->at) % t->interval : 0;
     spin_unlock_irqrestore(&poll_lock, flags);
 }
 
 struct file *file_alloc(const struct file_ops *ops, uint32_t type)
 {
     struct file *f = kmalloc(sizeof(*f));
-    *f = (struct file){ .refs = 1, .type = type, .ops = ops, .lock = MUTEX_INIT };
+    *f = (struct file){ .refs = 1, .type = type, .ops = ops, .lock = MUTEX_INIT,
+                        .flags = type == SYS_STAT_PIPE_READ ? O_RDONLY : type == SYS_STAT_PIPE_WRITE ? O_WRONLY : O_RDWR };
     return f;
 }
 
@@ -51,6 +176,8 @@ void file_unref(struct file *f)
     if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) != 0)
         return;
 
+    if (f->flocked)
+        rlock_release(0, 0, (int64_t)f, true);
     if (f->ops->close != NULL)
         f->ops->close(f);
     if (f->written && f->path != NULL) // inotify: a file written through this open is done
@@ -83,10 +210,8 @@ static int64_t vnode_write(struct file *f, const void *buf, uint64_t len)
         return -EBADF;
 
     mutex_lock(&f->lock);
-    // shortcut: O_APPEND reads the size, then writes; two writers appending to one file at once
-    // can land on the same offset. Move the append into the filesystem's lock if that matters
-    uint64_t at = f->flags & O_APPEND ? f->vnode->size : f->offset;
-    int64_t n = vfs_write(f->vnode, at, buf, len);
+    uint64_t at = f->offset;
+    int64_t n = f->flags & O_APPEND ? vfs_append(f->vnode, buf, len, &at) : vfs_write(f->vnode, at, buf, len);
     if (n > 0)
         f->offset = at + n;
     mutex_unlock(&f->lock);
@@ -151,6 +276,11 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
         return f;
     }
 
+    return file_vnode(v, flags, path);
+}
+
+struct file *file_vnode(struct vnode *v, uint64_t flags, const char *path)
+{
     struct file *f = file_alloc(&vnode_ops, v->type == VFS_DIR ? SYS_STAT_DIR : SYS_STAT_FILE);
     f->vnode = v;
     f->flags = flags & (O_ACCMODE | O_APPEND);

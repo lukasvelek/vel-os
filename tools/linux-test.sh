@@ -9,7 +9,20 @@ mkdir -p "$root/test"
 cc=$(command -v clang || command -v gcc)
 "$cc" -O1 -o "$root/test/check" tools/linux-test/check.c -pthread
 "$cc" -O1 -static -o "$root/test/check-static" tools/linux-test/check.c -pthread
-cp tools/linux-test/check.py tools/linux-test/check.sh "$root/test/"
+# 32-bit programs too (M50b), if the compiler can make them (Debian's and Ubuntu's package gcc-multilib); the static one with
+# 64-bit times and file sizes
+cc32=${CC32:-$cc -m32} runs=5
+if $cc32 -O1 -o "$root/test/check32" tools/linux-test/check.c -pthread 2> /dev/null; then
+	$cc32 -O1 -static -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64 -o "$root/test/check32-static" tools/linux-test/check.c -pthread
+	mkdir -p "$root/usr/lib32" "$root/usr/lib"
+	ln -sfn usr/lib32 "$root/lib32"
+	for lib in libc.so.6 libgcc_s.so.1 ld-linux.so.2; do cp -L "$($cc32 -print-file-name=$lib)" "$root/usr/lib32/"; done
+	ln -s ../lib32/ld-linux.so.2 "$root/usr/lib/ld-linux.so.2"
+	runs=7
+else
+	echo "linux-test: no 32-bit C compiler ($cc32): 32-bit programs are not tested"
+fi
+cp tools/linux-test/check.py tools/linux-test/check.sh tools/linux-test/display.py "$root/test/"
 sh tools/linux-root.sh "$root" python3 bash sh ls sort head tail tr uname echo cat cp rm mkdir mktemp wc find grep tar gzip diff sed git
 for lib in $(ldd "$root/test/check" | grep -o '/[^ ]*'); do [ -e "$root/usr$lib" ] || [ -e "$root$lib" ] || { mkdir -p "$root$(dirname "$lib")"; cp -L "$lib" "$root$lib"; }; done
 # pthread_cancel loads it when it is needed
@@ -30,6 +43,6 @@ timeout 400 qemu-system-x86_64 -M q35 -cpu qemu64,+smep,+smap,+rdrand -m 1G -bio
 	-drive file="$disk",if=none,id=linux,format=raw -device virtio-blk-pci,drive=linux,disable-legacy=on \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 || true
 grep -a "linux\|test: [PF]" "$log" | cut -c1-300
-grep -q "make test-late: passed" "$log" && [ "$(grep -c "PASS a Linux program" "$log")" = 4 ] || { echo "make test-linux: FAILED"; tail -25 "$log" | cut -c1-300; exit 1; }
+grep -q "make test-late: passed" "$log" && [ "$(grep -c "PASS a Linux program" "$log")" = $runs ] || { echo "make test-linux: FAILED"; tail -25 "$log" | cut -c1-300; exit 1; }
 echo "make test-linux: passed"
 rm -f "$disk" "$copy"

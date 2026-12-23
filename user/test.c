@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <sys/epoll.h>
+#include <sys/file.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ptrace.h>
@@ -216,6 +217,7 @@ static void test_pipes(void)
 {
     int fds[2];
     check(pipe(fds) == 0, "pipe");
+    check((fcntl(fds[0], F_GETFL) & O_ACCMODE) == O_RDONLY && (fcntl(fds[1], F_GETFL) & O_ACCMODE) == O_WRONLY, "a pipe's ends say which they are");
 
     int pid = fork();
     if (pid == 0)
@@ -337,6 +339,43 @@ static int dir_has(const char *dir_path, const char *name)
 static char big[300 * 1024];
 static char big_back[sizeof(big)];
 
+// four processes append records to path at once: is every one there, whole? The file is as before afterwards
+static bool appends_whole(const char *path)
+{
+    enum { WRITERS = 4, RECORDS = 100 };
+    struct stat st, after;
+    if (stat(path, &st) != 0)
+        return false;
+    for (int w = 0; w < WRITERS; w++)
+        if (fork() == 0)
+        {
+            int fd = open(path, O_WRONLY | O_APPEND);
+            char record[8];
+            for (int i = 0; i < RECORDS; i++)
+            {
+                snprintf(record, sizeof(record), "%c%05d\n", 'a' + w, i);
+                if (write(fd, record, 7) != 7)
+                    _exit(1);
+            }
+            _exit(0);
+        }
+    bool ok = true;
+    int status, next[WRITERS] = { 0 };
+    for (int w = 0; w < WRITERS; w++)
+        ok &= wait(&status) > 0 && status == 0;
+    ok &= stat(path, &after) == 0 && after.st_size == st.st_size + WRITERS * RECORDS * 7;
+    int fd = open(path, O_RDWR), n = 0;
+    lseek(fd, st.st_size, SEEK_SET);
+    for (char record[8] = ""; read(fd, record, 7) == 7; n++)
+    {
+        int w = record[0] - 'a';
+        ok &= w >= 0 && w < WRITERS && atoi(record + 1) == next[w]++; // each writer's in its order
+    }
+    ok &= ftruncate(fd, st.st_size) == 0;
+    close(fd);
+    return ok && n == WRITERS * RECORDS;
+}
+
 // files and directories on dir ("/tmp" on ext2, "/boot" on FAT32)
 static void test_fs_ops(const char *dir, const char *fs)
 {
@@ -382,6 +421,8 @@ static void test_fs_ops(const char *dir, const char *fs)
     snprintf(what, sizeof(what), "%s: read on a write-only fd: EBADF", fs);
     check(read(fd, buf, 1) == -1 && errno == EBADF, what);
     close(fd);
+    snprintf(what, sizeof(what), "%s: four processes appending at once lose nothing", fs);
+    check(appends_whole(path), what);
 
     fd = open(path, O_RDWR);
     snprintf(what, sizeof(what), "%s: ftruncate grows with zeros and shrinks", fs);
@@ -2050,7 +2091,16 @@ static void test_graphics(void)
     long total = 0, n;
     while ((n = write(fds[1], buf, sizeof(buf))) > 0)
         total += n;
-    check(n == -1 && errno == EAGAIN && total > 0 && total % sizeof(buf) == 0, "O_NONBLOCK: a full pipe's write is EAGAIN, small writes whole");
+    check(n == -1 && errno == EAGAIN && total == 65536, "O_NONBLOCK: a full pipe's write is EAGAIN, small writes whole; it holds 64 KiB");
+    close(fds[0]);
+    close(fds[1]);
+    // the buffer grows with something in it that wraps around
+    static unsigned char many[23000], back[23000];
+    for (size_t i = 0; i < sizeof(many); i++)
+        many[i] = (unsigned char)(i * 7 + i / 256);
+    check(pipe(fds) == 0 && write(fds[1], many, 3000) == 3000 && read(fds[0], back, 2500) == 2500 && write(fds[1], many + 3000, 3000) == 3000
+          && write(fds[1], many + 6000, 17000) == 17000 && read(fds[0], back + 2500, sizeof(back)) == 20500 && memcmp(many, back, sizeof(many)) == 0,
+          "a pipe grows without losing or mixing up what is in it");
     close(fds[0]);
     close(fds[1]);
     check(pipe(fds) == 0 && fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0 && (fcntl(fds[0], F_GETFL) & O_NONBLOCK)
@@ -3179,6 +3229,12 @@ static void test_fd_lifetime(void)
 }
 
 // M30b: epoll, eventfd, poll on more than 64 fds, setsockopt
+static void *epoll_waiter(void *ep)
+{
+    struct epoll_event out;
+    return (void *)(long)(epoll_wait((int)(long)ep, &out, 1, 3000) == 1 ? out.data.u32 : 0);
+}
+
 static void test_epoll(void)
 {
     int p[2], ep = epoll_create1(0);
@@ -3206,6 +3262,24 @@ static void test_epoll(void)
     close(efd);
     close(p[0]); // closed without EPOLL_CTL_DEL: epoll forgets it
     check(epoll_wait(ep, out, 4, 30) == 0, "a closed fd is dropped from the epoll set");
+
+    // EPOLLONESHOT: once, until EPOLL_CTL_MOD, which a thread asleep in epoll_wait hears of
+    int q[2];
+    pthread_t waiter;
+    void *told = NULL;
+    ev = (struct epoll_event){ .events = EPOLLIN | EPOLLONESHOT, .data.u32 = 11 };
+    check(pipe(q) == 0 && epoll_ctl(ep, EPOLL_CTL_ADD, q[0], &ev) == 0 && write(q[1], "x", 1) == 1 && epoll_wait(ep, out, 4, 1000) == 1
+          && epoll_wait(ep, out, 4, 30) == 0, "EPOLLONESHOT: an fd is reported once");
+    pthread_create(&waiter, NULL, epoll_waiter, (void *)(long)ep);
+    usleep(50000);
+    ev.data.u32 = 12;
+    struct pollfd nested = { .fd = ep, .events = POLLIN };
+    check(poll(&nested, 1, 0) == 0, "poll on an epoll with nothing ready");
+    epoll_ctl(ep, EPOLL_CTL_MOD, q[0], &ev);
+    pthread_join(waiter, &told);
+    check((long)told == 12, "EPOLL_CTL_MOD wakes a thread that waits in epoll_wait");
+    close(q[0]);
+    close(q[1]);
     close(ep);
     close(p[1]);
 
@@ -3291,6 +3365,11 @@ static void test_inotify(void)
     rmdir("/tmp/inw");
 }
 
+static void *futex_sleeper(void *word)
+{
+    return (void *)RAW4(SYS_FUTEX, word, SYS_FUTEX_WAIT, 0, 2000000000ULL);
+}
+
 static void test_threads(void)
 {
     test_epoll();
@@ -3307,6 +3386,24 @@ static void test_threads(void)
     for (int i = 0; i < 4; i++)
         pthread_join(t[i], NULL);
     check(count == 80000, "4 threads add to one counter under a mutex (futexes)");
+
+    // a fork while a thread sleeps on a futex: the write that follows moves the word to another page
+    static uint32_t word;
+    pthread_t sleeper;
+    void *slept = NULL;
+    pthread_create(&sleeper, NULL, futex_sleeper, &word);
+    usleep(50000);
+    int child = fork();
+    if (child == 0)
+    {
+        usleep(300000);
+        _exit(0);
+    }
+    word = 1;
+    RAW3(SYS_FUTEX, &word, SYS_FUTEX_WAKE, 1);
+    pthread_join(sleeper, &slept);
+    waitpid(child, NULL, 0);
+    check((long)slept == 0, "a futex wake after a fork reaches the thread that slept before it");
 
     pthread_create(&t[0], NULL, consume, NULL);
     for (int i = 0; i < 1000; i++)
@@ -3674,6 +3771,11 @@ static void test_unix(void)
     socklen_t plen = sizeof(peer);
     check(getpeername(cl, (struct sockaddr *)&peer, &plen) == 0 && peer.sun_family == AF_UNIX
           && strcmp(peer.sun_path, path) == 0, "getpeername: the server's path");
+    struct { int pid; unsigned uid, gid; } who = { 0 };
+    int type = 0;
+    socklen_t wlen = sizeof(who), tlen = sizeof(type);
+    check(getsockopt(cl, SOL_SOCKET, 17, &who, &wlen) == 0 && wlen == 12 && who.pid == getpid() && who.uid == geteuid() && who.gid == getegid()
+          && getsockopt(cl, SOL_SOCKET, SO_TYPE, &type, &tlen) == 0 && type == SOCK_STREAM, "SO_PEERCRED says who the server is, SO_TYPE what it is");
     int fd = recv_fd(cl);
     char *p = fd >= 0 ? mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     check(p != MAP_FAILED && strcmp(p, "from the server") == 0, "the client receives an shm fd (SCM_RIGHTS) and maps it");
@@ -3692,7 +3794,15 @@ static void test_unix(void)
     char buf[8] = { 0 };
     check(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && write(sv[0], "ping", 4) == 4 && read(sv[1], buf, sizeof(buf)) == 4
           && memcmp(buf, "ping", 4) == 0, "socketpair: what one end writes the other reads");
-    check(send_fd(sv[0], sv[1]) == -1 && errno == EINVAL, "SCM_RIGHTS refuses AF_UNIX sockets (no cycles)");
+    int sw[2], back;
+    check(send_fd(sv[0], sv[1]) == -1 && errno == ETOOMANYREFS, "SCM_RIGHTS refuses a socket through itself (no cycles)");
+    check(socketpair(AF_UNIX, SOCK_STREAM, 0, sw) == 0 && send_fd(sv[0], sw[1]) == 0 && send_fd(sw[0], sv[1]) == -1 && errno == ETOOMANYREFS,
+          "... and through another that is on its way");
+    close(sw[1]);
+    check((back = recv_fd(sv[1])) >= 0 && write(sw[0], "ping", 4) == 4 && read(back, buf, sizeof(buf)) == 4 && send_fd(sw[0], sv[1]) == 0,
+          "a socket sent over another works at the other end");
+    close(sw[0]);
+    close(back);
     close(sv[0]);
     signal(SIGPIPE, SIG_IGN); // the write would raise SIGPIPE (M45a)
     check(read(sv[1], buf, 1) == 0 && write(sv[1], "x", 1) == -1 && errno == EPIPE, "socketpair: a closed end is EOF and EPIPE");
@@ -3872,7 +3982,7 @@ static void test_services(void)
           "ps lists the processes from /proc");
     printf("%s", out);
     check(read_file("/proc/meminfo", out, sizeof(out)) > 0 && strncmp(out, "MemTotal: ", 10) == 0
-          && strstr(out, "MemFree: ") != NULL, "/proc/meminfo");
+          && strstr(out, "MemFree: ") != NULL && strstr(out, "MemAvailable: ") != NULL, "/proc/meminfo");
     check(read_file("/proc/mounts", out, sizeof(out)) > 0 && strstr(out, " / ext2 rw") != NULL
           && strstr(out, "proc /proc proc rw") != NULL && strstr(out, " /boot vfat rw") != NULL, "/proc/mounts");
     char path[32], pidline[32];
@@ -5520,16 +5630,21 @@ static void test_linux(void)
         printf("test: linux: only in make test-linux's machine\n");
         return;
     }
-    static char *const runs[][4] = { { "/compat/linux/test/check", NULL }, { "/compat/linux/test/check-static", NULL },
+    static char *const runs[][5] = { { "/compat/linux/test/check", NULL }, { "/compat/linux/test/check-static", NULL },
+                                     { "/compat/linux/test/check32", NULL }, { "/compat/linux/test/check32-static", NULL },
                                      { "/compat/linux/bin/bash", "/test/check.sh", NULL },
-                                     { "/compat/linux/bin/python3", "/test/check.py", NULL } };
+                                     { "/compat/linux/bin/python3", "/test/check.py", NULL },
+                                     // (the shell has the window wm made, which keeps wm going)
+                                     { "/bin/wm", "/bin/dash", "-c", "/bin/linux python3 /test/display.py; exit", NULL } };
     for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++)
     {
+        if (stat(runs[i][0], &st) < 0)
+            continue; // the build machine makes no 32-bit programs
         int status = run_capture(runs[i], out, sizeof(out));
         printf("%s", out);
         char name[128];
         snprintf(name, sizeof(name), "a Linux program: %s %s", runs[i][0], runs[i][1] != NULL ? runs[i][1] : "");
-        check(exited_with(status, 0), name);
+        check(exited_with(status, 0) && (strcmp(runs[i][0], "/bin/wm") != 0 || strstr(out, "linux: display: 0 failed\n") != NULL), name); // wm's status isn't its program's
     }
 }
 
@@ -6200,8 +6315,39 @@ static void test_sandbox(void)
           "thumb: a decoder that tries to open a file in the home directory is killed");
 }
 
+static void test_flock(void)
+{
+    int a = open("/tmp/flocked", O_RDWR | O_CREAT | O_TRUNC, 0644), b = open("/tmp/flocked", O_RDONLY), a2 = dup(a);
+    check(flock(a, LOCK_EX) == 0 && flock(b, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK,
+          "flock: another open of the file is refused, in the same process too");
+    struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    check(flock(a2, LOCK_EX | LOCK_NB) == 0 && fcntl(a, F_SETLK, &fl) == 0, "flock: a dup shares the lock; record locks are apart");
+    close(a);
+    check(flock(b, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK, "flock: closing one of two descriptors keeps the lock");
+    int pid = fork();
+    if (pid == 0)
+    {
+        close(a2); // the parent's is left
+        _exit(flock(b, LOCK_EX) == 0 ? 0 : 1);
+    }
+    usleep(100000);
+    int status = -1;
+    check(waitpid(pid, &status, WNOHANG) == 0, "flock waits");
+    close(a2);
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "flock: the last close lets the next one in");
+    a = open("/tmp/flocked", O_RDWR);
+    check(flock(b, LOCK_SH) == 0 && flock(a, LOCK_SH | LOCK_NB) == 0 && flock(a, LOCK_EX | LOCK_NB) == -1
+          && flock(b, LOCK_UN) == 0 && flock(a, LOCK_EX | LOCK_NB) == 0, "flock: shared, then alone once the other unlocks");
+    check(flock(a, 0) == -1 && errno == EINVAL && flock(-1, LOCK_SH) == -1 && errno == EBADF, "flock: EINVAL and EBADF");
+    close(a);
+    close(b);
+    unlink("/tmp/flocked");
+}
+
 static void test_posix_gaps(void)
 {
+    test_flock();
     // record locks: a child sees the parent's write lock, waits for it with F_SETLKW
     int fd = open("/tmp/locked", O_RDWR | O_CREAT | O_TRUNC, 0644);
     struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 10 };

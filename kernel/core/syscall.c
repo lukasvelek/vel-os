@@ -38,9 +38,11 @@ _Static_assert(sizeof(((struct sys_dirent *)0)->name) == VFS_NAME_MAX + 1, "dire
 #define MSR_EFER    0xC0000080
 #define MSR_STAR    0xC0000081
 #define MSR_LSTAR   0xC0000082
+#define MSR_CSTAR   0xC0000083
 #define MSR_SFMASK  0xC0000084
 
 void syscall_entry(void); // usermode.S
+void syscall_entry32(void); // usermode.S
 
 void syscall_init(void)
 {
@@ -49,6 +51,7 @@ void syscall_init(void)
     // (user selectors) is only filled in for completeness.
     wrmsr(MSR_STAR, ((uint64_t)(GDT_USER_DATA - 8) << 48) | ((uint64_t)GDT_KERNEL_CODE << 32));
     wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
+    wrmsr(MSR_CSTAR, (uint64_t)syscall_entry32); // 32-bit code on an AMD processor: it must not land at address 0
     wrmsr(MSR_SFMASK, 0x40700); // clear tf, if, df and ac on entry (a user's ac would turn SMAP off)
 }
 
@@ -138,13 +141,14 @@ static int64_t copy_strings_from_user(char *strs[ARGS_MAX + 1], char *buf, size_
 
     for (; user_array != 0; n++)
     {
-        uint64_t slot = user_array + n * sizeof(uint64_t);
-        if (slot < user_array || !user_readable(slot, sizeof(uint64_t)))
+        const size_t word = thread_current_process()->mem.compat ? 4 : 8;
+        uint64_t slot = user_array + n * word;
+        if (slot < user_array || !user_readable(slot, word))
             return -EFAULT;
 
-        uint64_t str;
+        uint64_t str = 0;
         user_access_begin();
-        memcpy(&str, (const void *)slot, sizeof(str)); // the array may be misaligned
+        memcpy(&str, (const void *)slot, word); // the array may be misaligned
         user_access_end();
         if (str == 0)
             break;
@@ -465,6 +469,12 @@ static int64_t record_lock(struct file *f, uint64_t cmd, uint64_t arg)
         fl.pid = (int32_t)owner;
     }
     return copy_to_user(arg, &fl, sizeof(fl));
+}
+
+static int64_t sys_flock(int64_t fd, uint64_t op)
+{
+    AUTO_FILE struct file *f = fd_get(fd);
+    return f == NULL ? -EBADF : flock_file(f, op);
 }
 
 static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
@@ -1131,7 +1141,7 @@ static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, ui
     AUTO_FILE struct file *f = socket_get(fd, &err);
     if (f == NULL)
         return err;
-    if (unix_is(f))
+    if (unix_is(f) && set)
         return 0; // shortcut: AF_UNIX sockets take and ignore options
     uint8_t val[16] = { 0 };
     uint32_t len;
@@ -1142,11 +1152,23 @@ static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, ui
             return len > sizeof(val) ? -EINVAL : err;
         return socket_option(f, true, (int)level, (int)name, val, &len);
     }
+    // SO_PEERSEC, SO_PEERGROUPS, SO_PEERPIDFD: 0 would be an answer (dbus-daemon closes the pidfd it gets, so another client's fd 0)
+    if (level == SYS_SOL_SOCKET && (name == 31 || name == 59 || name == 77))
+        return -ENOPROTOOPT;
     int32_t user_len;
     if ((err = copy_from_user(&user_len, arg, sizeof(user_len))) < 0)
         return err;
     len = user_len < 0 ? 0 : (uint32_t)user_len > sizeof(val) ? sizeof(val) : (uint32_t)user_len;
-    if ((err = socket_option(f, false, (int)level, (int)name, val, &len)) < 0)
+    if (unix_is(f))
+    {
+        struct unix_cred peer = unix_peer(f);
+        int32_t type = unix_type(f);
+        bool cred = level == SYS_SOL_SOCKET && name == 17; // SO_PEERCRED; the others are 0 (SO_ERROR), but for SO_TYPE
+        memcpy(val, cred ? (void *)&peer : (void *)&type, cred ? sizeof(peer) : level == SYS_SOL_SOCKET && name == 3 ? sizeof(type) : 0);
+        uint32_t size = cred ? sizeof(peer) : sizeof(type);
+        len = len < size ? len : size;
+    }
+    else if ((err = socket_option(f, false, (int)level, (int)name, val, &len)) < 0)
         return err;
     int32_t out_len = (int32_t)len;
     if ((err = copy_to_user(user_val, val, len)) < 0 || (err = copy_to_user(arg, &out_len, sizeof(out_len))) < 0)
@@ -1292,9 +1314,9 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
                         err = -EINVAL; // shortcut: 16 files a message (Linux: 253)
                     else if ((sf = fd_get(sent_fd)) == NULL)
                         err = -EBADF;
-                    // shortcut: AF_UNIX sockets can't be sent: one in its own ring (or a chain of
-                    // them) would never be closed, or close recursively; Linux has a cycle collector
-                    else if (unix_is(sf))
+                    // an epoll keeps what it watches open: that could be the socket it travels through. For AF_UNIX
+                    // sockets see rights_queue in unix.c
+                    else if (sf->type == SYS_STAT_EPOLL)
                     {
                         file_unref(sf);
                         err = -EINVAL;
@@ -1321,7 +1343,7 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
         return err;
     }
     const char *to = local && m.name != 0 ? path : NULL;
-    if (local && unix_type(f) != SYS_SOCK_STREAM) // a datagram: every iovec in one message
+    if (local ? unix_type(f) != SYS_SOCK_STREAM : m.iovlen > 1 && !socket_is_stream(f)) // a datagram: every iovec in one message
     {
         uint64_t total = 0;
         for (uint32_t i = 0; i < m.iovlen; i++)
@@ -1336,7 +1358,9 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
         uint64_t at = 0;
         for (uint32_t i = 0; i < m.iovlen && err == 0; at += iov[i].len, i++)
             err = copy_from_user(msg + at, iov[i].base, iov[i].len);
-        int64_t n = err < 0 ? err : unix_send(f, to, msg, total, files, nfiles, flags & (SYS_MSG_DONTWAIT | SYS_MSG_NOSIGNAL));
+        int64_t n = err < 0 ? err
+                  : local ? unix_send(f, to, msg, total, files, nfiles, flags & (SYS_MSG_DONTWAIT | SYS_MSG_NOSIGNAL))
+                          : socket_sendto(f, msg, total, flags, m.name != 0 ? &addr : NULL);
         if (err < 0)
             for (uint32_t i = 0; i < nfiles; i++)
                 file_unref(files[i]);
@@ -1367,6 +1391,11 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
 
 // recvmsg: into the first non-empty iovec only (a stream read may always come up short); on
 // AF_UNIX, the files that came with the bytes become fds in one SYS_SCM_RIGHTS record
+static void free_bounce(char **p)
+{
+    kfree(*p);
+}
+
 static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
 {
     struct sys_msghdr m;
@@ -1377,12 +1406,19 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
         return err;
     if ((err = copy_msg_from_user(&m, iov, user_msg)) < 0)
         return err;
-    uint32_t i = 0;
-    while (i < m.iovlen && iov[i].len == 0)
-        i++;
-    uint64_t buf = i < m.iovlen ? iov[i].base : 0, len = i < m.iovlen ? iov[i].len : 0;
-    if (!user_writable(buf, len) || (m.control != 0 && !user_writable(m.control, m.controllen)))
+    // more than one buffer: through one of ours, or the rest of a datagram would be lost
+    uint64_t buf = m.iovlen > 0 ? iov[0].base : 0, len = 0;
+    for (uint32_t i = 0; i < m.iovlen; i++)
+    {
+        if (!user_writable(iov[i].base, iov[i].len))
+            return -EFAULT;
+        len = iov[i].len < 65536 - len || m.iovlen == 1 ? len + iov[i].len : 65536;
+    }
+    if (m.control != 0 && !user_writable(m.control, m.controllen))
         return -EFAULT;
+    __attribute__((cleanup(free_bounce))) char *bounce = m.iovlen > 1 && len > 0 ? kmalloc(len) : NULL;
+    if (bounce != NULL)
+        buf = (uint64_t)bounce;
 
     int64_t n;
     m.flags = 0;
@@ -1438,6 +1474,14 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
             m.namelen = size;
         }
         m.controllen = 0;
+    }
+    uint64_t at = 0;
+    for (uint32_t i = 0; bounce != NULL && at < (uint64_t)n; i++) // n is at most what fits
+    {
+        uint64_t part = iov[i].len < (uint64_t)n - at ? iov[i].len : (uint64_t)n - at;
+        if (copy_to_user(iov[i].base, bounce + at, part) < 0)
+            return -EFAULT;
+        at += part;
     }
     if (copy_to_user(user_msg, &m, sizeof(m)) < 0)
         return -EFAULT;
@@ -1540,8 +1584,9 @@ static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
 
 // ---- futexes (M26b) ----
 
-// Waiters sleep in the bucket of their futex word's physical address, so threads of different
-// processes sharing a page meet too. A wake wakes the whole bucket; waiters for other words just
+// Waiters sleep in the bucket of their futex word. In shared memory that is its physical address, so threads of different
+// processes meet too; in private memory the process and the address: after a fork the next write moves the word to a page of
+// its own (copy on write), with the waiters asleep. A wake wakes the whole bucket; waiters for other words just
 // return early, which callers allow for.
 #define FUTEX_BUCKETS 64
 static struct {
@@ -1565,7 +1610,8 @@ static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t time
         return -EFAULT;
     }
     uint64_t phys = (e & PTE_ADDR) + addr % PAGE_SIZE;
-    uint32_t i = (uint32_t)((phys >> 2) * 0x9E3779B97F4A7C15ULL >> 58); // the top 6 bits: FUTEX_BUCKETS
+    uint64_t key = e & PTE_SHARED ? phys : addr ^ (uint64_t)mem;
+    uint32_t i = (uint32_t)((key >> 2) * 0x9E3779B97F4A7C15ULL >> 58); // the top 6 bits: FUTEX_BUCKETS
     spinlock_t *lock = &futex_buckets[i].lock;
     struct waitq *wq = &futex_buckets[i].wq;
 
@@ -1772,7 +1818,7 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
     {
         case SYS_EXIT:        process_exit(W_EXITCODE(a1));
         case SYS_THREAD_EXIT: process_thread_exit(W_EXITCODE(0));
-        case SYS_CLONE:       result = process_clone(f, a1, a2, 0, 0); break;
+        case SYS_CLONE:       result = process_clone(f, a1, a2, 0, 0, NULL); break;
         case SYS_FUTEX:       result = sys_futex(a1, a2, a3, a4); break;
         case SYS_GETTID:      result = process_gettid(); break;
         case SYS_TGKILL:      result = process_tgkill(a1, a2, (int)a3); break;
@@ -1886,6 +1932,7 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_MACHINE:     result = a1 == 0 ? (int64_t)sched_cpus() : a1 == 1 ? (int64_t)pmm_usable_pages()
                                      : a1 == 2 ? (int64_t)pmm_free_pages() : -EINVAL; break;
         case SYS_RLIMIT:      result = sys_rlimit(a1, a2, a3); break;
+        case SYS_FLOCK:       result = sys_flock((int64_t)a1, a2); break;
         case SYS_PTRACE:      result = process_ptrace((int64_t)a1, (int64_t)a2, a3, a4); break;
         default:              result = -ENOSYS; break;
     }
@@ -1923,16 +1970,19 @@ void syscall_dispatch(struct interrupt_frame *f)
     }
 
     bool linux_abi = thread_current_process()->mem.linux_abi; // before the call: execve may change it
-    int64_t result = linux_abi ? syscall_linux(f) : syscall_native(f, f->rax, a1, a2, a3, a4, a5, a6);
-    f->rax = result;
+    bool compat = thread_current_process()->mem.compat;
+    int64_t result = compat != (f->cs == (GDT_USER_CODE32 | 3)) ? -ENOSYS // int 0x80 in a 64-bit program, syscall in a 32-bit one
+                   : compat ? syscall_linux32(f) : linux_abi ? syscall_linux(f) : syscall_native(f, f->rax, a1, a2, a3, a4, a5, a6);
+    f->rax = compat ? (uint32_t)result : (uint64_t)result;
     process_trace_syscall(f);
     // as on Linux, a handler with SA_RESTART resumes these calls; poll, sleeps and futex waits say EINTR
-    uint64_t nr = f->rax == (uint64_t)-EINTR ? (uint64_t)syscall_nr : UINT64_MAX;
+    uint64_t nr = f->rax == (compat ? (uint32_t)-EINTR : (uint64_t)-EINTR) ? (uint64_t)syscall_nr : UINT64_MAX;
     bool restartable = nr == SYS_READ || nr == SYS_WRITE || nr == SYS_WAITPID || nr == SYS_OPEN || nr == SYS_ACCEPT
                        || nr == SYS_ACCEPT4 || nr == SYS_SENDTO || nr == SYS_RECVFROM || nr == SYS_SENDMSG
-                       || nr == SYS_RECVMSG || nr == SYS_IOCTL || nr == SYS_FCNTL || nr == SYS_PREAD || nr == SYS_PWRITE;
+                       || nr == SYS_RECVMSG || nr == SYS_IOCTL || nr == SYS_FCNTL || nr == SYS_PREAD || nr == SYS_PWRITE
+                       || nr == SYS_FLOCK;
     if (linux_abi)
-        restartable = linux_restartable(nr);
+        restartable = compat ? linux32_restartable(nr) : linux_restartable(nr);
     thread_user(thread_current())->restart_nr = restartable ? (int64_t)nr : -1;
     signal_deliver(f); // a signal that arrived during the call: its handler runs (or the process ends) now
     thread_user(thread_current())->restart_nr = -1;

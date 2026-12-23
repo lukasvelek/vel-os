@@ -33,6 +33,7 @@ struct usock {
     uint32_t refs;               // its file, a peer's pointer, a listener's backlog
     struct usock *peer;          // CONNECTED: the other end
     char path[UNIX_PATH_MAX];    // bind's name, or an accepted end's listener's; "" if none
+    struct unix_cred own, peer_cred; // who listened; who is at the other end, as they were then
     struct vnode *node;          // the socket node bind made (a reference), or NULL
     struct usock *next_bound;    // in bound, while it has a name
     // LISTENING: connections not accepted yet, oldest first, through next_pending
@@ -42,6 +43,8 @@ struct usock {
     char *ring;                  // RING_SIZE bytes, from connect or accept
     uint64_t head, tail;         // stream offsets: written up to head, read up to tail
     struct rights *rights, **rights_tail;
+    uint32_t holds;              // AF_UNIX sockets among the files in rights
+    uint32_t in_flight;          // how often this socket itself is among some socket's
     bool eof;                    // the peer shut down writing or closed: reads end at head
     bool shut_wr;                // we shut down writing
     struct waitq readers;        // our data or connections arrive
@@ -73,6 +76,41 @@ static struct file *wrap(struct usock *s)
     return f;
 }
 
+// with unix_lock held: r's files wait in p's ring from now on. A socket that is itself on the way can't hold others, nor
+// one that holds others (or listens: the connections in its backlog may) go on its way: so no socket ever keeps itself alive (Linux has a collector for that), and closing
+// them never nests deeper than two. false: r would break that
+static bool rights_queue(struct usock *p, struct rights *r)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < r->n; i++)
+        if (unix_is(r->files[i]))
+        {
+            struct usock *x = r->files[i]->priv;
+            if (x == p || x->holds > 0 || x->state == LISTENING || p->in_flight > 0)
+                return false;
+            n++;
+        }
+    for (uint32_t i = 0; i < r->n && n > 0; i++)
+        if (unix_is(r->files[i]))
+            ((struct usock *)r->files[i]->priv)->in_flight++;
+    p->holds += n;
+    r->offset = p->head;
+    *p->rights_tail = r;
+    p->rights_tail = &r->next;
+    return true;
+}
+
+// with unix_lock held: they left s's ring
+static void rights_leave(struct usock *s, struct rights *r)
+{
+    for (uint32_t i = 0; i < r->n; i++)
+        if (unix_is(r->files[i]))
+        {
+            ((struct usock *)r->files[i]->priv)->in_flight--;
+            s->holds--;
+        }
+}
+
 // with unix_lock held: the reference goes; returns what the caller frees after unlocking
 // (the socket, its ring, the files in flight, its node), through *dead
 static void put_locked(struct usock *s, struct usock **dead)
@@ -91,6 +129,10 @@ static void free_dead(struct usock *dead)
     {
         struct usock *s = dead;
         dead = s->next_pending;
+        uint64_t flags = spin_lock_irqsave(&unix_lock);
+        for (struct rights *r = s->rights; r != NULL; r = r->next)
+            rights_leave(s, r);
+        spin_unlock_irqrestore(&unix_lock, flags);
         for (struct rights *r = s->rights; r != NULL; )
         {
             struct rights *next = r->next;
@@ -155,6 +197,21 @@ static void unix_close(struct file *f)
     free_dead(dead);
 }
 
+static struct unix_cred caller(void)
+{
+    struct process *p = thread_current_process();
+    return (struct unix_cred){ (int32_t)p->pid, p->cred.euid, p->cred.egid };
+}
+
+struct unix_cred unix_peer(struct file *f)
+{
+    struct usock *s = f->priv;
+    uint64_t flags = spin_lock_irqsave(&unix_lock);
+    struct unix_cred c = s->state == NEW || s->state == LISTENING ? (struct unix_cred){ 0, UINT32_MAX, UINT32_MAX } : s->peer_cred;
+    spin_unlock_irqrestore(&unix_lock, flags);
+    return c;
+}
+
 // a connected pair (rings allocated before taking the lock); the caller links them up
 static void pair_up(struct usock *a, struct usock *b)
 {
@@ -176,7 +233,7 @@ struct file *unix_open(int64_t type, int64_t *err)
     struct usock *s = usock_new();
     s->type = kind;
     struct file *f = wrap(s);
-    f->flags = type & SYS_SOCK_NONBLOCK;
+    f->flags |= type & SYS_SOCK_NONBLOCK;
     return f;
 }
 
@@ -192,6 +249,7 @@ int64_t unix_socketpair(int64_t type, struct file *out[2])
     b->ring = kmalloc(RING_SIZE);
     uint64_t flags = spin_lock_irqsave(&unix_lock);
     pair_up(a, b);
+    a->peer_cred = b->peer_cred = caller();
     spin_unlock_irqrestore(&unix_lock, flags);
     return 0;
 }
@@ -243,11 +301,12 @@ int64_t unix_listen(struct file *f, int64_t backlog)
         err = -EINVAL;
     else if (s->type == SYS_SOCK_DGRAM)
         err = -EOPNOTSUPP;
-    else if (s->state != NEW && s->state != LISTENING)
+    else if ((s->state != NEW && s->state != LISTENING) || s->in_flight > 0)
         err = -EINVAL;
     else
     {
         s->state = LISTENING;
+        s->own = caller();
         s->backlog = backlog <= 0 ? 1 : backlog > BACKLOG_MAX ? BACKLOG_MAX : (uint32_t)backlog;
     }
     spin_unlock_irqrestore(&unix_lock, flags);
@@ -323,6 +382,8 @@ int64_t unix_connect(struct file *f, const char *path)
         s->ring = ring;
         ring = NULL;
         pair_up(s, server);
+        s->peer_cred = l->own;
+        server->peer_cred = caller();
         memcpy(server->path, l->path, UNIX_PATH_MAX); // the client's getpeername shows it, as on Linux
         // the backlog holds server's first reference
         struct usock **tail = &l->pending;
@@ -413,13 +474,12 @@ static int64_t send_message(struct usock *s, const char *to, const void *buf, ui
         }
         if (RING_SIZE - (p->head - p->tail) >= len + 4)
         {
-            if (r != NULL) // the files come out with the message
+            if (r != NULL && !rights_queue(p, r)) // the files come out with the message
             {
-                r->offset = p->head;
-                *p->rights_tail = r;
-                p->rights_tail = &r->next;
-                r = NULL;
+                err = -ETOOMANYREFS;
+                break;
             }
+            r = NULL;
             for (uint64_t i = 0; i < len + 4; i++)
                 p->ring[(p->head + i) % RING_SIZE] = msg[i];
             p->head += len + 4;
@@ -485,13 +545,12 @@ int64_t unix_send(struct file *f, const char *to, const void *buf, uint64_t len,
             uint64_t room = RING_SIZE - (p->head - p->tail);
             if (room > 0)
             {
-                if (r != NULL) // the files come out with the first byte
+                if (r != NULL && !rights_queue(p, r)) // the files come out with the first byte
                 {
-                    r->offset = p->head;
-                    *p->rights_tail = r;
-                    p->rights_tail = &r->next;
-                    r = NULL;
+                    err = -ETOOMANYREFS;
+                    break;
                 }
+                r = NULL;
                 sent = n < room ? n : room;
                 for (uint64_t i = 0; i < sent; i++)
                     p->ring[(p->head + i) % RING_SIZE] = chunk[i];
@@ -599,6 +658,7 @@ int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, 
                 if (s->rights == NULL)
                     s->rights_tail = &s->rights;
                 r->next = NULL;
+                rights_leave(s, r);
                 *got_tail = r;
                 got_tail = &r->next;
             }

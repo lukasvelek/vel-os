@@ -23,15 +23,18 @@ struct uspace {
     struct vm_area *areas;
     uint32_t count;
     uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
-    uint64_t mmap_top;       // mmap looks for room below this
+    uint64_t mmap_bottom, mmap_top; // mmap looks for room between these; brk ends at the first
     uint64_t max[2];         // RLIMIT_AS in bytes, soft and hard
     bool linux_abi;          // its program makes Linux's system calls (M50a)
+    bool compat;             // and is a 32-bit one (M50b): everything lies below 4 GiB
+    char exe[256];           // the program's path (VFS_PATH_MAX)
     uint64_t resident;       // pages mapped, about (faulted in, less unmapped): picks the OOM victim
 };
 
 // Nothing is mapped at or above this: the top user page stays unmapped, so a user rip or
 // rsp is never close to the non-canonical hole.
 #define USER_LIMIT 0x7fffffff0000ULL
+#define USER_LIMIT32 0xFFFFE000ULL // the same for a 32-bit program
 #define USER_PROGRAM_LIMIT (1ULL << 32) // programs load below 4 GiB; brk grows up to here, mmap above
 
 enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM, FAULT_BUS }; // FAULT_BUS: a file mapping past the end of its file
@@ -57,7 +60,7 @@ int64_t uspace_access(struct uspace *us, uint64_t addr, void *buf, uint64_t len,
 size_t uspace_format_maps(struct uspace *us, char *buf, size_t size); // /proc/PID/maps; the length it needs
 
 // where addr is, for a backtrace: "path+0xoffset" in the file mapped there (its file offset), else "0xaddr"
-int64_t uspace_program(struct uspace *us, char *out, size_t size); // the path of the program itself (its lowest file); length
+int64_t uspace_program(struct uspace *us, char *out, size_t size); // the path of the program itself, as execve got it; length
 void uspace_where(struct uspace *us, uint64_t addr, char *out, size_t size);
 
 bool uspace_swap_in(struct uspace *us); // swapoff: every page of the current address space, us, comes back; false: no memory
@@ -76,6 +79,8 @@ bool user_writable(uint64_t addr, uint64_t len);
 int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
                     struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
+// what was written to MAP_SHARED mappings of files goes to the files now
+int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len);
 // unmaps the whole area that starts at addr (shmdt); -EINVAL if none starts there
 int64_t uspace_unmap_area(struct uspace *us, uint64_t addr);
 // changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped

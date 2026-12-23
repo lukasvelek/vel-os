@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "arch/x86_64/gdt.h"
 #include "core/spinlock.h"
 
 struct thread;
@@ -65,6 +66,15 @@ uint32_t sched_cpus(void); // how many cpus run threads
 uint32_t process_uid(struct process *p); // process.c: who its cpu time counts for
 struct process *thread_current_process(void); // NULL in kernel threads
 void thread_set_cr3(uint64_t cr3); // switches the current thread to another address space
+// The segment registers of a 32-bit program's thread (M50b), and the descriptors its TLS lives in. 64-bit programs have
+// none of it (compat false): theirs are null.
+struct thread_segs {
+    bool compat;
+    uint16_t ds, es, fs, gs;
+    uint64_t tls[GDT_TLS_COUNT];
+};
+struct thread_segs thread_get_segs(void);          // the current thread's
+void thread_set_segs(const struct thread_segs *s); // of the current thread, at once
 void thread_set_fs_base(uint64_t base); // the current thread's user TLS pointer
 uint64_t thread_fs_base(void);
 void thread_yield(void);

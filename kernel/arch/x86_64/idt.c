@@ -38,6 +38,7 @@ static struct idt_entry idt[256];
 #define STUB_COUNT (IRQ_BASE + IRQ_COUNT)
 extern const uint64_t isr_stub_table[STUB_COUNT]; // defined in isr.S
 extern const char isr255[];
+extern const char int80_entry[]; // usermode.S
 
 static void idt_set(int vector, uint64_t handler, uint8_t ist)
 {
@@ -62,6 +63,8 @@ void idt_init(void)
     idt[3].type_attr = 0xEE; // int3 is a debugger's breakpoint: ring 3 may raise it (M62)
 
     idt_set(SPURIOUS_VECTOR, (uint64_t)isr255, 0);
+    idt_set(0x80, (uint64_t)int80_entry, 0); // 32-bit Linux programs' system calls (M50b)
+    idt[0x80].type_attr = 0xEE;
 
     idt_load();
 }

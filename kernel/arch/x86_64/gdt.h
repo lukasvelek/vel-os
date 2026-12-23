@@ -6,7 +6,10 @@
 #define GDT_USER_DATA 0x18 // user data before user code; sysret expects that
 #define GDT_USER_CODE 0x20
 #define GDT_TSS 0x28
-#define GDT_ENTRIES 7      // 5 segments + the 16-byte TSS descriptor
+#define GDT_USER_CODE32 0x38 // for 32-bit Linux programs (M50b)
+#define GDT_TLS 8            // the first of the entries whose content belongs to the running thread
+#define GDT_TLS_COUNT 3
+#define GDT_ENTRIES 11       // 5 segments, the 16-byte TSS descriptor, 32-bit code and the threads' own
 
 struct tss {
     uint32_t reserved0;

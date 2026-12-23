@@ -57,6 +57,7 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_UTIMENS] = { "utimens", "sdd" }, [SYS_INOTIFY_INIT] = { "inotify_init", "x" }, [SYS_INOTIFY_ADD] = { "inotify_add", "dsx" },
     [SYS_INOTIFY_RM] = { "inotify_rm", "dd" }, [SYS_UNSHARE] = { "unshare", "x" }, [SYS_PIVOT_ROOT] = { "pivot_root", "sx" },
     [SYS_LOGIN] = { "login", "ddd" }, [SYS_PTRACE] = { "ptrace", "ddpp" },
+    [SYS_FLOCK] = { "flock", "dx" },
 };
 #define NCALLS (sizeof(calls) / sizeof(calls[0]))
 

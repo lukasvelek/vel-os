@@ -12,6 +12,8 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 
+#define SEALABLE (1u << 31) // in vnode.seals: made by tmpfs_file
+
 struct tnode;
 
 struct tdirent {
@@ -145,6 +147,11 @@ static int64_t t_write(struct vnode *vn, uint64_t offset, const void *buf, uint6
     if (offset + len < offset)
         return -EFBIG;
     mutex_lock(&lock);
+    if ((vn->seals & SEAL_WRITE) || ((vn->seals & SEAL_GROW) && offset + len > vn->size))
+    {
+        mutex_unlock(&lock);
+        return -EPERM;
+    }
     uint64_t done = 0;
     while (done < len)
     {
@@ -168,6 +175,11 @@ static int t_truncate(struct vnode *vn, uint64_t size)
 {
     struct tnode *n = (struct tnode *)vn;
     mutex_lock(&lock);
+    if ((size < vn->size && (vn->seals & SEAL_SHRINK)) || (size > vn->size && (vn->seals & SEAL_GROW)))
+    {
+        mutex_unlock(&lock);
+        return -EPERM;
+    }
     drop_pages(n, ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE);
     if (size % PAGE_SIZE != 0 && size / PAGE_SIZE < n->npages && n->pages[size / PAGE_SIZE] != 0)
         memset((uint8_t *)PHYS_TO_VIRT(n->pages[size / PAGE_SIZE]) + size % PAGE_SIZE, 0, PAGE_SIZE - size % PAGE_SIZE);
@@ -369,10 +381,49 @@ static int t_setattr(struct vnode *vn, uint32_t mode, uint32_t uid, uint32_t gid
     return 0;
 }
 
-static const struct vnode_ops ops = { .read = t_read, .write = t_write, .truncate = t_truncate, .lookup = t_lookup,
+static void t_space(struct vnode *node, struct vfs_space *out) // as large as the memory that is free
+{
+    (void)node;
+    *out = (struct vfs_space){ PAGE_SIZE, pmm_usable_pages(), pmm_free_pages(), pmm_usable_pages(), pmm_free_pages() };
+}
+
+static const struct vnode_ops ops = { .space = t_space, .read = t_read, .write = t_write, .truncate = t_truncate, .lookup = t_lookup,
                                       .readdir = t_readdir, .create = t_create, .unlink = t_unlink, .put = t_put,
                                       .setattr = t_setattr, .rename = t_rename, .link = t_link,
                                       .symlink = t_symlink, .readlink = t_readlink };
+
+struct vnode *tmpfs_file(uint32_t uid, uint32_t gid)
+{
+    struct tnode *n = node_new(0, VFS_FILE, 0600, uid, gid);
+    n->vn.nlink = 0;
+    n->vn.seals = SEALABLE;
+    return &n->vn;
+}
+
+int64_t tmpfs_seal(struct vnode *v, uint32_t add)
+{
+    if (!(v->seals & SEALABLE) || (add & ~(uint32_t)(SEAL_SEAL | SEAL_SHRINK | SEAL_GROW | SEAL_WRITE)))
+        return -EINVAL;
+    mutex_lock(&lock);
+    uint32_t old = v->seals;
+    int64_t r = 0;
+    if (add != 0 && (old & SEAL_SEAL))
+        r = -EPERM;
+    else
+    {
+        // mmap counts itself among the writers, then looks at the seals: one of the two sees the other
+        __atomic_store_n(&v->seals, old | add, __ATOMIC_SEQ_CST);
+        if ((add & SEAL_WRITE) && __atomic_load_n(&v->writers, __ATOMIC_SEQ_CST) > 0)
+        {
+            __atomic_store_n(&v->seals, old, __ATOMIC_SEQ_CST);
+            r = -EBUSY;
+        }
+        else
+            r = v->seals & ~SEALABLE;
+    }
+    mutex_unlock(&lock);
+    return r;
+}
 
 struct vnode *tmpfs_new(uint32_t mode)
 {

@@ -21,7 +21,7 @@ struct file_ops {
 struct file {
     uint32_t refs;
     uint32_t type;      // SYS_STAT_* (syscall.h), for fstat
-    uint32_t flags;     // O_ACCMODE bits and O_APPEND, for files in the vfs
+    uint32_t flags;     // O_ACCMODE bits (fdopen looks at them), O_NONBLOCK, and O_APPEND for files in the vfs
     const struct file_ops *ops;
     struct vnode *vnode; // files, directories and devices: a reference, dropped at the last close
     struct mutex lock;  // guards offset for files in the vfs, whose reads and writes sleep
@@ -29,6 +29,7 @@ struct file {
     void *priv;         // the pipe, for pipe ends
     char *path;         // a directory's canonical path (kmalloc'd), for the *at calls (SYS_FDPATH)
     bool written;       // inotify's IN_CLOSE_WRITE: something was written through this open
+    bool flocked;       // flock was called on it: the last close drops its lock
 };
 
 // poll(2)'s sleeping: poll_wait sleeps until the next poll_notify (or the deadline), unless
@@ -38,6 +39,13 @@ uint64_t poll_generation(void);
 void poll_wait(uint64_t generation, uint64_t deadline_ns);
 void poll_notify(void); // any context, interrupts too
 
+// timerfd (M50c, for Linux programs): readable once its time (timer_ns) has come; a read gives how many times it did
+struct file *timerfd_new(void);
+bool is_timerfd(struct file *f);
+// next 0: off; interval 0: once. The old ones back: the time left, 0 if off
+void timerfd_set(struct file *f, uint64_t next, uint64_t interval);
+void timerfd_get(struct file *f, uint64_t *left, uint64_t *interval);
+
 struct file *file_alloc(const struct file_ops *ops, uint32_t type);
 void file_ref(struct file *f);
 void file_unref(struct file *f); // closes it when the last reference goes
@@ -45,4 +53,5 @@ void file_unref(struct file *f); // closes it when the last reference goes
 // open(2): flags are O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW (others are
 // ignored); mode is a new file's permission bits, umask applied. NULL and -errno in *err on failure
 struct file *file_open(const char *path, uint64_t flags, uint32_t mode, int64_t *err);
+struct file *file_vnode(struct vnode *v, uint64_t flags, const char *path); // a file or directory opened already; takes the reference to v
 struct file *console_open(void);  // the keyboard (through the tty) and the screen

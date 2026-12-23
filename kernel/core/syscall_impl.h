@@ -8,12 +8,25 @@
 // What syscall.c shares with the Linux calls (linux.c, M50a).
 struct interrupt_frame;
 
-#define LINUX_ROOT "/compat/linux" // where Linux programs find their files before the real /
 
 // one of VEL OS's own calls (SYS_*), as a program's: pointers are the user's
 int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 // a Linux program's call, number and arguments in f: its result
 int64_t syscall_linux(struct interrupt_frame *f);
+// the same with the call given: linux32.c turns a 32-bit program's into these. f: the caller's registers
+int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
+int64_t syscall_linux32(struct interrupt_frame *f);
+bool linux32_restartable(uint64_t nr);
+struct timespec64 { int64_t sec, nsec; };
+struct linux_stat {
+    uint64_t dev, ino, nlink;
+    uint32_t mode, uid, gid, pad0;
+    uint64_t rdev;
+    int64_t size, blksize, blocks;
+    struct timespec64 atime, mtime, ctime;
+    int64_t unused[3];
+};
+_Static_assert(sizeof(struct linux_stat) == 144, "Linux's struct stat");
 bool linux_restartable(uint64_t nr); // SA_RESTART resumes it
 // path, absolute and canonical, becomes the one under /compat/linux (inside the process's root) if there is something there
 void linux_path(char *path, size_t root_len);

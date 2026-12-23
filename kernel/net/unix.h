@@ -28,5 +28,7 @@ int64_t unix_send(struct file *f, const char *to, const void *buf, uint64_t len,
 // A message longer than len loses the rest (SYS_MSG_TRUNC). rflags: SYS_MSG_DONTWAIT, SYS_MSG_PEEK
 int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, uint32_t *nfiles, int32_t *msg_flags,
                   uint64_t rflags);
+struct unix_cred { int32_t pid; uint32_t uid, gid; }; // Linux's struct ucred
+struct unix_cred unix_peer(struct file *f); // who connected, listened or made the pair at the other end (pid 0: nobody yet)
 int64_t unix_shutdown(struct file *f, int64_t how);
 int64_t unix_name(struct file *f, bool peer, char path[UNIX_PATH_MAX]); // "" if unnamed

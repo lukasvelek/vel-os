@@ -10,10 +10,13 @@
 #include "core/syscall.h"
 #include "arch/x86_64/cpu.h"
 #include "fs/pcache.h"
+#include "fs/tmpfs.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 
-#define AREAS_MAX   1024                          // per process, so mmap can't eat the kernel heap
+// per process, so mmap can't eat the kernel heap (1 MiB at most); GTK 4 with Mesa and LLVM needs over 1024
+// shortcut: the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow
+#define AREAS_MAX   16384
 #define MMAP_TOP    (USER_LIMIT - (16ULL << 30))  // mmap stays 16 GiB below the stack
 #define MMAP_BOTTOM USER_PROGRAM_LIMIT                // and above the program and its brk heap
 
@@ -37,6 +40,25 @@ static struct vm_area *find(struct uspace *us, uint64_t addr)
 
 // [start, end) must not overlap an existing area. An anonymous one extends the anonymous area just
 // below if it has the same prot. A file area takes a new reference to file.
+// an area's reference to its file; one that can write to it counts as a writer (sealing, tmpfs_seal)
+static void file_hold(struct vm_area *a)
+{
+    if (a->file == NULL)
+        return;
+    vfs_ref(a->file);
+    if (a->shared && !a->read_only_file)
+        __atomic_add_fetch(&a->file->writers, 1, __ATOMIC_SEQ_CST);
+}
+
+static void file_drop(struct vm_area *a)
+{
+    if (a->file == NULL)
+        return;
+    if (a->shared && !a->read_only_file)
+        __atomic_sub_fetch(&a->file->writers, 1, __ATOMIC_SEQ_CST);
+    vfs_put(a->file);
+}
+
 static int add_area(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot,
                     struct vnode *file, uint64_t offset, bool shared)
 {
@@ -57,8 +79,7 @@ static int add_area(struct uspace *us, uint64_t start, uint64_t end, uint32_t pr
     struct vm_area *a = kmalloc(sizeof(*a));
     *a = (struct vm_area){ .start = start, .end = end, .prot = prot, .file = file, .offset = offset,
                            .shared = shared, .next = *link };
-    if (file != NULL)
-        vfs_ref(file);
+    file_hold(a);
     *link = a;
     us->count++;
     return 0;
@@ -71,8 +92,7 @@ int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot)
 
 static void free_area(struct uspace *us, struct vm_area *a)
 {
-    if (a->file != NULL)
-        vfs_put(a->file);
+    file_drop(a);
     kfree(a);
     us->count--;
 }
@@ -89,8 +109,7 @@ static int split_at(struct uspace *us, uint64_t addr)
     *tail = *a;
     tail->start = addr;
     tail->offset += addr - a->start;
-    if (tail->file != NULL)
-        vfs_ref(tail->file);
+    file_hold(tail);
     a->end = addr;
     a->next = tail;
     us->count++;
@@ -119,9 +138,10 @@ static int remove_range(struct uspace *us, uint64_t start, uint64_t end)
     return 0;
 }
 
-// a MAP_SHARED area's pages in [start, end) that were written go back to the file
-static void write_back(struct uspace *us, uint64_t start, uint64_t end)
+// a MAP_SHARED area's pages in [start, end) that were written go back to the file; the first error, or 0
+static int64_t write_back(struct uspace *us, uint64_t start, uint64_t end)
 {
+    int64_t err = 0;
     for (struct vm_area *a = us->areas; a != NULL && a->start < end; a = a->next)
     {
         if (a->file == NULL || !a->shared || a->end <= start)
@@ -131,18 +151,24 @@ static void write_back(struct uspace *us, uint64_t start, uint64_t end)
         {
             uint64_t e = vmm_user_entry(va), off = a->offset + (va - a->start), size = a->file->size;
             if ((e & PTE_PRESENT) && (e & PTE_DIRTY) && off < size)
-                // shortcut: the error is lost (munmap can't report it); msync would
-                a->file->ops->write(a->file, off, PHYS_TO_VIRT(e & PTE_ADDR), size - off < PAGE_SIZE ? size - off : PAGE_SIZE);
+            {
+                int64_t n = a->file->ops->write(a->file, off, PHYS_TO_VIRT(e & PTE_ADDR), size - off < PAGE_SIZE ? size - off : PAGE_SIZE);
+                if (n < 0 && err == 0)
+                    err = n;
+            }
         }
     }
+    return err;
 }
 
 void uspace_layout(struct uspace *us, uint64_t program_end)
 {
     // the heap starts up to 256 MiB past the program, mmap's top moves down by up to 1 TiB
-    uint64_t heap = program_end + (random_u64() % 65536) * PAGE_SIZE;
-    us->brk_start = us->brk = heap <= MMAP_BOTTOM ? heap : program_end;
-    us->mmap_top = MMAP_TOP - (random_u64() % (1ULL << 28)) * PAGE_SIZE;
+    // (32-bit programs: both by up to 16 MiB; mmap from 1 GiB up to below the stack, whose own 8 MiB of randomness end there)
+    uint64_t heap = program_end + (random_u64() % (us->compat ? 4096 : 65536)) * PAGE_SIZE;
+    us->mmap_bottom = us->compat ? 1ULL << 30 : MMAP_BOTTOM;
+    us->brk_start = us->brk = heap <= us->mmap_bottom ? heap : program_end;
+    us->mmap_top = us->compat ? 0xFE000000ULL - (random_u64() % 4096) * PAGE_SIZE : MMAP_TOP - (random_u64() % (1ULL << 28)) * PAGE_SIZE;
 }
 
 void uspace_free(struct uspace *us)
@@ -158,15 +184,15 @@ void uspace_free(struct uspace *us)
 void uspace_copy(struct uspace *dst, struct uspace *src)
 {
     mutex_lock(&src->lock);
-    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_top = src->mmap_top,
+    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_bottom = src->mmap_bottom, .mmap_top = src->mmap_top, .compat = src->compat,
                             .count = src->count, .resident = src->resident, .linux_abi = src->linux_abi, .max = { src->max[0], src->max[1] } };
+    memcpy(dst->exe, src->exe, sizeof(dst->exe));
     struct vm_area **link = &dst->areas;
     for (struct vm_area *a = src->areas; a != NULL; a = a->next)
     {
         *link = kmalloc(sizeof(**link));
         **link = *a;
-        if (a->file != NULL)
-            vfs_ref(a->file);
+        file_hold(*link);
         link = &(*link)->next;
     }
     *link = NULL;
@@ -239,11 +265,7 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
 int64_t uspace_program(struct uspace *us, char *out, size_t size)
 {
     mutex_lock(&us->lock);
-    struct vm_area *a = us->areas;
-    while (a != NULL && a->file == NULL)
-        a = a->next;
-    const char *path = a != NULL ? pcache_path(a->file) : NULL;
-    int64_t n = path != NULL ? (int64_t)ksnprintf(out, size, "%s", path) : -ENOENT;
+    int64_t n = us->exe[0] != '\0' ? (int64_t)ksnprintf(out, size, "%s", us->exe) : -ENOENT;
     mutex_unlock(&us->lock);
     return n < (int64_t)size ? n : -ENAMETOOLONG;
 }
@@ -376,10 +398,10 @@ bool user_writable(uint64_t addr, uint64_t len)
     return user_access(addr, len, true);
 }
 
-// the highest free gap of len bytes in [MMAP_BOTTOM, mmap_top), or 0 (see uspace.h)
+// the highest free gap of len bytes in [mmap_bottom, mmap_top), or 0 (see uspace.h)
 uint64_t uspace_find_gap(struct uspace *us, uint64_t len)
 {
-    uint64_t best = 0, prev_end = MMAP_BOTTOM, top = us->mmap_top;
+    uint64_t best = 0, prev_end = us->mmap_bottom, top = us->mmap_top;
     for (struct vm_area *a = us->areas; ; a = a->next)
     {
         uint64_t gap_end = a == NULL || a->start > top ? top : a->start;
@@ -394,7 +416,7 @@ uint64_t uspace_find_gap(struct uspace *us, uint64_t len)
 
 static int64_t unmap(struct uspace *us, uint64_t start, uint64_t end)
 {
-    write_back(us, start, end);
+    write_back(us, start, end); // munmap can't report an error: msync does
     int64_t err = remove_range(us, start, end);
     if (err == 0)
     {
@@ -463,8 +485,17 @@ static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint6
     int err = add_area(us, addr, addr + len, prot, file, offset, kind == MAP_SHARED && (file != NULL || shared != NULL));
     if (err < 0)
         return err;
-    if (file != NULL && kind == MAP_SHARED && !file_writable)
+    bool sealed = file != NULL && kind == MAP_SHARED && (__atomic_load_n(&file->seals, __ATOMIC_SEQ_CST) & SEAL_WRITE);
+    if (sealed && (prot & PROT_WRITE))
+    {
+        unmap(us, addr, addr + len);
+        return -EPERM;
+    }
+    if (file != NULL && kind == MAP_SHARED && (!file_writable || sealed))
+    {
         find(us, addr)->read_only_file = true;
+        __atomic_sub_fetch(&file->writers, 1, __ATOMIC_SEQ_CST);
+    }
     if (shared != NULL) // all at once: the area doesn't remember them
     {
         for (uint64_t off = 0; off < len; off += PAGE_SIZE)
@@ -489,6 +520,16 @@ int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len)
         return -EINVAL;
     mutex_lock(&us->lock);
     int64_t r = unmap(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
+    mutex_unlock(&us->lock);
+    return r;
+}
+
+int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len)
+{
+    if (addr % PAGE_SIZE != 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr)
+        return -EINVAL;
+    mutex_lock(&us->lock);
+    int64_t r = write_back(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
     mutex_unlock(&us->lock);
     return r;
 }
@@ -541,7 +582,7 @@ int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t
 
 static uint64_t brk_locked(struct uspace *us, uint64_t addr)
 {
-    if (addr < us->brk_start || addr > MMAP_BOTTOM)
+    if (addr < us->brk_start || addr > us->mmap_bottom)
         return us->brk; // like Linux: an impossible request just reports the break
 
     uint64_t old_end = ALIGN_UP(us->brk, PAGE_SIZE), new_end = ALIGN_UP(addr, PAGE_SIZE);

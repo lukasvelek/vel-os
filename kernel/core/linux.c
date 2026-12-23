@@ -2,8 +2,11 @@
 #include "core/syscall_impl.h"
 #include "core/process.h"
 #include "core/sched.h"
+#include "core/kprintf.h"
 #include "drivers/rtc.h"
 #include "drivers/timer.h"
+#include "fs/tmpfs.h"
+#include "fs/sysvshm.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -18,18 +21,7 @@
 #define NATIVE(...) NATIVE_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
 #define NATIVE_(nr, a1, a2, a3, a4, a5, a6, ...) syscall_native(f, nr, (uint64_t)(a1), (uint64_t)(a2), (uint64_t)(a3), (uint64_t)(a4), (uint64_t)(a5), (uint64_t)(a6))
 
-struct timespec64 { int64_t sec, nsec; };
 #define NSEC 1000000000LL
-
-struct linux_stat {
-    uint64_t dev, ino, nlink;
-    uint32_t mode, uid, gid, pad0;
-    uint64_t rdev;
-    int64_t size, blksize, blocks;
-    struct timespec64 atime, mtime, ctime;
-    int64_t unused[3];
-};
-_Static_assert(sizeof(struct linux_stat) == 144, "Linux's struct stat");
 
 struct linux_sigaction { uint64_t handler, flags, restorer, mask; };
 
@@ -52,6 +44,8 @@ void linux_path(char *path, size_t root_len)
             memcpy(path, "/", 2);
         return;
     }
+    if (vfs_linux_shared(p))
+        return;
     char try[VFS_PATH_MAX];
     size_t len = strlen(p);
     if (root_len + n + len >= sizeof(try))
@@ -328,7 +322,7 @@ static int64_t linux_clone(struct interrupt_frame *f, uint64_t flags, uint64_t s
     if (flags & CLONE_THREAD)
         return !(flags & CLONE_VM) ? -EINVAL
              : process_clone(f, stack, flags & CLONE_SETTLS ? tls : thread_fs_base(), flags & CLONE_PARENT_SETTID ? ptid : 0,
-                             flags & CLONE_CHILD_CLEARTID ? ctid : 0);
+                             flags & CLONE_CHILD_CLEARTID ? ctid : 0, NULL);
     // CLONE_VM | CLONE_VFORK (posix_spawn, vfork): the child gets a copy of the memory, see struct vfork in process.c
     if ((flags & CLONE_VM) && !(flags & CLONE_VFORK))
         return -EINVAL;
@@ -615,6 +609,180 @@ static int64_t linux_openat2(struct interrupt_frame *f, int64_t dir, uint64_t pa
     return NATIVE(SYS_OPEN, path, (uint32_t)how.flags, how.mode);
 }
 
+// 0 blocks, as for /proc on Linux, where the file system has no size (and FAT, which nobody asked yet)
+static int64_t linux_statfs(uint64_t path, int64_t fd, uint64_t out)
+{
+    char name[VFS_PATH_MAX];
+    struct vfs_space sp = { .block = 4096 };
+    int64_t err = 0;
+    AUTO_FILE struct file *f = path != 0 ? NULL : fd_get(fd);
+    if (path != 0 ? (err = copy_path_from_user(name, path)) < 0 : f == NULL)
+        return path != 0 ? err : -EBADF;
+    struct vnode *v = path != 0 ? vfs_lookup(name) : f->vnode;
+    if (path != 0 && v == NULL)
+        return -ENOENT;
+    if (v != NULL && v->ops->space != NULL)
+        v->ops->space(v, &sp);
+    if (path != 0)
+        vfs_put(v);
+    const struct { int64_t type, bsize, blocks, bfree, bavail, files, ffree, fsid, namelen, frsize, flags, spare[4]; } s
+        = { .type = 0xEF53, .bsize = (int64_t)sp.block, .blocks = (int64_t)sp.blocks, .bfree = (int64_t)sp.free, .bavail = (int64_t)sp.free,
+            .files = (int64_t)sp.files, .ffree = (int64_t)sp.files_free, .namelen = VFS_NAME_MAX, .frsize = (int64_t)sp.block };
+    return copy_to_user(out, &s, sizeof(s));
+}
+
+// capabilities: root has them all, the others none
+static int64_t linux_capget(uint64_t header, uint64_t out)
+{
+    struct { uint32_t version; int32_t pid; } h;
+    if (copy_from_user(&h, header, sizeof(h)) < 0)
+        return -EFAULT;
+    if (h.version != 0x19980330 && h.version != 0x20071026 && h.version != 0x20080522)
+        return copy_to_user(header, &(uint32_t){ 0x20080522 }, 4) < 0 ? -EFAULT : out == 0 ? 0 : -EINVAL;
+    uint32_t low = thread_current_process()->cred.euid == 0 ? UINT32_MAX : 0, high = low & 0x1FF;
+    uint32_t sets[6] = { low, low, 0, high, high, 0 }; // effective, permitted, inheritable
+    return out == 0 ? 0 : copy_to_user(out, sets, h.version == 0x19980330 ? 12 : 24);
+}
+
+static int64_t linux_memfd(uint64_t name, uint64_t flags)
+{
+    char c;
+    if (flags & ~0x1BULL) // MFD_CLOEXEC, MFD_ALLOW_SEALING; MFD_NOEXEC_SEAL and MFD_EXEC change nothing here
+        return -EINVAL;
+    if (copy_from_user(&c, name, 1) < 0)
+        return -EFAULT;
+    const struct cred *cred = &thread_current_process()->cred;
+    struct vnode *v = tmpfs_file(cred->euid, cred->egid);
+    if (!(flags & 0xA))
+        tmpfs_seal(v, SEAL_SEAL);
+    struct file *file = file_vnode(v, O_RDWR, "/memfd");
+    return fd_install(file, flags & 1);
+}
+
+static int64_t linux_fcntl(struct interrupt_frame *f, int64_t fd, uint32_t cmd, uint64_t arg)
+{
+    if (cmd != 1033 && cmd != 1034) // F_ADD_SEALS, F_GET_SEALS
+        return NATIVE(SYS_FCNTL, fd, cmd, arg);
+    AUTO_FILE struct file *file = fd_get(fd);
+    if (file == NULL)
+        return -EBADF;
+    if (file->vnode == NULL)
+        return -EINVAL;
+    if (cmd == 1033 && (file->flags & O_ACCMODE) == O_RDONLY)
+        return -EPERM;
+    int64_t r = tmpfs_seal(file->vnode, cmd == 1033 ? (uint32_t)arg : 0);
+    return r < 0 || cmd == 1034 ? r : 0;
+}
+
+// the user's struct itimerspec, or itimerval (unit 1000): when it runs out (0: off) and how often after that
+// shortcut: a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set
+static int64_t read_timer(uint64_t user, int64_t unit, bool absolute, bool real, uint64_t *at, uint64_t *interval)
+{
+    int64_t every = read_time(user, unit), value = read_time(user + sizeof(struct timespec64), unit), now = (int64_t)timer_ns();
+    if (every < 0 || value < 0)
+        return every < 0 ? every : value;
+    if (absolute && real)
+        value = value == 0 ? 0 : value > (int64_t)rtc_realtime_ns() ? (int64_t)(value - rtc_realtime_ns() + now) : 1;
+    else if (!absolute && value != 0)
+        value = value > INT64_MAX - now ? INT64_MAX : value + now;
+    *at = (uint64_t)value;
+    *interval = (uint64_t)every;
+    return 0;
+}
+
+static int64_t write_timer(uint64_t user, int64_t unit, uint64_t left, uint64_t interval)
+{
+    int64_t err = write_time(user, (int64_t)interval, unit);
+    return err < 0 ? err : write_time(user + sizeof(struct timespec64), (int64_t)left, unit);
+}
+
+static int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old)
+{
+    AUTO_FILE struct file *f = fd_get(fd);
+    if (f == NULL || !is_timerfd(f))
+        return f == NULL ? -EBADF : -EINVAL;
+    uint64_t at, interval, left, every;
+    int64_t err = read_timer(user_new, 1, absolute, f->offset != 0, &at, &interval);
+    if (err < 0)
+        return err;
+    timerfd_get(f, &left, &every);
+    timerfd_set(f, at, interval);
+    return user_old == 0 ? 0 : write_timer(user_old, 1, left, every);
+}
+
+// setitimer and timer_settime: ids and tags as in process.h, where the tag says the realtime clock
+static int64_t linux_timer_set(int64_t id, int64_t unit, bool absolute, uint64_t user_new, uint64_t user_old)
+{
+    uint64_t at = 0, interval = 0, left, every;
+    int64_t err = user_new != 0 ? read_timer(user_new, unit, absolute, id & 1, &at, &interval) : 0;
+    if (err < 0 || (err = process_timer_get(id, &left, &every)) < 0 || (err = process_timer_set(id, at, interval)) < 0)
+        return err;
+    return user_old == 0 ? 0 : write_timer(user_old, unit, left, every);
+}
+
+static int64_t linux_timer_get(int64_t id, int64_t unit, uint64_t out)
+{
+    uint64_t left, every;
+    int64_t err = process_timer_get(id, &left, &every);
+    return err < 0 ? err : write_timer(out, unit, left, every);
+}
+
+static int64_t linux_alarm(uint32_t seconds)
+{
+    uint64_t left, every;
+    process_timer_get(PTIMER_ITIMER, &left, &every);
+    int64_t err = process_timer_set(PTIMER_ITIMER, seconds == 0 ? 0 : timer_ns() + seconds * (uint64_t)NSEC, 0);
+    return err < 0 ? err : (int64_t)((left + NSEC - 1) / NSEC);
+}
+
+static int64_t linux_timer_create(uint64_t clock, uint64_t user_event, uint64_t out)
+{
+    struct { uint64_t value; int32_t sig, notify; } e = { 0, SIGALRM, 0 };
+    if (user_event != 0 && copy_from_user(&e, user_event, sizeof(e)) < 0)
+        return -EFAULT;
+    // shortcut: only SIGEV_SIGNAL and SIGEV_NONE; glibc's SIGEV_THREAD needs a signal to one thread that carries the
+    // value, which signals here can't; add it when a program asks for it
+    if (clock_now(clock) < 0 || e.notify < 0 || e.notify > 1 || (e.notify == 0 && e.sig <= 0))
+        return -EINVAL;
+    int64_t id = process_timer_new(e.notify == 1 ? 0 : e.sig, realtime(clock));
+    if (id < 0)
+        return id;
+    int32_t id32 = (int32_t)id;
+    if (copy_to_user(out, &id32, sizeof(id32)) == 0)
+        return 0;
+    process_timer_delete(id);
+    return -EFAULT;
+}
+
+static int64_t linux_timerfd_get(int64_t fd, uint64_t out)
+{
+    AUTO_FILE struct file *f = fd_get(fd);
+    if (f == NULL || !is_timerfd(f))
+        return f == NULL ? -EBADF : -EINVAL;
+    uint64_t left, every;
+    timerfd_get(f, &left, &every);
+    return write_timer(out, 1, left, every);
+}
+
+static int64_t linux_timerfd(uint64_t clock, uint64_t flags)
+{
+    if (clock_now(clock) < 0 || (flags & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)))
+        return -EINVAL;
+    struct file *f = timerfd_new();
+    f->flags |= flags & SYS_SOCK_NONBLOCK;
+    f->offset = realtime(clock); // unused by a timer otherwise: which clock TFD_TIMER_ABSTIME means
+    return fd_install(f, flags & SYS_SOCK_CLOEXEC);
+}
+
+// a call we don't have, once each in the kernel's log
+static int64_t missing(uint64_t nr)
+{
+    static uint64_t seen[8];
+    if (nr < 512 && !(__atomic_fetch_or(&seen[nr / 64], 1ULL << nr % 64, __ATOMIC_RELAXED) >> nr % 64 & 1))
+        kprintf("linux: %s wants system call %lu, which is missing\n", thread_current_process()->name, nr);
+    return -ENOSYS;
+}
+
 static int64_t linux_getcwd(uint64_t buf, uint64_t size)
 {
     const char *cwd = outside(thread_current_process()->cwd);
@@ -657,7 +825,7 @@ bool linux_restartable(uint64_t nr)
     switch (nr)
     {
         case 0: case 1: case 2: case 16: case 17: case 18: case 19: case 20: case 43: case 44: case 45: case 46: case 47:
-        case 61: case 72: case 257: case 288:
+        case 61: case 72: case 73: case 257: case 288:
             return true;
         default:
             return false;
@@ -666,7 +834,11 @@ bool linux_restartable(uint64_t nr)
 
 int64_t syscall_linux(struct interrupt_frame *f)
 {
-    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
+    return linux_call(f, f->rax, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+}
+
+int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
+{
     int64_t fd = (int32_t)a1; // C's int: the upper half of the register is anything
     struct thread_user *u = thread_user(thread_current());
     int64_t err, ms;
@@ -674,7 +846,7 @@ int64_t syscall_linux(struct interrupt_frame *f)
     #define AT(dir) (u->at_fd[0] = (int32_t)(dir))
     #define AT2(dir) (u->at_fd[1] = (int32_t)(dir))
 
-    switch (f->rax)
+    switch (nr)
     {
         case 0:   return NATIVE(SYS_READ, fd, a2, a3);
         case 1:   return NATIVE(SYS_WRITE, fd, a2, a3);
@@ -702,15 +874,32 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 23:  return !read_timeout(a5, 1000, &ms, &err) ? err : linux_select((uint32_t)a1, (uint64_t[]){ a2, a3, a4 }, ms);
         case 24:  return NATIVE(SYS_NANOSLEEP, 0, 0);
         case 25:  return -ENOMEM; // mremap: realloc copies instead
+        case 26:  return uspace_msync(&thread_current_process()->mem, a1, a2); // msync
         case 28:  return a3 == 4 || a3 == 8 ? -EINVAL : 0; // madvise: hints, but MADV_DONTNEED and MADV_FREE promise zeros
         case 29:  return NATIVE(SYS_SHMGET, a1, a2, a3);
         case 30:  return NATIVE(SYS_SHMAT, (int32_t)a1, a2, a3);
-        case 31:  return (int32_t)a2 == IPC_RMID ? NATIVE(SYS_SHMCTL, (int32_t)a1, IPC_RMID, 0) : -EINVAL;
+        case 31:  // shmctl
+        {
+            struct sys_shmid_ds d = { 0 };
+            if ((int32_t)a2 == IPC_RMID)
+                return NATIVE(SYS_SHMCTL, (int32_t)a1, IPC_RMID, 0);
+            int64_t err = (int32_t)a2 == IPC_STAT ? sysvshm_ctl((int32_t)a1, IPC_STAT, &d) : -EINVAL;
+            const struct { int32_t key; uint32_t ids[4], mode; uint16_t seq, pad0; uint32_t pad1; uint64_t pad2[2], segsz; int64_t times[3];
+                           int32_t cpid, lpid; uint64_t nattch, pad3[2]; } l
+                = { .key = d.key, .ids = { d.uid, d.gid, d.cuid, d.cgid }, .mode = d.mode, .seq = (uint16_t)d.seq, .segsz = d.segsz,
+                    .times = { d.atime, d.dtime, d.ctime }, .cpid = d.cpid, .lpid = d.lpid, .nattch = d.nattch };
+            _Static_assert(sizeof(l) == 112, "Linux's struct shmid_ds");
+            return err < 0 ? err : copy_to_user(a3, &l, sizeof(l));
+        }
         case 67:  return NATIVE(SYS_SHMDT, a1);
         case 32:  return NATIVE(SYS_DUP, fd);
         case 33:  return NATIVE(SYS_DUP2, fd, (int32_t)a2, 0);
         case 34:  return NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0);
         case 35:  return linux_sleep(f, 1, false, a1, a2);
+        // shortcut: no ITIMER_VIRTUAL or ITIMER_PROF, which count processor time (profilers want them)
+        case 36:  return a1 != 0 ? -EINVAL : linux_timer_get(PTIMER_ITIMER, 1000, a2);
+        case 37:  return linux_alarm((uint32_t)a1);
+        case 38:  return a1 != 0 ? -EINVAL : linux_timer_set(PTIMER_ITIMER, 1000, false, a2, a3);
         case 39:  return NATIVE(SYS_GETPID);
         case 41:  return NATIVE(SYS_SOCKET, (int32_t)a1, (uint32_t)a2, (int32_t)a3);
         case 42:  return NATIVE(SYS_CONNECT, fd, a2, (uint32_t)a3);
@@ -728,7 +917,7 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 54:  return NATIVE(SYS_SETSOCKOPT, fd, (int32_t)a2, (int32_t)a3, a4, (uint32_t)a5);
         case 55:  return NATIVE(SYS_GETSOCKOPT, fd, (int32_t)a2, (int32_t)a3, a4, a5);
         case 56:  return linux_clone(f, a1, a2, a3, a4, a5);
-        case 57: case 58: return process_fork(f, 0, 0, f->rax == 58);
+        case 57: case 58: return process_fork(f, 0, 0, nr == 58);
         case 59:  return NATIVE(SYS_EXECVE, a1, a2, a3);
         case 60: // exit: this thread
             if (u->clear_tid != 0 && copy_to_user(u->clear_tid, &(int32_t){ 0 }, 4) == 0)
@@ -737,8 +926,8 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 61:  return linux_waitpid(f, (int32_t)a1, a2, a3, a4);
         case 62:  return NATIVE(SYS_KILL, (int32_t)a1, (int32_t)a2);
         case 63:  return linux_uname(a1);
-        case 72:  return NATIVE(SYS_FCNTL, fd, (uint32_t)a2, a3);
-        case 73:  return 0; // flock. shortcut: as in the C library, every lock is granted; the same fix goes for both
+        case 72:  return linux_fcntl(f, fd, (uint32_t)a2, a3);
+        case 73:  return NATIVE(SYS_FLOCK, fd, (uint32_t)a2);
         case 74: case 75: return (err = NATIVE(SYS_FCNTL, fd, F_GETFD)) < 0 ? err : NATIVE(SYS_SYNC); // fsync, fdatasync
         case 77:  return NATIVE(SYS_FTRUNCATE, fd, a2);
         case 79:  return linux_getcwd(a1, a2);
@@ -774,15 +963,20 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 110: return NATIVE(SYS_GETPPID);
         case 111: return NATIVE(SYS_GETPGID, 0);
         case 112: return NATIVE(SYS_SETSID);
-        case 113: case 114: return linux_setres(f, (uint32_t)a1, (uint32_t)a2, UINT32_MAX, f->rax == 114);
+        case 113: case 114: return linux_setres(f, (uint32_t)a1, (uint32_t)a2, UINT32_MAX, nr == 114);
         case 115: return NATIVE(SYS_GETGROUPS, (uint32_t)a1, a2);
         case 116: return NATIVE(SYS_SETGROUPS, a1, a2);
-        case 117: case 119: return linux_setres(f, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3, f->rax == 119);
-        case 118: case 120: return linux_getres(a1, a2, a3, f->rax == 120);
+        case 117: case 119: return linux_setres(f, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3, nr == 119);
+        case 118: case 120: return linux_getres(a1, a2, a3, nr == 120);
         case 121: return NATIVE(SYS_GETPGID, (int32_t)a1);
+        case 122: return NATIVE(SYS_GETEUID); // setfsuid, setfsgid: files are always judged by the effective ids
+        case 123: return NATIVE(SYS_GETEGID);
         case 124: return NATIVE(SYS_GETSID, (int32_t)a1);
+        case 125: return linux_capget(a1, a2);
         case 130: return (err = call_mask(a1, a2)) < 0 ? err : NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0); // rt_sigsuspend
         case 131: return linux_sigaltstack(a1, a2, f->rsp);
+        case 137: return a1 == 0 ? -EFAULT : linux_statfs(a1, 0, a2);
+        case 138: return linux_statfs(0, fd, a2);
         case 157: return linux_prctl(f, a1, a2);
         case 158: // arch_prctl
             if (a1 == 0x1002) // ARCH_SET_FS
@@ -795,11 +989,23 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 200: return NATIVE(SYS_TGKILL, thread_current_process()->pid, (int32_t)a1, (int32_t)a2);
         case 201: { int64_t s = clock_now(0) / NSEC; return a1 != 0 && copy_to_user(a1, &s, 8) < 0 ? -EFAULT : s; }
         case 202: return linux_futex(f, a1, (uint32_t)a2, (uint32_t)a3, a4, (uint32_t)a6);
+        // every thread is SCHED_OTHER: real-time classes are refused, as Linux refuses them to a user
+        case 141: case 145: return 0; // setpriority: advice; sched_getscheduler: SCHED_OTHER
+        case 142: return 0; // sched_setparam
+        case 144: return a2 == 0 ? 0 : -EPERM; // sched_setscheduler
+        case 143: { int32_t none = 0; return copy_to_user(a2, &none, sizeof(none)); } // sched_getparam
+        case 146: case 147: return 0; // sched_get_priority_max, _min
         case 203: return 0; // sched_setaffinity: advice
         case 204: return linux_affinity(a2, a3);
         case 213: return (int32_t)a1 <= 0 ? -EINVAL : NATIVE(SYS_EPOLL_CREATE, 0);
         case 217: return linux_getdents(fd, a2, (uint32_t)a3);
         case 218: u->clear_tid = a1; return NATIVE(SYS_GETTID); // set_tid_address
+        case 221: return 0; // fadvise64: advice
+        case 222: return linux_timer_create(a1, a2, a3);
+        case 223: return (int32_t)a1 <= 1 || a3 == 0 ? -EINVAL : linux_timer_set((int32_t)a1, 1, a2 & 1, a3, a4);
+        case 224: return (int32_t)a1 <= 1 ? -EINVAL : linux_timer_get((int32_t)a1, 1, a2);
+        case 225: return 0; // timer_getoverrun: not counted
+        case 226: return process_timer_delete((int32_t)a1);
         case 227: return (err = read_time(a2, 1)) < 0 ? err : NATIVE(SYS_CLOCK_SET, a1, err);
         case 228: return (err = clock_now(a1)) < 0 ? err : write_time(a2, err, 1);
         case 229: return a1 > 9 ? -EINVAL : a2 == 0 ? 0 : write_time(a2, 1, 1);
@@ -821,7 +1027,7 @@ int64_t syscall_linux(struct interrupt_frame *f)
             return linux_stat(a2, a3, !(a4 & 0x100)); // AT_SYMLINK_NOFOLLOW
         case 263: AT(a1); return NATIVE(SYS_UNLINK, a2, (uint32_t)a3);
         case 264: case 316: // renameat, renameat2
-            if (f->rax == 316 && (uint32_t)a5 != 0)
+            if (nr == 316 && (uint32_t)a5 != 0)
                 return -EINVAL;
             AT(a1); AT2(a3);
             return NATIVE(SYS_RENAME, a2, a4);
@@ -845,6 +1051,11 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 273: return 0; // set_robust_list. shortcut: a lock whose owner died stays locked
         case 280: AT(a1); return linux_utimens(f, a2, a3);
         case 281: return (err = call_mask(a5, a6)) < 0 ? err : NATIVE(SYS_EPOLL_WAIT, fd, a2, (int32_t)a3, (int32_t)a4);
+        case 283: return linux_timerfd(a1, (uint32_t)a2);
+        case 286: return linux_timerfd_set(fd, a2 & 1, a3, a4);
+        case 287: return linux_timerfd_get(fd, a2);
+        case 285: return -EOPNOTSUPP; // fallocate: the C library writes zeros instead
+        case 319: return linux_memfd(a1, (uint32_t)a2);
         case 284: return NATIVE(SYS_EVENTFD, (uint32_t)a1, 0);
         case 288: return NATIVE(SYS_ACCEPT4, fd, a2, a3, (uint32_t)a4);
         case 290: return NATIVE(SYS_EVENTFD, (uint32_t)a1, (uint32_t)a2);
@@ -852,11 +1063,13 @@ int64_t syscall_linux(struct interrupt_frame *f)
         case 292: return fd == (int32_t)a2 ? -EINVAL : NATIVE(SYS_DUP2, fd, (int32_t)a2, (uint32_t)a3);
         case 293: return NATIVE(SYS_PIPE, a1, (uint32_t)a2);
         case 294: return NATIVE(SYS_INOTIFY_INIT, (uint32_t)a1);
-        case 295: case 296: return (int64_t)a4 < 0 ? -EINVAL : linux_iov(f, fd, a2, a3, (int64_t)a4, f->rax == 296);
+        case 295: case 296: return (int64_t)a4 < 0 ? -EINVAL : linux_iov(f, fd, a2, a3, (int64_t)a4, nr == 296);
         case 307: return linux_sendmmsg(f, fd, a2, (uint32_t)a3, (uint32_t)a4);
         case 318: return NATIVE(SYS_GETRANDOM, a1, a2);
         case 437: return linux_openat2(f, fd, a2, a3, a4);
         case 436: return linux_close_range(f, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3);
-        default:  return -ENOSYS;
+        case 326: case 332: case 334: case 434: case 435: // copy_file_range, statx, rseq, pidfd_open, clone3: C libraries know what to do without
+            return -ENOSYS;
+        default:  return missing(nr);
     }
 }

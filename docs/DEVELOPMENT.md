@@ -36,7 +36,8 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
 | `make iso` | M61a: `build/vel-os.iso`, the live system with the installer (`sudo vinstall`), for a CD or a USB stick, BIOS and UEFI. `ANSWERS=file` makes one that installs by itself: **it erases the disk the file names** |
-| `make test-linux` | M50a: this machine's own glibc, python3, bash, coreutils, tar and git run in VEL OS (tools/linux-test.sh). One minute without KVM; needs a C compiler with static glibc (`libc6-dev`) |
+| `make test-linux` | M50a: this machine's own glibc, python3, bash, coreutils, tar and git run in VEL OS, and a client for the display and sound servers of `/bin/linux` (M50c) (tools/linux-test.sh). One minute without KVM; needs a C compiler with static glibc (`libc6-dev`), and `gcc-multilib` for the 32-bit programs (M50b), which are left out without it (`CC32=` another compiler) |
+| `sh tools/linux-apps.sh DIR PACKAGE...` | M50c: a tree for `/compat/linux` with desktop programs from Ubuntu's or Debian's packages, e.g. `mousepad xwayland x11-apps dbus-daemon`; downloads them |
 | `make test-swap` | M65: a 512 MiB machine with a swap partition runs a program that needs 600 MiB (tools/swap-test.sh). Four minutes without KVM |
 | `make test-install` | M61a: installs from such an ISO to an empty disk in QEMU, checks the disk with Linux's tools and boots it (tools/install-test.sh). About ten minutes without KVM |
 | `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
@@ -190,8 +191,8 @@ Every CPU runs kernel code at once, and interrupts can arrive on any CPU.
   `schedule()` panics if anything but its run queue lock is held. A new lock that is taken
   under the scheduler's or memory's locks needs a level of its own. Subsystem locks nest freely
   among themselves: keep their order by hand.
-- Sleeping locks (`struct mutex`) have an order too: a process's `uspace` lock → the filesystem's
-  lock → the page cache's lock (`pcache.c`) → the block cache. The page cache reads a page in with
+- Sleeping locks (`struct mutex`) have an order too: a file's write lock (`writing` in `vfs.c`, never taken under a
+  `uspace` lock) → a process's `uspace` lock → the filesystem's lock → the page cache's lock (`pcache.c`) → the block cache. The page cache reads a page in with
   its lock released, and filesystems call `pcache_free` holding theirs, so never call into a
   filesystem holding the page cache's lock.
 

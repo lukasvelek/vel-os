@@ -207,7 +207,7 @@ struct file *inotify_new(bool nonblock)
     in->next_wd = 1;
     struct file *f = file_alloc(&inotify_ops, SYS_STAT_INOTIFY);
     f->priv = in;
-    f->flags = nonblock ? SYS_SOCK_NONBLOCK : 0;
+    f->flags |= nonblock ? SYS_SOCK_NONBLOCK : 0;
     return f;
 }
 

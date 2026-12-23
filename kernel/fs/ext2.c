@@ -2115,7 +2115,16 @@ static bool ext2_release(struct vnode *root)
     return true;
 }
 
+static void ext2_space(struct vnode *node, struct vfs_space *out)
+{
+    struct ext2_fs *fs = ((struct ext2_node *)node)->fs;
+    mutex_lock(&fs->lock);
+    *out = (struct vfs_space){ fs->bs, fs->blocks_count, fs->free_blocks, (uint64_t)fs->groups * fs->inodes_per_group, fs->free_inodes };
+    mutex_unlock(&fs->lock);
+}
+
 static const struct vnode_ops ext2_ops = {
+    .space = ext2_space,
     .read = ext2_read,
     .write = ext2_write,
     .truncate = ext2_truncate,

@@ -11,12 +11,12 @@ permissions:
   contents: read
 env:
   PACKAGES: >-
-    clang libclang-rt-dev lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
+    clang libclang-rt-dev lld llvm gcc gcc-multilib g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
     mtools e2fsprogs openssl tzdata python3 perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client
 jobs:
   ports:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     container: ubuntu:26.04
     timeout-minutes: 350
     steps:
@@ -31,7 +31,7 @@ jobs:
         with: { path: build/ports, key: 'ports-${{ github.run_id }}-${{ github.run_attempt }}' }
   test:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     container: ubuntu:26.04
     timeout-minutes: 150
     steps:

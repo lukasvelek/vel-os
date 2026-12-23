@@ -21,6 +21,7 @@
 #define STACKS_START 0xffffe00000000000ULL
 #define STACK_SLOT (PAGE_SIZE + STACK_SIZE)
 #define MSR_FS_BASE 0xC0000100
+#define MSR_KERNEL_GS_BASE 0xC0000102 // the user's gs base while we are in the kernel
 
 struct thread {
     uint64_t rsp;           // saved stack pointer while the thread is not running
@@ -34,6 +35,7 @@ struct thread {
     bool wake_pending;      // thread_wake came while it wasn't asleep: don't fall asleep next time
     struct waitq *waitq;    // the queue it sleeps in
     struct thread *wait_next;
+    struct thread_segs segs; // a 32-bit program's, as of when the thread was switched out
     uint64_t fs_base;       // user TLS pointer (FS base msr), switched with the thread
     uint64_t wake_at;       // in wait_on_until: the timer_ns() it is woken at
     struct thread *timed_next; // in the list of threads in wait_on_until
@@ -45,6 +47,37 @@ struct thread {
     uint32_t uid;           // its user, for dequeue (UINT32_MAX: the kernel); set when it leaves the cpu
     struct fpu_state fpu;  // user x87/SSE registers while the thread is switched out
 };
+
+// the registers still hold the user's: the kernel doesn't use them, but for gs, whose selector it leaves alone
+static void save_segs(struct thread_segs *s)
+{
+    __asm__ volatile ("movw %%ds, %0\n movw %%es, %1\n movw %%fs, %2\n movw %%gs, %3" : "=m"(s->ds), "=m"(s->es), "=m"(s->fs), "=m"(s->gs));
+}
+
+// one the cpu accepts: the descriptor the thread loaded it from may be another now, and a bad selector would fault here
+static uint16_t safe_selector(const struct thread_segs *s, uint16_t sel)
+{
+    uint16_t i = sel >> 3;
+    bool ok = !(sel & 4) && (i == GDT_USER_DATA / 8 || i == GDT_USER_CODE / 8 || i == GDT_USER_CODE32 / 8
+                             || (i >= GDT_TLS && i < GDT_TLS + GDT_TLS_COUNT && s->tls[i - GDT_TLS] != 0));
+    return ok ? sel | 3 : 0;
+}
+
+// t's segments into this cpu, interrupts off. After a 32-bit thread also a 64-bit one's, so nothing of the other stays
+static void load_segs(struct cpu *cpu, const struct thread *t)
+{
+    const struct thread_segs *s = &t->segs;
+    for (int i = 0; i < GDT_TLS_COUNT; i++)
+        cpu->gdt[GDT_TLS + i] = s->tls[i];
+    // loading gs changes the base in use, which is ours: swapped, it is the user's
+    __asm__ volatile ("movw %w0, %%ds\n movw %w1, %%es\n movw %w2, %%fs\n swapgs\n movw %w3, %%gs\n swapgs" : :
+                      "r"((uint32_t)safe_selector(s, s->ds)), "r"((uint32_t)safe_selector(s, s->es)),
+                      "r"((uint32_t)safe_selector(s, s->fs)), "r"((uint32_t)safe_selector(s, s->gs)) : "memory");
+    if (safe_selector(s, s->fs) == 0) // AMD's processors keep the old base with a null selector
+        wrmsr(MSR_FS_BASE, t->fs_base);
+    if (safe_selector(s, s->gs) == 0)
+        wrmsr(MSR_KERNEL_GS_BASE, 0);
+}
 
 struct thread_user *thread_user(struct thread *t)
 {
@@ -422,7 +455,11 @@ static void schedule_locked(void)
 
     fpu_save(&old->fpu);
     fpu_restore(&next->fpu);
-    if (next->fs_base != old->fs_base)
+    if (old->segs.compat)
+        save_segs(&old->segs);
+    if (old->segs.compat || next->segs.compat)
+        load_segs(cpu, next);
+    else if (next->fs_base != old->fs_base)
         wrmsr(MSR_FS_BASE, next->fs_base);
     cpu->current = next;
     if (next->stack != NULL)
@@ -604,6 +641,26 @@ int *thread_errno(void)
     int *e = &cpu_current()->errno_value;
     irq_restore(flags);
     return e;
+}
+
+struct thread_segs thread_get_segs(void)
+{
+    uint64_t flags = irq_save();
+    struct thread *t = cpu_current();
+    if (t->segs.compat)
+        save_segs(&t->segs);
+    struct thread_segs s = t->segs;
+    irq_restore(flags);
+    return s;
+}
+
+void thread_set_segs(const struct thread_segs *s)
+{
+    uint64_t flags = irq_save();
+    struct thread *t = cpu_current();
+    t->segs = *s;
+    load_segs(this_cpu(), t);
+    irq_restore(flags);
 }
 
 void thread_set_fs_base(uint64_t base)

@@ -1,4 +1,5 @@
-// make test-linux (M50a): built with the build machine's own C compiler against glibc, once dynamic and once static
+// make test-linux (M50a): built with the build machine's own C compiler against glibc, once dynamic and once static, and
+// the same for 32 bits (M50b) if it can
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -8,10 +9,23 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/statfs.h>
+#include <sys/sysinfo.h>
+#include <sys/uio.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/time.h>
+#include <sys/timerfd.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -27,6 +41,140 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static long sum;
 static __thread long mine;
+
+static volatile sig_atomic_t alarms;
+static void on_alarm(int sig)
+{
+    (void)sig;
+    alarms++;
+}
+
+// M50c: what desktop programs lean on: sealed memory to share, and timers
+static void check_desktop(void)
+{
+    int fd = memfd_create("check", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    CHECK(fd >= 0 && ftruncate(fd, 8192) == 0);
+    char *m = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(m != MAP_FAILED && (m[5000] = 'S', fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE)) == -1 && errno == EBUSY);
+    munmap(m, 8192);
+    CHECK(fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE) == 0 && fcntl(fd, F_GET_SEALS) == (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE));
+    CHECK(ftruncate(fd, 0) == -1 && errno == EPERM && ftruncate(fd, 16384) == -1 && write(fd, "x", 1) == -1 && errno == EPERM);
+    CHECK(mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EPERM);
+    m = mmap(NULL, 8192, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK(m != MAP_FAILED && m[5000] == 'S' && mprotect(m, 8192, PROT_READ | PROT_WRITE) == -1);
+    CHECK(fcntl(fd, F_ADD_SEALS, F_SEAL_SEAL) == 0 && fcntl(fd, F_ADD_SEALS, F_SEAL_GROW) == -1 && errno == EPERM);
+    close(fd);
+    fd = shm_open("/check", O_RDWR | O_CREAT | O_EXCL, 0600);
+    CHECK(fd >= 0 && write(fd, "x", 1) == 1 && shm_unlink("/check") == 0);
+    close(fd);
+
+    struct itimerspec soon = { { 0, 0 }, { 0, 20000000 } }, left;
+    uint64_t times = 0;
+    int t = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    struct pollfd p = { t, POLLIN, 0 };
+    CHECK(timerfd_settime(t, 0, &soon, NULL) == 0 && poll(&p, 1, 2000) == 1 && read(t, &times, 8) == 8 && times == 1);
+    close(t);
+
+    signal(SIGALRM, on_alarm);
+    struct itimerval every = { { 0, 10000 }, { 0, 10000 } }, was;
+    CHECK(setitimer(ITIMER_REAL, &every, NULL) == 0);
+    while (alarms < 3)
+        usleep(1000);
+    every = (struct itimerval){ 0 };
+    CHECK(setitimer(ITIMER_REAL, &every, &was) == 0 && was.it_interval.tv_usec == 10000 && alarm(100) == 0 && alarm(0) == 100);
+    timer_t timer;
+    alarms = 0;
+    CHECK(timer_create(CLOCK_REALTIME, NULL, &timer) == 0 && timer_settime(timer, 0, &soon, NULL) == 0);
+    while (alarms < 1)
+        usleep(1000);
+    CHECK(timer_gettime(timer, &left) == 0 && left.it_value.tv_nsec == 0 && timer_delete(timer) == 0 && timer_delete(timer) == -1);
+
+    CHECK(mkdir("/proc", 0755) == -1 && errno == EEXIST);
+}
+
+// M50b: the calls whose structures differ between 32 and 64 bits
+static void check_structures(void)
+{
+    int pair[2], pipefd[2], got_fd = -1;
+    char text[32] = "", control[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(64)];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0 && pipe(pipefd) == 0);
+    struct iovec iov[2] = { { "one ", 4 }, { "two", 3 } };
+    struct msghdr m = { .msg_iov = iov, .msg_iovlen = 2, .msg_control = control, .msg_controllen = CMSG_SPACE(sizeof(int)) };
+    memset(control, 0, sizeof(control));
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET, c->cmsg_type = SCM_RIGHTS, c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &pipefd[1], sizeof(int));
+    CHECK(sendmsg(pair[0], &m, 0) == 7);
+    memset(control, 0, sizeof(control));
+    iov[0] = (struct iovec){ text, 3 }, iov[1] = (struct iovec){ text + 3, 20 };
+    m = (struct msghdr){ .msg_iov = iov, .msg_iovlen = 2, .msg_control = control, .msg_controllen = sizeof(control) };
+    CHECK(recvmsg(pair[1], &m, 0) == 7 && strcmp(text, "one two") == 0);
+    c = CMSG_FIRSTHDR(&m);
+    CHECK(c != NULL && c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(int)) && CMSG_NXTHDR(&m, c) == NULL);
+    if (c != NULL)
+        memcpy(&got_fd, CMSG_DATA(c), sizeof(int));
+    CHECK(write(got_fd, "p", 1) == 1 && read(pipefd[0], text, 1) == 1 && text[0] == 'p');
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(pair[1], &set);
+    struct timeval wait = { 0, 10000 };
+    CHECK(select(pair[1] + 1, &set, NULL, NULL, &wait) == 0 && write(pair[0], "x", 1) == 1);
+    FD_SET(pair[1], &set);
+    CHECK(select(pair[1] + 1, &set, NULL, NULL, NULL) == 1 && FD_ISSET(pair[1], &set));
+
+    int fd = open("/tmp/linux-large", O_RDWR | O_CREAT | O_TRUNC | O_LARGEFILE, 0600);
+    struct stat64 st;
+    CHECK(lseek64(fd, 5LL << 30, SEEK_SET) == 5LL << 30 && lseek64(fd, -1, SEEK_CUR) == (5LL << 30) - 1 && lseek64(fd, 0, SEEK_SET) == 0);
+    CHECK(pwrite64(fd, "abcd", 4, 4096) == 4 && preadv(fd, iov, 2, 4097) == 3 && text[0] == 'b' && fstat64(fd, &st) == 0 && st.st_size == 4100 && st.st_nlink == 1);
+    CHECK(ftruncate64(fd, 10000) == 0 && stat64("/tmp/linux-large", &st) == 0 && st.st_size == 10000 && st.st_uid == getuid() && time(NULL) - st.st_mtime < 100);
+    struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 100, .l_len = 10 };
+    CHECK(fcntl(fd, F_SETLK, &lock) == 0);
+    pid_t pid = fork();
+    int status = 0;
+    if (pid == 0)
+    {
+        struct flock theirs = { .l_type = F_RDLCK, .l_whence = SEEK_SET };
+        _exit(fcntl(fd, F_GETLK, &theirs) == 0 && theirs.l_type == F_WRLCK && theirs.l_start == 100 && theirs.l_len == 10 && theirs.l_pid == getppid() ? 0 : 1);
+    }
+    CHECK(waitpid(pid, &status, 0) == pid && status == 0);
+    int again = open("/tmp/linux-large", O_RDWR);
+    CHECK(flock(fd, LOCK_EX) == 0 && flock(again, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK && flock(fd, LOCK_UN) == 0 && flock(again, LOCK_EX | LOCK_NB) == 0 && close(again) == 0);
+    CHECK(unlink("/tmp/linux-large") == 0);
+
+    // a datagram from and into several pieces is still one
+    int in = socket(AF_INET, SOCK_DGRAM, 0), out = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t size = sizeof(to);
+    CHECK(bind(in, (struct sockaddr *)&to, size) == 0 && getsockname(in, (struct sockaddr *)&to, &size) == 0);
+    iov[0] = (struct iovec){ "one ", 4 }, iov[1] = (struct iovec){ "two", 3 };
+    m = (struct msghdr){ .msg_name = &to, .msg_namelen = size, .msg_iov = iov, .msg_iovlen = 2 };
+    CHECK(sendmsg(out, &m, 0) == 7);
+    memset(text, 0, sizeof(text));
+    iov[0] = (struct iovec){ text, 3 }, iov[1] = (struct iovec){ text + 3, 20 };
+    m = (struct msghdr){ .msg_iov = iov, .msg_iovlen = 2 };
+    CHECK(recvmsg(in, &m, 0) == 7 && strcmp(text, "one two") == 0);
+    int on = 1;
+    CHECK(setsockopt(out, IPPROTO_IP, IP_RECVERR, &on, sizeof(on)) == 0); // glibc looks no name up without it
+    close(in), close(out);
+    int ends[2], pidfd = 0;
+    size = sizeof(pidfd);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0);
+    CHECK(getsockopt(ends[0], SOL_SOCKET, 77, &pidfd, &size) < 0 || pidfd > 2); // SO_PEERPIDFD: dbus-daemon closes what it gets
+    close(ends[0]), close(ends[1]);
+
+    struct rlimit files;
+    struct statfs fs;
+    struct sysinfo info;
+    CHECK(getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur >= 256 && files.rlim_max >= files.rlim_cur);
+    CHECK(statfs("/", &fs) == 0 && fs.f_bsize >= 512 && fs.f_blocks > 1000 && fs.f_namelen >= 60);
+    CHECK(sysinfo(&info) == 0 && (unsigned long long)info.totalram * info.mem_unit > 100 << 20);
+    int id = shmget(IPC_PRIVATE, 8192, IPC_CREAT | 0600);
+    char *shared = shmat(id, NULL, 0);
+    struct shmid_ds ds;
+    CHECK(id >= 0 && shared != (char *)-1 && (shared[8191] = 1) && shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_segsz == 8192);
+    CHECK(shmdt(shared) == 0 && shmctl(id, IPC_RMID, NULL) == 0);
+    close(fd), close(got_fd), close(pair[0]), close(pair[1]), close(pipefd[0]), close(pipefd[1]);
+}
 
 static void *adder(void *arg)
 {
@@ -143,7 +291,8 @@ int main(int argc, char **argv)
     int fd = open("/tmp/linux-file", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
     CHECK(fd >= 0 && write(fd, "abcdef", 6) == 6 && fchmod(fd, 0600) == 0 && fstat(fd, &a) == 0 && (a.st_mode & 07777) == 0600);
     char *m = mmap(NULL, 6, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    CHECK(m != MAP_FAILED && (m[0] = 'X', munmap(m, 6)) == 0 && pread(fd, line, 6, 0) == 6 && line[0] == 'X');
+    CHECK(m != MAP_FAILED && (m[0] = 'X', msync(m, 6, MS_SYNC)) == 0 && pread(fd, line, 6, 0) == 6 && line[0] == 'X');
+    CHECK((m[1] = 'Y', munmap(m, 6)) == 0 && pread(fd, line, 6, 0) == 6 && line[1] == 'Y');
     CHECK(rename("/tmp/linux-file", "/tmp/linux-file2") == 0 && unlink("/tmp/linux-file2") == 0);
 
     int master = posix_openpt(O_RDWR | O_NOCTTY);
@@ -151,6 +300,9 @@ int main(int argc, char **argv)
     CHECK(master >= 0 && tcgetattr(master, &tm) == 0 && (tm.c_lflag & ICANON));
     cfmakeraw(&tm);
     CHECK(tcsetattr(master, TCSANOW, &tm) == 0 && tcgetattr(master, &tm) == 0 && !(tm.c_lflag & ICANON) && tm.c_cc[VMIN] == 1);
+
+    check_desktop();
+    check_structures();
 
     // realloc of a big block, whose mremap fails; a big stack
     char *big = malloc(1 << 20);
