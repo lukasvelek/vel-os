@@ -43,6 +43,7 @@ if type build 2>/dev/null | grep -q function; then
 	# /mnt/c/Users and /mnt/c/users alike)
 	mkdir -p $dir/build $dir/bin $dir/recipe
 	cp -p tools/velos-cc tools/velos-c++ $dir/bin/ # -p: an unchanged file must not look new to make or ninja
+	chmod +x $dir/bin/velos-cc $dir/bin/velos-c++ # git has them as plain files
 	cp -Rp ports/$name/. $dir/recipe/
 	ports=$(cd $dir/recipe && pwd)
 	export VELOS_REPO=$(pwd) DESTDIR=$out PATH="$(cd $dir/bin && pwd):$PATH" JOBS=$(nproc)
