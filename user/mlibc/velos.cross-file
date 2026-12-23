@@ -10,10 +10,10 @@ ar = 'ar'
 strip = 'strip'
 
 [built-in options]
-c_args = ['-fno-stack-protector']
+c_args = ['-fno-stack-protector', '-fno-omit-frame-pointer'] # frame pointers: the kernel's crash backtraces (M62)
 # clang++ predefines _GNU_SOURCE for Linux targets but not for this one; mlibc's sources expect it.
 # clang ignores ifunc here with only a warning: as an error, mlibc's configure check sees there are none.
-cpp_args = ['-fno-stack-protector', '-D_GNU_SOURCE', '-Werror=unknown-attributes']
+cpp_args = ['-fno-stack-protector', '-fno-omit-frame-pointer', '-D_GNU_SOURCE', '-Werror=unknown-attributes']
 
 [host_machine]
 system = 'velos'

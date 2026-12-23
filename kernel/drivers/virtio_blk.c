@@ -11,9 +11,10 @@
 #include "mm/pmm.h"
 
 // virtio-blk over modern virtio-pci (device 1af4:1042; QEMU: disable-legacy=on).
-// One split queue, one request in flight, data through a bounce page.
+// One split queue, one request in flight, data through bounce pages.
 
-#define QSIZE           16      // we use 3 descriptors; the rest are spare
+#define PAGES           (BLOCK_WRITE_MAX / PAGE_SIZE) // bounce pages: the longest command
+#define QSIZE           16      // a request takes 2 descriptors and one per page of data
 
 #define REQ_IN          0       // read
 #define REQ_OUT         1       // write
@@ -27,8 +28,8 @@ struct req  { uint32_t type, reserved; uint64_t sector; };
 struct vblk {
     struct block_dev dev;       // first, so a block_dev * is a vblk *
     volatile uint16_t *notify;
-    uint64_t ring_phys, bounce_phys;
-    uint8_t *ring, *bounce;
+    uint64_t ring_phys, bounce_phys[PAGES];
+    uint8_t *ring;
     uint16_t avail_idx, used_seen;
 };
 
@@ -56,11 +57,11 @@ static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf,
 {
     struct vblk *v = (struct vblk *)d;
     uint32_t bytes = count * d->sector_size;
-    kassert(bytes <= PAGE_SIZE);
+    kassert(bytes > 0 && bytes <= PAGES * PAGE_SIZE);
 
     block_begin(d);
-    if (write)
-        memcpy(v->bounce, buf, bytes);
+    for (uint32_t at = 0; write && at < bytes; at += PAGE_SIZE)
+        memcpy(PHYS_TO_VIRT(v->bounce_phys[at / PAGE_SIZE]), (uint8_t *)buf + at, bytes - at < PAGE_SIZE ? bytes - at : PAGE_SIZE);
 
     struct req *r = (struct req *)(v->ring + OFF_REQ);
     *r = (struct req){ .type = write ? REQ_OUT : REQ_IN, .sector = lba };
@@ -69,8 +70,11 @@ static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf,
 
     volatile struct virtq_desc *desc = (volatile struct virtq_desc *)v->ring;
     desc[0] = (struct virtq_desc){ v->ring_phys + OFF_REQ, sizeof(struct req), VIRTQ_DESC_NEXT, 1 };
-    desc[1] = (struct virtq_desc){ v->bounce_phys, bytes, VIRTQ_DESC_NEXT | (write ? 0 : VIRTQ_DESC_WRITE), 2 };
-    desc[2] = (struct virtq_desc){ v->ring_phys + OFF_STATUS, 1, VIRTQ_DESC_WRITE, 0 };
+    uint16_t k = 1;
+    for (uint32_t at = 0; at < bytes; at += PAGE_SIZE, k++)
+        desc[k] = (struct virtq_desc){ v->bounce_phys[at / PAGE_SIZE], bytes - at < PAGE_SIZE ? bytes - at : PAGE_SIZE,
+                                       VIRTQ_DESC_NEXT | (write ? 0 : VIRTQ_DESC_WRITE), k + 1 };
+    desc[k] = (struct virtq_desc){ v->ring_phys + OFF_STATUS, 1, VIRTQ_DESC_WRITE, 0 };
 
     uint64_t flags = spin_lock_irqsave(&d->lock);
     d->done = false;
@@ -83,8 +87,8 @@ static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf,
 
     block_wait(d);
     int err = *status == 0 ? 0 : -EIO;
-    if (err == 0 && !write)
-        memcpy(buf, v->bounce, bytes);
+    for (uint32_t at = 0; err == 0 && !write && at < bytes; at += PAGE_SIZE)
+        memcpy((uint8_t *)buf + at, PHYS_TO_VIRT(v->bounce_phys[at / PAGE_SIZE]), bytes - at < PAGE_SIZE ? bytes - at : PAGE_SIZE);
     block_end(d);
     return err;
 }
@@ -108,11 +112,11 @@ static int vblk_probe(struct pci_device *pd)
         return -1;
 
     struct vblk *v = kmalloc(sizeof(*v));
-    *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write } };
+    *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write, .max_write = BLOCK_WRITE_MAX } };
     v->ring_phys = pmm_alloc();
-    v->bounce_phys = pmm_alloc();
+    for (int i = 0; i < PAGES; i++)
+        v->bounce_phys[i] = pmm_alloc();
     v->ring = PHYS_TO_VIRT(v->ring_phys);
-    v->bounce = PHYS_TO_VIRT(v->bounce_phys);
     v->dev.sectors = *(volatile uint64_t *)vio.device; // capacity, always in 512-byte sectors
 
     v->notify = virtio_queue(&vio, 0, QSIZE, v->ring_phys);

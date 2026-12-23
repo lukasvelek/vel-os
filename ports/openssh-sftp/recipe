@@ -1,0 +1,18 @@
+# OpenSSH's sftp-server alone (M55d), which Dropbear starts for sftp and for scp from newer clients: Dropbear has none.
+# Built without OpenSSL: file transfer needs no cryptography of its own, the SSH connection around it has it.
+version=9.9p2-1
+desc="sftp-server from OpenSSH, for Dropbear"
+url=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-9.9p2.tar.gz
+sha256=91aadb603e08cc285eddf965e1199d02585fa94d994d6cae5b41e1721e215673
+
+build() {
+	# mlibc has no crypt(); a file of the library that sftp-server is not linked with names it
+	echo "char *crypt(const char *, const char *);" > crypt-decl.h
+	[ -f Makefile ] || CC=velos-cc CPPFLAGS="-include $PWD/crypt-decl.h" $tree/configure --host=x86_64-linux-musl --build=x86_64-pc-linux-gnu --prefix=/usr \
+		--without-openssl --without-zlib --without-zlib-version-check --without-pam --disable-lastlog --disable-utmp --disable-utmpx \
+		--disable-wtmp --disable-wtmpx --disable-pututline --disable-pututxline --disable-strip --without-stackprotect --without-hardening \
+		--without-sandbox --disable-security-key
+	make -j$JOBS sftp-server
+	mkdir -p $DESTDIR/usr/libexec
+	strip -o $DESTDIR/usr/libexec/sftp-server sftp-server
+}

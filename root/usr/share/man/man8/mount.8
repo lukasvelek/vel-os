@@ -1,0 +1,20 @@
+.Dd December 23, 2026
+.Dt MOUNT 8
+.Os "VEL OS"
+.Sh NAME
+.Nm mount
+.Nd make a disk's files appear in a directory
+.Sh SYNOPSIS
+.Nm
+.Op Ar device directory
+.Sh DESCRIPTION
+Without arguments,
+.Nm
+lists what is mounted. With them, it mounts the partition
+.Ar device
+on
+.Ar directory ,
+which must exist. The kernel knows ext2, ext3, ext4, FAT32 and exFAT, and finds out which one it is. Only root may mount.
+.Sh SEE ALSO
+.Xr umount 8 ,
+.Xr vpart 8

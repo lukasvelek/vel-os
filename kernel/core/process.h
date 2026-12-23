@@ -39,6 +39,7 @@ struct process {
     struct thread *zapper;      // the thread ending the others (exit or execve), or NULL
     struct waitq threads_left;  // the zapper sleeps here until it is the only thread
     bool zombie;                // exited, waiting for its parent to collect status
+    struct sys_siginfo child_info; // the last child that ended, for SIGCHLD handlers
     int status;                 // wait status (W_EXITCODE / W_SIGNALED), once a zombie
     struct waitq child_exited;  // the process sleeps here in waitpid (also woken when a child stops or continues)
     bool stopped;               // job control: stopped by SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU until SIGCONT
@@ -72,6 +73,15 @@ struct process {
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
     uint64_t start_fs_base;
+    // ptrace and /proc/PID/mem (M62), guarded by process_lock:
+    uint64_t pml4;               // its address space, for process_visit
+    uint32_t visitors;           // others using its memory: it neither exits nor replaces its program meanwhile
+    uint32_t execs;              // threads in execve: nobody new may trace it or visit its memory
+    bool secure;                 // runs or ran with other ids than its user's (setuid): only root may trace it
+    struct process *exit_tracer; // a zombie whose tracer (not its parent) must see its status first
+    int64_t start_tracer;        // pid of the process that traces its first thread from the start, or 0
+    uint32_t start_trace_opts;
+    bool start_seized, *joined;  // *joined: set once its first thread is there (process_fork waits for it when traced)
 };
 
 // Starts the ELF executable at path as a process with no parent, reading and writing the
@@ -142,6 +152,15 @@ bool signal_pending(void);
 // Acts on pending signals before returning to user mode (f): exits if one is fatal, or
 // changes f to run its handler.
 void signal_deliver(struct interrupt_frame *f);
-// A fault in user mode (f): runs the process's handler for sig with si_addr addr and returns
+// The kernel log gets the calls that led to f, from the user's frame pointers: "[pid P #N path+0xoffset]"
+void process_backtrace(const struct interrupt_frame *f);
+// A fault in user mode (f): runs the process's handler for sig with si_addr addr (or its tracer decides) and returns
 // true; false if sig has no handler or is blocked (the caller kills the process).
-bool signal_fault(struct interrupt_frame *f, int sig, uint64_t addr);
+bool signal_fault(struct interrupt_frame *f, int sig, int code, uint64_t addr); // code: si_code
+
+// ptrace (M62)
+int64_t process_ptrace(int64_t request, int64_t tid, uint64_t addr, uint64_t data);
+void process_trace_syscall(struct interrupt_frame *f); // at a system call's entry and exit, if the tracer asked for it
+// The memory of process pid, if the caller may trace it: copies between it and a kernel buffer. -> bytes or -errno
+int64_t process_memory(int64_t pid, uint64_t addr, void *buf, uint64_t len, bool write);
+int64_t process_format_maps(int64_t pid, char *buf, size_t size); // /proc/PID/maps: the length it needs, or -errno

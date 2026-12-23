@@ -10,6 +10,9 @@
 #include "core/kprintf.h"
 #include "arch/x86_64/cpu.h"
 #include "drivers/pty.h"
+#include "drivers/block.h"
+#include "mm/heap.h"
+#include "mm/pmm.h"
 #include "drivers/tty.h"
 #include "core/process.h"
 #include "mm/uspace.h"
@@ -250,6 +253,90 @@ static void dsp_close(struct file *f)
 
 static const struct file_ops dsp_ops = { .read = null_read, .write = dsp_write, .close = dsp_close };
 
+// ---- /dev/vda, /dev/vda1, ... (M59a): the disk's bytes, through the block cache. Root only ----
+
+static struct block_dev *disk_of(struct file *f);
+
+// buf is the user's: a page of it that isn't there yet may come from this very disk, so never copy to it while the
+// block cache holds an entry
+static int64_t disk_io(struct block_dev *d, uint64_t offset, void *buf, uint64_t len, bool write)
+{
+    uint64_t size = d->sectors * d->sector_size, done = 0;
+    if (offset >= size)
+        return write && len > 0 ? -ENOSPC : 0;
+    if (len > size - offset)
+        len = size - offset;
+    if (write && !block_writable(d, offset, len))
+        return -EBUSY;
+    uint8_t *page = kmalloc(PAGE_SIZE);
+    int err = 0;
+    while (done < len && err == 0)
+    {
+        uint64_t n = PAGE_SIZE - (offset + done) % PAGE_SIZE;
+        if (n > len - done)
+            n = len - done;
+        if (write)
+            memcpy(page, (uint8_t *)buf + done, n);
+        err = block_access(d, offset + done, page, n, write);
+        if (err == 0 && !write)
+            memcpy((uint8_t *)buf + done, page, n);
+        if (err == 0)
+            done += n;
+    }
+    kfree(page);
+    return done > 0 ? (int64_t)done : err;
+}
+
+int64_t devfs_disk_io(struct file *f, uint64_t offset, void *buf, uint64_t len, bool write)
+{
+    return disk_io(disk_of(f), offset, buf, len, write);
+}
+
+static int64_t disk_read(struct file *f, void *buf, uint64_t len)
+{
+    int64_t n = disk_io(disk_of(f), f->offset, buf, len, false);
+    f->offset += n > 0 ? (uint64_t)n : 0;
+    return n;
+}
+
+static int64_t disk_write(struct file *f, const void *buf, uint64_t len)
+{
+    if ((f->flags & O_ACCMODE) == O_RDONLY)
+        return -EBADF;
+    int64_t n = disk_io(disk_of(f), f->offset, (void *)buf, len, true);
+    f->offset += n > 0 ? (uint64_t)n : 0;
+    return n;
+}
+
+static int64_t disk_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    struct block_dev *d = disk_of(f);
+    if (request == SYS_BLKRRPART)
+        return current_cred()->euid == 0 ? block_rescan(d) : -EPERM;
+    if (request == SYS_BLKFLSBUF)
+    {
+        block_sync();
+        return 0;
+    }
+    uint64_t size = d->sectors * d->sector_size;
+    uint32_t ss = d->sector_size;
+    if (request != SYS_BLKGETSIZE64 && request != SYS_BLKSSZGET)
+        return -ENOTTY;
+    size_t n = request == SYS_BLKGETSIZE64 ? sizeof(size) : sizeof(ss);
+    if (!user_writable(arg, n))
+        return -EFAULT;
+    memcpy((void *)arg, request == SYS_BLKGETSIZE64 ? (void *)&size : (void *)&ss, n);
+    return 0;
+}
+
+static void disk_close(struct file *f)
+{
+    if ((f->flags & O_ACCMODE) != O_RDONLY)
+        block_sync();
+}
+
+static const struct file_ops disk_ops = { .read = disk_read, .write = disk_write, .ioctl = disk_ioctl, .close = disk_close };
+
 static const struct file_ops ptmx_ops; // a marker: /dev/ptmx makes a pty (pty.h)
 
 static struct dev_node nodes[] = {
@@ -269,6 +356,34 @@ static struct dev_node nodes[] = {
 };
 #define NODE_COUNT (sizeof(nodes) / sizeof(nodes[0]))
 
+struct disk_node { struct dev_node dev; struct block_dev *disk; };
+static const struct vnode_ops dev_ops;
+static struct vnode dir;
+
+static struct block_dev *disk_of(struct file *f)
+{
+    return ((struct disk_node *)f->vnode)->disk;
+}
+
+// made at the first lookup and kept, as the block_dev is
+static struct vnode *disk_vnode(struct block_dev *d)
+{
+    static struct mutex lock = MUTEX_INIT;
+    static uint64_t next_ino = 1000;
+    mutex_lock(&lock);
+    if (d->node == NULL)
+    {
+        struct disk_node *n = kmalloc(sizeof(*n));
+        *n = (struct disk_node){ .dev = { .name = d->name, .ops = &disk_ops, .mode = 0600 }, .disk = d };
+        n->dev.vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = 0600, .dev = dir.dev, .ino = next_ino++, .nlink = 1 };
+        d->node = n;
+    }
+    struct vnode *v = &((struct disk_node *)d->node)->dev.vn;
+    v->size = d->sectors * d->sector_size;
+    mutex_unlock(&lock);
+    return v;
+}
+
 static struct vnode *devfs_lookup(struct vnode *dir, const char *name, size_t len)
 {
     (void)dir;
@@ -277,7 +392,13 @@ static struct vnode *devfs_lookup(struct vnode *dir, const char *name, size_t le
             return &nodes[i].vn;
     if (len == 3 && memcmp(name, "pts", 3) == 0)
         return pty_dir();
-    return NULL;
+    char disk[16];
+    if (len >= sizeof(disk))
+        return NULL;
+    memcpy(disk, name, len);
+    disk[len] = '\0';
+    struct block_dev *d = block_find(disk);
+    return d != NULL ? disk_vnode(d) : NULL;
 }
 
 static int devfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
@@ -290,7 +411,17 @@ static int devfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *o
         return 0;
     }
     if (index > NODE_COUNT)
-        return -1;
+    {
+        uint64_t i = index - NODE_COUNT - 1;
+        struct block_dev *d = block_devices();
+        while (d != NULL && (d->sectors == 0 || i-- > 0))
+            d = d->next;
+        if (d == NULL)
+            return -1;
+        memcpy(out->name, d->name, strlen(d->name) + 1);
+        out->type = VFS_DISK;
+        return 0;
+    }
     memcpy(out->name, nodes[index].name, strlen(nodes[index].name) + 1);
     out->type = VFS_DEV;
     return 0;
@@ -308,7 +439,8 @@ static int devfs_setattr(struct vnode *node, uint32_t mode, uint32_t uid, uint32
 
 // devices are opened with devfs_open, not read through the vfs
 static const struct vnode_ops dev_ops = { .setattr = devfs_setattr };
-static struct vnode dir = { .type = VFS_DIR, .ops = &dir_ops, .mode = 0755, .ino = 1, .nlink = 2 };
+static struct vnode dir = { // the /dev directory
+    .type = VFS_DIR, .ops = &dir_ops, .mode = 0755, .ino = 1, .nlink = 2 };
 
 struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp)
 {
@@ -341,15 +473,15 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
     }
     if (n->ops == &ptmx_ops)
         return pty_open_master(err);
-    if (n->ops == &dsp_ops && audio_devices() == NULL)
+    if ((n->ops == &dsp_ops && audio_devices() == NULL) || (n->ops == &fb_ops && fb_bytes == NULL))
     {
-        *err = -ENXIO; // no sound card
+        *err = -ENXIO; // no sound card, or no screen
         return NULL;
     }
 
-    struct file *f = file_alloc(n->ops, SYS_STAT_CHR);
+    struct file *f = file_alloc(n->ops, n->ops == &disk_ops ? SYS_STAT_BLK : SYS_STAT_CHR);
     f->vnode = dev;
-    f->flags = flags & O_NONBLOCK; // only /dev/dsp can block; /dev/input reads give 0 bytes when empty, not EAGAIN
+    f->flags = flags & (n->ops == &disk_ops ? O_ACCMODE : O_NONBLOCK); // only /dev/dsp can block; /dev/input reads give 0 bytes when empty, not EAGAIN
     if (n->ops == &input_ops)
         input_open();
     if (n->ops == &fb_ops)
@@ -359,5 +491,7 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 
 uint32_t devfs_stat_type(struct vnode *dev)
 {
+    if (!pty_is_slave(dev) && ((struct dev_node *)dev)->ops == &disk_ops)
+        return SYS_STAT_BLK;
     return pty_is_slave(dev) || ((struct dev_node *)dev)->ops == NULL ? SYS_STAT_TTY : SYS_STAT_CHR;
 }

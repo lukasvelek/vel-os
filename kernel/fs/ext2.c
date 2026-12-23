@@ -2096,6 +2096,25 @@ static void ext2_unmount(struct vnode *root)
     fs_unlock(fs);
 }
 
+static bool ext2_release(struct vnode *root)
+{
+    struct ext2_fs *fs = ((struct ext2_node *)root)->fs;
+    mutex_lock(&fs->lock);
+    bool busy = fs->nodes != (struct ext2_node *)root || fs->nodes->next != NULL || __atomic_load_n(&root->refs, __ATOMIC_ACQUIRE) != 1;
+    fs_unlock(fs);
+    if (busy)
+        return false;
+    ext2_unmount(root);
+    for (uint32_t i = 0; i < fs->tx_max; i++)
+        kfree(fs->tx_data[i]);
+    kfree(fs->j_buf);
+    kfree(fs->j_map);
+    kfree(fs->zero);
+    kfree(root);
+    kfree(fs);
+    return true;
+}
+
 static const struct vnode_ops ext2_ops = {
     .read = ext2_read,
     .write = ext2_write,
@@ -2106,6 +2125,7 @@ static const struct vnode_ops ext2_ops = {
     .unlink = ext2_unlink,
     .put = ext2_put,
     .unmount = ext2_unmount,
+    .release = ext2_release,
     .setattr = ext2_setattr,
     .settimes = ext2_settimes,
     .rename = ext2_rename,
@@ -2366,7 +2386,7 @@ struct vnode *ext2_mount(struct block_dev *dev)
     }
     // with a journal a cut leaves nothing to check: the state stays valid while mounted
     if (!(fs->mount_state & STATE_VALID) && !fs->journal)
-        kprintf("ext2: %s was not unmounted cleanly; check it with e2fsck on Linux\n", dev->name);
+        kprintf("ext2: %s was not unmounted cleanly\n", dev->name);
     if (!fs->readonly)
     {
         // mounted: not clean until unmount writes mount_state back

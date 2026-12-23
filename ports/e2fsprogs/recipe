@@ -1,0 +1,25 @@
+# e2fsprogs (M59a): mke2fs (mkfs.ext2, mkfs.ext4), e2fsck and resize2fs, on the disks in /dev. Its own libraries only,
+# linked in; no translations, no fuse, no metadata tools for Linux's kernel. e2fsck never touches a mounted disk: the
+# kernel refuses the writes (kernel/fs/devfs.c).
+version=1.47.2-1
+desc="ext2, ext3 and ext4 tools: mke2fs, e2fsck, resize2fs"
+url=https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.2/e2fsprogs-1.47.2.tar.xz
+sha256=08242e64ca0e8194d9c1caad49762b19209a06318199b63ce74ae4ef2d74e63c
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc BUILD_CC=cc --disable-nls --disable-defrag --disable-fsck --disable-uuidd
+		--disable-e2initrd-helper --disable-fuse2fs --disable-imager --disable-debugfs --without-libarchive --disable-tdb"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS libs
+	make -C misc -j$JOBS mke2fs tune2fs
+	make -C e2fsck -j$JOBS e2fsck
+	make -C resize -j$JOBS resize2fs
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/etc
+	strip -o $DESTDIR/usr/bin/mke2fs misc/mke2fs
+	strip -o $DESTDIR/usr/bin/tune2fs misc/tune2fs
+	strip -o $DESTDIR/usr/bin/e2fsck e2fsck/e2fsck
+	strip -o $DESTDIR/usr/bin/resize2fs resize/resize2fs
+	ln -sf mke2fs $DESTDIR/usr/bin/mkfs.ext2
+	ln -sf mke2fs $DESTDIR/usr/bin/mkfs.ext4
+	cp misc/mke2fs.conf $DESTDIR/etc/mke2fs.conf
+}

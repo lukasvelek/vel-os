@@ -22,4 +22,8 @@ void pcache_truncate(struct vnode *v, uint64_t size);
 void pcache_free(struct vnode *v);
 // Out of memory: drops the cached pages no mapping uses; -> how many
 uint64_t pcache_evict(void);
+// The path v was first mapped by, for backtraces and /proc/PID/maps: kept until v is freed.
+// shortcut: a file renamed since shows its old path; names in the filesystem if that misleads someone
+void pcache_set_path(struct vnode *v, const char *path);
+const char *pcache_path(struct vnode *v); // NULL if it has none; valid while the caller holds v
 uint64_t pcache_pages(void); // pages held by every file's cache, mapped or not

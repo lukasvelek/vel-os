@@ -59,6 +59,8 @@ void idt_init(void)
     for (int i = 0; i < STUB_COUNT; i++)
         idt_set(i, isr_stub_table[i], i == 8 || i == 2 ? 1 : 0);
 
+    idt[3].type_attr = 0xEE; // int3 is a debugger's breakpoint: ring 3 may raise it (M62)
+
     idt_set(SPURIOUS_VECTOR, (uint64_t)isr255, 0);
 
     idt_load();
@@ -157,11 +159,14 @@ void isr_handler(struct interrupt_frame *f)
         }
         if (f->vector == 1 || f->vector == 3)
             sig = SIGTRAP;
-        if (sig != SIGKILL && signal_fault(f, sig, f->vector == 14 ? cr2 : f->rip))
+        // si_code: Linux's TRAP_TRACE for a single step, SI_KERNEL for a breakpoint
+        if (sig != SIGKILL && signal_fault(f, sig, f->vector == 1 ? 2 : f->vector == 3 ? 0x80 : 0, f->vector == 14 ? cr2 : f->rip))
             return; // its handler runs
 
         struct process *p = thread_current_process(); // M53c: pid and uid for crashd's report
-        kprintf("\n[%s killed (pid %ld, uid %u): %s at RIP=%lx", thread_current_name(), p->pid, p->cred.ruid,
+        kprintf("\n");
+        process_backtrace(f); // before the line crashd acts on
+        kprintf("[%s killed (pid %ld, uid %u): %s at RIP=%lx", thread_current_name(), p->pid, p->cred.ruid,
                 sig == SIGKILL ? "out of memory" : exception_names[f->vector], f->rip);
         if (f->vector == 14)
             kprintf(", address %p, error %lx", (void *)cr2, f->error_code);

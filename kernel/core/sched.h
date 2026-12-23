@@ -6,12 +6,19 @@
 
 struct thread;
 struct process;
+struct interrupt_frame;
+struct fpu_state;
+struct sys_siginfo;
 
 void sched_init(void); // turns the running code (kmain) into the first thread
 void sched_init_ap(void); // on another cpu: turns the running code into its idle thread
 __attribute__((noreturn)) void sched_idle(void); // what an idle thread runs
 // cr3 = address space to run in (0 = kernel only).
 struct thread *thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3);
+
+struct waitq { // see "Wait queues" below
+    struct thread *head; // guarded by waitq_lock (sched.c)
+};
 
 // What a thread of a user process has of its own (M26b); process.c owns it, under process_lock
 // unless it says otherwise.
@@ -21,6 +28,24 @@ struct thread_user {
     uint64_t pending;       // bit n: signal n sent to this thread (tgkill); changed with __atomic
     int64_t restart_nr;     // a restartable call that just failed with EINTR (SA_RESTART runs it again), or -1
     struct thread *next;    // in its process's list of threads
+    int64_t orig_rax;       // the system call it is in, or -1 (ptrace's orig_rax: a tracer may change it at entry)
+    // ptrace (M62):
+    struct process *tracer; // who traces it, or NULL; the rest matters only then
+    uint32_t trace_opts;    // PTRACE_O_*
+    bool trace_seized;      // PTRACE_SEIZE: no SIGSTOP at attach, PTRACE_INTERRUPT allowed
+    bool trace_syscalls;    // stop at the next system call's entry or exit
+    bool trace_interrupt;   // PTRACE_INTERRUPT: stop as soon as it can
+    bool stepping;          // resumed by PTRACE_SINGLESTEP
+    bool trace_stopped;     // waiting for the tracer, with what follows valid
+    bool trace_reported;    // the tracer's waitpid has seen this stop
+    int trace_status;       // wait status of the stop
+    int trace_sig;          // the signal the tracer resumed it with
+    uint64_t trace_msg;     // PTRACE_GETEVENTMSG
+    uint64_t trace_fs_base;
+    struct interrupt_frame *trace_frame;
+    struct fpu_state *trace_fpu;
+    struct sys_siginfo *trace_info;
+    struct waitq trace_wait;
 };
 struct thread_user *thread_user(struct thread *t);
 struct thread *thread_current(void);
@@ -40,9 +65,6 @@ bool sched_is_stack_guard(uint64_t addr); // addr is in the guard page below a k
 uint64_t sched_stack_pages(void);         // pages kernel stacks hold, in use or kept for reuse
 
 // Wait queues. A thread sleeps in one until it is woken; it then re-checks what it waits for.
-struct waitq {
-    struct thread *head; // guarded by waitq_lock (sched.c)
-};
 
 #define WAITQ_INIT { NULL }
 

@@ -21,9 +21,12 @@ build() {
 	[ -e configured ] || { ./configure --prefix=/usr --target=x86_64-linux --host-cc=cc -Dcc=velos-cc -Uusedl -Dusethreads=undef -Accflags=-D_GNU_SOURCE --disable-mod=re \
 		-Dman1dir=none -Dman3dir=none > /dev/null && touch configured; } || exit 1
 	# mlibc has no libcrypt, libdl or libpthread of their own (the functions are in libc): drop them from
-	# the target's link line, LIBS; HOSTLIBS links the native miniperl, which needs the host's libcrypt
-	if grep -q -e '^LIBS.*-lcrypt' Makefile.config || ! grep -q -e '^HOSTLIBS.*-lcrypt' Makefile.config; then
-		sed -i '/^LIBS/ { s/-lcrypt//g; s/-lpthread//g; s/-ldl//g }; s/^HOSTLIBS = \(-lcrypt \)*/HOSTLIBS = -lcrypt /' Makefile.config
+	# the target's link line, LIBS; HOSTLIBS links the native miniperl, which needs the host's libcrypt where
+	# configure found one (libcrypt-dev)
+	local crypt=
+	if echo 'int main(void) { return 0; }' | cc -x c -o ../crypt-test - -lcrypt 2> /dev/null; then crypt='-lcrypt '; fi
+	if grep -q -e '^LIBS.*-lcrypt' Makefile.config || ! grep -q -e "^HOSTLIBS = $crypt-lm" Makefile.config; then
+		sed -i "/^LIBS/ { s/-lcrypt//g; s/-lpthread//g; s/-ldl//g }; s/^HOSTLIBS = \(-lcrypt \)*/HOSTLIBS = $crypt/" Makefile.config
 		rm -f perl miniperl
 	fi
 	# system, exec and `` with shell syntax run SH_PATH: VEL OS's /bin/sh is not a POSIX shell, dash is

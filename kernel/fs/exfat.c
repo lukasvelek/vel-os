@@ -891,6 +891,23 @@ static void exfat_unmount(struct vnode *root)
     mutex_unlock(&fs->lock);
 }
 
+static bool exfat_release(struct vnode *root)
+{
+    struct exfat_fs *fs = ((struct exfat_node *)root)->fs;
+    mutex_lock(&fs->lock);
+    bool busy = fs->nodes != NULL || __atomic_load_n(&root->refs, __ATOMIC_ACQUIRE) != 1; // the root is not in the list
+    mutex_unlock(&fs->lock);
+    if (busy)
+        return false;
+    exfat_unmount(root);
+    kfree(fs->zero);
+    kfree(fs->bitmap);
+    kfree(fs->upcase);
+    kfree(root);
+    kfree(fs);
+    return true;
+}
+
 static const struct vnode_ops exfat_ops = {
     .read = exfat_read,
     .write = exfat_write,
@@ -901,6 +918,7 @@ static const struct vnode_ops exfat_ops = {
     .unlink = exfat_unlink,
     .put = exfat_put,
     .unmount = exfat_unmount,
+    .release = exfat_release,
 };
 
 // the up-case table, unpacked: a 0xFFFF entry followed by a count stands for that many unchanged characters

@@ -1,0 +1,3 @@
+# remote login (M55d), off until Settings -> Sharing or `sudo mv /etc/vsvc/ssh.off /etc/vsvc/ssh`
+command=/usr/libexec/ssh-server
+listen=tcp/22

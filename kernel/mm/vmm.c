@@ -240,12 +240,20 @@ void vmm_put_address_space(uint64_t pml4_phys)
         vmm_free_address_space(pml4_phys);
 }
 
+static uint64_t current_pml4(void)
+{
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    return cr3 & PTE_ADDR;
+}
+
 // true if another thread of the current process may run on another cpu, with this address
 // space's entries in its TLB
 static bool shared_address_space(void)
 {
     struct process *p = thread_current_process();
-    return p != NULL && __atomic_load_n(&p->nthreads, __ATOMIC_RELAXED) > 1;
+    // in another process's address space (process_visit), whose threads run elsewhere
+    return p != NULL && (__atomic_load_n(&p->nthreads, __ATOMIC_RELAXED) > 1 || p->pml4 != current_pml4());
 }
 
 // Copies one level of user page tables. Leaf pages are shared, not copied: writable ones
@@ -285,13 +293,6 @@ static uint64_t fork_table(uint64_t *src, int level)
     }
 
     return dst_phys;
-}
-
-static uint64_t current_pml4(void)
-{
-    uint64_t cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-    return cr3 & PTE_ADDR;
 }
 
 uint64_t vmm_fork_address_space(void)
@@ -397,6 +398,30 @@ int vmm_user_cow(uint64_t va)
 
     spin_unlock_irqrestore(&vmm_lock, irq);
     return result;
+}
+
+bool vmm_user_unshare(uint64_t va)
+{
+    uint64_t copy = pmm_alloc_user();
+    if (copy == 0)
+        return false;
+    va = ALIGN_DOWN(va, PAGE_SIZE);
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    uint64_t *pte = va < USER_END ? user_leaf(va) : NULL;
+    bool ok = pte != NULL && (*pte & PTE_PRESENT) && !(*pte & PTE_SHARED), used = false;
+    if (ok && pmm_refcount(*pte & PTE_ADDR) != 1)
+    {
+        uint64_t old = *pte & PTE_ADDR;
+        memcpy(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(old), PAGE_SIZE);
+        *pte = copy | (*pte & ~PTE_ADDR); // as protected as before
+        smp_tlb_shootdown(SMP_TLB_ALL); // threads of the process may run on other cpus
+        pmm_free(old);
+        used = true;
+    }
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    if (!used)
+        pmm_free(copy);
+    return ok;
 }
 
 bool vmm_user_map_zero(uint64_t va, uint64_t flags)

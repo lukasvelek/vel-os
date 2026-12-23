@@ -1,0 +1,15 @@
+#!/bin/dash
+# After a power cut (M59a), run once at boot by vsvc: an ext2 filesystem without a journal may be damaged then. The kernel
+# says so when it mounts one; this takes it off, repairs it with e2fsck and mounts it again. (With a journal, the default,
+# mounting puts it right.) The running system's own disk can't be taken off: that needs the installation disk.
+grep -a -o 'ext2: [a-z0-9]* was not unmounted cleanly' "${1:-/dev/kmsg}" | cut -d' ' -f2 | sort | uniq | while read -r disk; do
+	where=$(sed -n "s|^\(/dev/\)*$disk \([^ ]*\) .*|\2|p" /proc/mounts)
+	case $where in
+	'') ;;
+	/) echo "/dev/$disk, which the system runs from, needs a check: start the installation disk and run e2fsck -p /dev/$disk" ;;
+	*)
+		umount "$where" || continue
+		e2fsck -p "/dev/$disk"
+		[ $? -lt 4 ] && mount "/dev/$disk" "$where" || echo "/dev/$disk has errors that need a decision: run e2fsck /dev/$disk" ;;
+	esac
+done

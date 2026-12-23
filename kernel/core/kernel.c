@@ -82,6 +82,12 @@ static volatile struct limine_executable_cmdline_request cmdline_request = {
 };
 
 __attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = { // the live system's root (M61a): module_path in limine.conf
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0,
+};
+
+__attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_file_request executable_file_request = {
     .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
     .revision = 0
@@ -224,10 +230,20 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     struct block_dev *esp = NULL;
     struct vnode *root = NULL;
     struct block_dev *root_dev = NULL;
+    bool live = module_request.response != NULL && module_request.response->module_count > 0;
+    if (live) // a whole ext2 filesystem that the boot loader read into memory: the disks stay untouched
+    {
+        struct limine_file *m = module_request.response->modules[0];
+        root_dev = ramdisk_new(m->address, m->size);
+        root = ext2_mount(root_dev);
+        kprintf("live system: %lu MiB in memory mounted as /\n", m->size >> 20);
+    }
     for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
     {
         if (d->parent == NULL || memcmp(d->parent->guid, disk, 16) != 0)
             continue;
+        if (live)
+            break;
         if (memcmp(d->guid, part, 16) == 0)
             esp = d;
         else if (root == NULL && ((root = ext2_mount(d)) != NULL || (root = ext2_mount_unlocked(d)) != NULL))
@@ -239,6 +255,7 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     if (root == NULL)
         panic("no ext2 root partition on the boot disk (a GPT disk with the kernel on its ESP)");
 
+    block_set_mounted(root_dev, true);
     vfs_mount_root(root, root_dev->name, "ext2");
     vfs_mount("/dev", devfs_init(fb->address, fb->width, fb->height, fb->pitch, fb->bpp), "devfs", "devfs");
     vfs_mount("/proc", procfs_init(), "proc", "proc");
@@ -249,13 +266,21 @@ static void mount_filesystems(struct limine_framebuffer *fb)
         vfs_mount("/run", tmpfs_new(0755), "tmpfs", "tmpfs");
     if (run != NULL)
         vfs_put(run);
+    struct vnode *answers;
+    if (live && module_request.response->module_count > 1 && vfs_create("/run/vinstall.answers", VFS_FILE, 0600, &answers) == 0)
+    {
+        struct limine_file *m = module_request.response->modules[1]; // an installation without questions: init runs it
+        vfs_write(answers, 0, m->address, m->size);
+        vfs_put(answers);
+    }
     struct vnode *boot = esp != NULL ? fat_mount(esp) : NULL;
     if (boot != NULL)
     {
+        block_set_mounted(esp, true);
         vfs_mount("/boot", boot, esp->name, "vfat");
         kprintf("%s mounted on /boot\n", esp->name);
     }
-    else
+    else if (!live)
         kprintf("the kernel's partition is not FAT32: nothing on /boot\n");
 
     // partitions on the other disks (M45c): ext2/ext4 or exFAT, mounted read-write on /media/<name>.
@@ -263,7 +288,7 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     // user (nosuid, nodev, plugged in later) instead
     for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
     {
-        if (d->parent == NULL || memcmp(d->parent->guid, disk, 16) == 0)
+        if (live || d->parent == NULL || memcmp(d->parent->guid, disk, 16) == 0)
             continue;
         const char *type = "ext2";
         struct vnode *v = ext2_mount(d);
@@ -277,7 +302,10 @@ static void mount_filesystems(struct limine_framebuffer *fb)
         struct vnode *at = vfs_lookup(path);
         if (at != NULL || vfs_create(path, VFS_DIR, 0755, NULL) == 0)
         {
-            vfs_mount(path, v, d->name, type);
+            char *kept = kmalloc(strlen(path) + 1); // the mount table keeps it
+            memcpy(kept, path, strlen(path) + 1);
+            block_set_mounted(d, true);
+            vfs_mount(kept, v, d->name, type);
             kprintf("%s mounted on %s\n", d->name, path);
         }
         if (at != NULL)
@@ -299,7 +327,7 @@ static void vfs_list(struct vnode *dir, const char *path, int depth)
         memcpy(child + plen + 1, d.name, nlen + 1);
 
         struct vnode *n = vfs_lookup_link(child); // a symlink as itself (/etc/resolv.conf, M26f)
-        kassert(n != NULL && n->type == d.type);
+        kassert(n != NULL && n->type == (d.type == VFS_DISK ? VFS_DEV : d.type));
         kprintf("  %s%s (%lu bytes)\n", child, d.type == VFS_DIR ? "/" : "", n->size);
 
         if (d.type == VFS_DIR && depth < 2) // the top levels: the ports' thousands of files would make boot slow
@@ -492,15 +520,15 @@ static void run_tests(bool aml)
     uint64_t free_after[2];
     bool ok = true;
 
-    // the test machine has an edu, an e1000e and a virtio-net, three virtio-blks (scratch, boot disk
-    // and the ext4/exFAT disk of M45c), the q35 AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a
+    // the test machine has an edu, an e1000e and a virtio-net, four virtio-blks (scratch, boot disk,
+    // the ext4/exFAT disk of M45c and the blank one of M59a), the q35 AHCI controller, an NVMe and an xHCI with a keyboard, a mouse and a
     // stick (usb0), a virtio-snd and an HDA controller; edu binds only if MSI works
     int bound = 0;
     for (struct pci_device *d = pci_devices(); d != NULL; d = d->next)
         bound += d->driver != NULL;
-    if (bound != 13)
+    if (bound != 14)
     {
-        kprintf("make test: %d PCI drivers bound, expected 13\n", bound);
+        kprintf("make test: %d PCI drivers bound, expected 14\n", bound);
         ok = false;
     }
     // all three cards are on QEMU's user network, whose DHCP server hands out 10.0.2.15 and up
@@ -601,12 +629,12 @@ __attribute__((no_stack_protector)) void kmain(void)
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision))
         panic("Limine base revision not supported");
 
-    if (framebuffer_request.response == NULL
-        || framebuffer_request.response->framebuffer_count < 1)
-        panic("No framebuffer");
-
-    struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
-    console_init(fb);
+    struct limine_framebuffer none = { 0 }, *fb = &none; // M51a: a server may have no screen: then the serial line is the console
+    if (framebuffer_request.response != NULL && framebuffer_request.response->framebuffer_count > 0)
+    {
+        fb = framebuffer_request.response->framebuffers[0];
+        console_init(fb);
+    }
     tty_console_init(); // before anything is typed
 
     kprintf("velOS booting\n");
@@ -617,8 +645,10 @@ __attribute__((no_stack_protector)) void kmain(void)
 #ifdef CRASH_AT_early // make test-rollback's kernel that dies before anything can count it (M36e)
     panic("make test-rollback: crashing early on purpose");
 #endif
-    kprintf("framebuffer: %lux%lu, %u bpp, at %p\n",
-            fb->width, fb->height, (unsigned)fb->bpp, fb->address);
+    if (fb->address != NULL)
+        kprintf("framebuffer: %lux%lu, %u bpp, at %p\n", fb->width, fb->height, (unsigned)fb->bpp, fb->address);
+    else
+        kprintf("no screen: the console is on the serial line\n");
     
     idt_init();
     kprintf("GDT and IDT loaded\n");
@@ -649,6 +679,7 @@ __attribute__((no_stack_protector)) void kmain(void)
     rtc_init();
 
     keyboard_init();
+    serial_input_init();
     sti();
 
     kprintf("interrupts on, sleeping 1 second...");
@@ -682,6 +713,8 @@ __attribute__((no_stack_protector)) void kmain(void)
 
     if (cmdline_has("test"))
         run_tests(aml);
+    if (cmdline_has("hangtest"))
+        panic("make test-headless: the watchdog must reset the machine"); // without panic=: nothing else does
     if (cmdline_has("powercut") || cmdline_has("powercheck")) // make test-powercut (M45c): writes until QEMU is killed, then checks
     {
         char *argv[] = { "/bin/test", cmdline_has("powercut") ? "--powercut" : "--powercheck", NULL };

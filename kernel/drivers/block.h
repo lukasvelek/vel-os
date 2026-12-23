@@ -6,6 +6,8 @@
 
 // Block devices (disks and their GPT partitions) and the block cache.
 
+#define BLOCK_WRITE_MAX (56 * 1024) // the longest write command of any driver: what a virtio queue of 16 entries describes
+
 struct block_dev {
     char name[16];          // "vda", "sda", "nvme0n1"; partitions add a number: "vda1", "nvme0n1p1"
     uint8_t guid[16];       // GPT: the disk GUID, or the partition's unique GUID (as stored on disk)
@@ -14,11 +16,14 @@ struct block_dev {
     // raw driver ops (NULL on partitions): kernel buffer, count * sector_size <= PAGE_SIZE,
     // may sleep, 0 or -EIO
     int (*read)(struct block_dev *d, uint64_t lba, uint32_t count, void *buf);
-    int (*write)(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf);
+    int (*write)(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // up to max_write bytes
+    uint32_t max_write;     // 0: PAGE_SIZE; at most BLOCK_WRITE_MAX
     void *priv;             // the driver's
     struct block_dev *parent;   // partitions: parent disk, and where they start in it
     uint64_t start;
     struct block_dev *next;
+    bool mounted;               // a filesystem is on it: nothing else may write there
+    void *node;                 // its /dev entry (devfs.c)
 
     // for drivers, see block_begin. Start a block_dev as (struct block_dev){ .lock = SPINLOCK_INIT, ... }
     spinlock_t lock;
@@ -33,6 +38,14 @@ struct block_dev *block_find(const char *name);
 // through the cache; lba is relative to d (partition or disk). 0, -EINVAL (out of range) or -EIO
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf);
 int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // writeback: on the disk within a second
+// M59a: reads the disk's partition table again after it was changed. Partitions keep their block_dev; one that is gone has
+// 0 sectors. -EBUSY if a mounted one would move, shrink or go; -EINVAL for a partition
+int block_rescan(struct block_dev *disk);
+void block_set_mounted(struct block_dev *d, bool mounted);
+bool block_mounted(struct block_dev *d);
+// may bytes [off, off + len) of d be written directly (/dev/NAME)? No, if a mounted filesystem is there
+bool block_writable(struct block_dev *d, uint64_t off, uint64_t len);
+struct block_dev *ramdisk_new(void *data, uint64_t bytes); // "ram0" (the live system's root, a module of the boot loader)
 void block_sync(void); // every write so far is on its disk when this returns (unmount, fsync)
 // M36g: sectors [first, first + count) of disk are encrypted on the medium (AES-256-XTS, the sector number from first as tweak): the
 // cache holds them in plain text, decrypting as the driver reads and encrypting as it writes. One range.

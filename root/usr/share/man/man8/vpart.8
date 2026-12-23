@@ -1,0 +1,61 @@
+.Dd December 23, 2026
+.Dt VPART 8
+.Os "VEL OS"
+.Sh NAME
+.Nm vpart
+.Nd list and change the partitions of a disk
+.Sh SYNOPSIS
+.Nm
+.Cm list
+.Op Ar disk
+.Nm
+.Cm new
+.Ar disk
+.Fl -yes
+.Nm
+.Cm add
+.Ar disk size type
+.Op Ar name
+.Nm
+.Cm delete
+.Ar disk number
+.Fl -yes
+.Nm
+.Cm grow
+.Ar disk number size
+.Sh DESCRIPTION
+.Nm
+works on GPT partition tables. The kernel uses a new table at once, without a restart. Only root may run it.
+.Bl -tag -width "delete"
+.It Cm list
+Shows the partitions and free space of
+.Ar disk
+(such as
+.Pa /dev/vda ) ,
+or of every disk.
+.It Cm new
+Writes an empty table. Everything on the disk is lost.
+.It Cm add
+Makes a partition of
+.Ar size
+.Pq 512M, 20G, or max for the largest free space ,
+of
+.Ar type
+.Cm efi , linux , swap , data
+or
+.Cm bios ,
+and prints its device. Format it with
+.Pa mkfs.ext4
+or
+.Pa mkfs.fat .
+.It Cm delete
+Removes a partition. What is on it is lost.
+.It Cm grow
+Makes a partition larger, into the free space right behind it. An ext2, ext3 or ext4 filesystem on it is checked and grows too.
+.El
+.Pp
+A mounted partition cannot be deleted or changed. Partitions cannot shrink or move.
+.Sh SEE ALSO
+.Xr mount 8 ,
+.Xr umount 8 ,
+.Xr vinstall 8

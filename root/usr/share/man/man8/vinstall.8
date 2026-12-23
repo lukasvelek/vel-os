@@ -1,0 +1,24 @@
+.Dd December 23, 2026
+.Dt VINSTALL 8
+.Os "VEL OS"
+.Sh NAME
+.Nm vinstall
+.Nd install VEL OS on a disk
+.Sh SYNOPSIS
+.Nm
+.Op Fl -answers Ar file
+.Sh DESCRIPTION
+Runs on the live system, which starts from the installation disk or USB stick.
+.Nm
+asks for the disk, your name, a user name and a password, erases the disk, copies the system to it, and reads everything back to check it. The new user may use
+.Pa sudo ;
+root has no password.
+.Pp
+With
+.Fl -answers
+it asks nothing. The file has one line for each of
+.Cm disk= , user= , name=
+and
+.Cm password= .
+.Pp
+The computer must start with UEFI. The whole disk is used; installing beside another system, and encryption, are not there yet.

@@ -1,0 +1,40 @@
+.Dd December 23, 2026
+.Dt VFW 8
+.Os "VEL OS"
+.Sh NAME
+.Nm vfw
+.Nd control the firewall
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Cm ports
+.Nm
+.Cm allow | remove
+.Cm tcp Ns / Ns Ar port | Cm udp Ns / Ns Ar port
+.Nm
+.Cm deny-out | allow-out
+.Cm user Ar name | Cm program Ar path
+.Nm
+.Cm on | off
+.Sh DESCRIPTION
+Connections from outside are refused, except to the ports of running services that declare them
+.Pq Ic listen No in the service's file, see Xr vsvc 8
+and to those opened with
+.Cm allow .
+Answers to connections made from here always come in, and programs on this computer always reach each other.
+.Pp
+Without arguments
+.Nm
+shows the rules and how much was refused.
+.Cm ports
+lists the ports programs have, whose they are, and whether they can be reached from outside.
+.Cm deny-out
+keeps a user's programs, or one program, from connecting to other computers. A program can be copied to another name, so a rule for the user is the one that holds.
+.Cm off
+lets everything in.
+.Pp
+Rules are kept in
+.Pa /etc/vfw.conf
+and last over a restart. Only root may change them.
+.Sh SEE ALSO
+.Xr vsvc 8

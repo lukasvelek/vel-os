@@ -399,6 +399,8 @@ int main(int argc, char **argv)
     tcsetpgrp(STDIN_FILENO, getpid());
 
     printf("VEL OS shell. Programs are in /bin and /usr/bin (try ls /bin). Ctrl-C stops a program, Ctrl-Z pauses it (fg, bg, jobs); exit or Ctrl-D leaves.\n");
+    if (access("/usr/lib/vel-boot/boot/kernel", F_OK) == 0) // M61a
+        printf("This is the live system: nothing you do here is kept. To install VEL OS: sudo vinstall (the password is: user)\n");
 
     for (;;)
     {

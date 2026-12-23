@@ -48,6 +48,15 @@ void uspace_copy(struct uspace *dst, struct uspace *src); // for fork
 // copies a copy-on-write page if the area allows the access.
 enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, bool exec);
 
+// ptrace and /proc/PID/mem (M62): copies len bytes at addr of the current address space, whose memory map is us, to or
+// from kernel memory; -> how many (fewer at the first page that can't be reached), or -EIO. Writing ignores the pages'
+// protection (breakpoints in code) but never reaches a file or shared memory: a private page is copied first.
+int64_t uspace_access(struct uspace *us, uint64_t addr, void *buf, uint64_t len, bool write);
+size_t uspace_format_maps(struct uspace *us, char *buf, size_t size); // /proc/PID/maps; the length it needs
+
+// where addr is, for a backtrace: "path+0xoffset" in the file mapped there (its file offset), else "0xaddr"
+void uspace_where(struct uspace *us, uint64_t addr, char *out, size_t size);
+
 // For system calls: true if the current process may read (write) [addr, addr + len).
 // Faults the pages in first, so the kernel can then access them directly.
 bool user_readable(uint64_t addr, uint64_t len);

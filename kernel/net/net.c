@@ -10,6 +10,7 @@
 #include "lwip/ip6_addr.h"
 #include "lwip/dns.h"
 #include "net/net.h"
+#include "net/firewall.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h" // errno values
@@ -225,6 +226,11 @@ static void rx_thread(void *arg)
             continue;
         }
         size_t len = c->nic->recv(c->nic, p->payload);
+        if (!firewall_in(p->payload, len))
+        {
+            pbuf_free(p);
+            continue;
+        }
         pbuf_realloc(p, (u16_t)len);
         if (c->netif.input(p, &c->netif) != ERR_OK)
             pbuf_free(p);

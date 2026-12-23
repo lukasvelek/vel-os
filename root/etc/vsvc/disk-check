@@ -1,0 +1,2 @@
+command=/usr/libexec/disk-check
+type=oneshot

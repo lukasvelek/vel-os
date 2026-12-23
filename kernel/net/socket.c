@@ -3,6 +3,7 @@
 // block, the socket waits here instead, in poll slices, checking for signals between them.
 #include <stdint.h>
 #include <stdbool.h>
+#include "net/firewall.h"
 #include "net/socket.h" // before lwIP's header, which skips the O_ flags syscall.h already has
 #include "lwip/sockets.h"
 #include "core/kprintf.h"
@@ -12,6 +13,22 @@
 #include "mm/heap.h"
 
 #define SLICE_MS 100 // how long a blocked call may take to notice a signal
+
+// M56: who has each of lwIP's sockets: whoever opened, bound or accepted it last
+static struct owner { bool used, listening; uint8_t kind; uint32_t uid; int64_t pid; char exe[64]; } owners[MEMP_NUM_NETCONN];
+static spinlock_t owners_lock = SPINLOCK_INIT;
+
+static void own(int s, int kind, bool listening)
+{
+    struct process *p = thread_current_process();
+    struct owner o = { .used = true, .listening = listening, .kind = (uint8_t)kind, .uid = current_cred()->euid, .pid = p->pid };
+    memcpy(o.exe, p->name, sizeof(o.exe));
+    uint64_t flags = spin_lock_irqsave(&owners_lock);
+    if (kind == 0)
+        o.kind = owners[s].kind;
+    owners[s] = o;
+    spin_unlock_irqrestore(&owners_lock, flags);
+}
 
 static int sock(struct file *f)
 {
@@ -65,6 +82,27 @@ static void from_lwip(const struct sockaddr_storage *in, union sys_sockaddr *out
     out->in = (struct sys_sockaddr_in){ .family = SYS_AF_INET, .port = a->sin_port, .addr = a->sin_addr.s_addr };
 }
 
+static bool may_send(const struct sockaddr_storage *a)
+{
+    bool v6 = a->ss_family == AF_INET6;
+    return firewall_out(current_cred()->euid, thread_current_process()->name, v6,
+                        v6 ? (const void *)&((const struct sockaddr_in6 *)a)->sin6_addr : (const void *)&((const struct sockaddr_in *)a)->sin_addr);
+}
+
+// a datagram left socket s: its answers may come in
+static void sent(int s, const struct sockaddr_storage *to)
+{
+    struct sockaddr_storage local, peer;
+    socklen_t n = sizeof(local), pn = sizeof(peer);
+    if (owners[s].kind != SOCK_DGRAM || lwip_getsockname(s, (struct sockaddr *)&local, &n) < 0
+        || (to == NULL && lwip_getpeername(s, (struct sockaddr *)&peer, &pn) < 0))
+        return;
+    to = to != NULL ? to : &peer;
+    bool v6 = to->ss_family == AF_INET6; // the port is in the same place in both
+    firewall_sent(v6, v6 ? (const void *)&((const struct sockaddr_in6 *)to)->sin6_addr : (const void *)&((const struct sockaddr_in *)to)->sin_addr,
+                  lwip_ntohs(((const struct sockaddr_in *)to)->sin_port), lwip_ntohs(((const struct sockaddr_in *)&local)->sin_port));
+}
+
 // Waits until socket s has one of events (lwIP's POLL bits), or -EINTR.
 static int64_t wait_ready(int s, short events)
 {
@@ -87,6 +125,7 @@ static int64_t sock_write(struct file *f, const void *buf, uint64_t len)
 
 static void sock_close(struct file *f)
 {
+    owners[sock(f)].used = false; // before lwIP can give the number away again
     lwip_close(sock(f));
 }
 
@@ -121,6 +160,7 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
         *err = lwip_error();
         return NULL;
     }
+    own(s, (int)kind, false);
     return wrap(s, type & SYS_SOCK_NONBLOCK);
 }
 
@@ -132,6 +172,8 @@ int64_t socket_connect(struct file *f, const union sys_sockaddr *addr)
     if (e < 0)
         return e;
 
+    if (!may_send(&a))
+        return -EACCES;
     int s = sock(f);
     if (lwip_connect(s, (struct sockaddr *)&a, al) == 0)
         return 0;
@@ -154,13 +196,20 @@ int64_t socket_bind(struct file *f, const union sys_sockaddr *addr)
     int64_t e = to_lwip(addr, &a, &al);
     if (e < 0)
         return e;
+    uint16_t port = lwip_ntohs(((struct sockaddr_in *)&a)->sin_port);
+    if (port != 0 && port < 1024 && current_cred()->euid != 0)
+        return -EACCES; // no user's program poses as a system service; vsvc's socket= hands such a port to one
+    own(sock(f), 0, false);
     return lwip_bind(sock(f), (struct sockaddr *)&a, al) == 0 ? 0 : lwip_error();
 }
 
 int64_t socket_listen(struct file *f, int64_t backlog)
 {
     backlog = backlog < 1 ? 1 : backlog > 255 ? 255 : backlog; // lwIP keeps it in a byte
-    return lwip_listen(sock(f), (int)backlog) == 0 ? 0 : lwip_error();
+    if (lwip_listen(sock(f), (int)backlog) != 0)
+        return lwip_error();
+    own(sock(f), 0, true);
+    return 0;
 }
 
 // Linux's option numbers to lwIP's. The options lwIP does not have are accepted and ignored (shortcut).
@@ -226,6 +275,7 @@ struct file *socket_accept(struct file *f, union sys_sockaddr *peer, int64_t *er
         if (s >= 0)
         {
             from_lwip(&a, peer);
+            own(s, SOCK_STREAM, false);
             return wrap(s, false);
         }
         *err = lwip_error();
@@ -246,6 +296,8 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
     if (e < 0)
         return e;
 
+    if (to != NULL && !may_send(&a))
+        return -EACCES;
     int s = sock(f);
     uint64_t done = 0;
     do // a stream may take several calls; a datagram always goes in one
@@ -256,6 +308,7 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
         if (n >= 0)
         {
             done += n;
+            sent(s, to != NULL ? &a : NULL);
             continue;
         }
         e = lwip_error();
@@ -379,4 +432,41 @@ int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t
     kfree(socks);
     kfree(index);
     return ready;
+}
+
+size_t socket_format(char *buf, size_t size)
+{
+    size_t n = 0;
+    if (size > 0)
+        buf[0] = '\0';
+    for (int s = 0; s < MEMP_NUM_NETCONN; s++)
+    {
+        uint64_t flags = spin_lock_irqsave(&owners_lock);
+        struct owner o = owners[s];
+        spin_unlock_irqrestore(&owners_lock, flags);
+        struct sockaddr_storage a;
+        socklen_t len = sizeof(a);
+        if (!o.used || (o.kind != SOCK_STREAM && o.kind != SOCK_DGRAM) || lwip_getsockname(s, (struct sockaddr *)&a, &len) < 0)
+            continue;
+        uint16_t port = lwip_ntohs(((struct sockaddr_in *)&a)->sin_port);
+        if (port == 0)
+            continue;
+        char addr[48];
+        bool v6 = a.ss_family == AF_INET6, tcp = o.kind == SOCK_STREAM, loop;
+        if (v6)
+        {
+            const struct in6_addr *in = &((struct sockaddr_in6 *)&a)->sin6_addr;
+            lwip_inet_ntop(AF_INET6, in, addr, sizeof(addr));
+            loop = strcmp(addr, "::1") == 0;
+        }
+        else
+        {
+            lwip_inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, addr, sizeof(addr));
+            loop = strncmp(addr, "127.", 4) == 0;
+        }
+        const char *reach = tcp && !o.listening ? "-" : loop ? "local" : firewall_port_open(tcp ? FW_TCP : FW_UDP, port) ? "open" : "closed";
+        n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s %s%s%s:%u uid %u pid %ld %s %s\n", tcp ? "tcp" : "udp",
+                       !tcp ? "-" : o.listening ? "listen" : "connected", v6 ? "[" : "", addr, v6 ? "]" : "", port, o.uid, o.pid, reach, o.exe);
+    }
+    return n;
 }

@@ -184,6 +184,20 @@ int main(void)
     }
     if (vu > 0)
         waitpid(vu, NULL, 0);
+    if (access("/run/vinstall.answers", F_OK) == 0) // M61a: the installation disk came with an answer file (kernel.c)
+    {
+        int install = fork();
+        if (install == 0)
+        {
+            execl("/bin/vinstall", "vinstall", "--answers", "/run/vinstall.answers", (char *)NULL);
+            _exit(127);
+        }
+        int status = wait_for(install);
+        sync();
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+            reboot(RB_AUTOBOOT);
+        printf("init: the installation failed, see above; this is the live system\n");
+    }
     // the services (M53a): the sound server, the clock from the network, confirming a trial boot
     // after an update, ... each a file in /etc/vsvc that vsvc starts and keeps running
     if (fork() == 0)
@@ -192,7 +206,11 @@ int main(void)
         _exit(127);
     }
 
-    int text = text_mode();
+    int screen = open("/dev/fb0", O_RDONLY | O_CLOEXEC); // M51a: a server without one: the login is on the serial line
+    int text = text_mode() || screen < 0;
+    if (screen >= 0)
+        close(screen);
+    int live = access("/usr/lib/vel-boot/boot/kernel", F_OK) == 0; // M61a: from the installation disk, straight to the desktop
     for (;;)
     {
         if (text)
@@ -200,8 +218,9 @@ int main(void)
             text_login();
             continue;
         }
-        char user[64];
-        int status = greeter(user, sizeof(user));
+        char user[64] = "user";
+        int status = live ? 0 : greeter(user, sizeof(user));
+        live = 0; // after logging out, the greeter
         struct passwd *pw = user[0] ? getpwnam(user) : NULL;
         if (pw != NULL)
         {

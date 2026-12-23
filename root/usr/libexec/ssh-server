@@ -1,0 +1,10 @@
+#!/bin/dash
+# Remote login (M55d), run by vsvc as the service "ssh": keys only, never root. The host key is made at the first start;
+# its fingerprint, for checking the first connection, is in /run/ssh-fingerprint (Settings -> Sharing shows it).
+umask 077
+mkdir -p /etc/dropbear
+key=/etc/dropbear/ed25519
+[ -s $key ] || dropbearkey -t ed25519 -f $key > /dev/null || exit 1
+dropbearkey -y -f $key | grep '^Fingerprint' > /run/ssh-fingerprint
+chmod 644 /run/ssh-fingerprint
+exec dropbear -F -s -w -r $key -p 22

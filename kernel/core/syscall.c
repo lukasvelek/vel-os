@@ -13,6 +13,7 @@
 #include "drivers/tty.h"
 #include "fs/devfs.h"
 #include "fs/file.h"
+#include "fs/pcache.h"
 #include "fs/pipe.h"
 #include "fs/shm.h"
 #include "fs/vfs.h"
@@ -268,7 +269,7 @@ static int64_t sys_pread_pwrite(int64_t fd, uint64_t buf, uint64_t len, int64_t 
         return -EBADF;
     if (f->vnode == NULL)
         return -ESPIPE;
-    if (f->type != SYS_STAT_FILE)
+    if (f->type != SYS_STAT_FILE && f->type != SYS_STAT_BLK)
         return f->type == SYS_STAT_DIR ? -EISDIR : -EINVAL;
     if (offset < 0)
         return -EINVAL;
@@ -278,7 +279,8 @@ static int64_t sys_pread_pwrite(int64_t fd, uint64_t buf, uint64_t len, int64_t 
         return -EFAULT;
 
     user_access_begin();
-    int64_t n = write ? vfs_write(f->vnode, offset, (const void *)buf, len)
+    int64_t n = f->type == SYS_STAT_BLK ? devfs_disk_io(f, (uint64_t)offset, (void *)buf, len, write)
+              : write ? vfs_write(f->vnode, offset, (const void *)buf, len)
                       : vfs_read(f->vnode, offset, (void *)buf, len);
     user_access_end();
     return n;
@@ -714,6 +716,20 @@ static int64_t sys_pivot_root(uint64_t user_path, uint64_t flags)
     return 0;
 }
 
+static int64_t sys_mount(uint64_t user_source, uint64_t user_path, bool mount)
+{
+    char source[PATH_MAX], path[PATH_MAX], plain[64];
+    if (current_cred()->euid != 0 || thread_current_process()->own_root) // M38b: a sandbox has the mounts it was given
+        return -EPERM;
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err == 0 && mount)
+        err = copy_path_from_user(source, user_source);
+    if (err < 0 || !mount)
+        return err < 0 ? err : vfs_umount(path);
+    ksnprintf(plain, sizeof(plain), "%s", source);
+    return vfs_mount_dev(plain, path);
+}
+
 static int64_t sys_umask(uint64_t mask)
 {
     struct process *p = thread_current_process();
@@ -782,6 +798,8 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
         return f->type == SYS_STAT_FILE ? -EACCES : -ENODEV;
     if (offset < 0 || offset % PAGE_SIZE != 0)
         return -EINVAL;
+    if (f->path != NULL)
+        pcache_set_path(f->vnode, f->path);
     return uspace_mmap(mem, addr, len, prot, flags, f->vnode, (uint64_t)offset, (f->flags & O_ACCMODE) == O_RDWR, NULL);
 }
 
@@ -836,7 +854,7 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
 
     struct sys_dirent u;
     memcpy(u.name, d.name, sizeof(u.name));
-    u.type = d.type == VFS_DIR ? SYS_STAT_DIR : d.type == VFS_DEV ? SYS_STAT_CHR : d.type == VFS_LINK ? SYS_STAT_LINK
+    u.type = d.type == VFS_DIR ? SYS_STAT_DIR : d.type == VFS_DEV ? SYS_STAT_CHR : d.type == VFS_DISK ? SYS_STAT_BLK : d.type == VFS_LINK ? SYS_STAT_LINK
            : d.type == VFS_SOCK ? SYS_STAT_SOCKET : SYS_STAT_FILE;
     user_access_begin();
     memcpy((void *)out, &u, sizeof(u)); // out may be misaligned
@@ -1706,6 +1724,14 @@ static bool filter_allows(const struct sysfilter *s, uint64_t nr, uint64_t a2, u
 
 void syscall_dispatch(struct interrupt_frame *f)
 {
+    struct thread_user *thread = thread_user(thread_current());
+    thread->orig_rax = (int64_t)f->rax;
+    if (thread->tracer != NULL)
+    {
+        f->rax = (uint64_t)-ENOSYS; // what a tracer sees at entry, as on Linux
+        process_trace_syscall(f);
+        f->rax = (uint64_t)thread->orig_rax; // it may have changed the call; the filter below judges what it is now
+    }
     uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
     uint64_t syscall_nr = f->rax;
     struct uspace *mem = &thread_current_process()->mem;
@@ -1721,7 +1747,9 @@ void syscall_dispatch(struct interrupt_frame *f)
             process_exit(W_SIGNALED(SIGSYS));
         }
         f->rax = (uint64_t)-EPERM;
+        process_trace_syscall(f);
         signal_deliver(f);
+        thread->orig_rax = -1;
         return;
     }
 
@@ -1837,10 +1865,14 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_NO_NEW_PRIVS: thread_current_process()->no_new_privs = true; result = 0; break;
         case SYS_FILTER:      result = sys_filter(a1); break;
         case SYS_FDPATH:      result = sys_fdpath(a1, a2, a3); break;
+        case SYS_MOUNT:       result = sys_mount(a1, a2, true); break;
+        case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
+        case SYS_PTRACE:      result = process_ptrace((int64_t)a1, (int64_t)a2, a3, a4); break;
         default:              result = -ENOSYS; break;
     }
 
     f->rax = result;
+    process_trace_syscall(f);
     // as on Linux, a handler with SA_RESTART resumes these calls; poll, sleeps and futex waits say EINTR
     uint64_t nr = f->rax == (uint64_t)-EINTR ? (uint64_t)syscall_nr : UINT64_MAX;
     bool restartable = nr == SYS_READ || nr == SYS_WRITE || nr == SYS_WAITPID || nr == SYS_OPEN || nr == SYS_ACCEPT
@@ -1849,4 +1881,5 @@ void syscall_dispatch(struct interrupt_frame *f)
     thread_user(thread_current())->restart_nr = restartable ? (int64_t)nr : -1;
     signal_deliver(f); // a signal that arrived during the call: its handler runs (or the process ends) now
     thread_user(thread_current())->restart_nr = -1;
+    thread->orig_rax = -1;
 }

@@ -13,6 +13,7 @@
 //   env=KEY=value                  (as many as wanted)
 //   socket=/path or socket=tcp:N   vsvc listens; the service starts at the first connection with
 //                                  the listening socket as fd 3 (LISTEN_FDS=1), and gets it back after
+//   listen=tcp/22 udp/53           ports the firewall (M56) opens while the service runs or listens (system services)
 //   every=6h / at=03:00            a timer: runs the command then (s, m, h, d); one missed while the
 //                                  machine was off runs at the next start
 //   sandbox=no-new-privs|no-network   no_new_privs, or that and a filter refusing sockets (M38a)
@@ -62,6 +63,7 @@ struct svc {
     int oneshot, delay, sandbox;    // sandbox: 1 no_new_privs, 2 and no sockets
     char sockpath[108];
     int tcp_port, listen_fd;
+    char listen[64];                // the ports the firewall opens for it
     long every, at;                 // seconds; at: minutes after midnight, -1 if none
     // what is going on
     enum state state;
@@ -186,6 +188,8 @@ static int load(const char *name)
             s->tcp_port = atoi(v + 4);
         else if (strcmp(k, "socket") == 0)
             snprintf(s->sockpath, sizeof(s->sockpath), "%s", v);
+        else if (strcmp(k, "listen") == 0)
+            snprintf(s->listen, sizeof(s->listen), "%s", v);
         else if (strcmp(k, "every") == 0)
             s->every = parse_period(v);
         else if (strcmp(k, "at") == 0 && strlen(v) == 5 && v[2] == ':')
@@ -427,6 +431,28 @@ static void exited(struct svc *s, int status, time_t now)
     s->restarts++;
 }
 
+// Tells the firewall the ports of every service that is up, when that changed: ports follow services, and a service that
+// stops, fails or is switched off takes its ports with it
+static void open_ports(void)
+{
+    static char last[1024];
+    char line[1024] = "services";
+    if (user_instance || getuid() != 0 || getenv("VSVC_ROOT") != NULL)
+        return;
+    for (int i = 0; i < nsvc; i++)
+        if (svcs[i].listen[0] && (svcs[i].state == RUNNING || svcs[i].state == LISTENING || svcs[i].state == BACKOFF)
+            && strlen(line) + strlen(svcs[i].listen) + 2 < sizeof(line))
+            strcat(strcat(line, " "), svcs[i].listen);
+    if (strcmp(line, last) == 0)
+        return;
+    strcpy(last, line);
+    int fd = open("/proc/net/firewall", O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || write(fd, line, strlen(line)) < 0)
+        fprintf(stderr, "vsvc: the firewall refused: %s: %s\n", line, strerror(errno));
+    if (fd >= 0)
+        close(fd);
+}
+
 // ---- the control socket ----
 
 static void reply(int c, const char *cmd, const char *name, time_t now)
@@ -618,6 +644,7 @@ static int run_daemon(void)
 
     while (!quitting)
     {
+        open_ports();
         time_t now = time(NULL);
         int status;
         pid_t pid;

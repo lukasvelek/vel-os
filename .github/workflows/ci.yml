@@ -1,0 +1,50 @@
+# M48: every push is tested; the ports are built daily (and by hand) and kept in a cache, since LLVM alone takes longer
+# than some runs may last: a run that ends early is continued by the next one.
+name: CI
+on:
+  push:
+    branches: ['**']
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PACKAGES: >-
+    clang lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
+    mtools e2fsprogs openssl tzdata python3 perl lbzip2 bzip2 xz-utils unzip rsync pkgconf gettext locales openssh-client
+jobs:
+  ports:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 350
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/cache/restore@v4
+        with: { path: build/ports, key: ports-none, restore-keys: ports- }
+      - run: sh tools/ci-ports.sh 18000
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: build/ports, key: 'ports-${{ github.run_id }}-${{ github.run_attempt }}' }
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/cache/restore@v4
+        with: { path: build/ports, key: ports-none, restore-keys: ports- }
+      - name: The ports (those that changed; all of them come from the daily run)
+        run: sh tools/ci-ports.sh 3600
+      - run: make -j"$(nproc)"
+      - run: make test
+      - run: make test-headless
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: logs, path: 'build/*.log' }

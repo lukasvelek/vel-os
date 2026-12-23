@@ -4,11 +4,13 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "core/kprintf.h"
 #include "core/process.h"
 #include "core/syscall.h"
 #include "arch/x86_64/cpu.h"
 #include "fs/pcache.h"
 #include "fs/vfs.h"
+#include "lib/string.h"
 
 #define AREAS_MAX   1024                          // per process, so mmap can't eat the kernel heap
 #define MMAP_TOP    (USER_LIMIT - (16ULL << 30))  // mmap stays 16 GiB below the stack
@@ -223,6 +225,72 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
     enum fault_result r = fault_locked(us, addr, write, exec);
     mutex_unlock(&us->lock);
     return r;
+}
+
+void uspace_where(struct uspace *us, uint64_t addr, char *out, size_t size)
+{
+    mutex_lock(&us->lock);
+    struct vm_area *a = find(us, addr);
+    const char *path = a != NULL && a->file != NULL ? pcache_path(a->file) : NULL;
+    if (path != NULL)
+        ksnprintf(out, size, "%s+0x%lx", path, a->offset + (addr - a->start));
+    else
+        ksnprintf(out, size, "0x%lx", addr);
+    mutex_unlock(&us->lock);
+}
+
+int64_t uspace_access(struct uspace *us, uint64_t addr, void *buf, uint64_t len, bool write)
+{
+    uint64_t done = 0;
+    while (done < len && addr + done < USER_LIMIT)
+    {
+        uint64_t va = addr + done, page = ALIGN_DOWN(va, PAGE_SIZE), in = va - page;
+        uint64_t n = PAGE_SIZE - in < len - done ? PAGE_SIZE - in : len - done;
+        mutex_lock(&us->lock);
+        struct vm_area *a = find(us, va);
+        bool ok = a != NULL && !(write && a->shared);
+        uint64_t e = ok ? vmm_user_entry(page) : 0;
+        if (ok && !(e & PTE_PRESENT))
+        {
+            ok = fault_locked(us, page, false, false) == FAULT_OK;
+            e = ok ? vmm_user_entry(page) : 0;
+        }
+        ok = ok && (e & PTE_PRESENT) && !(write && (e & PTE_SHARED));
+        if (ok && write && !(e & PTE_WRITE))
+        {
+            ok = vmm_user_unshare(page);
+            e = vmm_user_entry(page);
+        }
+        if (ok) // through the direct map: the page's own protection doesn't matter
+        {
+            uint8_t *at = (uint8_t *)PHYS_TO_VIRT(e & PTE_ADDR) + in;
+            if (write)
+                memcpy(at, (uint8_t *)buf + done, n);
+            else
+                memcpy((uint8_t *)buf + done, at, n);
+        }
+        mutex_unlock(&us->lock);
+        if (!ok)
+            break;
+        done += n;
+    }
+    return done > 0 || len == 0 ? (int64_t)done : -EIO;
+}
+
+size_t uspace_format_maps(struct uspace *us, char *buf, size_t size)
+{
+    size_t n = 0;
+    mutex_lock(&us->lock);
+    for (struct vm_area *a = us->areas; a != NULL; a = a->next)
+    {
+        const char *path = a->file != NULL ? pcache_path(a->file) : NULL;
+        n += ksnprintf(n < size ? buf + n : NULL, n < size ? size - n : 0, "%lx-%lx %c%c%c%c %lx %x:0 %lu %s\n", a->start, a->end,
+                       a->prot & PROT_READ ? 'r' : '-', a->prot & PROT_WRITE ? 'w' : '-', a->prot & PROT_EXEC ? 'x' : '-',
+                       a->shared ? 's' : 'p', a->offset, a->file != NULL ? a->file->dev : 0, a->file != NULL ? a->file->ino : 0,
+                       path != NULL ? path : a->start == ALIGN_UP(us->brk_start, PAGE_SIZE) ? "[heap]" : "");
+    }
+    mutex_unlock(&us->lock);
+    return n;
 }
 
 static bool user_access(uint64_t addr, uint64_t len, bool write)

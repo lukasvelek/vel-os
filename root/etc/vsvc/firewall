@@ -1,0 +1,2 @@
+command=/bin/vfw load
+type=oneshot

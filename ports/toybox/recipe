@@ -2,7 +2,7 @@
 # one binary (M47a). Only the commands below, as links in /usr/bin (rm, rmdir, wc and ls replaced VEL OS's,
 # which took no options: configure scripts need ls -di); VEL OS's own programs in /bin
 # (cat, ln, mkdir, ps, sleep, ...) stay what they are, and so does /bin/test.
-version=0.8.12-3
+version=0.8.12-4
 desc="toybox: cp, mv, grep, sed, awk, find, sort, diff, patch and more"
 url=https://landley.net/toybox/downloads/toybox-0.8.12.tar.gz
 sha256=ad88a921133ae2231d9f2df875ec0bd42af4429145caea7d7db9e02208a6fd2e
@@ -13,6 +13,9 @@ commands="rm rmdir wc ls cp mv install grep egrep fgrep sed awk find xargs sort 
 
 build() {
 	cd $tree
+	# 0.8.12's grep never finds a pattern that begins with "^.": it counts as literal and is filed under the letter "."
+	sed -i 's/strcmp(s, "^\$"))/strcmp(s, "^$") \&\& strncmp(s, "^.", 2))/' toys/posix/grep.c
+	grep -q 'strncmp(s, "^.", 2)' toys/posix/grep.c
 	# the configuration: every command above (egrep and fgrep come with grep), nothing else
 	{ echo CONFIG_TOYBOX_FLOAT=y; for c in $commands; do echo "CONFIG_$(echo $c | tr a-z- A-Z_)=y"; done; } > ../wanted # seq needs floats
 	if ! cmp -s ../wanted ../configured; then

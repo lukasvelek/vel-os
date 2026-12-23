@@ -16,7 +16,7 @@ done
 
 # x86_64-linux-musl for the driver's unix defaults (__unix__, PIE, how it links), then not Linux
 set -- --target=x86_64-linux-musl -U__linux__ -U__linux -Ulinux -U__gnu_linux__ \
-	-nostdlibinc -isystem "$root/include" "$@"
+	-nostdlibinc -isystem "$root/include" -fno-omit-frame-pointer "$@" # frame pointers: a crash report walks them (M62)
 case ${VELOS_CXX:-} in
 1)
 	cc=clang++

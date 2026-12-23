@@ -19,6 +19,7 @@ struct pcache {
     struct cpage *buckets[BUCKETS];
     uint64_t changes; // writes and truncates: a page read meanwhile may have missed one
     struct pcache *next, **prev; // every file with a cache, for pcache_evict
+    char *path; // pcache_set_path: set once
 };
 
 // One lock for every file's cache (not held while a page is read in: see pcache_get).
@@ -35,12 +36,9 @@ static struct cpage **slot(struct vnode *v, uint64_t index)
     return p;
 }
 
-// The page's bytes are read without the lock: filesystems take theirs, then this one (pcache_free
-// from their put), never the other way round. The caller's vnode reference keeps v alive.
-int64_t pcache_get(struct vnode *v, uint64_t index)
+// v's cache, made if it has none yet (lock held)
+static struct pcache *cache_of(struct vnode *v)
 {
-again:
-    mutex_lock(&lock);
     if (v->cache == NULL)
     {
         struct pcache *c = kmalloc(sizeof(*c));
@@ -52,6 +50,36 @@ again:
         caches = c;
         __atomic_store_n(&v->cache, c, __ATOMIC_RELEASE);
     }
+    return v->cache;
+}
+
+void pcache_set_path(struct vnode *v, const char *path)
+{
+    mutex_lock(&lock);
+    struct pcache *c = cache_of(v);
+    if (c->path == NULL)
+    {
+        size_t size = strlen(path) + 1;
+        char *copy = kmalloc(size);
+        memcpy(copy, path, size);
+        __atomic_store_n(&c->path, copy, __ATOMIC_RELEASE);
+    }
+    mutex_unlock(&lock);
+}
+
+const char *pcache_path(struct vnode *v)
+{
+    struct pcache *c = __atomic_load_n(&v->cache, __ATOMIC_ACQUIRE);
+    return c != NULL ? __atomic_load_n(&c->path, __ATOMIC_ACQUIRE) : NULL;
+}
+
+// The page's bytes are read without the lock: filesystems take theirs, then this one (pcache_free
+// from their put), never the other way round. The caller's vnode reference keeps v alive.
+int64_t pcache_get(struct vnode *v, uint64_t index)
+{
+again:
+    mutex_lock(&lock);
+    cache_of(v);
     struct cpage *c = *slot(v, index);
     if (c != NULL)
     {
@@ -183,6 +211,8 @@ void pcache_free(struct vnode *v)
     *v->cache->prev = v->cache->next;
     if (v->cache->next != NULL)
         v->cache->next->prev = v->cache->prev;
+    if (v->cache->path != NULL)
+        kfree(v->cache->path);
     kfree(v->cache);
     v->cache = NULL;
     mutex_unlock(&lock);

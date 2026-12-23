@@ -134,6 +134,9 @@
 #define SYS_LOGIN_JOIN   1  // the caller (and so its children) belongs to id
 #define SYS_LOGIN_KILL   2  // sig to every process of id but the caller
 #define SYS_UTIME_OMIT (-2)
+#define SYS_MOUNT       110 // mount(device, directory): "/dev/vdb1", its filesystem found out (ext2 to 4, FAT32, exFAT); root only (M59a)
+#define SYS_UMOUNT      111 // umount(directory): -EBUSY while anything in it is in use
+#define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
 // the sandbox (M38a)
@@ -162,6 +165,11 @@
 #define SYS_STAT_EPOLL      10
 #define SYS_STAT_EVENTFD    11
 #define SYS_STAT_INOTIFY    12
+#define SYS_STAT_BLK        13 // a disk or partition in /dev
+#define SYS_BLKRRPART    0x125F     // on a disk: read its partition table again (root)
+#define SYS_BLKFLSBUF    0x1261
+#define SYS_BLKSSZGET    0x1268     // uint32_t *: bytes per sector
+#define SYS_BLKGETSIZE64 0x80081272 // uint64_t *: bytes
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
 #define SYS_TCGETS      0x5401     // struct sys_termios *
@@ -557,6 +565,12 @@ struct sys_ucontext {
     uint64_t sigmask[16]; // mlibc's sigset_t is 1024 bits; only the first word counts
     uint8_t fpregs_mem[512];
     uint64_t ssp[4];
+};
+
+// Linux's struct user_regs_struct
+struct sys_user_regs {
+    uint64_t r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8, rax, rcx, rdx, rsi, rdi, orig_rax, rip, cs, eflags, rsp, ss;
+    uint64_t fs_base, gs_base, ds, es, fs, gs;
 };
 
 #ifndef VELOS_LIBC

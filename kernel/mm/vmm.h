@@ -36,6 +36,8 @@ void vmm_put_address_space(uint64_t pml4_phys);
 uint64_t vmm_fork_address_space(void); // copy-on-write clone; 0 if out of memory
 uint64_t vmm_user_entry(uint64_t va);   // the page table entry for va, 0 if none
 int vmm_user_cow(uint64_t va);          // copies the copy-on-write page at va: 1 done, 0 not one, -1 out of memory
+// ptrace: the private page at va gets a copy of its own if anything else has it too, protected as before; false if it can't
+bool vmm_user_unshare(uint64_t va);
 bool vmm_user_map_zero(uint64_t va, uint64_t flags); // maps a new zeroed page; false if out of memory
 void vmm_user_map(uint64_t va, uint64_t phys, uint64_t flags); // maps phys at va, taking a reference to it
 uint64_t vmm_user_unmap(uint64_t start, uint64_t end); // unmaps and frees the pages in [start, end); -> how many were mapped

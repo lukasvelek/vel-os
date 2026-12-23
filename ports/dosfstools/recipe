@@ -1,0 +1,14 @@
+# dosfstools (M59a): mkfs.fat and fsck.fat, for EFI system partitions and USB sticks
+version=4.2-1
+desc="FAT tools: mkfs.fat, fsck.fat"
+url=https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz
+sha256=64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --without-udev --without-iconv"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -C src -j$JOBS mkfs.fat fsck.fat
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/mkfs.fat src/mkfs.fat
+	strip -o $DESTDIR/usr/bin/fsck.fat src/fsck.fat
+}

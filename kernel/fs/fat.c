@@ -884,6 +884,21 @@ static void fat_unmount(struct vnode *root)
     mutex_unlock(&fs->lock);
 }
 
+static bool fat_release(struct vnode *root)
+{
+    struct fat_fs *fs = ((struct fat_node *)root)->fs;
+    mutex_lock(&fs->lock);
+    bool busy = fs->nodes != NULL || __atomic_load_n(&root->refs, __ATOMIC_ACQUIRE) != 1; // the root is not in the list
+    mutex_unlock(&fs->lock);
+    if (busy)
+        return false;
+    fat_unmount(root);
+    kfree(fs->zero);
+    kfree(root);
+    kfree(fs);
+    return true;
+}
+
 static const struct vnode_ops fat_ops = {
     .read = fat_read,
     .write = fat_write,
@@ -894,6 +909,7 @@ static const struct vnode_ops fat_ops = {
     .unlink = fat_unlink,
     .put = fat_put,
     .unmount = fat_unmount,
+    .release = fat_release,
 };
 
 struct vnode *fat_mount(struct block_dev *dev)

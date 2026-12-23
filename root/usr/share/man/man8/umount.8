@@ -1,0 +1,15 @@
+.Dd December 23, 2026
+.Dt UMOUNT 8
+.Os "VEL OS"
+.Sh NAME
+.Nm umount
+.Nd take a mounted disk off its directory
+.Sh SYNOPSIS
+.Nm
+.Ar directory
+.Sh DESCRIPTION
+Writes everything to the disk and removes it from
+.Ar directory .
+It is refused while a file there is open or a program works in it.
+.Sh SEE ALSO
+.Xr mount 8

@@ -167,11 +167,68 @@ static void on_password(vui_widget *w, void *ctx)
     vui_button_set_default(vui_button(root, "Change", on_pw_change, NULL));
 }
 
+// Sharing (M55d, M56): remote login is the service "ssh", whose port the firewall opens while it runs
+static vui_widget *sharing_login, *sharing_key, *sharing_firewall, *sharing_ports; // NULL: not on the page
+
+static void first_line(const char *path, const char *start, char *out, size_t size) // the lines beginning with start, joined
+{
+    char line[256];
+    FILE *f = fopen(path, "r");
+    out[0] = '\0';
+    while (f && fgets(line, sizeof(line), f))
+    {
+        line[strcspn(line, "\n")] = '\0';
+        size_t len = strlen(out);
+        if (strncmp(line, start, strlen(start)) == 0)
+            snprintf(out + len, size - len, "%s%s", len ? ", " : "", line + strlen(start));
+    }
+    if (f)
+        fclose(f);
+}
+
+// once a second: what is so now, since the administrator prompt answers later, or is cancelled
+static void sharing_refresh(vui_window *win, void *ctx)
+{
+    (void)win, (void)ctx;
+    char ports[256], more[128], text[400];
+    if (sharing_login)
+        vui_checkbox_set(sharing_login, access("/etc/vsvc/ssh", F_OK) == 0);
+    if (sharing_key)
+    {
+        first_line("/run/ssh-fingerprint", "Fingerprint: ", text, sizeof(text));
+        vui_label_set_text(sharing_key, text[0] ? text : "made when remote login is first turned on");
+    }
+    if (sharing_firewall)
+    {
+        first_line("/proc/net/firewall", "inbound ", text, sizeof(text));
+        vui_checkbox_set(sharing_firewall, strcmp(text, "on") == 0);
+    }
+    if (sharing_ports)
+    {
+        first_line("/proc/net/firewall", "service ", ports, sizeof(ports));
+        first_line("/proc/net/firewall", "allow ", more, sizeof(more));
+        snprintf(text, sizeof(text), "%s%s%s", ports, ports[0] && more[0] ? ", " : "", more);
+        vui_label_set_text(sharing_ports, text[0] ? text : "none");
+    }
+}
+
+static void on_remote_login(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    wm_spawn(vui_checkbox_checked(w) ? "vauth /usr/bin/mv /etc/vsvc/ssh.off /etc/vsvc/ssh" : "vauth /usr/bin/mv /etc/vsvc/ssh /etc/vsvc/ssh.off");
+}
+
+static void on_firewall(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    wm_spawn(vui_checkbox_checked(w) ? "vauth /bin/vfw on" : "vauth /bin/vfw off");
+}
+
 // ---- rows and sections ----
 
-enum { DISPLAY, APPEARANCE, KEYBOARD, MOUSE, SOUND, NETWORK, USERS, LOGIN, ABOUT, NSECTIONS };
+enum { DISPLAY, APPEARANCE, KEYBOARD, MOUSE, SOUND, NETWORK, SHARING, USERS, LOGIN, ABOUT, NSECTIONS };
 static const char *const section_names[NSECTIONS] = { "Display", "Appearance", "Keyboard", "Mouse", "Sound", "Network",
-                                                      "Users", "Login items", "About" };
+                                                      "Sharing", "Users", "Login items", "About" };
 
 static unsigned screen_w, screen_h, boot_w, boot_h;
 
@@ -250,6 +307,11 @@ static void row_net_status(vui_widget *r)
     net_status = vui_label(r, "");
     net_refresh();
 }
+
+static void row_remote_login(vui_widget *r) { sharing_login = vui_checkbox(r, "", access("/etc/vsvc/ssh", F_OK) == 0, on_remote_login, NULL); }
+static void row_fingerprint(vui_widget *r) { sharing_key = vui_label(r, ""); }
+static void row_firewall(vui_widget *r) { sharing_firewall = vui_checkbox(r, "", true, on_firewall, NULL); }
+static void row_ports(vui_widget *r) { sharing_ports = vui_label(r, ""); }
 
 static void row_net_address(vui_widget *r)
 {
@@ -411,6 +473,8 @@ static const struct row {
     { SOUND, "Volume", row_volume },
     { NETWORK, "Status", row_net_status }, { NETWORK, "Card and address/prefix", row_net_address },
     { NETWORK, "Gateway and DNS", row_net_gateway }, { NETWORK, "Apply", row_net_buttons },
+    { SHARING, "Remote login (SSH, keys only)", row_remote_login }, { SHARING, "Host key", row_fingerprint },
+    { SHARING, "Firewall", row_firewall }, { SHARING, "Ports open to others", row_ports },
     { USERS, "Full name", row_full_name }, { USERS, "Password", row_password },
     { LOGIN, "Open at login", row_login_items }, { LOGIN, "Add a program", row_login_add },
     { LOGIN, "Allow in background", row_background },
@@ -450,6 +514,7 @@ static void show(void)
     const char *filter = vui_textbox_text(search);
     while (content->first)
         vui_destroy(content->first);
+    sharing_login = sharing_key = sharing_firewall = sharing_ports = NULL;
     bool first = true;
     for (int i = 0; i < NROWS; i++)
         if (row_shown(&rows[i], filter))
@@ -462,6 +527,7 @@ static void show(void)
             vui_expand(vui_label(r, rows[i].label));
             rows[i].make(r);
         }
+    sharing_refresh(NULL, NULL);
     vui_changed(content);
 }
 
@@ -533,5 +599,6 @@ int main(void)
     vui_expand(content->parent); // the scroll area takes the rest of the width
     list_sections();
     show();
+    vui_timer(win, 1000, true, sharing_refresh, NULL);
     return vui_run(win);
 }

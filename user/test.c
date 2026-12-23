@@ -13,6 +13,8 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
+#include <sys/ptrace.h>
+#include <sys/user.h>
 #include <netinet/tcp.h>
 #include <sched.h>
 #include <signal.h>
@@ -21,6 +23,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -671,11 +674,14 @@ static void test_devices(void)
     close(fd);
 
     DIR *dir = opendir("/dev");
-    int count = 0;
+    int count = 0, disks = 0;
     struct dirent *d;
     while (dir != NULL && (d = readdir(dir)) != NULL)
+    {
         count += d->d_type == DT_CHR;
-    check(count == 13, "readdir /dev lists 13 devices"); // and the pts directory (M37f: kmsg)
+        disks += d->d_type == DT_BLK;
+    }
+    check(count == 13 && disks > 0, "readdir /dev lists 13 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg)
     if (dir)
         closedir(dir);
     dir = NULL;
@@ -3869,6 +3875,7 @@ static void test_cli_ports(void)
     cli_check("/usr/bin/python3 -c \"import json, re, os; print(json.dumps({'a': len(re.findall('o', 'foo'))}))\"", "{\"a\": 2}", "python runs a script that imports json, re and os");
     cli_check("/usr/bin/python3 -c \"import socket, select, struct, zlib, hashlib, subprocess, threading; t = threading.Thread(target=print, args=(zlib.crc32(b'a'),)); t.start(); t.join()\"", "3904355907", "python: socket, zlib, hashlib, subprocess and a thread");
     cli_check("printf '.TH T 1\\n.SH NAME\\nt - a test\\n' > /tmp/t.1; /usr/bin/mandoc -T ascii /tmp/t.1 2>&1", "a test", "mandoc formats a man page");
+    cli_check("unset LANG; exec /usr/bin/man -c umount", "take a mounted disk", "man shows VEL OS's own pages, without a LANG too");
     cli_check("/usr/bin/perl -Mstrict -Mwarnings -MList::Util=sum -e 'print sum(1..4), qq(\\n)' >/tmp/p.out 2>/tmp/p.err; exec 3</tmp/p.err; read e1 <&3; read e2 <&3; read o < /tmp/p.out; echo $o $e2", "10", "perl runs a script with strict, warnings and List::Util");
     cli_check("/usr/bin/rsync --version >/tmp/r.txt 2>/dev/null; read l < /tmp/r.txt; echo $l", "rsync version 3.3.0", "rsync reports its version");
     cli_check("/usr/bin/vim --version >/tmp/v.txt 2>/dev/null; read l < /tmp/v.txt; echo $l", "VIM", "vim reports its version");
@@ -4333,13 +4340,9 @@ static void test_build_tools(void)
     char *cm[] = { "/bin/dash", "-c", (char *)cmakeproj, NULL };
     memset(out, 0, sizeof(out));
     status = run_capture(cm, out, sizeof(out));
-    // shortcut: in about half the boots cmake dies at its start of mlibc heap corruption (slab freelist
-    // overwritten); not found yet, so a failure is reported but does not fail make test. Ruled out: the
-    // files (checksums match), fds and signals it inherits, SA_RESTART (added for it), memory pressure
-    if (exited_with(status, 0) && strstr(out, "built by cmake\n") != NULL)
-        check(true, "cmake and ninja build a program on VEL OS");
-    else
-        printf("test: KNOWN cmake failure (DESIGN.md section 10), it printed \"%s\"\n", out);
+    check(exited_with(status, 0) && strstr(out, "built by cmake\n") != NULL, "cmake and ninja build a program on VEL OS");
+    if (strstr(out, "built by cmake\n") == NULL)
+        printf("test: the cmake build printed \"%s\"\n", out);
 
     char *sql[] = { "/usr/bin/sqlite3", ":memory:", "create table t(x); insert into t values (6), (7); select x * 7 from t where x = 6;", NULL };
     memset(out, 0, sizeof(out));
@@ -4858,6 +4861,485 @@ static void test_logins(void)
 }
 
 // M53c: crash reports (crashd) and the graphical admin prompt (vauth)
+// two calls deep, for the backtrace in the crash report (M62); the asm keeps them from becoming jumps
+static __attribute__((noinline)) void crash_inner(void)
+{
+    *(volatile int *)16 = 1;
+    __asm__ volatile ("");
+}
+
+static __attribute__((noinline)) void crash_outer(void)
+{
+    crash_inner();
+    __asm__ volatile ("");
+}
+
+// M56: QEMU forwards a port of the host's own (fwport= on the command line) to our port 7000, so connecting to it at
+// 10.0.2.2 goes out of the machine and comes back in from outside
+static bool from_outside(int port, int server, bool udp)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+    inet_pton(AF_INET, "10.0.2.2", &a.sin_addr);
+    int c = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0);
+    struct pollfd p = { .fd = server, .events = POLLIN };
+    bool came = connect(c, (struct sockaddr *)&a, sizeof(a)) == 0 && (!udp || send(c, "x", 1, 0) == 1) && poll(&p, 1, 3000) == 1;
+    char b[4];
+    if (came && udp)
+        recv(server, b, sizeof(b), 0);
+    else if (came)
+        close(accept(server, NULL, NULL));
+    close(c);
+    return came;
+}
+
+static int fw_rule(const char *line)
+{
+    return write_file("/proc/net/firewall", line);
+}
+
+static int connect_out(void) // as the user a rule is against
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(53) }, l = { .sin_family = AF_INET, .sin_port = htons(9) };
+    inet_pton(AF_INET, "10.0.2.3", &a.sin_addr);
+    l.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (setgid(1000) < 0 || setuid(1000) < 0)
+        return 1;
+    int t = socket(AF_INET, SOCK_STREAM, 0), u = socket(AF_INET, SOCK_DGRAM, 0);
+    if (connect(t, (struct sockaddr *)&a, sizeof(a)) != -1 || errno != EACCES || sendto(u, "x", 1, 0, (struct sockaddr *)&a, sizeof(a)) != -1 || errno != EACCES)
+        return 2;
+    if (connect(t, (struct sockaddr *)&l, sizeof(l)) != -1 || errno == EACCES) // loopback is never filtered: refused by nobody listening
+        return 3;
+    struct sockaddr_in low = { .sin_family = AF_INET, .sin_port = htons(80) };
+    if (bind(socket(AF_INET, SOCK_STREAM, 0), (struct sockaddr *)&low, sizeof(low)) != -1 || errno != EACCES)
+        return 4;
+    return open("/proc/net/firewall", O_WRONLY) >= 0 ? 5 : 0;
+}
+
+static void test_firewall(void)
+{
+    char cmdline[256] = "", status[1024], out[2048];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    char *at = strstr(cmdline, "fwport=");
+    int port = at != NULL ? atoi(at + 7) : 0;
+    for (int i = 0; i < 100 && (read_file("/proc/net/status", status, sizeof(status)), strstr(status, " 10.0.2.") == NULL); i++)
+        usleep(100000); // DHCP's answer comes in too, or we'd never see an address
+    check(port > 0 && strstr(status, " 10.0.2.") != NULL, "the network is up behind the firewall");
+    struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(7000) };
+    int t = socket(AF_INET, SOCK_STREAM, 0), u = socket(AF_INET, SOCK_DGRAM, 0);
+    check(bind(t, (struct sockaddr *)&any, sizeof(any)) == 0 && listen(t, 4) == 0 && bind(u, (struct sockaddr *)&any, sizeof(any)) == 0, "a server on port 7000");
+    check(!from_outside(port, t, false) && !from_outside(port, u, true), "nobody outside reaches a port that isn't open");
+    char *ports[] = { "/bin/vfw", "ports", NULL };
+    check(exited_with(run_capture(ports, out, sizeof(out)), 0) && strstr(out, "0.0.0.0:7000") != NULL && strstr(out, "closed") != NULL
+          && strstr(out, "/bin/test") != NULL, "vfw ports lists the server, its program, and that it is closed");
+    check(fw_rule("allow tcp/7000") == 0 && from_outside(port, t, false) && !from_outside(port, u, true), "allow tcp/7000 lets TCP in, not UDP");
+    check(fw_rule("remove tcp/7000") == 0 && !from_outside(port, t, false), "and remove closes it");
+    check(fw_rule("services udp/7000") == 0 && from_outside(port, u, true) && fw_rule("services") == 0 && !from_outside(port, u, true),
+          "a service's port is open while the service is up");
+    check(fw_rule("inbound off") == 0 && from_outside(port, t, false), "inbound off lets everything in");
+    check(fw_rule("inbound on") == 0 && !from_outside(port, t, false), "and on again refuses it");
+    check(fw_rule("allow tcp/70000") != 0 && fw_rule("allow icmp/1") != 0 && fw_rule("nonsense") != 0, "what isn't a rule is refused");
+
+    // an answer to our own datagram comes in: QEMU's name server replies to a question nobody opened a port for
+    static const uint8_t question[] = { 0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 7, 'i', 'n', 'v', 'a', 'l', 'i', 'd', 0, 0, 1, 0, 1 };
+    struct sockaddr_in dns = { .sin_family = AF_INET, .sin_port = htons(53) };
+    inet_pton(AF_INET, "10.0.2.3", &dns.sin_addr);
+    int q = socket(AF_INET, SOCK_DGRAM, 0);
+    struct pollfd p = { .fd = q, .events = POLLIN };
+    check(sendto(q, question, sizeof(question), 0, (struct sockaddr *)&dns, sizeof(dns)) == (ssize_t)sizeof(question) && poll(&p, 1, 10000) == 1
+          && recv(q, out, sizeof(out), 0) > 12 && out[0] == 0x12 && out[1] == 0x34, "the answer to our own question comes in");
+    check(fw_rule("deny-out uid 1000") == 0 && exited_with(in_child(connect_out), 0), "a user with a rule against them can't connect out, bind port 80 or change the rules");
+    check(fw_rule("allow-out uid 1000") == 0 && !exited_with(in_child(connect_out), 0), "and can once it is gone");
+    check(fw_rule("deny-out exe /bin/test") == 0 && connect(q, (struct sockaddr *)&dns, sizeof(dns)) == -1 && errno == EACCES
+          && fw_rule("allow-out exe /bin/test") == 0 && connect(q, (struct sockaddr *)&dns, sizeof(dns)) == 0, "a rule against one program");
+    close(q);
+    close(t);
+    close(u);
+}
+
+static int works(const char *script)
+{
+    char *argv[] = { "/bin/dash", "-c", (char *)script, NULL };
+    static char out[4096];
+    int status = run_capture(argv, out, sizeof(out));
+    if (!exited_with(status, 0))
+        printf("test: %x from: %s\n%s\n", status, script, out);
+    return exited_with(status, 0);
+}
+
+// M55d: remote login as people get it: vsvc runs the service, the firewall opens the port, and the client comes from
+// outside (QEMU forwards the host's port fwport + 100 to our 22)
+static char ssh_port[16];
+
+static int ssh(const char *who, const char *cmd, char *out, size_t size)
+{
+    char *argv[] = { "/usr/bin/timeout", "10", "dbclient", "-y", "-y", "-i", "/tmp/rl-key", "-p", ssh_port, (char *)who, (char *)cmd, NULL };
+    return run_capture(argv, out, size);
+}
+
+// a shell on a terminal of its own over ssh: sleeps, gets Ctrl-C, and must still answer
+static bool ssh_ctrl_c(void)
+{
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    char *name = m >= 0 && grantpt(m) == 0 && unlockpt(m) == 0 ? ptsname(m) : NULL, slave[64], buf[4096];
+    if (name == NULL)
+        return false;
+    snprintf(slave, sizeof(slave), "%s", name);
+    int pid = fork();
+    if (pid == 0)
+    {
+        setsid();
+        int s = open(slave, O_RDWR);
+        ioctl(s, TIOCSCTTY, 0);
+        for (int i = 0; i < 3; i++)
+            dup2(s, i);
+        execl("/usr/bin/dbclient", "dbclient", "-y", "-y", "-i", "/tmp/rl-key", "-p", ssh_port, "user@10.0.2.2", (char *)NULL);
+        _exit(127);
+    }
+    static const struct { int wait_ms; const char *text; } steps[] = { { 6000, "sleep 600\n" }, { 1500, "\003" }, { 1500, "id\n" }, { 5000, "" } };
+    size_t n = 0;
+    bool ok = false;
+    for (int i = 0; i < 4 && !ok; i++)
+    {
+        struct pollfd p = { .fd = m, .events = POLLIN };
+        for (time_t end = time(NULL) + (steps[i].wait_ms + 999) / 1000; time(NULL) < end && !ok;)
+            if (poll(&p, 1, 200) == 1)
+            {
+                ssize_t r = read(m, buf + n, sizeof(buf) - 1 - n);
+                if (r <= 0)
+                    break;
+                n += (size_t)r;
+                buf[n] = '\0';
+                ok = strstr(buf, "uid=1000") != NULL;
+            }
+        write(m, steps[i].text, strlen(steps[i].text));
+    }
+    close(m);
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return ok;
+}
+
+static void test_remote_login(void)
+{
+    char cmdline[256] = "", out[2048], line[600];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    char *at = strstr(cmdline, "fwport=");
+    snprintf(ssh_port, sizeof(ssh_port), "%d", at != NULL ? atoi(at + 7) + 100 : 0);
+    unlink("/tmp/rl-key");
+    char *keygen[] = { "/usr/bin/dropbearkey", "-t", "ed25519", "-f", "/tmp/rl-key", NULL };
+    check(exited_with(run_capture(keygen, out, sizeof(out)), 0) && strstr(out, "ssh-ed25519 ") != NULL, "a key for logging in");
+    char *pub = strstr(out, "ssh-ed25519 ");
+    if (pub == NULL)
+        return;
+    pub[strcspn(pub, "\n")] = '\0';
+    snprintf(line, sizeof(line), "%s\n", pub);
+    for (int i = 0; i < 2; i++) // root's too, which must not help
+    {
+        const char *dir = i ? "/root/.ssh" : "/home/user/.ssh", *file = i ? "/root/.ssh/authorized_keys" : "/home/user/.ssh/authorized_keys";
+        mkdir(dir, 0700);
+        write_file(file, line);
+        chmod(file, 0600);
+        chown(dir, i ? 0 : 1000, i ? 0 : 1000);
+        chown(file, i ? 0 : 1000, i ? 0 : 1000);
+    }
+
+    int vsvc = fork();
+    if (vsvc == 0)
+    {
+        execl("/bin/vsvc", "vsvc", (char *)NULL);
+        _exit(127);
+    }
+    sleep(3);
+    check(ssh("user@10.0.2.2", "true", out, sizeof(out)) != 0, "remote login is off to begin with");
+    check(rename("/etc/vsvc/ssh.off", "/etc/vsvc/ssh") == 0, "turning it on");
+    int status = -1;
+    for (int i = 0; i < 3 && !exited_with(status, 0); i++, sleep(1))
+        status = ssh("user@10.0.2.2", "id", out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "uid=1000") != NULL, "a key logs the user in from outside");
+    if (!exited_with(status, 0))
+    {
+        printf("test: status %x, output: %s\n", status, out);
+        works("vsvc status; cat /proc/net/firewall; tail -20 /var/log/ssh.log; false");
+        rename("/etc/vsvc/ssh", "/etc/vsvc/ssh.off");
+        kill(vsvc, SIGTERM);
+        waitpid(vsvc, NULL, 0);
+        return;
+    }
+    read_file("/run/ssh-fingerprint", line, sizeof(line));
+    check(strstr(line, "SHA256:") != NULL, "the host key's fingerprint is there to compare");
+    check(!exited_with(ssh("root@10.0.2.2", "true", out, sizeof(out)), 0), "root can't log in, key or not");
+    setenv("DROPBEAR_PASSWORD", "user", 1);
+    char *password[] = { "/usr/bin/timeout", "10", "dbclient", "-y", "-y", "-p", ssh_port, "user@10.0.2.2", "echo let-in", NULL };
+    status = run_capture(password, out, sizeof(out));
+    unsetenv("DROPBEAR_PASSWORD");
+    check(!exited_with(status, 0) && strstr(out, "let-in") == NULL, "a password doesn't log in");
+    char cmd[400];
+    snprintf(cmd, sizeof(cmd), "head -c 300000 /bin/test > /tmp/rl-a; printf '#!/bin/dash\\nexec dbclient -y -y \"$@\"\\n' > /tmp/rl-ssh; chmod 755 /tmp/rl-ssh; timeout 30 scp -S /tmp/rl-ssh -i /tmp/rl-key -P %s /tmp/rl-a user@10.0.2.2:rl-b"
+             " && cmp /tmp/rl-a /home/user/rl-b && rm /home/user/rl-b /tmp/rl-a", ssh_port);
+    check(works(cmd), "scp copies a file");
+    // SFTP's first message and its answer (type 2, version 3): the server is started and speaks it
+    snprintf(cmd, sizeof(cmd), "(printf '\\0\\0\\0\\005\\001\\0\\0\\0\\003'; sleep 3) | dbclient -y -y -i /tmp/rl-key -p %s -s user@10.0.2.2 sftp"
+             " | od -An -tx1 | tr -d ' \\n' | grep -q '^........0200000003'", ssh_port);
+    check(works(cmd), "the sftp server answers");
+    check(ssh_ctrl_c(), "Ctrl-C ends a program in the remote shell, not the shell");
+    check(rename("/etc/vsvc/ssh", "/etc/vsvc/ssh.off") == 0 && sleep(2) == 0 && ssh("user@10.0.2.2", "true", out, sizeof(out)) != 0,
+          "turning remote login off closes the port");
+    kill(vsvc, SIGTERM);
+    waitpid(vsvc, NULL, 0);
+}
+
+static volatile int chld_code, chld_pid, chld_status;
+static void on_chld(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig, (void)uc;
+    chld_code = si->si_code, chld_pid = si->si_pid, chld_status = si->si_status;
+}
+
+static void test_sigchld(void)
+{
+    struct sigaction a = { .sa_sigaction = on_chld, .sa_flags = SA_SIGINFO }, old;
+    sigaction(SIGCHLD, &a, &old);
+    int pid = fork(), status;
+    if (pid == 0)
+        _exit(7);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR && chld_pid == 0)
+        ;
+    bool exited = chld_code == CLD_EXITED && chld_pid == pid && chld_status == 7;
+    waitpid(pid, &status, 0);
+    chld_pid = 0;
+    if ((pid = fork()) == 0)
+        pause();
+    kill(pid, SIGKILL);
+    while (chld_pid == 0)
+        usleep(1000);
+    check(exited && chld_code == CLD_KILLED && chld_pid == pid && chld_status == SIGKILL, "a SIGCHLD handler is told which child ended, and how");
+    waitpid(pid, &status, 0);
+    sigaction(SIGCHLD, &old, NULL);
+    check(works("timeout 5 true && ! timeout 5 false"), "timeout passes on its command's exit status");
+    check(works("printf abcdef | grep -q '^..c' && ! printf abcdef | grep -q '^..d'"), "grep finds a pattern that begins with ^. (toybox's own bug)");
+}
+
+// M59a: the blank 320 MiB disk of make test: partitioned, formatted, mounted, grown and unmounted while running
+static int disk_as_user(void)
+{
+    if (setgid(1000) < 0 || setuid(1000) < 0)
+        return 1;
+    return open("/dev/vda", O_RDONLY) >= 0 || RAW2(SYS_UMOUNT, "/tmp/m1", 0) != -EPERM ? 2 : 0;
+}
+
+static void test_partitions(void)
+{
+    char disk[32] = "";
+    for (char c = 'a'; c <= 'f' && !disk[0]; c++)
+    {
+        struct stat st;
+        char dev[32];
+        snprintf(dev, sizeof(dev), "/dev/vd%c", c);
+        int fd = open(dev, O_RDONLY);
+        if (fd >= 0 && fstat(fd, &st) == 0 && S_ISBLK(st.st_mode) && lseek(fd, 0, SEEK_END) == 320 << 20)
+            strcpy(disk, dev);
+        close(fd);
+    }
+    check(disk[0], "the blank disk is in /dev, a block device of 320 MiB");
+    if (!disk[0])
+        return;
+    setenv("D", disk, 1);
+    check(works("set -e; vpart new $D --yes; vpart add $D 100M linux files; vpart add $D 64M efi; vpart list $D | grep '1 .*100 MiB'"), "vpart makes partitions");
+    check(works("set -e; mkfs.ext4 -q ${D}1; mkfs.fat -F 32 ${D}2; mkdir -p /tmp/m1 /tmp/m2; mount ${D}1 /tmp/m1; mount ${D}2 /tmp/m2"),
+          "mkfs.ext4 and mkfs.fat format them, and they mount without a reboot");
+    check(works("set -e; cp -r /usr/include /tmp/m1/; echo hello > /tmp/m2/hello.txt; grep -q hello /tmp/m2/hello.txt; mount | grep '/tmp/m1 ext2'"), "files are written on both");
+    int open_there = open("/tmp/m1/include/stdio.h", O_RDONLY);
+    check(RAW2(SYS_UMOUNT, "/tmp/m1", 0) == -EBUSY && access("/tmp/m1/include/stdio.h", R_OK) == 0, "a filesystem with an open file stays mounted");
+    close(open_there);
+    char sector[512] = { 0 };
+    char part[40];
+    snprintf(part, sizeof(part), "%s1", disk);
+    int raw = open(part, O_RDWR);
+    check(pread(raw, sector, 512, 0) == 512 && pwrite(raw, sector, 512, 0) == -1 && errno == EBUSY, "nobody writes under a mounted filesystem");
+    close(raw);
+    check(exited_with(in_child(disk_as_user), 0), "a user can neither read a disk nor unmount one");
+    check(works("set -e; umount /tmp/m1; umount /tmp/m2; test ! -e /tmp/m1/include; e2fsck -f -n ${D}1; fsck.fat -n ${D}2"), "both unmount and check clean");
+    check(works("set -e; vpart delete $D 2 --yes; test ! -e ${D}2; vpart grow $D 1 200M; mount ${D}1 /tmp/m1; diff -r /usr/include /tmp/m1/include;"
+             " umount /tmp/m1; e2fsck -f -n ${D}1"), "a partition grows into free space with its files intact");
+    // after a power cut: a filesystem without a journal, marked in use, with a wrong count of free blocks
+    check(works("set -e; mkfs.ext2 -q -F ${D}1; mount ${D}1 /tmp/m1; cp /bin/vsvc /tmp/m1/; umount /tmp/m1; printf '\\0\\0' | dd of=${D}1 bs=1 seek=1082 conv=notrunc 2>/dev/null;"
+                " printf '\\1' | dd of=${D}1 bs=1 seek=1036 conv=notrunc 2>/dev/null; mount ${D}1 /tmp/m1; /usr/libexec/disk-check; cmp /bin/vsvc /tmp/m1/vsvc; umount /tmp/m1; e2fsck -f -n ${D}1"),
+          "a damaged filesystem is repaired at boot and mounted again");
+    char mounts[1024] = "", root[32] = "", cmd[128];
+    read_file("/proc/mounts", mounts, sizeof(mounts));
+    sscanf(mounts, "%31[a-z]", root); // "vdb2 / ext2 ...": the first line is the root's
+    snprintf(cmd, sizeof(cmd), "vpart new /dev/%s --yes 2>/dev/null; test $? = 1", root);
+    check(works(cmd) && access("/bin/test", X_OK) == 0, "the disk the system runs from can't be repartitioned");
+    works("rmdir /tmp/m1 /tmp/m2");
+}
+
+// M62: ptrace, /proc/PID/maps and mem, strace
+static volatile long traced_word = 1;
+
+static __attribute__((noinline)) int traced_function(int x)
+{
+    __asm__ volatile ("" : "+r"(x));
+    return x + 1;
+}
+
+static int trace_wait(int pid) // -> the signal of its next stop, with PTRACE_O_TRACESYSGOOD's 0x80, or -1
+{
+    int status;
+    return waitpid(pid, &status, 0) == pid && WIFSTOPPED(status) ? WSTOPSIG(status) : -1;
+}
+
+static int trace_refused(void) // as user: another user's process, and what a traced setuid program runs as
+{
+    char out[128] = "", path[64];
+    if (setgid(1000) < 0 || setuid(1000) < 0)
+        return 1;
+    if (ptrace(PTRACE_ATTACH, getppid(), NULL, NULL) != -1 || errno != EPERM)
+        return 2;
+    snprintf(path, sizeof(path), "/proc/%d/mem", getppid());
+    if (open(path, O_RDONLY) >= 0)
+        return 3;
+    if (ptrace(PTRACE_ATTACH, 1, NULL, NULL) != -1)
+        return 4;
+    int fds[2];
+    pipe(fds);
+    int pid = fork();
+    if (pid == 0)
+    {
+        dup2(fds[1], STDOUT_FILENO);
+        ptrace(PTRACE_TRACEME, 0, NULL, NULL);
+        execl("/tmp/suid-id", "id", (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    if (trace_wait(pid) != SIGTRAP || ptrace(PTRACE_CONT, pid, NULL, NULL) < 0)
+        return 5;
+    read(fds[0], out, sizeof(out) - 1);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (strstr(out, "euid=1000") == NULL)
+        return 6;
+    // and one that runs as root already
+    pid = fork();
+    if (pid == 0)
+    {
+        execl("/tmp/suid-sleep", "sleep", "5", (char *)NULL);
+        _exit(127);
+    }
+    usleep(300000);
+    if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) != -1 || errno != EPERM)
+        return 7;
+    return 0;
+}
+
+static void test_ptrace(void)
+{
+    struct user_regs_struct r;
+    int status = 0;
+    int pid = fork();
+    if (pid == 0)
+    {
+        ptrace(PTRACE_TRACEME, 0, NULL, NULL);
+        raise(SIGSTOP);
+        int got = traced_function(41);
+        long made_up = getppid(); // the tracer changes the result
+        _exit(got == 42 && traced_word == 7 && made_up == 4242 ? 0 : 1);
+    }
+    check(trace_wait(pid) == SIGSTOP && ptrace(PTRACE_GETREGS, pid, NULL, &r) == 0 && r.rip != 0 && r.rsp != 0,
+          "ptrace: a child asks to be traced and stops, and its registers can be read");
+    errno = 0;
+    check(ptrace(PTRACE_PEEKDATA, pid, (void *)&traced_word, NULL) == 1 && errno == 0
+              && ptrace(PTRACE_POKEDATA, pid, (void *)&traced_word, (void *)7) == 0
+              && ptrace(PTRACE_PEEKDATA, pid, (void *)&traced_word, NULL) == 7 && traced_word == 1,
+          "ptrace: its memory is read and written, ours is not");
+    check(ptrace(PTRACE_PEEKDATA, pid, (void *)16, NULL) == -1 && errno == EIO
+              && ptrace(PTRACE_POKEDATA, pid, (void *)0xffffffff80000000, NULL) == -1 && errno == EIO,
+          "ptrace: an unmapped or kernel address gives EIO");
+    r.rip = 0xffffffff80000000;
+    check(ptrace(PTRACE_SETREGS, pid, NULL, &r) == -1, "ptrace: the program can't be sent into the kernel");
+
+    // a breakpoint in code both processes map: only the child's copy gets it
+    long at = (long)traced_function, word = ptrace(PTRACE_PEEKTEXT, pid, (void *)at, NULL);
+    ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)((word & ~0xffl) | 0xcc));
+    ptrace(PTRACE_CONT, pid, NULL, NULL);
+    int sig = trace_wait(pid);
+    ptrace(PTRACE_GETREGS, pid, NULL, &r);
+    check(sig == SIGTRAP && r.rip == (unsigned long)at + 1 && r.rdi == 41 && traced_function(1) == 2, "ptrace: a breakpoint stops the child, and only it");
+    ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)word);
+    r.rip = (unsigned long)at;
+    ptrace(PTRACE_SETREGS, pid, NULL, &r);
+    ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL);
+    sig = trace_wait(pid);
+    ptrace(PTRACE_GETREGS, pid, NULL, &r);
+    check(sig == SIGTRAP && r.rip > (unsigned long)at && r.rip < (unsigned long)at + 16, "ptrace: a single step runs one instruction");
+
+    // system calls: stop at entry and exit, change a result
+    ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)PTRACE_O_TRACESYSGOOD);
+    bool entry = true, found = false;
+    for (int i = 0; i < 40 && !found; i++, entry = !entry)
+    {
+        ptrace(PTRACE_SYSCALL, pid, NULL, NULL);
+        if (trace_wait(pid) != (SIGTRAP | 0x80))
+            break;
+        ptrace(PTRACE_GETREGS, pid, NULL, &r);
+        if (!entry && r.orig_rax == 28 /* SYS_GETPPID */)
+        {
+            found = r.rax == (unsigned long)getpid();
+            r.rax = 4242;
+            ptrace(PTRACE_SETREGS, pid, NULL, &r);
+        }
+    }
+    ptrace(PTRACE_CONT, pid, NULL, NULL);
+    waitpid(pid, &status, 0);
+    check(found && exited_with(status, 0), "ptrace: stops at system calls, and the child sees what the tracer changed");
+
+    // attach to a running program, read /proc/PID/mem and maps, let it go; and it dies with its tracer's EXITKILL only
+    pid = fork();
+    if (pid == 0)
+        for (traced_word = 99;;)
+            pause();
+    usleep(100000);
+    char path[64], maps[4096] = "";
+    long word2 = 0;
+    snprintf(path, sizeof(path), "/proc/%d/mem", pid);
+    int fd = open(path, O_RDWR);
+    check(pread(fd, &word2, sizeof(word2), (off_t)&traced_word) == sizeof(word2) && word2 == 99, "/proc/PID/mem reads a program's memory");
+    close(fd);
+    snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+    read_file(path, maps, sizeof(maps));
+    bool mapped = strstr(maps, "/bin/test\n") != NULL && strstr(maps, " r-xp ") != NULL;
+    check(mapped, "/proc/PID/maps lists its files");
+    if (!mapped)
+        printf("test: maps: %s\n", maps);
+    check(ptrace(PTRACE_ATTACH, pid, NULL, NULL) == 0 && trace_wait(pid) == SIGSTOP && ptrace(PTRACE_DETACH, pid, NULL, NULL) == 0
+              && waitpid(pid, &status, WNOHANG) == 0, "ptrace: attach to a waiting program and let it go");
+    check(ptrace(PTRACE_SEIZE, pid, NULL, NULL) == 0 && ptrace(PTRACE_INTERRUPT, pid, NULL, NULL) == 0 && trace_wait(pid) == SIGTRAP,
+          "ptrace: seize and interrupt");
+    kill(pid, SIGKILL);
+    check(waitpid(pid, &status, 0) == pid && killed_by(status, SIGKILL), "ptrace: SIGKILL ends a stopped program");
+
+    copy_file("/bin/id", "/tmp/suid-id");
+    copy_file("/bin/sleep", "/tmp/suid-sleep");
+    chmod("/tmp/suid-id", 04755);
+    chmod("/tmp/suid-sleep", 04755);
+    status = in_child(trace_refused);
+    check(exited_with(status, 0), "ptrace: a user can't trace others' programs, and a traced setuid program gets no rights");
+    if (!exited_with(status, 0))
+        printf("test: trace_refused gave %x\n", status);
+    unlink("/tmp/suid-id");
+    unlink("/tmp/suid-sleep");
+
+    char out[1024], *trace = calloc(1, 262144);
+    char *cat[] = { "/bin/strace", "-f", "-o", "/tmp/strace-out", "/bin/dash", "-c", "cat /etc/motd; exit 3", NULL };
+    status = run_capture(cat, out, sizeof(out));
+    read_file("/tmp/strace-out", trace, 262144);
+    bool listed = strstr(trace, "open(\"/etc/motd\", 0x0") != NULL && strstr(trace, "fork(") != NULL && strstr(trace, "execve(\"/bin/cat\"") != NULL;
+    check(exited_with(status, 3) && listed && strstr(trace, "+++ exited with 3 +++") != NULL, "strace -f lists the calls of a shell and its child");
+    if (!exited_with(status, 3) || !listed)
+        printf("test: strace gave %x and: %.1500s\n", status, trace);
+    free(trace);
+    unlink("/tmp/strace-out");
+}
+
 static void test_desktop_agents(void)
 {
     char out[256];
@@ -4873,7 +5355,7 @@ static void test_desktop_agents(void)
     char *crash[] = { "/bin/test", "--crash", NULL };
     int status = run_capture(crash, out, sizeof(out));
     capture_uid = -1;
-    char report[256] = { 0 }, found[300] = "";
+    char report[2048] = { 0 }, found[300] = "";
     struct stat st;
     for (int i = 0; i < 50 && !found[0]; i++, usleep(100000))
     {
@@ -4888,7 +5370,9 @@ static void test_desktop_agents(void)
     check(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV && readable && st.st_uid == 1000 && (st.st_mode & 0777) == 0600
               && strstr(report, "test (pid ") != NULL && strstr(report, "Page fault") != NULL,
           "crashd: a crash leaves a report in /var/crash for its user");
-    if (!readable || strstr(report, "Page fault") == NULL)
+    const char *inner = strstr(report, "#0 crash_inner+"), *outer = strstr(report, "#1 crash_outer+");
+    check(inner != NULL && outer != NULL && strstr(report, " main+") > outer, "the crash report names the functions that led to it");
+    if (!readable || inner == NULL || outer == NULL)
         printf("test: crash report %s: %s\n", found[0] ? found : "(none)", report);
     if (found[0])
         unlink(found);
@@ -5394,6 +5878,10 @@ static void test_posix(void)
     close(fds[1]);
     close(high);
     close(30);
+    struct rlimit nofile;
+    check(getrlimit(RLIMIT_NOFILE, &nofile) == 0 && dup2(fd, (int)nofile.rlim_cur - 1) == (int)nofile.rlim_cur - 1
+          && close((int)nofile.rlim_cur - 1) == 0 && dup2(fd, (int)nofile.rlim_cur) == -1 && errno == EBADF,
+          "getrlimit's open files limit is the kernel's");
     check(fcntl(fd, F_GETFL) == O_RDONLY && fcntl(99, F_GETFD) == -1 && errno == EBADF, "F_GETFL; fcntl of a bad fd: EBADF");
     close(fd);
 
@@ -5584,7 +6072,18 @@ static void check_fds(const char *group, uint64_t before)
         printf("test: %s left fd %d open\n", group, __builtin_ctzll(extra));
 }
 
-#define GROUP(fn) do { uint64_t fds_ = open_fds(); fn(); check_fds(#fn, fds_); } while (0)
+static const char *only; // the groups to run, comma separated and without test_, or NULL for all
+
+static bool wanted(const char *group)
+{
+    size_t len = strlen(group + 5);
+    for (const char *at = only; at != NULL; at = strchr(at, ',') != NULL ? strchr(at, ',') + 1 : NULL)
+        if (strncmp(at, group + 5, len) == 0 && (at[len] == ',' || at[len] == '\0'))
+            return true;
+    return only == NULL;
+}
+
+#define GROUP(fn) do { if (!wanted(#fn)) break; uint64_t fds_ = open_fds(); fn(); check_fds(#fn, fds_); } while (0)
 
 int main(int argc, char **argv)
 {
@@ -5614,23 +6113,16 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "--socket") == 0) // test_app_updates: may this program open a socket
         return socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 0 : 1;
     if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes
-        *(volatile int *)16 = 1;
-    if (argc == 2 && strcmp(argv[1], "--late") == 0) // make test-late
+        crash_outer();
+    if (argc == 2 && strcmp(argv[1], "--late") == 0) // make test-late: the slow groups, or testonly='s
     {
-        test_userland();
-        test_sandbox();
-        test_vsvc();
-        test_session_items();
-        test_desktop_agents();
-        test_search_backup();
-        test_bundles();
-        test_velimg();
-        test_app_updates();
-        test_logins();
+        static char cmdline[512];
+        read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+        char *names = strstr(cmdline, "testonly=");
+        if (names != NULL)
+            names[strcspn(names, " \n")] = '\0';
+        only = names != NULL ? names + 9 : "userland,ptrace,sigchld,partitions,firewall,remote_login,sandbox,vsvc,session_items,desktop_agents,search_backup,bundles,velimg,app_updates,logins,build_tools";
         unlink("/tmp/build-tools-tested");
-        test_build_tools();
-        printf("test: %d failure(s)\n", failures);
-        return failures != 0;
     }
     if (argc == 2 && strcmp(argv[1], "--pty-child") == 0)
         return pty_child();
@@ -5718,6 +6210,11 @@ int main(int argc, char **argv)
     GROUP(test_shared_memory);
     GROUP(test_memory_pressure);
     GROUP(test_userland);
+    GROUP(test_ptrace);
+    GROUP(test_sigchld);
+    GROUP(test_partitions);
+    GROUP(test_firewall);
+    GROUP(test_remote_login);
     GROUP(test_settings);
     GROUP(test_sandbox);
     GROUP(test_media);

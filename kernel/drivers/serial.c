@@ -1,5 +1,7 @@
 #include "drivers/serial.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/idt.h"
+#include "drivers/tty.h"
 
 #define COM1 0x3F8
 
@@ -31,4 +33,21 @@ void serial_write(const char *buf, size_t len)
             
         serial_putc(buf[i]);
     }
+}
+
+static void serial_irq(void)
+{
+    for (int i = 0; i < 64 && (inb(COM1 + 5) & 1); i++) // bounded, for a port that isn't there and reads all ones
+    {
+        char c = (char)inb(COM1);
+        tty_input(&console_tty, c == '\r' ? "\n" : c == 0x7F ? "\b" : &c, 1);
+    }
+}
+
+void serial_input_init(void)
+{
+    if (inb(COM1 + 5) == 0xFF)
+        return; // no serial port
+    irq_register(4, serial_irq);
+    outb(COM1 + 1, 0x01); // interrupt when a byte arrives
 }

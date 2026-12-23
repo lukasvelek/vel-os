@@ -69,6 +69,7 @@ void fill_stat(const struct sys_stat &st, struct stat *out) {
 		case SYS_STAT_DIR:  out->st_mode = S_IFDIR; break;
 		case SYS_STAT_TTY:
 		case SYS_STAT_CHR:  out->st_mode = S_IFCHR; break;
+		case SYS_STAT_BLK:  out->st_mode = S_IFBLK; break;
 		case SYS_STAT_FILE: out->st_mode = S_IFREG; break;
 		case SYS_STAT_SOCKET: out->st_mode = S_IFSOCK; break;
 		case SYS_STAT_LINK: out->st_mode = S_IFLNK; break;
@@ -303,7 +304,7 @@ int Sysdeps<ReadEntries>::operator()(int handle, void *buffer, size_t max_size, 
 		ent->d_ino = (ino_t)index;
 		ent->d_off = index;
 		ent->d_reclen = sizeof(struct dirent);
-		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : d.type == SYS_STAT_CHR ? DT_CHR
+		ent->d_type = d.type == SYS_STAT_DIR ? DT_DIR : d.type == SYS_STAT_CHR ? DT_CHR : d.type == SYS_STAT_BLK ? DT_BLK
 			: d.type == SYS_STAT_LINK ? DT_LNK : d.type == SYS_STAT_SOCKET ? DT_SOCK : DT_REG;
 		memcpy(ent->d_name, d.name, sizeof(d.name));
 		used += sizeof(struct dirent);
@@ -729,7 +730,7 @@ int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
 }
 
 int Sysdeps<GetRlimit>::operator()(int resource, struct rlimit *limit) {
-	limit->rlim_cur = limit->rlim_max = resource == RLIMIT_NOFILE ? 64 // the kernel's FD_MAX
+	limit->rlim_cur = limit->rlim_max = resource == RLIMIT_NOFILE ? 1024 // the kernel's FD_MAX
 		: resource == RLIMIT_STACK ? 8 << 20 : RLIM_INFINITY;
 	return 0;
 }

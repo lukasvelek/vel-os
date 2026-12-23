@@ -186,8 +186,8 @@ void screen_visible(uint32_t *width, uint32_t *height)
 {
     struct limine_framebuffer *fb = console_framebuffer();
     bool gpu_on = __atomic_load_n(&running, __ATOMIC_ACQUIRE);
-    *width = gpu_on ? gpu.vis_w : fb->width;
-    *height = gpu_on ? gpu.vis_h : fb->height;
+    *width = gpu_on ? gpu.vis_w : fb != NULL ? (uint32_t)fb->width : 0;
+    *height = gpu_on ? gpu.vis_h : fb != NULL ? (uint32_t)fb->height : 0;
 }
 
 // asks the flush thread for a mode and waits for the answer

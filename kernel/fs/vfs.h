@@ -6,6 +6,7 @@
 #define VFS_FILE 1
 #define VFS_DIR  2
 #define VFS_DEV  3 // a device in devfs; open it with devfs_open
+#define VFS_DISK 6 // only as the type of an entry of /dev: a disk or partition (its vnode is a VFS_DEV)
 #define VFS_LINK 4 // a symbolic link (M26c): lookups follow it to the path it holds
 #define VFS_SOCK 5 // an AF_UNIX socket's name (M26e): bind makes it, connect finds it; it can't be opened
 
@@ -53,6 +54,8 @@ struct vnode_ops {
     void (*put)(struct vnode *node);
     // on a mounted root at shutdown: marks the filesystem clean; it is read-only afterwards
     void (*unmount)(struct vnode *root);
+    // M59a: unmounts and frees the filesystem unless something in it is in use (false). NULL: it can't go away
+    bool (*release)(struct vnode *root);
     // chmod and chown: sets the vnode's mode (07777 bits), uid and gid and stores them.
     // NULL: they can't change (-EPERM)
     int (*setattr)(struct vnode *node, uint32_t mode, uint32_t uid, uint32_t gid);
@@ -95,6 +98,10 @@ uint32_t vfs_new_dev(void); // a dev number for a filesystem being mounted
 void vfs_mount_root(struct vnode *root, const char *source, const char *type);
 void vfs_mount(const char *path, struct vnode *root, const char *source, const char *type); // path must be a directory
 size_t vfs_format_mounts(char *buf, size_t size); // /proc/mounts' lines into buf; the length they need
+// while running (M59a): the filesystem on the block device source ("/dev/vdb1") on the directory path, and off again.
+// 0, or -EBUSY (mounted, files open), -ENODEV, -EINVAL (no filesystem we know; nothing mounted there), ...
+int vfs_mount_dev(const char *source, const char *path);
+int vfs_umount(const char *path);
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
 
 // Makes path absolute (cwd in front of a relative one) and canonical in out: "." and ".."

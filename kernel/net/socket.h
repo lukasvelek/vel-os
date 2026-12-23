@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "core/syscall.h"
@@ -29,3 +30,5 @@ int64_t socket_option(struct file *f, bool set, int level, int name, void *val, 
 // is fds[i]'s open file, NULL if fds[i].fd is not open. Returns the number of entries with revents.
 #define SOCKET_POLL_MAX 1024
 int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms);
+// M56: /proc/net/sockets: a line per socket with a port, "tcp listen 0.0.0.0:22 uid 0 pid 9 open /usr/bin/dropbear"
+size_t socket_format(char *buf, size_t size);

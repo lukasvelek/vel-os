@@ -1,6 +1,10 @@
 #include "fs/vfs.h"
 #include "fs/inotify.h"
 #include "fs/pcache.h"
+#include "fs/ext2.h"
+#include "fs/fat.h"
+#include "fs/exfat.h"
+#include "core/spinlock.h"
 #include "mm/heap.h"
 #include "core/kprintf.h"
 #include "core/process.h"
@@ -9,13 +13,15 @@
 #include "drivers/block.h"
 #include "drivers/rtc.h"
 
-// Set once at boot, before other cpus look up paths, so they need no lock.
+// The root is set once at boot, before other cpus look up paths, so it needs no lock.
 // Each filesystem locks its own state.
 static struct vnode *root;
 
-#define MOUNTS_MAX 8
-static struct { struct vnode *on, *root; const char *path, *source, *type; } mounts[MOUNTS_MAX];
+#define MOUNTS_MAX 16
+static struct mount { struct vnode *on, *root; const char *path, *source, *type; } mounts[MOUNTS_MAX];
 static int mount_count;
+static spinlock_t mounts_lock = SPINLOCK_INIT; // both (M59a: disks are mounted and unmounted while running)
+static struct mutex mounting = MUTEX_INIT;     // one mount or unmount at a time
 static const char *root_source, *root_type;
 
 void vfs_mount_root(struct vnode *node, const char *source, const char *type)
@@ -25,26 +31,111 @@ void vfs_mount_root(struct vnode *node, const char *source, const char *type)
     root_type = type;
 }
 
+static bool mount_add(struct vnode *on, struct vnode *fs_root, const char *path, const char *source, const char *type)
+{
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    bool ok = mount_count < MOUNTS_MAX;
+    if (ok)
+        mounts[mount_count++] = (struct mount){ on, fs_root, path, source, type };
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    return ok;
+}
+
+static bool is_mount_root(struct vnode *node)
+{
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    bool found = node == root;
+    for (int i = 0; i < mount_count && !found; i++)
+        found = mounts[i].root == node;
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    return found;
+}
+
 void vfs_mount(const char *path, struct vnode *fs_root, const char *source, const char *type)
 {
     struct vnode *on = vfs_lookup(path); // its reference keeps it (and so the mount) in place
-    if (on == NULL || on->type != VFS_DIR || mount_count == MOUNTS_MAX)
+    if (on == NULL || on->type != VFS_DIR || !mount_add(on, fs_root, path, source, type))
         panic("vfs: cannot mount on %s", path);
-    mounts[mount_count].on = on;
-    mounts[mount_count].root = fs_root;
-    mounts[mount_count].path = path;
-    mounts[mount_count].source = source;
-    mounts[mount_count].type = type;
-    mount_count++;
+}
+
+int vfs_mount_dev(const char *source, const char *path)
+{
+    const char *name = strncmp(source, "/dev/", 5) == 0 ? source + 5 : source;
+    struct block_dev *d = block_find(name);
+    if (d == NULL)
+        return -ENODEV;
+    mutex_lock(&mounting);
+    struct vnode *on = vfs_lookup(path), *fs = NULL;
+    int err = on == NULL ? -ENOENT : on->type != VFS_DIR ? -ENOTDIR : block_mounted(d) || is_mount_root(on) ? -EBUSY : 0;
+    const char *type = "ext2";
+    if (err == 0)
+    {
+        block_set_mounted(d, true); // from here on nobody writes to the device itself
+        if ((fs = ext2_mount(d)) == NULL && (type = "vfat", fs = fat_mount(d)) == NULL && (type = "exfat", fs = exfat_mount(d)) == NULL)
+            err = -EINVAL; // no filesystem we know
+    }
+    if (err == 0)
+    {
+        char *copy = kmalloc(strlen(path) + 1);
+        memcpy(copy, path, strlen(path) + 1);
+        if (!mount_add(on, fs, copy, d->name, type))
+        {
+            fs->ops->release(fs);
+            kfree(copy);
+            err = -ENOSPC;
+        }
+    }
+    if (err < 0 && on != NULL)
+        vfs_put(on);
+    if (err < 0 && err != -EBUSY && on != NULL && on->type == VFS_DIR)
+        block_set_mounted(d, false);
+    mutex_unlock(&mounting);
+    return err;
+}
+
+int vfs_umount(const char *path)
+{
+    mutex_lock(&mounting);
+    int i = mount_count - 1; // only a holder of mounting changes the table
+    while (i >= 0 && strcmp(mounts[i].path, path) != 0)
+        i--;
+    struct mount m = i >= 0 ? mounts[i] : (struct mount){ 0 };
+    struct block_dev *d = i >= 0 ? block_find(m.source) : NULL;
+    // only disks: /dev, /proc and the like stay. Out of the table first, so that no lookup enters it any more.
+    // shortcut: for the moment until a busy one is back in the table, paths under it lead to the directory it covers
+    int err = i < 0 ? -EINVAL : m.root->ops->release == NULL || d == NULL ? -EBUSY : 0;
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    if (err == 0)
+    {
+        memmove(&mounts[i], &mounts[i + 1], (size_t)(mount_count - i - 1) * sizeof(mounts[0]));
+        mount_count--;
+    }
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    if (err == 0 && !m.root->ops->release(m.root)) // files open in it, or a working directory
+    {
+        mount_add(m.on, m.root, m.path, m.source, m.type);
+        err = -EBUSY;
+    }
+    if (err == 0)
+    {
+        vfs_put(m.on);
+        block_sync();
+        block_set_mounted(d, false);
+        // shortcut: m.path stays allocated: a mount made at boot has a constant there
+    }
+    mutex_unlock(&mounting);
+    return err;
 }
 
 size_t vfs_format_mounts(char *buf, size_t size)
 {
     // as Linux's: source, mount point, type, options, and two fields fstab has (dump, fsck pass)
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
     size_t n = ksnprintf(buf, size, "%s / %s rw 0 0\n", root_source, root_type);
     for (int i = 0; i < mount_count; i++)
         n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s %s rw 0 0\n",
                        mounts[i].source, mounts[i].path, mounts[i].type);
+    spin_unlock_irqrestore(&mounts_lock, flags);
     return n;
 }
 
@@ -71,26 +162,31 @@ void vfs_put(struct vnode *node)
 
 static bool is_mount_point(struct vnode *node)
 {
-    for (int i = 0; i < mount_count; i++)
-        if (mounts[i].on == node)
-            return true;
-    return false;
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    bool found = false;
+    for (int i = 0; i < mount_count && !found; i++)
+        found = mounts[i].on == node;
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    return found;
 }
 
 // what a lookup sees at node: the root of whatever is mounted there, or node itself.
 // Takes over node's reference.
 static struct vnode *covering(struct vnode *node)
 {
-    for (int i = 0; i < mount_count; i++)
-    {
+    struct vnode *top = NULL;
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    for (int i = 0; i < mount_count && top == NULL; i++)
         if (mounts[i].on == node)
         {
-            vfs_put(node); // not the last reference: the mount holds one
-            vfs_ref(mounts[i].root);
-            return mounts[i].root;
+            top = mounts[i].root;
+            vfs_ref(top); // under the lock: vfs_umount sees it
         }
-    }
-    return node;
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    if (top == NULL)
+        return node;
+    vfs_put(node);
+    return top;
 }
 
 uint32_t vfs_new_dev(void)

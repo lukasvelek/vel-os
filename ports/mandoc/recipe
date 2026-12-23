@@ -1,6 +1,6 @@
 # mandoc, man(1) and the man page formatter (man-db would need groff, gdbm and more). Its configure runs a program per
 # feature test; cross, the run is skipped (a test that compiles and links counts as passed).
-version=1.14.6-1
+version=1.14.6-2
 desc="mandoc, man pages"
 url=https://mandoc.bsd.lv/snapshots/mandoc-1.14.6.tar.gz
 sha256=8bf0d570f01e70a6e124884088870cbed7537f36328d512909eb10cd53179d9c
@@ -19,6 +19,8 @@ LDFLAGS="-L$z/lib"
 HAVE_WCHAR=1
 UTF8_LOCALE=C.utf8
 CONF
+	# man uses UTF-8 whatever LANG says: without LANG, mlibc's locale calls itself UTF-8 but cannot write a dash
+	sed -i 's|setlocale(LC_CTYPE, "") :|setlocale(LC_CTYPE, UTF8_LOCALE) :|' term_ascii.c
 	./configure > /dev/null
 	make -j$JOBS mandoc
 	mkdir -p $DESTDIR/usr/bin

@@ -1,0 +1,61 @@
+.Dd December 23, 2026
+.Dt VSVC 8
+.Os "VEL OS"
+.Sh NAME
+.Nm vsvc
+.Nd run and control services
+.Sh SYNOPSIS
+.Nm
+.Op Fl -user
+.Op Cm status Op Ar name
+.Nm
+.Op Fl -user
+.Cm start | stop | restart | log
+.Ar name
+.Sh DESCRIPTION
+A service is a file in
+.Pa /etc/vsvc ,
+or in
+.Pa ~/.config/vsvc
+with
+.Fl -user ,
+of
+.Ar key Ns = Ns Ar value
+lines. Renaming it to
+.Ar name Ns .off
+switches it off, and back switches it on; both take effect at once.
+.Bl -tag -width "command="
+.It Ic command=
+What to run.
+.It Ic user=
+Runs it as that user; root otherwise.
+.It Ic after=
+Names of services that must be up first.
+.It Ic restart=
+.Cm always , on-failure
+(what happens without this line) or
+.Cm no .
+.It Ic type=oneshot
+Runs once, to its end.
+.It Ic every= , Ic at=
+Runs it regularly
+.Pq 6h
+or at a time of day
+.Pq 03:00 .
+.It Ic socket=
+A path or
+.Cm tcp Ns : Ns Ar port
+to listen on: the service starts at the first connection.
+.It Ic listen=
+Ports the firewall opens while the service runs, such as
+.Cm tcp/22 .
+.It Ic sandbox=
+.Cm no-new-privs
+or
+.Cm no-network .
+.El
+.Pp
+Logs are in
+.Pa /var/log .
+.Sh SEE ALSO
+.Xr vfw 8

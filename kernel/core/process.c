@@ -12,6 +12,7 @@
 #include "arch/x86_64/fpu.h"
 #include "arch/x86_64/gdt.h"
 #include "fs/file.h"
+#include "fs/pcache.h"
 #include "fs/vfs.h"
 #include "fs/rlock.h"
 #include "lib/string.h"
@@ -19,6 +20,49 @@
 #include "mm/pmm.h"
 #include "mm/uspace.h"
 #include "mm/vmm.h"
+
+// ptrace's numbers, Linux's (mlibc's <sys/ptrace.h>)
+#define PTRACE_TRACEME     0
+#define PTRACE_PEEKTEXT    1
+#define PTRACE_PEEKDATA    2
+#define PTRACE_PEEKUSER    3
+#define PTRACE_POKETEXT    4
+#define PTRACE_POKEDATA    5
+#define PTRACE_POKEUSER    6
+#define PTRACE_CONT        7
+#define PTRACE_KILL        8
+#define PTRACE_SINGLESTEP  9
+#define PTRACE_GETREGS     12
+#define PTRACE_SETREGS     13
+#define PTRACE_GETFPREGS   14
+#define PTRACE_SETFPREGS   15
+#define PTRACE_ATTACH      16
+#define PTRACE_DETACH      17
+#define PTRACE_SYSCALL     24
+#define PTRACE_SETOPTIONS  0x4200
+#define PTRACE_GETEVENTMSG 0x4201
+#define PTRACE_GETSIGINFO  0x4202
+#define PTRACE_SETSIGINFO  0x4203
+#define PTRACE_GETREGSET   0x4204
+#define PTRACE_SETREGSET   0x4205
+#define PTRACE_SEIZE       0x4206
+#define PTRACE_INTERRUPT   0x4207
+#define PTRACE_O_TRACESYSGOOD 0x01
+#define PTRACE_O_TRACEFORK    0x02
+#define PTRACE_O_TRACECLONE   0x08
+#define PTRACE_O_TRACEEXEC    0x10
+#define PTRACE_O_TRACEEXIT    0x40
+#define PTRACE_O_EXITKILL     0x100000
+#define PTRACE_O_SUPPORTED    0x10007F // with TRACEVFORK and TRACEVFORKDONE, which never happen: there is only fork
+#define PTRACE_EVENT_FORK  1
+#define PTRACE_EVENT_CLONE 3
+#define PTRACE_EVENT_EXEC  4
+#define PTRACE_EVENT_EXIT  6
+#define PTRACE_EVENT_STOP  128
+#define NT_PRSTATUS 1
+#define NT_PRFPREG  2
+#define USER_AREA_SIZE 912          // Linux's struct user
+#define RFLAGS_TF (1ULL << 8)
 
 #define USER_STACK_SIZE (8ULL << 20) // demand-zero: only the pages it touches use memory
 #define PROCESS_MAX     256          // fork fails with EAGAIN beyond this
@@ -46,6 +90,12 @@ static struct process *init_process; // adopts orphans; the last process the ker
 
 void enter_user_frame(struct interrupt_frame *f); // usermode.S
 static bool zap_others(struct process *p);
+static bool zapped(struct process *p);
+static bool visible(const struct process *p);
+static void send_signal(struct process *p, int sig);
+static void trace_restart(struct interrupt_frame *f);
+static int trace_stop(struct interrupt_frame *f, int status, int sig, int code, uint64_t addr, uint64_t msg);
+static void trace_drop_all(struct process *tracer);
 static void drop_ctty(struct process *p);
 static __attribute__((noreturn)) void thread_leave(struct process *p);
 
@@ -206,7 +256,7 @@ static int64_t program_open(const char *path, struct program *prog)
 // A dynamically linked program starts in its PT_INTERP (ld.so), loaded in the mmap area.
 static int64_t load_program(const char *path, char *const argv[], char *const envp[],
                             uint64_t *pml4_out, struct interrupt_frame *frame, struct uspace *mem,
-                            struct cred *cred, bool script_ok)
+                            struct cred *cred, bool script_ok, bool no_setuid)
 {
     uint64_t bytes = 0;
     int64_t argc = count_strings(argv, &bytes);
@@ -260,13 +310,18 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         for (int64_t i = 1; i < argc; i++)
             args[k++] = argv[i];
         args[k] = NULL;
-        err = load_program(sh, args, envp, pml4_out, frame, mem, cred, false);
+        err = load_program(sh, args, envp, pml4_out, frame, mem, cred, false, no_setuid);
         kfree(args);
         return err;
     }
     err = elf_check(prog.head, prog.head_len, prog.file->size, &span, &interp);
     if (err == 0 && interp != NULL)
         err = program_open(interp, &ld);
+    char full[VFS_PATH_MAX];
+    if (err == 0 && vfs_abspath(thread_current_process() != NULL ? thread_current_process()->cwd : "/", path, full) == 0)
+        pcache_set_path(prog.file, full);
+    if (err == 0 && ld.file != NULL)
+        pcache_set_path(ld.file, interp);
     // the interpreter is position independent and has none of its own
     if (err == 0 && ld.file != NULL
         && (elf_check(ld.head, ld.head_len, ld.file->size, &ld_span, &ld_interp) < 0 || ld_span == 0
@@ -279,8 +334,8 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         return err;
     }
     uint32_t mode = prog.file->mode, owner = prog.file->uid, group = prog.file->gid;
-    if (cred != NULL && thread_current_process()->no_new_privs)
-        mode &= ~(VFS_SETUID | VFS_SETGID); // no_new_privs (M38a): the caller's ids, not the file's
+    if (cred != NULL && (thread_current_process()->no_new_privs || no_setuid))
+        mode &= ~(VFS_SETUID | VFS_SETGID); // no_new_privs (M38a), or a user traces it (M62): the caller's ids, not the file's
 
     *mem = (struct uspace){ .lock = MUTEX_INIT };
     uint64_t pml4 = vmm_new_address_space();
@@ -372,13 +427,25 @@ static void unlink_from_list(struct process *p)
 }
 
 // makes the current thread one of p's, with tid and signal mask blocked: from now on signals can wake it
-static void join_process(struct process *p, int64_t tid, uint64_t blocked)
+static void join_process(struct process *p, int64_t tid, uint64_t blocked, int64_t tracer, uint32_t opts, bool seized, bool *joined)
 {
     thread_set_process(p);
     struct thread_user *u = me();
     uint64_t flags = spin_lock_irqsave(&process_lock);
-    *u = (struct thread_user){ .tid = tid, .blocked = blocked, .restart_nr = -1, .next = p->threads };
+    *u = (struct thread_user){ .tid = tid, .blocked = blocked, .restart_nr = -1, .orig_rax = -1, .next = p->threads };
     p->threads = thread_current();
+    // traced from its first instruction (PTRACE_O_TRACEFORK, _TRACECLONE): by pid, the tracer may be gone by now
+    for (struct process *t = processes; tracer != 0 && t != NULL; t = t->next)
+        if (t->pid == tracer && !t->zombie)
+        {
+            u->tracer = t;
+            u->trace_opts = opts;
+            u->trace_seized = u->trace_interrupt = seized;
+            if (!seized)
+                u->pending |= 1ULL << SIGSTOP;
+        }
+    if (joined != NULL)
+        __atomic_store_n(joined, true, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&process_lock, flags);
 }
 
@@ -386,7 +453,8 @@ static void join_process(struct process *p, int64_t tid, uint64_t blocked)
 static void process_start(void *arg)
 {
     struct process *p = arg;
-    join_process(p, p->pid, p->start_blocked);
+    join_process(p, p->pid, p->start_blocked, p->start_tracer, p->start_trace_opts, p->start_seized, p->joined);
+    p->joined = NULL;
 
     struct interrupt_frame f = *p->start_frame;
     kfree(p->start_frame);
@@ -415,7 +483,7 @@ int64_t process_spawn(const char *path, char *const argv[])
     struct interrupt_frame frame;
     struct uspace mem;
     char *no_env[] = { NULL };
-    int64_t err = load_program(path, argv, no_env, &pml4, &frame, &mem, NULL, true);
+    int64_t err = load_program(path, argv, no_env, &pml4, &frame, &mem, NULL, true, false);
     if (err < 0)
         return err;
 
@@ -423,6 +491,7 @@ int64_t process_spawn(const char *path, char *const argv[])
     p->umask = 022;
     p->cwd[0] = '/';
     p->mem = mem;
+    p->pml4 = pml4;
     p->start_frame = kmalloc(sizeof(frame));
     *p->start_frame = frame;
     p->fds[0] = console_open();
@@ -477,6 +546,34 @@ int process_wait(int64_t pid)
     }
 }
 
+// if the caller is traced with option opt, what a thread it makes starts with
+static bool trace_inherit(uint32_t opt, int64_t *tracer, uint32_t *opts, bool *seized)
+{
+    struct thread_user *u = me();
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    bool on = u->tracer != NULL && (u->trace_opts & opt);
+    *tracer = on ? u->tracer->pid : 0;
+    *opts = u->trace_opts;
+    *seized = u->trace_seized;
+    spin_unlock_irqrestore(&process_lock, flags);
+    return on;
+}
+
+// tells the tracer about the new thread tid, once that thread is there for its waitpid
+static void trace_new(struct interrupt_frame *f, int event, int64_t tid, bool *joined)
+{
+    while (!__atomic_load_n(joined, __ATOMIC_ACQUIRE))
+        thread_yield();
+    trace_stop(f, W_STOPCODE(SIGTRAP) | event << 16, SIGTRAP, SIGTRAP | event << 8, 0, (uint64_t)tid);
+}
+
+// waits until nobody uses p's memory. Nobody new starts: p->zapper or p->execs is set
+static void wait_visitors(struct process *p)
+{
+    while (__atomic_load_n(&p->visitors, __ATOMIC_ACQUIRE) != 0)
+        thread_yield();
+}
+
 int64_t process_fork(struct interrupt_frame *f)
 {
     if (__atomic_load_n(&process_count, __ATOMIC_RELAXED) >= PROCESS_MAX)
@@ -526,10 +623,17 @@ int64_t process_fork(struct interrupt_frame *f)
     child->start_fpu = kmalloc(sizeof(struct fpu_state)); // kmalloc gives 16-byte alignment
     fpu_save(child->start_fpu);
     child->start_fs_base = thread_fs_base();
+    child->pml4 = pml4;
+    child->secure = parent->secure;
+    bool joined = false;
+    bool event = trace_inherit(PTRACE_O_TRACEFORK, &child->start_tracer, &child->start_trace_opts, &child->start_seized);
+    child->joined = event ? &joined : NULL;
 
     process_link(child, parent);
     int64_t pid = child->pid; // child stays until we wait for it, but read it before it runs anyway
     thread_create(child->name, process_start, child, pml4);
+    if (event)
+        trace_new(f, PTRACE_EVENT_FORK, pid, &joined);
     return pid;
 }
 
@@ -538,12 +642,21 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     uint64_t pml4;
     struct interrupt_frame frame;
     struct uspace mem;
-    struct cred cred = current()->cred;
-    int64_t err = load_program(path, argv, envp, &pml4, &frame, &mem, &cred, true);
-    if (err < 0)
-        return err; // the old program carries on
-
     struct process *p = current();
+    struct cred cred = p->cred;
+    __atomic_fetch_add(&p->execs, 1, __ATOMIC_SEQ_CST); // no new tracer from here on: a setuid program must not get one
+    uint64_t lock_flags = spin_lock_irqsave(&process_lock); // whoever was attaching has finished
+    bool traced_by_user = false;
+    for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
+        traced_by_user |= thread_user(t)->tracer != NULL && thread_user(t)->tracer->cred.euid != 0;
+    spin_unlock_irqrestore(&process_lock, lock_flags);
+    int64_t err = load_program(path, argv, envp, &pml4, &frame, &mem, &cred, true, traced_by_user);
+    if (err < 0)
+    {
+        __atomic_fetch_sub(&p->execs, 1, __ATOMIC_SEQ_CST);
+        return err; // the old program carries on
+    }
+
     if (!zap_others(p))
     {
         // another thread is exiting or running execve itself: this one goes
@@ -556,13 +669,16 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     me()->tid = p->pid; // as on Linux, the thread that runs execve takes over the pid
     spin_unlock_irqrestore(&process_lock, flags);
 
+    wait_visitors(p);
     uspace_unmap_all(&p->mem); // MAP_SHARED changes reach their files
     uint64_t old;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(old));
     thread_set_cr3(pml4);
     vmm_put_address_space(old); // threads that just left may not have been reaped yet
 
+    p->pml4 = pml4;
     p->cred = cred;
+    p->secure = cred.euid != cred.ruid || cred.egid != cred.rgid;
     p->mem = mem;
     for (int sig = 0; sig < NSIG; sig++) // handlers are gone with the old program; ignoring stays
         if (p->actions[sig].handler != SIG_IGN)
@@ -583,6 +699,14 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
 
     set_name(p, path);
     *f = frame; // syscall_entry returns into the new program
+    __atomic_store_n(&p->execs, 0, __ATOMIC_SEQ_CST); // the other threads' are gone with them
+    if (me()->tracer != NULL)
+    {
+        if (me()->trace_opts & PTRACE_O_TRACEEXEC)
+            trace_stop(f, W_STOPCODE(SIGTRAP) | PTRACE_EVENT_EXEC << 16, SIGTRAP, SIGTRAP | PTRACE_EVENT_EXEC << 8, 0, (uint64_t)p->pid);
+        else if (!me()->trace_seized)
+            __atomic_fetch_or(&me()->pending, 1ULL << SIGTRAP, __ATOMIC_RELEASE);
+    }
     return 0;
 }
 
@@ -611,6 +735,8 @@ int64_t process_waitpid(int64_t pid, int *status, int options)
             if (!wait_matches(c, pid, me))
                 continue;
             any = true;
+            if (c->exit_tracer != NULL)
+                continue; // its tracer sees the status first
             if (!c->zombie)
             {
                 int r = c->report;
@@ -633,6 +759,41 @@ int64_t process_waitpid(int64_t pid, int *status, int options)
             *status = c->status;
             kfree(c);
             return child_pid;
+        }
+
+        // the threads it traces, children or not
+        for (struct process *p = processes; p != NULL; p = p->next)
+        {
+            if (p->zombie)
+            {
+                if (p->exit_tracer != me || !wait_matches(p, pid, me))
+                    continue;
+                p->exit_tracer = NULL;
+                int64_t traced = p->pid;
+                *status = p->status;
+                if (p->parent != NULL) // now it is the parent's turn; p may be gone after this
+                {
+                    send_signal(p->parent, SIGCHLD);
+                    wake_all(&p->parent->child_exited);
+                }
+                spin_unlock_irqrestore(&process_lock, flags);
+                return traced;
+            }
+            for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
+            {
+                struct thread_user *u = thread_user(t);
+                if (u->tracer != me || !(pid > 0 ? u->tid == pid : wait_matches(p, pid, me)))
+                    continue;
+                any = true;
+                if (u->trace_stopped && !u->trace_reported)
+                {
+                    u->trace_reported = true;
+                    int64_t traced = u->tid;
+                    *status = u->trace_status;
+                    spin_unlock_irqrestore(&process_lock, flags);
+                    return traced;
+                }
+            }
         }
 
         if (!any)
@@ -713,6 +874,9 @@ static __attribute__((noreturn)) void leave_locked(struct process *p)
     kassert(p->nthreads > 1);
     __atomic_store_n(&p->nthreads, p->nthreads - 1, __ATOMIC_RELAXED);
     wake_all(&p->threads_left);
+    // shortcut: a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD
+    if (me()->tracer != NULL)
+        wake_all(&me()->tracer->child_exited);
     spin_unlock(&process_lock);
     thread_exit(); // the scheduler drops this thread's reference to the address space
 }
@@ -757,6 +921,9 @@ struct clone_start {
     int64_t tid;
     uint64_t blocked;
     uint64_t fs_base;
+    int64_t tracer; // as struct process's start_tracer
+    uint32_t trace_opts;
+    bool seized, *joined;
     struct interrupt_frame frame;
     struct fpu_state fpu; // kmalloc gives 16-byte alignment
 };
@@ -764,7 +931,7 @@ struct clone_start {
 static void thread_start(void *arg)
 {
     struct clone_start *s = arg;
-    join_process(s->p, s->tid, s->blocked);
+    join_process(s->p, s->tid, s->blocked, s->tracer, s->trace_opts, s->seized, s->joined);
     struct interrupt_frame f = s->frame;
     fpu_restore(&s->fpu);
     thread_set_fs_base(s->fs_base);
@@ -783,6 +950,8 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
 
     struct clone_start *s = kmalloc(sizeof(*s));
     *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .frame = *f };
+    bool joined = false, event = trace_inherit(PTRACE_O_TRACECLONE, &s->tracer, &s->trace_opts, &s->seized);
+    s->joined = event ? &joined : NULL;
     s->frame.rax = 0;
     s->frame.rsp = stack;
     fpu_save(&s->fpu);
@@ -802,6 +971,8 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
     vmm_ref_address_space(cr3); // the new thread's, dropped when it is reaped
     thread_create(p->name, thread_start, s, cr3);
+    if (event)
+        trace_new(f, PTRACE_EVENT_CLONE, tid, &joined);
     return tid;
 }
 
@@ -849,8 +1020,14 @@ int64_t process_tgkill(int64_t pid, int64_t tid, int sig)
 void process_exit(int status)
 {
     struct process *p = current();
+    if (me()->tracer != NULL && (me()->trace_opts & PTRACE_O_TRACEEXIT) && me()->trace_frame == NULL && !zapped(p))
+    {
+        struct interrupt_frame f = user_frame(0, 0); // shortcut: the registers of an exiting thread read as zeros
+        trace_stop(&f, W_STOPCODE(SIGTRAP) | PTRACE_EVENT_EXIT << 16, SIGTRAP, SIGTRAP | PTRACE_EVENT_EXIT << 8, 0, (uint64_t)status);
+    }
     if (!zap_others(p))
         thread_leave(p); // another thread is ending the process
+    wait_visitors(p);
 
     for (int fd = 0; fd < FD_MAX; fd++)
     {
@@ -886,9 +1063,24 @@ void process_exit(int status)
         }
     }
 
+    if (p->parent != NULL)
+    {
+        // what a SIGCHLD handler is told (Linux's si_code, si_pid, si_uid and si_status). shortcut: signals carry
+        // nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway
+        bool killed = (status & 0x7F) != 0;
+        p->parent->child_info = (struct sys_siginfo){ .code = killed ? 2 : 1, // CLD_KILLED, CLD_EXITED
+            .addr = (uint32_t)p->pid | (uint64_t)p->cred.ruid << 32, .pad = { killed ? status & 0x7F : (status >> 8) & 0xFF } };
+    }
     p->zombie = true;
     p->status = status;
-    if (p->parent != NULL)
+    trace_drop_all(p);
+    if (me()->tracer != NULL && me()->tracer != p->parent)
+    {
+        p->exit_tracer = me()->tracer;
+        send_signal(p->exit_tracer, SIGCHLD);
+        wake_all(&p->exit_tracer->child_exited);
+    }
+    else if (p->parent != NULL)
     {
         send_signal(p->parent, SIGCHLD);
         wake_all(&p->parent->child_exited);
@@ -1086,7 +1278,16 @@ int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old)
     return 0;
 }
 
+static bool drops(struct process *p, int sig);
+
 static bool ignores(struct process *p, int sig)
+{
+    if (me()->tracer != NULL)
+        return false; // the tracer sees every signal; signal_deliver drops it then
+    return drops(p, sig);
+}
+
+static bool drops(struct process *p, int sig)
 {
     uint64_t h = p->actions[sig].handler;
     return h == SIG_IGN || (h == SIG_DFL && (sig == SIGCHLD || sig == SIGWINCH || sig == SIGCONT || sig == SIGURG));
@@ -1116,7 +1317,7 @@ static uint64_t actionable(struct process *p)
 bool signal_pending(void)
 {
     struct process *p = current();
-    return p != NULL && (actionable(p) != 0 || zapped(p));
+    return p != NULL && (actionable(p) != 0 || zapped(p) || __atomic_load_n(&me()->trace_interrupt, __ATOMIC_ACQUIRE));
 }
 
 // Points f at the handler for sig, with a signal_frame below the user stack. False if the
@@ -1136,11 +1337,21 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
         f->rip -= 2;                // the length of syscall
     }
     me()->restart_nr = -1; // only the first handler restarts it
+    struct sys_siginfo info = { .signo = sig, .addr = addr };
+    if (sig == SIGCHLD)
+    {
+        uint64_t flags = spin_lock_irqsave(&process_lock);
+        info = p->child_info;
+        spin_unlock_irqrestore(&process_lock, flags);
+        info.signo = sig;
+    }
     user_access_begin();
     frame->restorer = a->restorer;
-    frame->info = (struct sys_siginfo){ .signo = sig, .addr = addr };
+    frame->info = info;
     memset(&frame->uc, 0, offsetof(struct sys_ucontext, fpregs_mem));
     regs_to_uc(f, frame->uc.gregs);
+    if (me()->stepping)
+        frame->uc.gregs[17] &= ~RFLAGS_TF; // the step is the tracer's, not the program's
     frame->uc.gregs[22] = sig == SIGSEGV || sig == SIGBUS ? addr : 0; // REG_CR2
     frame->uc.fpregs = (uint64_t)frame->uc.fpregs_mem;
     frame->uc.sigmask[0] = me()->blocked >> 1; // sigset_t: bit n - 1 is signal n
@@ -1165,9 +1376,20 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
     return true;
 }
 
-bool signal_fault(struct interrupt_frame *f, int sig, uint64_t addr)
+bool signal_fault(struct interrupt_frame *f, int sig, int code, uint64_t addr)
 {
     struct process *p = current();
+    if (me()->tracer != NULL)
+    {
+        int now = trace_stop(f, W_STOPCODE(sig), sig, code, addr, 0);
+        if (now == 0 || now != sig) // the tracer dealt with it, or changed it: then like a signal sent to the thread
+        {
+            if (now != 0)
+                __atomic_fetch_or(&me()->pending, 1ULL << now, __ATOMIC_RELEASE);
+            signal_deliver(f);
+            return true;
+        }
+    }
     uint64_t h = p->actions[sig].handler;
     if (h == SIG_DFL || h == SIG_IGN || ((me()->blocked >> sig) & 1))
         return false; // as Linux: a blocked or ignored fault signal kills
@@ -1176,11 +1398,424 @@ bool signal_fault(struct interrupt_frame *f, int sig, uint64_t addr)
     return true;
 }
 
+// ---- ptrace (M62) ----
+
+#define RFLAGS_USER 0x40DD5 // what a program may set: arithmetic flags, TF, DF, AC
+
+// The current thread stops with wait status status and siginfo (sig, code, addr) until its tracer resumes it: the
+// signal it is resumed with, or 0. At once 0 if nobody traces it (any more) or it is being ended.
+static int trace_stop(struct interrupt_frame *f, int status, int sig, int code, uint64_t addr, uint64_t msg)
+{
+    struct process *p = current();
+    struct thread_user *u = me();
+    if (u->stepping)
+    {
+        f->rflags &= ~RFLAGS_TF; // the tracer's step, not something the program should see
+        u->stepping = false;
+    }
+    struct fpu_state fpu;
+    fpu_save(&fpu);
+    struct sys_siginfo info = { .signo = sig, .code = code, .addr = addr };
+
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    int result = 0;
+    if (u->tracer != NULL)
+    {
+        u->trace_frame = f;
+        u->trace_fpu = &fpu;
+        u->trace_info = &info;
+        u->trace_fs_base = thread_fs_base();
+        u->trace_status = status;
+        u->trace_msg = msg;
+        u->trace_sig = 0;
+        u->trace_syscalls = false;
+        u->trace_reported = false;
+        u->trace_stopped = true;
+        send_signal(u->tracer, SIGCHLD);
+        wake_all(&u->tracer->child_exited);
+        while (u->trace_stopped && !zapped(p)
+               && !((__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) | __atomic_load_n(&u->pending, __ATOMIC_ACQUIRE)) & (1ULL << SIGKILL)))
+            wait_on(&u->trace_wait, &process_lock);
+        u->trace_stopped = false;
+        u->trace_frame = NULL;
+        result = u->trace_sig;
+        if (u->stepping)
+            f->rflags |= RFLAGS_TF;
+        if (thread_fs_base() != u->trace_fs_base)
+            thread_set_fs_base(u->trace_fs_base);
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    fpu_restore(&fpu);
+    return result;
+}
+
+// a stop cut a system call short and no handler runs: the call is made again, so the program doesn't notice.
+// shortcut: only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR
+static void trace_restart(struct interrupt_frame *f)
+{
+    struct thread_user *u = me();
+    if (u->restart_nr < 0 || f->rax != (uint64_t)-EINTR)
+        return;
+    f->rax = (uint64_t)u->restart_nr;
+    f->rip -= 2; // the length of syscall
+    u->restart_nr = -1;
+}
+
+void process_trace_syscall(struct interrupt_frame *f)
+{
+    struct thread_user *u = me();
+    if (u->tracer == NULL || !(u->trace_syscalls || u->stepping))
+        return;
+    if (u->trace_syscalls)
+    {
+        int sig = SIGTRAP | (u->trace_opts & PTRACE_O_TRACESYSGOOD ? 0x80 : 0);
+        int give = trace_stop(f, W_STOPCODE(sig), SIGTRAP, sig, 0, 0);
+        if (give > 0 && give < NSIG)
+            __atomic_fetch_or(&u->pending, 1ULL << give, __ATOMIC_RELEASE);
+    }
+    else if (f->rax != (uint64_t)-ENOSYS || u->orig_rax < 0) // the step over the syscall instruction ends at its exit
+        trace_stop(f, W_STOPCODE(SIGTRAP), SIGTRAP, 2, f->rip, 0);
+}
+
+// lets go of a thread, which runs on. process_lock held
+static void trace_release(struct thread_user *u, int sig)
+{
+    u->tracer = NULL;
+    u->trace_syscalls = u->trace_interrupt = u->stepping = false;
+    u->trace_sig = sig;
+    u->trace_stopped = false;
+    wake_all(&u->trace_wait);
+}
+
+// tracer exits: what it traced runs on, or dies with it (PTRACE_O_EXITKILL). process_lock held
+static void trace_drop_all(struct process *tracer)
+{
+    for (struct process *p = processes; p != NULL; p = p->next)
+    {
+        if (p->zombie)
+        {
+            if (p->exit_tracer == tracer)
+            {
+                p->exit_tracer = NULL;
+                if (p->parent != NULL)
+                {
+                    send_signal(p->parent, SIGCHLD);
+                    wake_all(&p->parent->child_exited);
+                }
+            }
+            continue;
+        }
+        bool kill = false;
+        for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
+            if (thread_user(t)->tracer == tracer)
+            {
+                kill |= (thread_user(t)->trace_opts & PTRACE_O_EXITKILL) != 0;
+                trace_release(thread_user(t), 0);
+            }
+        if (kill)
+            send_signal(p, SIGKILL);
+    }
+}
+
+// may the caller trace p and read and change its memory: 0 or -errno. process_lock held
+static int64_t may_trace(struct process *p)
+{
+    struct process *self = current();
+    const struct cred *c = &self->cred, *o = &p->cred;
+    if (!visible(p))
+        return -ESRCH;
+    if (p == self || p == init_process || p->zapper != NULL || p->execs != 0)
+        return -EPERM;
+    if (self->filter != NULL && self->filter != p->filter)
+        return -EPERM; // it could make the calls its own filter refuses (M38a)
+    if (c->euid == 0)
+        return 0;
+    return !p->secure && c->euid == o->ruid && c->euid == o->euid && c->euid == o->suid
+        && c->egid == o->rgid && c->egid == o->egid && c->egid == o->sgid ? 0 : -EPERM;
+}
+
+// the thread tid of a live process, or NULL. process_lock held
+static struct thread_user *find_thread(int64_t tid, struct process **owner, struct thread **thread)
+{
+    for (struct process *p = processes; p != NULL; p = p->next)
+        for (struct thread *t = p->zombie ? NULL : p->threads; t != NULL; t = thread_user(t)->next)
+            if (thread_user(t)->tid == tid)
+            {
+                *owner = p;
+                *thread = t;
+                return thread_user(t);
+            }
+    return NULL;
+}
+
+// p's memory, for a caller that counted itself in p->visitors, which this undoes
+static int64_t visit_memory(struct process *p, uint64_t addr, void *buf, uint64_t len, bool write)
+{
+    thread_set_cr3(p->pml4);
+    int64_t r = uspace_access(&p->mem, addr, buf, len, write);
+    thread_set_cr3(current()->pml4);
+    __atomic_fetch_sub(&p->visitors, 1, __ATOMIC_ACQ_REL);
+    return r;
+}
+
+// process pid with one more visitor, if the caller may trace it (its own memory: always)
+static struct process *visit(int64_t pid, int64_t *err)
+{
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct process *p = processes;
+    while (p != NULL && p->pid != pid)
+        p = p->next;
+    *err = p == NULL || p->zombie ? -ESRCH : p == current() && p->execs == 0 && p->zapper == NULL ? 0 : may_trace(p);
+    if (*err == 0)
+        __atomic_fetch_add(&p->visitors, 1, __ATOMIC_ACQ_REL);
+    spin_unlock_irqrestore(&process_lock, flags);
+    return *err == 0 ? p : NULL;
+}
+
+int64_t process_memory(int64_t pid, uint64_t addr, void *buf, uint64_t len, bool write)
+{
+    int64_t err;
+    struct process *p = visit(pid, &err);
+    return p != NULL ? visit_memory(p, addr, buf, len, write) : err;
+}
+
+int64_t process_format_maps(int64_t pid, char *buf, size_t size)
+{
+    int64_t err;
+    struct process *p = visit(pid, &err);
+    if (p == NULL)
+        return err;
+    size_t n = uspace_format_maps(&p->mem, buf, size);
+    __atomic_fetch_sub(&p->visitors, 1, __ATOMIC_ACQ_REL);
+    return (int64_t)n;
+}
+
+static void get_regs(const struct thread_user *u, struct sys_user_regs *r)
+{
+    const struct interrupt_frame *f = u->trace_frame;
+    *r = (struct sys_user_regs){ f->r15, f->r14, f->r13, f->r12, f->rbp, f->rbx, f->r11, f->r10, f->r9, f->r8, f->rax, f->rcx,
+        f->rdx, f->rsi, f->rdi, (uint64_t)u->orig_rax, f->rip, f->cs, f->rflags, f->rsp, f->ss, .fs_base = u->trace_fs_base };
+}
+
+static int64_t set_regs(struct thread_user *u, const struct sys_user_regs *r)
+{
+    if (r->rip >= USER_LIMIT || r->rsp >= USER_LIMIT || r->fs_base >= USER_LIMIT) // iretq and wrmsr must not fault
+        return -EIO;
+    struct interrupt_frame *f = u->trace_frame;
+    f->r15 = r->r15; f->r14 = r->r14; f->r13 = r->r13; f->r12 = r->r12; f->rbp = r->rbp; f->rbx = r->rbx;
+    f->r11 = r->r11; f->r10 = r->r10; f->r9 = r->r9; f->r8 = r->r8; f->rax = r->rax; f->rcx = r->rcx;
+    f->rdx = r->rdx; f->rsi = r->rsi; f->rdi = r->rdi; f->rip = r->rip; f->rsp = r->rsp;
+    f->rflags = (r->eflags & RFLAGS_USER) | 0x202; // the segments stay the user's
+    u->orig_rax = (int64_t)r->orig_rax;
+    u->trace_fs_base = r->fs_base;
+    return 0;
+}
+
+static int64_t trace_attach(int64_t request, int64_t tid, uint64_t opts)
+{
+    struct process *p;
+    struct thread *t;
+    if (request == PTRACE_SEIZE && (opts & ~(uint64_t)PTRACE_O_SUPPORTED))
+        return -EIO;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct thread_user *u = find_thread(tid, &p, &t);
+    int64_t err = u == NULL ? -ESRCH : may_trace(p);
+    if (err == 0 && u->tracer != NULL)
+        err = -EPERM;
+    if (err == 0)
+    {
+        u->tracer = current();
+        u->trace_opts = request == PTRACE_SEIZE ? (uint32_t)opts : 0;
+        u->trace_seized = request == PTRACE_SEIZE;
+        u->trace_stopped = u->trace_syscalls = u->trace_interrupt = u->stepping = false;
+        if (request == PTRACE_ATTACH)
+            __atomic_fetch_or(&u->pending, 1ULL << SIGSTOP, __ATOMIC_RELEASE);
+        thread_wake(t); // out of a blocking call, or a job control stop
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return err;
+}
+
+int64_t process_ptrace(int64_t request, int64_t tid, uint64_t addr, uint64_t data)
+{
+    struct process *self = current(), *p;
+    struct thread *t;
+    if (request == PTRACE_TRACEME)
+    {
+        uint64_t flags = spin_lock_irqsave(&process_lock);
+        bool ok = me()->tracer == NULL && self->parent != NULL;
+        if (ok)
+        {
+            me()->tracer = self->parent;
+            me()->trace_opts = 0;
+            me()->trace_seized = false;
+        }
+        spin_unlock_irqrestore(&process_lock, flags);
+        return ok ? 0 : -EPERM;
+    }
+    if (request == PTRACE_ATTACH || request == PTRACE_SEIZE)
+        return trace_attach(request, tid, data);
+
+    // the user's structures are read before the lock is taken and written after it is let go: both may fault
+    union {
+        struct sys_user_regs regs;
+        struct fpu_state fpu;
+        struct sys_siginfo info;
+        uint64_t word;
+    } b;
+    struct { uint64_t base, len; } iov = { data, 0 };
+    if (request == PTRACE_GETREGSET || request == PTRACE_SETREGSET)
+    {
+        if (!user_readable(data, sizeof(iov)) || user_copy(&iov, (const void *)data, sizeof(iov)) < 0)
+            return -EFAULT;
+        if (addr != NT_PRSTATUS && addr != NT_PRFPREG)
+            return -EINVAL;
+        bool get = request == PTRACE_GETREGSET;
+        request = addr == NT_PRSTATUS ? (get ? PTRACE_GETREGS : PTRACE_SETREGS) : get ? PTRACE_GETFPREGS : PTRACE_SETFPREGS;
+        uint64_t whole = addr == NT_PRSTATUS ? sizeof(b.regs) : sizeof(b.fpu);
+        if (iov.len < whole) // shortcut: whole register sets only (Linux copies part of one)
+            return -EINVAL;
+        if (!user_writable(data, sizeof(iov)))
+            return -EFAULT;
+        iov.len = whole;
+        if (user_copy((void *)data, &iov, sizeof(iov)) < 0)
+            return -EFAULT;
+    }
+    uint64_t in = request == PTRACE_SETREGS ? sizeof(b.regs) : request == PTRACE_SETFPREGS ? sizeof(b.fpu)
+                : request == PTRACE_SETSIGINFO ? sizeof(b.info) : 0, out = 0;
+    if (in > 0 && (!user_readable(iov.base, in) || user_copy(&b, (const void *)iov.base, in) < 0))
+        return -EFAULT;
+
+    int64_t err = 0;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct thread_user *u = find_thread(tid, &p, &t);
+    if (u == NULL || u->tracer != self || (!u->trace_stopped && request != PTRACE_KILL && request != PTRACE_INTERRUPT))
+    {
+        spin_unlock_irqrestore(&process_lock, flags);
+        return -ESRCH;
+    }
+    switch (request)
+    {
+        case PTRACE_PEEKTEXT: case PTRACE_PEEKDATA: case PTRACE_POKETEXT: case PTRACE_POKEDATA:
+        {
+            bool write = request == PTRACE_POKETEXT || request == PTRACE_POKEDATA;
+            if (p->zapper != NULL || p->execs != 0)
+            {
+                err = -ESRCH;
+                break;
+            }
+            __atomic_fetch_add(&p->visitors, 1, __ATOMIC_ACQ_REL);
+            spin_unlock_irqrestore(&process_lock, flags);
+            b.word = data;
+            if (visit_memory(p, addr, &b.word, sizeof(b.word), write) != sizeof(b.word))
+                return -EIO;
+            if (!write && (!user_writable(data, sizeof(b.word)) || user_copy((void *)data, &b.word, sizeof(b.word)) < 0))
+                return -EFAULT;
+            return 0;
+        }
+        case PTRACE_PEEKUSER: case PTRACE_POKEUSER:
+        {
+            struct sys_user_regs r;
+            get_regs(u, &r);
+            if (addr % 8 != 0 || addr >= USER_AREA_SIZE)
+                err = -EIO;
+            else if (request == PTRACE_PEEKUSER)
+            {
+                b.word = addr < sizeof(r) ? ((uint64_t *)&r)[addr / 8] : 0;
+                out = sizeof(b.word);
+            }
+            else if (addr < sizeof(r))
+            {
+                ((uint64_t *)&r)[addr / 8] = data;
+                err = set_regs(u, &r);
+            }
+            else if (data != 0)
+                err = -EIO; // shortcut: no debug registers, so no hardware watchpoints
+            break;
+        }
+        case PTRACE_GETREGS:     get_regs(u, &b.regs); out = sizeof(b.regs); break;
+        case PTRACE_SETREGS:     err = set_regs(u, &b.regs); break;
+        case PTRACE_GETFPREGS:   b.fpu = *u->trace_fpu; out = sizeof(b.fpu); break;
+        case PTRACE_SETFPREGS:   fpu_sanitize(&b.fpu); *u->trace_fpu = b.fpu; break;
+        case PTRACE_GETSIGINFO:  b.info = *u->trace_info; out = sizeof(b.info); break;
+        case PTRACE_SETSIGINFO:  *u->trace_info = b.info; break;
+        case PTRACE_GETEVENTMSG: b.word = u->trace_msg; out = sizeof(b.word); break;
+        case PTRACE_SETOPTIONS:
+            if (data & ~(uint64_t)PTRACE_O_SUPPORTED)
+                err = -EINVAL;
+            else
+                u->trace_opts = (uint32_t)data;
+            break;
+        case PTRACE_CONT: case PTRACE_SYSCALL: case PTRACE_SINGLESTEP:
+            if (data >= NSIG)
+            {
+                err = -EIO;
+                break;
+            }
+            u->trace_syscalls = request == PTRACE_SYSCALL;
+            u->stepping = request == PTRACE_SINGLESTEP;
+            u->trace_sig = (int)data;
+            u->trace_stopped = false;
+            wake_all(&u->trace_wait);
+            break;
+        case PTRACE_DETACH:
+            if (data >= NSIG)
+                err = -EIO;
+            else
+                trace_release(u, (int)data);
+            break;
+        case PTRACE_KILL:
+            send_signal(p, SIGKILL);
+            thread_wake(t);
+            break;
+        case PTRACE_INTERRUPT:
+            if (!u->trace_seized)
+                err = -EIO;
+            else if (!u->trace_stopped)
+            {
+                __atomic_store_n(&u->trace_interrupt, true, __ATOMIC_RELEASE);
+                thread_wake(t);
+            }
+            break;
+        default:
+            err = -EIO;
+            break;
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    if (err == 0 && out > 0 && (!user_writable(iov.base, out) || user_copy((void *)iov.base, &b, out) < 0))
+        return -EFAULT;
+    return err;
+}
+
+#define BACKTRACE_MAX 32
+
+void process_backtrace(const struct interrupt_frame *f)
+{
+    struct process *p = current();
+    uint64_t pc = f->rip, rbp = f->rbp;
+    for (int n = 0; n < BACKTRACE_MAX; n++)
+    {
+        char where[VFS_PATH_MAX + 24];
+        uspace_where(&p->mem, pc, where, sizeof(where));
+        kprintf("[pid %ld #%d %s]\n", p->pid, n, where);
+
+        uint64_t frame[2]; // the caller's rbp, then the return address
+        if (rbp % 8 != 0 || !user_readable(rbp, sizeof(frame)) || user_copy(frame, (const void *)rbp, sizeof(frame)) < 0
+            || frame[1] == 0)
+            return;
+        pc = frame[1] - 1; // the call, not the instruction after it
+        if (frame[0] <= rbp) // the outermost frame, or not a frame pointer at all
+            rbp = 1;
+        else
+            rbp = frame[0];
+    }
+}
+
 // sleeps while p is stopped, until SIGCONT or SIGKILL, or another thread ends the process
 static void wait_while_stopped(struct process *p)
 {
     uint64_t flags = spin_lock_irqsave(&process_lock);
-    while (p->stopped && !zapped(p) && !(__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & (1ULL << SIGKILL)))
+    while (p->stopped && me()->tracer == NULL && !zapped(p) && !(__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & (1ULL << SIGKILL)))
         wait_on(&p->continued, &process_lock);
     spin_unlock_irqrestore(&process_lock, flags);
 }
@@ -1194,9 +1829,15 @@ again:
     if (zapped(p))
         thread_leave(p);
     // a stopped process's threads stop on their way back to user mode (blocked ones stay in the kernel)
-    if (__atomic_load_n(&p->stopped, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&p->stopped, __ATOMIC_ACQUIRE) && me()->tracer == NULL)
     {
         wait_while_stopped(p);
+        goto again;
+    }
+    if (__atomic_exchange_n(&me()->trace_interrupt, false, __ATOMIC_ACQ_REL) && me()->tracer != NULL)
+    {
+        trace_stop(f, W_STOPCODE(SIGTRAP) | PTRACE_EVENT_STOP << 16, SIGTRAP, SIGTRAP | PTRACE_EVENT_STOP << 8, 0, 0);
+        trace_restart(f);
         goto again;
     }
 
@@ -1221,6 +1862,26 @@ again:
     if (!(__atomic_fetch_and(&u->pending, ~bit, __ATOMIC_ACQ_REL) & bit)
         && !(__atomic_fetch_and(&p->pending, ~bit, __ATOMIC_ACQ_REL) & bit))
         return;
+    if (u->tracer != NULL)
+    {
+        sig = trace_stop(f, W_STOPCODE(sig), sig, 0, 0, 0); // the tracer passes it on, changes it or drops it (0)
+        if (sig == 0 || drops(p, sig))
+        {
+            trace_restart(f);
+            goto again;
+        }
+        bit = 1ULL << sig;
+        // shortcut: a job control stop of a traced program is the tracer's alone: no one else is told, and
+        // resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason)
+        if (p->actions[sig].handler == SIG_DFL && (bit & STOP_SIGNALS) && u->tracer != NULL)
+        {
+            trace_stop(f, W_STOPCODE(sig) | (u->trace_seized ? PTRACE_EVENT_STOP << 16 : 0), sig, 0, 0, 0);
+            trace_restart(f);
+            goto again;
+        }
+        if (bit & (1ULL << SIGKILL))
+            process_exit(W_SIGNALED(SIGKILL));
+    }
     if (p->actions[sig].handler == SIG_DFL && (bit & STOP_SIGNALS))
     {
         uint64_t flags = spin_lock_irqsave(&process_lock);
@@ -1319,6 +1980,7 @@ static int64_t set_id(uint32_t *real, uint32_t *effective, uint32_t *saved, uint
 int64_t process_setuid(uint64_t uid)
 {
     struct cred *c = &current()->cred;
+    current()->secure = true; // its memory may hold what only the old user may see, until the next execve
     return set_id(&c->ruid, &c->euid, &c->suid, uid);
 }
 
@@ -1341,6 +2003,7 @@ static int64_t set_effective(uint32_t *real, uint32_t *effective, uint32_t *save
 
 int64_t process_seteuid(uint64_t uid)
 {
+    current()->secure = true; // as process_setuid
     struct cred *c = &current()->cred;
     return set_effective(&c->ruid, &c->euid, &c->suid, c->euid, uid);
 }
