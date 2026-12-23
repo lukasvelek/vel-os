@@ -7,6 +7,7 @@
 // exit status of every orphan it adopts.
 #define _DEFAULT_SOURCE
 #include <grp.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <signal.h>
@@ -79,7 +80,10 @@ static int greeter(char *user, size_t size)
     if (pid == 0)
     {
         close(p[0]);
-        char *argv[] = { "/bin/wm", "/bin/greeter", fd, NULL };
+        int first = access("/etc/welcome", F_OK) == 0; // M61b: installed without an account
+        if (first && (mkdir("/run/welcome", 0700) == 0 || errno == EEXIST))
+            setenv("HOME", "/run/welcome", 1); // its settings, until there is somebody to give them to
+        char *argv[] = { "/bin/wm", first ? "/bin/welcome" : "/bin/greeter", fd, NULL };
         execv(argv[0], argv);
         _exit(127);
     }

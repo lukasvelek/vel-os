@@ -22,7 +22,7 @@
 #define MAX_UNDO 64
 
 enum { LANG_PLAIN, LANG_C, LANG_SHELL, LANG_LUA, NLANGS };
-static const char *const lang_names[NLANGS] = { "Plain text", "C", "Shell", "Lua" };
+static const char *const lang_names[NLANGS] = { N_("Plain text"), "C", "Shell", "Lua" };
 enum { CL_TEXT, CL_KEYWORD, CL_STRING, CL_COMMENT, CL_NUMBER };
 
 struct snap { char *buf; size_t len, cur; };
@@ -419,8 +419,8 @@ static void refresh(void)
     vui_invalidate(area_w);
     vui_invalidate(status_w);
     char title[300];
-    const char *name = D->path[0] ? (strrchr(D->path, '/') ? strrchr(D->path, '/') + 1 : D->path) : "Untitled";
-    snprintf(title, sizeof(title), "%s - Editor", name);
+    const char *name = D->path[0] ? (strrchr(D->path, '/') ? strrchr(D->path, '/') + 1 : D->path) : _("Untitled");
+    snprintf(title, sizeof(title), _("%s - Editor"), name);
     vui_window_set_title(win, title);
 }
 
@@ -428,7 +428,7 @@ static void saved_as(const char *path, void *ctx)
 {
     struct doc *d = ctx;
     if (save_to(d, path) < 0)
-        vui_message_box("Save", "Cannot write that file.");
+        vui_message_box(_("Save"), _("Cannot write that file."));
     refresh();
 }
 
@@ -436,12 +436,12 @@ static bool save(struct doc *d) // false when a Save As dialog had to be opened,
 {
     if (d->path[0] == '\0')
     {
-        vui_file_dialog("Save As", true, ".", NULL, saved_as, d);
+        vui_file_dialog(_("Save As"), true, ".", NULL, saved_as, d);
         return false;
     }
     if (save_to(d, d->path) < 0)
     {
-        vui_message_box("Save", "Cannot write that file.");
+        vui_message_box(_("Save"), _("Cannot write that file."));
         return false;
     }
     refresh();
@@ -456,7 +456,7 @@ static void opened(const char *path, void *ctx)
     {
         if (d && d != D)
             free(d->buf), free(d), ndocs--;
-        vui_message_box("Open", "Cannot open that file.");
+        vui_message_box(_("Open"), _("Cannot open that file."));
         return;
     }
     for (int i = 0; i < ndocs; i++)
@@ -536,15 +536,15 @@ static void ask_save(int doc, const char *text)
     if (ask_win)
         return;
     ask_doc = doc;
-    ask_win = vui_window_new("Unsaved changes", 0, 0);
+    ask_win = vui_window_new(_("Unsaved changes"), 0, 0);
     if (ask_win == NULL)
         return;
     vui_widget *root = vui_root(ask_win);
     vui_label(root, text);
     vui_widget *row = vui_hbox(root);
-    vui_button_set_default(vui_button(row, "Save", on_ask_save, NULL));
-    vui_button(row, "Don't save", on_ask_discard, NULL);
-    vui_button(row, "Cancel", on_ask_cancel, NULL);
+    vui_button_set_default(vui_button(row, _("Save"), on_ask_save, NULL));
+    vui_button(row, _("Don't save"), on_ask_discard, NULL);
+    vui_button(row, _("Cancel"), on_ask_cancel, NULL);
 }
 
 static void close_tab(int i)
@@ -555,7 +555,7 @@ static void close_tab(int i)
         return;
     }
     char text[320];
-    snprintf(text, sizeof(text), "Save changes to %s?", docs[i]->path[0] ? docs[i]->path : "Untitled");
+    snprintf(text, sizeof(text), _("Save changes to %s?"), docs[i]->path[0] ? docs[i]->path : _("Untitled"));
     ask_save(i, text);
 }
 
@@ -573,9 +573,9 @@ static void on_close(vui_window *w, void *ctx) // the close box, or wm closing e
     }
     char text[320];
     if (n == 1)
-        snprintf(text, sizeof(text), "Save changes to %s?", docs[which]->path[0] ? docs[which]->path : "Untitled");
+        snprintf(text, sizeof(text), _("Save changes to %s?"), docs[which]->path[0] ? docs[which]->path : _("Untitled"));
     else
-        snprintf(text, sizeof(text), "Save changes to %d files?", n);
+        snprintf(text, sizeof(text), vui_trn("Save changes to %d file?", "Save changes to %d files?", n), n);
     ask_save(-1, text);
 }
 
@@ -583,7 +583,7 @@ static void on_close(vui_window *w, void *ctx) // the close box, or wm closing e
 
 static int tab_w(int i)
 {
-    const char *name = docs[i]->path[0] ? (strrchr(docs[i]->path, '/') ? strrchr(docs[i]->path, '/') + 1 : docs[i]->path) : "Untitled";
+    const char *name = docs[i]->path[0] ? (strrchr(docs[i]->path, '/') ? strrchr(docs[i]->path, '/') + 1 : docs[i]->path) : _("Untitled");
     return vui_text_width(name) + 40;
 }
 
@@ -598,7 +598,7 @@ static void tabs_draw(vui_widget *w)
     for (int i = 0; i < ndocs; i++)
     {
         int tw = tab_w(i);
-        const char *name = docs[i]->path[0] ? (strrchr(docs[i]->path, '/') ? strrchr(docs[i]->path, '/') + 1 : docs[i]->path) : "Untitled";
+        const char *name = docs[i]->path[0] ? (strrchr(docs[i]->path, '/') ? strrchr(docs[i]->path, '/') + 1 : docs[i]->path) : _("Untitled");
         if (i == current)
             vui_fill(w->win, x, w->y, tw, w->h, t->content_dark);
         vui_text(w->win, x + 12, w->y + (w->h - VUI_FONT_H) / 2, name, i == current ? t->text_strong : t->text_muted);
@@ -718,7 +718,7 @@ static int utf8(char *u, int ch)
 static void show_bar(int mode);
 static void command(int item);
 
-static int area_event(vui_widget *w, const struct vui_event *e)
+static int area_event_input(vui_widget *w, const struct vui_event *e)
 {
     struct doc *d = D;
     if (e->type == VUI_SCROLL)
@@ -855,6 +855,31 @@ static int area_event(vui_widget *w, const struct vui_event *e)
     return 1;
 }
 
+// the event, and for the screen reader (M64) the line or the character it moved to, or the one typed
+static int area_event(vui_widget *w, const struct vui_event *e)
+{
+    struct doc *d = D;
+    size_t cur = d->cur, len = d->len;
+    int used = area_event_input(w, e);
+    if (!used || e->type != VUI_KEY || (e->mods & VUI_CTRL) || d != D)
+        return used;
+    if (e->key == VUI_KEY_UP || e->key == VUI_KEY_DOWN || e->key == VUI_KEY_ENTER)
+    {
+        size_t s = line_start(d, d->cur);
+        vui_say(d->buf + s, (int)(line_end(d, d->cur) - s));
+    }
+    else if (d->len > len && d->cur > cur)
+        vui_say(d->buf + cur, (int)(d->cur - cur));
+    else if (d->cur != cur || d->len != len)
+    {
+        size_t to = d->cur;
+        while (to < d->len && (to == d->cur || cont(d->buf[to])))
+            to++;
+        vui_say(d->buf + d->cur, (int)(to - d->cur));
+    }
+    return used;
+}
+
 static const struct vui_ops area_ops = { area_measure, NULL, area_draw, area_event, NULL };
 
 // ---- the status bar: a click on the indent, the line ending or the language changes it ----
@@ -865,15 +890,15 @@ static void status_text(int seg, char *out, size_t n)
 {
     struct doc *d = D;
     if (seg == 0)
-        snprintf(out, n, "Ln %d, Col %d", line_of(d, d->cur) + 1, (int)(d->cur - line_start(d, d->cur)) + 1);
+        snprintf(out, n, _("Ln %d, Col %d"), line_of(d, d->cur) + 1, (int)(d->cur - line_start(d, d->cur)) + 1);
     else if (seg == 1)
-        snprintf(out, n, d->indent ? "Spaces: %d" : "Tabs", d->indent);
+        snprintf(out, n, d->indent ? _("Spaces: %d") : _("Tabs"), d->indent);
     else if (seg == 2)
         snprintf(out, n, "UTF-8");
     else if (seg == 3)
         snprintf(out, n, d->crlf ? "CRLF" : "LF");
     else
-        snprintf(out, n, "%s", lang_names[d->lang]);
+        snprintf(out, n, "%s", _(lang_names[d->lang]));
 }
 
 static void status_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 200; *ph = STATUS_H; }
@@ -927,7 +952,7 @@ static void on_bar_enter(vui_widget *w, void *ctx)
     if (bar_mode == 1)
     {
         if (!find_next(D, text))
-            vui_message_box("Find", "Not found.");
+            vui_message_box(_("Find"), _("Not found."));
     }
     else
     {
@@ -954,10 +979,10 @@ static void show_bar(int mode)
     if (mode)
     {
         vui_widget *row = vui_hbox(bars);
-        vui_label(row, mode == 1 ? "Find:" : "Go to line:");
+        vui_label(row, mode == 1 ? _("Find:") : _("Go to line:"));
         find_box = vui_textbox(row, mode == 1 ? 24 : 6);
         vui_textbox_on_enter(find_box, on_bar_enter, NULL);
-        vui_button(row, "Done", on_bar_close, NULL);
+        vui_button(row, _("Done"), on_bar_close, NULL);
         vui_focus(find_box);
     }
     else
@@ -981,7 +1006,7 @@ static int print_doc(struct doc *d, const char *uri)
     size_t n = 0;
     char *pdf = pdf_text(text, &n);
     free(text);
-    const char *name = d->path[0] ? (strrchr(d->path, '/') ? strrchr(d->path, '/') + 1 : d->path) : "Untitled";
+    const char *name = d->path[0] ? (strrchr(d->path, '/') ? strrchr(d->path, '/') + 1 : d->path) : _("Untitled");
     int job = pdf ? ipp_print(uri, name, pdf, n) : -1;
     free(pdf);
     return job;
@@ -993,10 +1018,10 @@ static void printed(const char *uri, void *ctx)
     char text[80];
     int job = print_doc(D, uri);
     if (job < 0)
-        snprintf(text, sizeof(text), "The printer did not take it.");
+        snprintf(text, sizeof(text), "%s", _("The printer did not take it."));
     else
-        snprintf(text, sizeof(text), "Sent to the printer (job %d).", job);
-    vui_message_box("Print", text);
+        snprintf(text, sizeof(text), _("Sent to the printer (job %d)."), job);
+    vui_message_box(_("Print"), text);
 }
 
 static void command(int item)
@@ -1008,10 +1033,10 @@ static void command(int item)
         if (new_doc(NULL))
             current = ndocs - 1;
         break;
-    case CMD_OPEN: vui_file_dialog("Open", false, ".", NULL, opened, NULL); break;
+    case CMD_OPEN: vui_file_dialog(_("Open"), false, ".", NULL, opened, NULL); break;
     case CMD_SAVE: save(d); break;
-    case CMD_SAVE_AS: vui_file_dialog("Save As", true, ".", NULL, saved_as, d); break;
-    case CMD_PRINT: vui_print_dialog("Print", printed, NULL); break;
+    case CMD_SAVE_AS: vui_file_dialog(_("Save As"), true, ".", NULL, saved_as, d); break;
+    case CMD_PRINT: vui_print_dialog(_("Print"), printed, NULL); break;
     case CMD_CLOSE_TAB: close_tab(current); return;
     case CMD_UNDO: undo(d); break;
     case CMD_REDO: redo(d); break;
@@ -1118,22 +1143,23 @@ int main(int argc, char **argv)
         return job < 0;
     }
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
-    win = vui_window_new("Editor", 760, 520);
+    win = vui_window_new(_("Editor"), 760, 520);
     if (win == NULL)
         return 1;
     vui_widget *root = vui_root(win);
     vui_box_set(root, 0, 0);
     vui_widget *bar = vui_menubar(root);
-    static const char *const file_items[] = { "New", "Open…", "Save", "Save As…", "Print…", "Close tab" };
-    static const char *const edit_items[] = { "Undo", "Redo", "Cut", "Copy", "Paste", "Select all", "Find…", "Go to line…" };
-    static const char *const view_items[] = { "Line numbers" };
-    vui_menubar_add(bar, "File", file_items, 6, on_file, NULL);
-    vui_menubar_add(bar, "Edit", edit_items, 8, on_edit, NULL);
-    vui_menubar_add(bar, "View", view_items, 1, on_view, NULL);
+    static const char *const file_items[] = { N_("New"), N_("Open…"), N_("Save"), N_("Save As…"), N_("Print…"), N_("Close tab") };
+    static const char *const edit_items[] = { N_("Undo"), N_("Redo"), N_("Cut"), N_("Copy"), N_("Paste"), N_("Select all"), N_("Find…"), N_("Go to line…") };
+    static const char *const view_items[] = { N_("Line numbers") };
+    vui_menubar_add(bar, N_("File"), file_items, 6, on_file, NULL);
+    vui_menubar_add(bar, N_("Edit"), edit_items, 8, on_edit, NULL);
+    vui_menubar_add(bar, N_("View"), view_items, 1, on_view, NULL);
     tabs_w = calloc(1, sizeof(vui_widget));
     vui_widget_init(tabs_w, root, &tabs_ops);
     area_w = calloc(1, sizeof(vui_widget));
     vui_widget_init(area_w, root, &area_ops);
+    vui_name(area_w, _("Text"));
     area_w->flags |= VUI_FOCUSABLE | VUI_EXPAND | VUI_WANTS_TAB;
     area_w->cursor = 1;
     bars = vui_vbox(root);

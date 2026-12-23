@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "core/process.h"
+#include "core/syscall_impl.h"
 #include "drivers/tty.h"
 #include "core/elf.h"
 #include "core/kprintf.h"
@@ -20,6 +21,7 @@
 #include "mm/pmm.h"
 #include "mm/uspace.h"
 #include "mm/vmm.h"
+#include "mm/swap.h"
 
 // ptrace's numbers, Linux's (mlibc's <sys/ptrace.h>)
 #define PTRACE_TRACEME     0
@@ -301,6 +303,10 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         if (*sh == '\0')
             return -ENOEXEC;
 
+        char sh_path[VFS_PATH_MAX];
+        ksnprintf(sh_path, sizeof(sh_path), "%s", sh);
+        if (thread_current_process() != NULL && thread_current_process()->mem.linux_abi)
+            linux_path(sh_path, 0); // its /bin/sh is Linux's
         char **args = kmalloc((argc + 3) * sizeof(char *));
         uint64_t k = 0;
         args[k++] = sh;
@@ -310,18 +316,25 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         for (int64_t i = 1; i < argc; i++)
             args[k++] = argv[i];
         args[k] = NULL;
-        err = load_program(sh, args, envp, pml4_out, frame, mem, cred, false, no_setuid);
+        err = load_program(sh_path, args, envp, pml4_out, frame, mem, cred, false, no_setuid);
         kfree(args);
         return err;
     }
     err = elf_check(prog.head, prog.head_len, prog.file->size, &span, &interp);
+    bool linux_abi = err == 0 && (elf_is_linux(prog.head, prog.head_len, interp) || strncmp(path, LINUX_ROOT "/", sizeof(LINUX_ROOT)) == 0);
+    if (linux_abi && thread_current_process()->filter != NULL)
+        err = -EPERM; // shortcut: a call filter (M38a) counts VEL OS's calls, not Linux's; judge both when a sandbox needs Linux programs
+    char ld_path[VFS_PATH_MAX];
     if (err == 0 && interp != NULL)
-        err = program_open(interp, &ld);
+    {
+        size_t n = ksnprintf(ld_path, sizeof(ld_path), "%s%s", linux_abi ? LINUX_ROOT : "", interp);
+        err = n < sizeof(ld_path) ? program_open(ld_path, &ld) : -ENAMETOOLONG;
+    }
     char full[VFS_PATH_MAX];
     if (err == 0 && vfs_abspath(thread_current_process() != NULL ? thread_current_process()->cwd : "/", path, full) == 0)
         pcache_set_path(prog.file, full);
     if (err == 0 && ld.file != NULL)
-        pcache_set_path(ld.file, interp);
+        pcache_set_path(ld.file, ld_path);
     // the interpreter is position independent and has none of its own
     if (err == 0 && ld.file != NULL
         && (elf_check(ld.head, ld.head_len, ld.file->size, &ld_span, &ld_interp) < 0 || ld_span == 0
@@ -337,7 +350,7 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     if (cred != NULL && (thread_current_process()->no_new_privs || no_setuid))
         mode &= ~(VFS_SETUID | VFS_SETGID); // no_new_privs (M38a), or a user traces it (M62): the caller's ids, not the file's
 
-    *mem = (struct uspace){ .lock = MUTEX_INIT };
+    *mem = (struct uspace){ .lock = MUTEX_INIT, .linux_abi = linux_abi };
     uint64_t pml4 = vmm_new_address_space();
     struct elf_info info, ld_info = { 0 };
     uint64_t ld_base = 0;
@@ -392,7 +405,8 @@ static struct process *process_alloc(const char *name)
 {
     struct process *p = kmalloc(sizeof(*p));
     *p = (struct process){ .child_exited = WAITQ_INIT, .threads_left = WAITQ_INIT, .continued = WAITQ_INIT, .nthreads = 1,
-                              .fd_lock = SPINLOCK_INIT };
+                              .fd_lock = SPINLOCK_INIT, .nofile = { FD_MAX, FD_MAX },
+                              .nproc = { USER_PROCESSES, USER_PROCESSES }, .mem.max = { UINT64_MAX, UINT64_MAX } };
     set_name(p, name);
     return p;
 }
@@ -472,6 +486,8 @@ static void process_start(void *arg)
         fpu_restore(&fpu_default);
     }
     thread_set_fs_base(p->start_fs_base);
+    if (p->start_set_tid != 0)
+        copy_to_user(p->start_set_tid, &(int32_t){ (int32_t)p->pid }, sizeof(int32_t));
 
     signal_deliver(&f); // it may have been killed before it ever ran
     enter_user_frame(&f);
@@ -490,6 +506,7 @@ int64_t process_spawn(const char *path, char *const argv[])
     struct process *p = process_alloc(path); // cred all zero: root
     p->umask = 022;
     p->cwd[0] = '/';
+    memcpy(mem.max, p->mem.max, sizeof(mem.max));
     p->mem = mem;
     p->pml4 = pml4;
     p->start_frame = kmalloc(sizeof(frame));
@@ -574,12 +591,74 @@ static void wait_visitors(struct process *p)
         thread_yield();
 }
 
-int64_t process_fork(struct interrupt_frame *f)
+// vfork (M50a): the caller waits until the child has run execve or ended. The child has a copy of the memory, not the memory
+// itself, so what it leaves in the caller's stack frames (posix_spawn's error) is brought back when it ends without execve.
+struct vfork {
+    int refs;                 // the caller's and the child's; all under process_lock
+    bool done;
+    struct waitq waiter;
+    uint64_t at, len;         // the caller's stack from its rsp up
+    uint64_t copied;          // bytes of it in stack
+    uint8_t stack[2048];
+};
+
+static void vfork_put(struct vfork *v) // process_lock held
+{
+    if (--v->refs == 0)
+        kfree(v);
+}
+
+static void vfork_done(struct process *p, bool copy)
+{
+    struct vfork *v = p->vfork;
+    if (v == NULL)
+        return;
+    p->vfork = NULL;
+    if (copy && copy_from_user(v->stack, v->at, v->len) == 0)
+        v->copied = v->len;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    v->done = true;
+    wake_all(&v->waiter);
+    vfork_put(v);
+    spin_unlock_irqrestore(&process_lock, flags);
+}
+
+static void vfork_wait(struct vfork *v)
+{
+    struct process *p = current();
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    while (!v->done && !zapped(p) && !(__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & (1ULL << SIGKILL)))
+        wait_on(&v->waiter, &process_lock);
+    bool copy = v->done && v->copied > 0; // the child is through with it: only we touch it now
+    spin_unlock_irqrestore(&process_lock, flags);
+    if (copy)
+        copy_to_user(v->at, v->stack, v->copied);
+    flags = spin_lock_irqsave(&process_lock);
+    vfork_put(v);
+    spin_unlock_irqrestore(&process_lock, flags);
+}
+
+int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid, bool vfork)
 {
     if (__atomic_load_n(&process_count, __ATOMIC_RELAXED) >= PROCESS_MAX)
         return -EAGAIN;
+    if (current()->cred.ruid != 0)
+    {
+        uint64_t n = 0, flags = spin_lock_irqsave(&process_lock);
+        for (struct process *p = processes; p != NULL; p = p->next)
+            n += p->cred.ruid == current()->cred.ruid;
+        spin_unlock_irqrestore(&process_lock, flags);
+        if (n >= current()->nproc[0])
+            return -EAGAIN;
+    }
 
-    uint64_t pml4 = vmm_fork_address_space();
+    uint64_t pml4;
+    do
+    {
+        mutex_lock(&current()->mem.lock); // swap changes the page tables under it (M65)
+        pml4 = vmm_fork_address_space();
+        mutex_unlock(&current()->mem.lock);
+    } while (pml4 == 0 && swap_wait());
     if (pml4 == 0)
         return -ENOMEM;
 
@@ -593,6 +672,8 @@ int64_t process_fork(struct interrupt_frame *f)
         tty_ref(child->ctty);
     child->cred = parent->cred;
     child->umask = parent->umask;
+    memcpy(child->nofile, parent->nofile, sizeof(child->nofile));
+    memcpy(child->nproc, parent->nproc, sizeof(child->nproc));
     child->no_new_privs = parent->no_new_privs;
     child->pidns = parent->pidns;
     child->login = parent->login;
@@ -620,6 +701,18 @@ int64_t process_fork(struct interrupt_frame *f)
     child->start_frame = kmalloc(sizeof(*f));
     *child->start_frame = *f;
     child->start_frame->rax = 0; // fork returns 0 in the child
+    if (stack != 0)
+        child->start_frame->rsp = stack;
+    child->start_set_tid = set_tid;
+    struct vfork *v = NULL;
+    if (vfork)
+    {
+        uint64_t to_page_end = PAGE_SIZE - f->rsp % PAGE_SIZE; // the stack may end there
+        v = child->vfork = kmalloc(sizeof(*v));
+        *v = (struct vfork){ .refs = 2, .waiter = WAITQ_INIT, .at = f->rsp, .len = sizeof(v->stack) };
+        if (to_page_end < v->len && !user_readable(f->rsp + to_page_end, 1))
+            v->len = to_page_end;
+    }
     child->start_fpu = kmalloc(sizeof(struct fpu_state)); // kmalloc gives 16-byte alignment
     fpu_save(child->start_fpu);
     child->start_fs_base = thread_fs_base();
@@ -634,7 +727,36 @@ int64_t process_fork(struct interrupt_frame *f)
     thread_create(child->name, process_start, child, pml4);
     if (event)
         trace_new(f, PTRACE_EVENT_FORK, pid, &joined);
+    if (v != NULL)
+        vfork_wait(v);
     return pid;
+}
+
+uint32_t process_uid(struct process *p)
+{
+    return p->cred.ruid;
+}
+
+int64_t process_rlimit(int resource, const uint64_t set[2], uint64_t old[2])
+{
+    struct process *p = current();
+    uint64_t *limit = resource == SYS_RLIMIT_NPROC ? p->nproc : resource == SYS_RLIMIT_NOFILE ? p->nofile
+        : resource == SYS_RLIMIT_AS ? p->mem.max : NULL;
+    if (limit == NULL)
+        return -EINVAL;
+    uint64_t was[2] = { limit[0], limit[1] };
+    if (set != NULL)
+    {
+        if (set[0] > set[1])
+            return -EINVAL;
+        if ((set[1] > limit[1] && p->cred.euid != 0) || (resource == SYS_RLIMIT_NOFILE && set[1] > FD_MAX))
+            return -EPERM;
+        limit[0] = set[0];
+        limit[1] = set[1];
+    }
+    if (old != NULL)
+        memcpy(old, was, sizeof(was));
+    return 0;
 }
 
 int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[], char *const envp[])
@@ -669,7 +791,9 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     me()->tid = p->pid; // as on Linux, the thread that runs execve takes over the pid
     spin_unlock_irqrestore(&process_lock, flags);
 
+    vfork_done(p, false);
     wait_visitors(p);
+    memcpy(mem.max, p->mem.max, sizeof(mem.max)); // the limit outlives the program
     uspace_unmap_all(&p->mem); // MAP_SHARED changes reach their files
     uint64_t old;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(old));
@@ -685,6 +809,7 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
             p->actions[sig] = (struct sys_sigaction){ .handler = SIG_DFL };
     fpu_restore(&fpu_default);
     thread_set_fs_base(0);
+    me()->clear_tid = me()->alt_size = 0;
     for (int fd = 0; fd < FD_MAX; fd++)
     {
         if (CLOEXEC_GET(p, fd))
@@ -920,7 +1045,7 @@ struct clone_start {
     struct process *p;
     int64_t tid;
     uint64_t blocked;
-    uint64_t fs_base;
+    uint64_t fs_base, clear_tid;
     int64_t tracer; // as struct process's start_tracer
     uint32_t trace_opts;
     bool seized, *joined;
@@ -935,12 +1060,13 @@ static void thread_start(void *arg)
     struct interrupt_frame f = s->frame;
     fpu_restore(&s->fpu);
     thread_set_fs_base(s->fs_base);
+    me()->clear_tid = s->clear_tid;
     kfree(s);
     signal_deliver(&f); // the process may have exited or been killed before it ever ran
     enter_user_frame(&f);
 }
 
-int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
+int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid)
 {
     struct process *p = current();
     if (stack == 0 || stack >= USER_LIMIT || tls >= USER_LIMIT)
@@ -949,7 +1075,7 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
         return -EAGAIN; // shortcut: threads count against no limit of their own; add one if a program fork-bombs with threads
 
     struct clone_start *s = kmalloc(sizeof(*s));
-    *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .frame = *f };
+    *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .clear_tid = clear_tid, .frame = *f };
     bool joined = false, event = trace_inherit(PTRACE_O_TRACECLONE, &s->tracer, &s->trace_opts, &s->seized);
     s->joined = event ? &joined : NULL;
     s->frame.rax = 0;
@@ -969,6 +1095,8 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
 
     uint64_t cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    if (set_tid != 0) // now: the thread may end, and clear_tid may be the same word, before we run again
+        copy_to_user(set_tid, &(int32_t){ (int32_t)tid }, sizeof(int32_t));
     vmm_ref_address_space(cr3); // the new thread's, dropped when it is reaped
     thread_create(p->name, thread_start, s, cr3);
     if (event)
@@ -976,14 +1104,14 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls)
     return tid;
 }
 
-void process_thread_exit(void)
+void process_thread_exit(int status)
 {
     struct process *p = current();
     uint64_t flags = spin_lock_irqsave(&process_lock);
     if (p->nthreads > 1)
         leave_locked(p); // decided and done under one hold: two threads exiting at once can't both leave
     spin_unlock_irqrestore(&process_lock, flags);
-    process_exit(W_EXITCODE(0));
+    process_exit(status);
 }
 
 int64_t process_gettid(void)
@@ -1027,6 +1155,7 @@ void process_exit(int status)
     }
     if (!zap_others(p))
         thread_leave(p); // another thread is ending the process
+    vfork_done(p, true);
     wait_visitors(p);
 
     for (int fd = 0; fd < FD_MAX; fd++)
@@ -1211,14 +1340,12 @@ int64_t process_getppid(void)
 #define SIG_VALID   (~1ULL) // signals 1-63
 
 // What a handler finds on its stack. rsp points at restorer when the handler starts, as
-// if called from there; rsp % 16 == 8, so fpu is 16-byte aligned.
+// if called from there, rsp % 16 == 8.
 struct signal_frame {
-    uint64_t restorer;
-    uint64_t pad;
-    struct sys_siginfo info;
+    uint64_t restorer;           // the order is Linux's: glibc unwinds through it (pthread_cancel)
     struct sys_ucontext uc;      // what to go back to (registers, mask, fpu in uc.fpregs_mem)
+    struct sys_siginfo info;
 };
-_Static_assert(offsetof(struct signal_frame, uc.fpregs_mem) % 16 == 8, "fpu must be 16-byte aligned when the frame starts at 8 mod 16");
 
 // the general registers in a ucontext's gregs, Linux's order (REG_R8 .. REG_RIP, REG_EFL)
 static void regs_to_uc(const struct interrupt_frame *f, uint64_t *g)
@@ -1278,6 +1405,22 @@ int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old)
     return 0;
 }
 
+void process_mask_call(uint64_t mask)
+{
+    struct thread_user *u = me();
+    u->saved_mask = u->blocked;
+    u->mask_saved = true;
+    __atomic_store_n(&u->blocked, mask & SIG_VALID & ~UNBLOCKABLE, __ATOMIC_RELAXED);
+}
+
+void process_mask_restore(void)
+{
+    struct thread_user *u = me();
+    if (u->mask_saved)
+        __atomic_store_n(&u->blocked, u->saved_mask, __ATOMIC_RELAXED);
+    u->mask_saved = false;
+}
+
 static bool drops(struct process *p, int sig);
 
 static bool ignores(struct process *p, int sig)
@@ -1325,8 +1468,11 @@ bool signal_pending(void)
 static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int sig, uint64_t addr)
 {
     struct sys_sigaction *a = &p->actions[sig];
-    uint64_t sp = ALIGN_DOWN(f->rsp - 128 - sizeof(struct signal_frame), 16) - 8; // past the red zone
-    if (f->rsp < 4096 || !user_writable(sp, sizeof(struct signal_frame)))
+    struct thread_user *u = me();
+    bool alt = (a->flags & SA_ONSTACK) && u->alt_size != 0 && f->rsp - u->alt_sp > u->alt_size; // not on it already
+    uint64_t top = alt ? u->alt_sp + u->alt_size : f->rsp - 128; // past the red zone
+    uint64_t sp = ALIGN_DOWN(top - sizeof(struct signal_frame), 16) - 8;
+    if (top < 4096 || !user_writable(sp, sizeof(struct signal_frame)))
         return false;
 
     struct signal_frame *frame = (struct signal_frame *)sp;
@@ -1345,6 +1491,8 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
         spin_unlock_irqrestore(&process_lock, flags);
         info.signo = sig;
     }
+    struct fpu_state fpu;
+    fpu_save(&fpu);
     user_access_begin();
     frame->restorer = a->restorer;
     frame->info = info;
@@ -1354,9 +1502,13 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
         frame->uc.gregs[17] &= ~RFLAGS_TF; // the step is the tracer's, not the program's
     frame->uc.gregs[22] = sig == SIGSEGV || sig == SIGBUS ? addr : 0; // REG_CR2
     frame->uc.fpregs = (uint64_t)frame->uc.fpregs_mem;
-    frame->uc.sigmask[0] = me()->blocked >> 1; // sigset_t: bit n - 1 is signal n
-    fpu_save((struct fpu_state *)frame->uc.fpregs_mem);
+    frame->uc.stack_sp = u->alt_sp;
+    frame->uc.stack_size = u->alt_size;
+    frame->uc.stack_flags = u->alt_size == 0 ? SS_DISABLE : 0;
+    frame->uc.sigmask[0] = (u->mask_saved ? u->saved_mask : u->blocked) >> 1; // sigset_t: bit n - 1 is signal n
+    memcpy(frame->uc.fpregs_mem, &fpu, sizeof(fpu));
     user_access_end();
+    u->mask_saved = false;
 
     f->rip = a->handler;
     f->rsp = sp;
@@ -1556,6 +1708,49 @@ static int64_t visit_memory(struct process *p, uint64_t addr, void *buf, uint64_
     thread_set_cr3(current()->pml4);
     __atomic_fetch_sub(&p->visitors, 1, __ATOMIC_ACQ_REL);
     return r;
+}
+
+struct process *process_next(int64_t *after)
+{
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct process *best = NULL;
+    for (struct process *p = processes; p != NULL; p = p->next)
+        if (p->pid > *after && !p->zombie && p->execs == 0 && p->zapper == NULL && (best == NULL || p->pid < best->pid))
+            best = p;
+    if (best != NULL)
+    {
+        *after = best->pid;
+        __atomic_fetch_add(&best->visitors, 1, __ATOMIC_ACQ_REL);
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return best;
+}
+
+void process_leave(struct process *p)
+{
+    __atomic_fetch_sub(&p->visitors, 1, __ATOMIC_ACQ_REL);
+}
+
+uint64_t process_address_space(struct process *p)
+{
+    return p->pml4;
+}
+
+int process_pins(struct process *p, struct vmm_pin *out, int max)
+{
+    int n = 0;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct thread *t = p->threads; t != NULL && n >= 0; t = thread_user(t)->next)
+    {
+        struct thread_user *u = thread_user(t);
+        uint32_t k = __atomic_load_n(&u->npins, __ATOMIC_SEQ_CST);
+        if (k > THREAD_PINS || n + (int)k > max)
+            n = -1;
+        for (uint32_t i = 0; n >= 0 && i < k; i++)
+            out[n++] = (struct vmm_pin){ u->pins[i].start, u->pins[i].end };
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return n;
 }
 
 // process pid with one more visitor, if the caller may trace it (its own memory: always)

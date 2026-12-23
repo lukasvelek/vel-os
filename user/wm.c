@@ -36,6 +36,7 @@
 // shows boxes; draw them with libvui's text engine when that matters
 #include "stb_truetype.h"
 #include "settings.h"
+#include "reader.h"
 #include "theme.h"
 #include "wm.h"
 
@@ -122,7 +123,10 @@ static int cursorfd = -1;                  // /dev/fbcursor: the host draws the 
 static bool hw_cursor;
 static int grab = -1;                     // the client a pressed button went down over: gets the pointer until it is up
 static int pointer_in = -1;               // the client the pointer was last reported to
-static int dirty_lo = 0, dirty_hi = 1 << 30; // rows to draw again: everything, at first
+struct area { int x0, y0, x1, y1; };
+#define MAX_DAMAGE 8
+static struct area damage[MAX_DAMAGE] = { { 0, 0, 1 << 14, 1 << 14 } }; // M40c: what to draw again: everything, at first
+static int ndamage = 1;
 static int exit_status;
 static int layout;                        // index in layouts[]
 // the key held down, repeated after repeat_delay and then every repeat_rate ms, to the window that has the keys
@@ -158,17 +162,49 @@ static const struct { const char *const *rows; int hx, hy; bool outline; } shape
 static long long now_ms(void);
 static void set_resolution(const char *mode);
 
-static void dirty(int y0, int y1)
+// M40c: adds a rectangle to redraw. It joins one it is near when that costs no more pixels than the two apart, and the
+// last one when the list is full.
+static void dirty_rect(int x0, int y0, int x1, int y1)
 {
-    if (y0 < dirty_lo)
-        dirty_lo = y0;
-    if (y1 > dirty_hi)
-        dirty_hi = y1;
+    struct area a = { x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > (int)screen.width ? (int)screen.width : x1, y1 > (int)screen.height ? (int)screen.height : y1 };
+    if (a.x0 >= a.x1 || a.y0 >= a.y1)
+        return;
+    for (int i = 0; i < ndamage; i++)
+    {
+        struct area *d = &damage[i], u = { a.x0 < d->x0 ? a.x0 : d->x0, a.y0 < d->y0 ? a.y0 : d->y0, a.x1 > d->x1 ? a.x1 : d->x1, a.y1 > d->y1 ? a.y1 : d->y1 };
+        long apart = (long)(a.x1 - a.x0) * (a.y1 - a.y0) + (long)(d->x1 - d->x0) * (d->y1 - d->y0);
+        if ((long)(u.x1 - u.x0) * (u.y1 - u.y0) > apart && (i < MAX_DAMAGE - 1 || ndamage < MAX_DAMAGE))
+            continue;
+        a = u; // it may now be near another
+        *d = damage[--ndamage];
+        i = -1;
+    }
+    damage[ndamage++] = a;
+}
+
+static void dirty(int y0, int y1) // whole rows
+{
+    dirty_rect(0, y0, screen.width, y1);
 }
 
 static void dirty_window(struct client *c)
 {
-    dirty(c->y - (c->panel ? 0 : BAR + 1), c->y + (int)c->h + (c->panel ? 0 : BORDER));
+    int e = c->panel ? 0 : BORDER; // the outline
+    dirty_rect(c->x - e, c->y - (c->panel ? 0 : BAR + 1), c->x + (int)c->w + e, c->y + (int)c->h + e);
+}
+
+static void dirty_bar(struct client *c)
+{
+    dirty_rect(c->x, c->y - BAR, c->x + (int)c->w, c->y);
+}
+
+// the pointer's picture at (x, y), and the label of what is dragged, which hangs from it
+static void dirty_pointer(int x, int y)
+{
+    if (drag_src >= 0)
+        dirty_rect(x - 8, y - 8, screen.width, y + 40);
+    else
+        dirty_rect(x - 8, y - 8, x + ARROW_H + 3, y + ARROW_H + 3);
 }
 
 // where windows may start: below the panel
@@ -196,19 +232,22 @@ static bool is_shell(int idx)
     return idx >= 0 && (idx == panel_idx || idx == dock_idx);
 }
 
-// ---- drawing, clipped to the screen and to rows [lo, hi) ----
+// ---- drawing, clipped to the rectangle [xlo, xhi) x [lo, hi), which is inside the screen ----
 
-static int lo, hi;
+static int xlo, xhi, lo, hi;
 
 static void fill(int x0, int y0, int x1, int y1, uint32_t color)
 {
-    if (x0 < 0) x0 = 0;
+    if (x0 < xlo) x0 = xlo;
     if (y0 < lo) y0 = lo;
-    if (x1 > (int)screen.width) x1 = screen.width;
+    if (x1 > xhi) x1 = xhi;
     if (y1 > hi) y1 = hi;
     for (int y = y0; y < y1; y++)
+    {
+        uint32_t *row = &back[y * screen.width]; // a local: the compiler makes SSE2 stores of the loop
         for (int x = x0; x < x1; x++)
-            back[y * screen.width + x] = color;
+            row[x] = color;
+    }
 }
 
 // the glyphs of the 8x16 font from x on, none past x_end
@@ -226,12 +265,13 @@ static void draw_text(int x, int y, const char *s, int x_end, uint32_t color)
 
 // ---- the window chrome (M37a, docs/UI.md) ----
 
-// TrueType titles: DejaVu Sans at the UI size, ASCII glyphs cached, blended onto the bar's colour
+// TrueType titles: DejaVu Sans at the UI size, glyphs cached by code, blended onto the bar's colour
 #define TITLE_FONT "/usr/share/fonts/DejaVuSans.ttf"
 static stbtt_fontinfo title_font;
 static float title_scale;
 static int title_ascent, font_state; // 1 loaded, -1 none (then the bitmap font)
-static struct { unsigned char *alpha; int w, h, xo, yo, adv; bool done; } title_glyphs[128];
+static struct { unsigned char *alpha; int w, h, xo, yo, adv; bool done; } title_glyphs[0x250]; // to Latin Extended-B, and one place for what is above
+static int title_other; // the character in the last place
 
 static bool title_font_ready(void)
 {
@@ -258,26 +298,72 @@ static bool title_font_ready(void)
     return font_state == 1;
 }
 
-static int glyph_of(unsigned char ch)
+// the glyph of the UTF-8 character at *s, before end; *s goes past it
+static int glyph_of(const char **s, const char *end)
 {
-    int c = ch < 32 || ch > 126 ? '?' : ch;
+    const unsigned char *p = (const unsigned char *)*s;
+    int n = p[0] < 0x80 ? 1 : p[0] >= 0xC2 && p[0] < 0xE0 ? 2 : (p[0] & 0xF0) == 0xE0 ? 3 : 0;
+    int c = n == 1 ? p[0] : n == 2 ? p[0] & 31 : p[0] & 15;
+    for (int i = 1; i < n && c >= 0; i++)
+        c = (const char *)p + i < end && (p[i] & 0xC0) == 0x80 ? c << 6 | (p[i] & 63) : -1;
+    if (n == 0 || c < 32 || c == 127)
+        c = '?', n = 1;
+    *s += n;
+    int code = c;
+    if (c >= 0x24F)
+    {
+        c = 0x24F;
+        if (title_other != code)
+        {
+            stbtt_FreeBitmap(title_glyphs[c].alpha, NULL);
+            title_glyphs[c].alpha = NULL;
+            title_glyphs[c].done = false;
+            title_other = code;
+        }
+    }
     if (!title_glyphs[c].done)
     {
         int adv, lsb;
-        stbtt_GetCodepointHMetrics(&title_font, c, &adv, &lsb);
+        stbtt_GetCodepointHMetrics(&title_font, code, &adv, &lsb);
         title_glyphs[c].adv = (int)(adv * title_scale + 0.5f);
-        title_glyphs[c].alpha = stbtt_GetCodepointBitmap(&title_font, title_scale, title_scale, c, &title_glyphs[c].w,
+        title_glyphs[c].alpha = stbtt_GetCodepointBitmap(&title_font, title_scale, title_scale, code, &title_glyphs[c].w,
                                                          &title_glyphs[c].h, &title_glyphs[c].xo, &title_glyphs[c].yo);
         title_glyphs[c].done = true;
     }
     return c;
 }
 
+// shortcut: a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi)
+static const char *title_order(const char *s, size_t *n)
+{
+    static char out[64];
+    size_t len = strnlen(s, *n), at = 0;
+    bool hebrew = false;
+    for (size_t i = 0; i < len; i++)
+        hebrew |= (unsigned char)s[i] == 0xD6 || (unsigned char)s[i] == 0xD7;
+    if (!hebrew || len >= sizeof(out))
+        return s;
+    for (size_t end = len; end > 0;)
+    {
+        size_t i = end - 1;
+        while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80)
+            i--;
+        memcpy(out + at, s + i, end - i);
+        at += end - i;
+        end = i;
+    }
+    *n = len;
+    return out;
+}
+
 static int title_width(const char *s, size_t n)
 {
     int w = 0;
-    for (size_t i = 0; i < n && s[i]; i++)
-        w += font_state == 1 ? title_glyphs[glyph_of((unsigned char)s[i])].adv : 8;
+    n = strnlen(s, n);
+    for (const char *end = s + n; font_state == 1 && s < end;)
+        w += title_glyphs[glyph_of(&s, end)].adv;
+    if (font_state != 1)
+        w = 8 * (int)n;
     return w;
 }
 
@@ -299,15 +385,16 @@ static void draw_title(int x, int y, const char *s, size_t n, uint32_t fg, uint3
         draw_text(x, y - 2, buf, screen.width, fg);
         return;
     }
-    for (size_t i = 0; i < n && s[i]; i++)
+    s = title_order(s, &n);
+    for (const char *end = s + strnlen(s, n); s < end;)
     {
-        int c = glyph_of((unsigned char)s[i]);
+        int c = glyph_of(&s, end);
         for (int r = 0; r < title_glyphs[c].h; r++)
             for (int k = 0; k < title_glyphs[c].w; k++)
             {
                 unsigned a = title_glyphs[c].alpha[r * title_glyphs[c].w + k];
                 int gx = x + title_glyphs[c].xo + k, gy = y + title_ascent + title_glyphs[c].yo + r;
-                if (a && gx >= 0 && gx < (int)screen.width && gy >= lo && gy < hi)
+                if (a && gx >= xlo && gx < xhi && gy >= lo && gy < hi)
                     back[gy * screen.width + gx] = mix(bg, fg, a);
             }
         x += title_glyphs[c].adv;
@@ -346,7 +433,7 @@ static void fill_circle(int cx, int cy, int d, uint32_t colour)
 static void draw_picture(struct client *c)
 {
     int right = c->x + (int)c->w;
-    int x0 = c->x < 0 ? 0 : c->x, x1 = right > (int)screen.width ? (int)screen.width : right;
+    int x0 = c->x < xlo ? xlo : c->x, x1 = right > xhi ? xhi : right;
     int y0 = c->y < lo ? lo : c->y, y1 = c->y + (int)c->h > hi ? hi : c->y + (int)c->h;
     for (int y = y0; y < y1 && x0 < x1; y++)
         memcpy(&back[y * screen.width + x0], &c->frame[(y - c->y) * c->w + (x0 - c->x)], (x1 - x0) * 4);
@@ -410,7 +497,7 @@ static void draw_window(struct client *c, bool top)
         int room = right - left - 2 * SC(THEME_TITLE_RESERVE);
         bool cut = false;
         while (n > 0 && title_width(c->title, n) + (cut ? title_width("...", 3) : 0) > room)
-            n--, cut = true;
+            do n--; while (cut = true, n > 0 && (c->title[n] & 0xC0) == 0x80);
         int w = title_width(c->title, n) + (cut ? title_width("...", 3) : 0);
         int x = left + (right - left - w) / 2, y = c->y - BAR + (SC(THEME_TITLE_H) - SC(16)) / 2 + 1;
         uint32_t fg = top ? theme->text_strong : theme->text_muted;
@@ -441,21 +528,30 @@ static void draw_pointer(void)
                 fill(px - hx + i, py - hy + r, px - hx + i + 1, py - hy + r + 1, rows[r][i] == 'X' ? 0 : 0xFFFFFF);
 }
 
-static void redraw(void)
+// draws the rectangle [xlo, xhi) x [lo, hi) into back
+static void compose(void)
 {
-    lo = dirty_lo < 0 ? 0 : dirty_lo;
-    hi = dirty_hi > (int)screen.height ? (int)screen.height : dirty_hi;
-    dirty_lo = 1 << 30;
-    dirty_hi = 0;
-    if (lo >= hi)
-        return;
-
-    if (wall_px && !locked)
-        memcpy(&back[lo * screen.width], &wall_px[lo * screen.width], (size_t)(hi - lo) * screen.width * 4);
+    // the highest window that covers all of it hides the desktop and the windows below
+    int first = norder - 1;
+    for (; first >= 0; first--)
+    {
+        struct client *c = &clients[order[first]];
+        if (c->x <= xlo && c->y <= lo && c->x + (int)c->w >= xhi && c->y + (int)c->h >= hi)
+            break;
+    }
+    if (first >= 0 && !locked)
+        ;
+    else if (wall_px && !locked)
+        for (int y = lo; y < hi; y++)
+            memcpy(&back[y * screen.width + xlo], &wall_px[y * screen.width + xlo], (size_t)(xhi - xlo) * 4);
     else
-        fill(0, lo, screen.width, hi, locked ? 0x000000 : wallpaper);
-    for (int i = 0; !locked && i < norder; i++)
-        draw_window(&clients[order[i]], i == norder - 1);
+        fill(xlo, lo, xhi, hi, locked ? 0x000000 : wallpaper);
+    for (int i = first < 0 ? 0 : first; !locked && i < norder; i++)
+    {
+        struct client *c = &clients[order[i]];
+        if (c->x - 1 < xhi && c->x + (int)c->w + 1 > xlo && c->y - BAR - 1 < hi && c->y + (int)c->h + 1 > lo)
+            draw_window(c, i == norder - 1);
+    }
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx]);
     if (dock_shown())
@@ -488,20 +584,31 @@ static void redraw(void)
         draw_text(px + 12, py + 12, drag_label, screen.width, theme->text);
     }
     draw_pointer();
+}
 
-    // devices have no pwrite
-    for (int y = lo; y < hi; y++)
-        if (screen.pitch == screen.width * 4 && y == lo)
+static void redraw(void)
+{
+    int n = ndamage;
+    ndamage = 0;
+    for (int i = 0; i < n; i++)
+    {
+        xlo = damage[i].x0, xhi = damage[i].x1 > (int)screen.width ? (int)screen.width : damage[i].x1;
+        lo = damage[i].y0, hi = damage[i].y1 > (int)screen.height ? (int)screen.height : damage[i].y1; // the mode may be smaller now
+        if (xlo >= xhi || lo >= hi)
+            continue;
+        compose();
+        if (screen.pitch == screen.width * 4 && 2 * (xhi - xlo) > (int)screen.width) // a wide one: whole rows in one write
         {
             lseek(fb, (off_t)lo * screen.pitch, SEEK_SET);
             write(fb, &back[lo * screen.width], (size_t)(hi - lo) * screen.pitch);
-            break;
+            continue;
         }
-        else
+        for (int y = lo; y < hi; y++) // devices have no pwrite
         {
-            lseek(fb, (off_t)y * screen.pitch, SEEK_SET);
-            write(fb, &back[y * screen.width], screen.width * 4);
+            lseek(fb, (off_t)y * screen.pitch + xlo * 4, SEEK_SET);
+            write(fb, &back[y * screen.width + xlo], (size_t)(xhi - xlo) * 4);
         }
+    }
 }
 
 // M32b: a notification for four seconds; the main loop takes it down
@@ -510,6 +617,7 @@ static void show_note(const char *text)
 {
     snprintf(note, sizeof(note), "%s", text);
     note_until = now_ms() + 4000;
+    reader_send(READER_THEN, note);
     dirty(top_edge() + 7, top_edge() + 36);
 }
 
@@ -916,7 +1024,7 @@ static bool ime_visible(void)
 static void ime_dirty(void) // where the candidates are, with their outline
 {
     if (ime_idx >= 0)
-        dirty(clients[ime_idx].y - 1, clients[ime_idx].y + (int)clients[ime_idx].h + 1);
+        dirty_rect(clients[ime_idx].x - 1, clients[ime_idx].y - 1, clients[ime_idx].x + (int)clients[ime_idx].w + 1, clients[ime_idx].y + (int)clients[ime_idx].h + 1);
 }
 
 // the candidates go under the caret of the window with the keys, or above it when there is no room
@@ -994,7 +1102,7 @@ static void present(int idx, const struct wm_request *r)
             dirty(0, screen.height); // the work area changed
         }
         if (same)
-            dirty(c->y + (int)y0, c->y + (int)y1);
+            dirty_rect(c->x, c->y + (int)y0, c->x + (int)c->w, c->y + (int)y1);
         else
             dirty_window(c);
         if (c->ime)
@@ -1042,7 +1150,7 @@ static void read_requests(int idx)
                 snprintf(c->title, sizeof(c->title), "%s", r.text);
                 if (c->w > 0 && !c->panel)
                 {
-                    dirty(c->y - BAR, c->y);
+                    dirty_bar(c);
                     tell_panel(idx, true);
                 }
                 break;
@@ -1106,7 +1214,7 @@ static void read_requests(int idx)
                 {
                     drag_src = idx;
                     snprintf(drag_label, sizeof(drag_label), "%s", r.text);
-                    dirty(py - 8, py + 40);
+                    dirty_pointer(px, py);
                 }
                 break;
             case WM_REQ_UNLOCK:
@@ -1317,7 +1425,7 @@ static void update_cursor(void)
     if (want != shape)
     {
         if (!hw_cursor)
-            dirty(py - 8, py + ARROW_H + 3);
+            dirty_pointer(px, py);
         shape = want;
         if (hw_cursor && !upload_cursor(want))
         {
@@ -1386,7 +1494,7 @@ static void set_resolution(const char *mode)
     move_hw_cursor();
 }
 
-static void pointer_moved(int old_y)
+static void pointer_moved(int old_x, int old_y)
 {
     int w = dragging < 0 && sizing < 0 && !locked ? window_at(px, py) : -1;
     int h = w >= 0 && py < clients[w].y && px >= control_x(&clients[w], 0) - SC(THEME_CONTROL_HIT) / 2
@@ -1394,20 +1502,15 @@ static void pointer_moved(int old_y)
     if (h != hover_controls)
     {
         if (hover_controls >= 0 && clients[hover_controls].pid != 0)
-            dirty(clients[hover_controls].y - BAR, clients[hover_controls].y);
+            dirty_bar(&clients[hover_controls]);
         if (h >= 0)
-            dirty(clients[h].y - BAR, clients[h].y);
+            dirty_bar(&clients[h]);
         hover_controls = h;
     }
-    if (drag_src >= 0) // the label follows the pointer
+    if (drag_src >= 0 || !hw_cursor) // the label follows the pointer
     {
-        dirty(old_y - 8, old_y + 40);
-        dirty(py - 8, py + 40);
-    }
-    if (!hw_cursor)
-    {
-        dirty(old_y - 8, old_y + ARROW_H + 3);
-        dirty(py - 8, py + ARROW_H + 3);
+        dirty_pointer(old_x, old_y);
+        dirty_pointer(px, py);
     }
     if (sizing >= 0)
     {
@@ -1593,7 +1696,7 @@ static void finish_drag(void)
         return;
     int src = drag_src, t = -1;
     drag_src = -1;
-    dirty(py - 8, py + 40);
+    dirty_pointer(px, py);
     if (!locked && popup_idx >= 0 && clients[popup_idx].w > 0 && in_picture(&clients[popup_idx], px, py))
         t = popup_idx;
     else if (shell_at(px, py) < 0)
@@ -1630,7 +1733,45 @@ static void load_wall(const char *path)
     dirty(0, screen.height);
 }
 
+// M64: the screen reader, on by the `reader` setting or Ctrl+Alt+S (which at the greeter is all there is)
+static pid_t reader;
+static volatile sig_atomic_t reader_ready; // it says so with SIGUSR1
+
+static void on_reader_ready(int sig) { (void)sig; reader_ready = 1; }
+
+static void run_reader(bool on)
+{
+    if (!on && reader > 0)
+        kill(reader, SIGTERM), reader = 0;
+    if (!on || reader > 0)
+        return;
+    signal(SIGUSR1, on_reader_ready);
+    if ((reader = fork()) == 0)
+    {
+        execl("/bin/reader", "reader", "--wm", (char *)NULL);
+        _exit(127);
+    }
+}
+
 static int idle_secs;
+
+// M63: the session's language, for every program wm starts: the user's setting, else /etc/locale (the login screen's)
+static void set_language(void)
+{
+    static const char *const known[][2] = { { "en", "C.UTF-8" }, { "cs", "cs_CZ.UTF-8" }, { "he", "he_IL.UTF-8" } };
+    char code[8] = "";
+    vel_setting("language", code, sizeof(code), "");
+    FILE *f = code[0] ? NULL : fopen("/etc/locale", "r");
+    if (f)
+    {
+        if (fscanf(f, "%7s", code) != 1)
+            code[0] = '\0';
+        fclose(f);
+    }
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+        if (strcmp(code, known[i][0]) == 0)
+            setenv("LANG", known[i][1], 1);
+}
 
 // M37d: wm's settings (<velos/settings.h>), at the start and on WM_REQ_RELOAD
 static void read_settings(void)
@@ -1644,7 +1785,7 @@ static void read_settings(void)
     if (q != ui_scale)
     {
         ui_scale = q;
-        for (int i = 0; i < 128; i++) // the title glyphs at the new size
+        for (size_t i = 0; i < sizeof(title_glyphs) / sizeof(title_glyphs[0]); i++) // the title glyphs at the new size
             free(title_glyphs[i].alpha), title_glyphs[i].alpha = NULL, title_glyphs[i].done = false;
         if (font_state == 1)
         {
@@ -1653,13 +1794,15 @@ static void read_settings(void)
             stbtt_GetFontVMetrics(&title_font, &asc, &desc, &gap);
             title_ascent = (int)(asc * title_scale + 0.5f);
         }
-        dirty_lo = 0, dirty_hi = 1 << 30;
+        dirty(0, screen.height);
     }
     if (want != theme)
     {
         theme = want;
         dirty(0, screen.height);
     }
+    if (getenv("HOME"))
+        run_reader(vel_setting_int("reader", 0) == 1);
     char hex[16];
     unsigned c = theme->desktop;
     if (vel_setting("wallpaper", hex, sizeof(hex), "") && sscanf(hex, "%x", &c) != 1)
@@ -1697,6 +1840,8 @@ static void run_autostart(void)
     }
     if (f)
         fclose(f);
+    if (getuid() != 0 && vel_setting_int("welcome", 0) == 1) // M61b: a new user's first login
+        spawn_line("welcome");
 }
 
 // M32c: the seconds of no input after which wm locks, lock-idle in the settings (0: never); the greeter's wm (root,
@@ -1781,6 +1926,17 @@ static bool handle_input(void)
                         start_lock();
                     continue;
                 }
+                if (ctrl && alt && e->code == 31) // Ctrl+Alt+S: the screen reader (M64), on the lock screen too
+                {
+                    if (e->value == 1)
+                    {
+                        bool on = reader <= 0;
+                        run_reader(on);
+                        if (getenv("HOME"))
+                            vel_setting_set("reader", on ? "1" : "0");
+                    }
+                    continue;
+                }
                 if (ctrl && alt && e->code == 1) // Ctrl+Alt+Esc: the panel's Force quit (M37b)
                 {
                     if (e->value == 1 && !locked && panel_idx >= 0)
@@ -1848,7 +2004,7 @@ static bool handle_input(void)
             {
                 px = px < 0 ? 0 : px >= (int)screen.width ? (int)screen.width - 1 : px;
                 py = py < 0 ? 0 : py >= (int)screen.height ? (int)screen.height - 1 : py;
-                pointer_moved(old_y);
+                pointer_moved(old_x, old_y);
                 move_hw_cursor();
                 if (dock_autohide && dock_idx >= 0) // M37c: the bottom 2 px show it; it hides when the pointer leaves it
                 {
@@ -1911,6 +2067,7 @@ int main(int argc, char **argv)
     {
         chmod(socket_path, 0600); // only whoever runs wm
         setenv("WM_SOCKET", socket_path, 1);
+        set_language();
     }
     else
     {
@@ -1948,8 +2105,15 @@ int main(int argc, char **argv)
                 read_requests(i);
                 alive += clients[i].pid != 0 && i != ime_idx; // M39b: the input method alone does not keep wm going
             }
-        while (waitpid(-1, NULL, WNOHANG) > 0)
-            ;
+        for (pid_t gone; (gone = waitpid(-1, NULL, WNOHANG)) > 0;)
+            if (gone == reader)
+                reader = 0;
+        if (reader_ready) // the window with the keys introduces itself
+        {
+            reader_ready = 0;
+            if (focused >= 0)
+                tell(&clients[focused], WM_FOCUS, 1, 0, 0);
+        }
         if (alive == 0 || quit)
             break;
         if (quit_deadline) // M37b: a log out ends wm once only the panel (and the lock screen) are left
@@ -2011,6 +2175,7 @@ int main(int argc, char **argv)
         if (clients[i].pid != 0)
             if (clients[i].pid > 0)
                 kill(clients[i].pid, SIGKILL);
+    run_reader(false);
     while (wait(NULL) > 0)
         ;
     if (listener >= 0)

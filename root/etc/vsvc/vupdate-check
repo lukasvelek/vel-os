@@ -1,0 +1,5 @@
+# is there a newer system update? (M36c) The answer is in /var/cache/vupdate-check/result, for the panel and the store
+command=/bin/vupdate check
+type=oneshot
+delay=30
+every=6h

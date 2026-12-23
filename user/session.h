@@ -132,3 +132,33 @@ static inline int background_item_is_new(const char *name)
         fprintf(f, "%s\n", name), fclose(f);
     return 1;
 }
+
+// M54c: the apps whose use of the network the user took back: ~/.config/vel/no-network, an id a line, read by velrun.
+// shortcut: an app may write files in the home folder, this one too, until bundles have file permissions
+static inline int app_network(const char *id, int set) // set: 1 allow, 0 take back, -1 only ask; -> whether it is allowed
+{
+    char path[256], tmp[264], line[80];
+    if (session_path(path, sizeof(path), ".config/vel/no-network") == NULL)
+        return 1;
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    int denied = 0;
+    FILE *in = fopen(path, "r"), *out = set >= 0 ? fopen(tmp, "w") : NULL;
+    while (in && fgets(line, sizeof(line), in))
+    {
+        line[strcspn(line, "\n")] = '\0';
+        if (strcmp(line, id) == 0)
+            denied = 1;
+        else if (out)
+            fprintf(out, "%s\n", line);
+    }
+    if (in)
+        fclose(in);
+    if (out)
+    {
+        if (set == 0)
+            fprintf(out, "%s\n", id);
+        if (fclose(out) == 0 && rename(tmp, path) == 0)
+            denied = set == 0;
+    }
+    return !denied;
+}

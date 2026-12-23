@@ -1,0 +1,869 @@
+--- a/libnsfb/include/libnsfb_event.h
++++ b/libnsfb/include/libnsfb_event.h
+@@ -177,6 +177,9 @@
+     NSFB_KEY_MOUSE_4 = 404,
+     NSFB_KEY_MOUSE_5 = 405,
+ 
++    /* VEL OS: NSFB_KEY_TEXT + c is the character c, typed in the keyboard's layout */
++    NSFB_KEY_TEXT = 0x1000000,
++
+ };
+ 
+ enum nsfb_control_e {
+--- a/libnsfb/src/surface/Makefile
++++ b/libnsfb/src/surface/Makefile
+@@ -1,7 +1,7 @@
+ # Sources
+ 
+ # Common surface code and heap based surface handler
+-SURFACE_HANDLER_yes := surface.c ram.c
++SURFACE_HANDLER_yes := surface.c ram.c velos.c
+ 
+ # optional surface handlers
+ SURFACE_HANDLER_$(NSFB_SDL_AVAILABLE) += sdl.c
+--- a/netsurf/frontends/framebuffer/Makefile
++++ b/netsurf/frontends/framebuffer/Makefile
+@@ -173,7 +173,7 @@
+ 
+ # S_FRONTEND are sources purely for the framebuffer build
+ S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c	\
+-	findfile.c corewindow.c local_history.c clipboard.c
++	findfile.c corewindow.c local_history.c velos_front.c
+ 
+ # toolkit sources
+ S_FRAMEBUFFER_FBTK := fbtk.c event.c fill.c bitmap.c user.c window.c 	\
+--- a/netsurf/frontends/framebuffer/fbtk/event.c
++++ b/netsurf/frontends/framebuffer/fbtk/event.c
+@@ -46,6 +46,9 @@
+ {
+ 	fbtk_widget_t *input;
+ 
++	if (gui_shortcut(event))
++		return;
++
+ 	root = fbtk_get_root_widget(root);
+ 
+ 	/* obtain widget with input focus */
+@@ -302,6 +305,9 @@
+ {
+ 	int ucs4 = -1;
+ 
++	if (code >= NSFB_KEY_TEXT)
++		return code - NSFB_KEY_TEXT;
++
+ 	if (mods & FBTK_MOD_LSHIFT || mods & FBTK_MOD_RSHIFT) {
+ 		if ((code >= 0) && (code < (int) NOF_ELEMENTS(sh_keymap)))
+ 			ucs4 = sh_keymap[code];
+--- a/netsurf/frontends/framebuffer/fbtk/fbtk.c
++++ b/netsurf/frontends/framebuffer/fbtk/fbtk.c
+@@ -123,6 +123,16 @@
+ 
+ 
+ /* exported function documented in fbtk.h */
++void
++fbtk_set_colour(fbtk_widget_t *widget, colour bg)
++{
++	if (widget->bg != bg) {
++		widget->bg = bg;
++		fbtk_request_redraw(widget);
++	}
++}
++
++/* exported function documented in fbtk.h */
+ int
+ fbtk_set_mapping(fbtk_widget_t *widget, bool map)
+ {
+@@ -286,6 +296,21 @@
+ 
+ 	ret = fbtk_post_callback(widget, FBTK_CBT_DESTROY);
+ 
++	/* VEL OS: tabs close, so the root must not remember a widget that is gone */
++	fbtk_widget_t *root = fbtk_get_root_widget(widget);
++	if (root != widget) {
++		if (root->u.root.prev == widget)
++			root->u.root.prev = root;
++		if (root->u.root.grabbed == widget)
++			root->u.root.grabbed = NULL;
++		if (root->u.root.input == widget)
++			root->u.root.input = NULL;
++		if (root->u.root.caret.owner == widget) {
++			root->u.root.caret.owner = NULL;
++			root->u.root.caret.remove_cb = NULL;
++		}
++	}
++
+ 	while (widget->first_child != NULL) {
+ 		fbtk_destroy_widget(widget->first_child);
+ 	}
+--- a/netsurf/frontends/framebuffer/fbtk/text.c
++++ b/netsurf/frontends/framebuffer/fbtk/text.c
+@@ -34,6 +34,10 @@
+ #include "framebuffer/gui.h"
+ #include "framebuffer/fbtk.h"
+ #include "framebuffer/font.h"
++#include "framebuffer/clipboard.h"
++#include "netsurf/clipboard.h"
++#include "utils/utf8.h"
++#include "utils/utils.h"
+ #include "framebuffer/framebuffer.h"
+ #include "framebuffer/image_data.h"
+ 
+@@ -146,6 +150,15 @@
+ 			x +=  scroll;
+ 		}
+ 
++		if (widget->u.text.all) {
++			nsfb_bbox_t sel = bbox;
++			sel.x0 = x;
++			sel.x1 = min(x + widget->u.text.width, bbox.x1 - 1);
++			sel.y0 += padding;
++			sel.y1 -= padding;
++			nsfb_plot_rectangle_fill(root->u.root.fb, &sel, 0xFFFFD0A0);
++		}
++
+ 		/* Call the fb text plotting, baseline is 3/4 down the font */
+ 		ctx.plot->text(&ctx,
+ 			       &font_style,
+@@ -292,6 +305,32 @@
+ 	}
+ }
+ 
++/* replace the selected text, or the `remove` bytes before the caret, by the string */
++static void
++text_edit(fbtk_widget_t *widget, int remove, const char *add, int n)
++{
++	char *temp;
++	int at = widget->u.text.idx - remove;
++	int tail = widget->u.text.len - widget->u.text.idx;
++
++	if (widget->u.text.all) {
++		at = 0;
++		tail = 0;
++		widget->u.text.all = false;
++	}
++	temp = malloc(at + n + tail + 1);
++	if (temp == NULL)
++		return;
++	memcpy(temp, widget->u.text.text, at);
++	memcpy(temp + at, add, n);
++	memcpy(temp + at + n, widget->u.text.text + widget->u.text.len - tail, tail);
++	temp[at + n + tail] = '\0';
++	free(widget->u.text.text);
++	widget->u.text.text = temp;
++	widget->u.text.idx = at + n;
++	widget->u.text.len = at + n + tail;
++}
++
+ /** Routine called when text events occour in writeable widget.
+  *
+  * @param widget The widget reciving input events.
+@@ -302,7 +341,7 @@
+ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+ 	int value;
+-	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
++	fbtk_modifier_type modifier = gui_modifiers; /* one for all widgets: the focus moves with Ctrl down */
+ 	char *temp;
+ 	plot_font_style_t font_style;
+ 	int fh;
+@@ -347,18 +386,23 @@
+ 
+ 	switch (value) {
+ 	case NSFB_KEY_BACKSPACE:
+-		if (widget->u.text.idx <= 0)
++		if (widget->u.text.idx <= 0 && !widget->u.text.all)
+ 			break;
+-		memmove(widget->u.text.text + widget->u.text.idx - 1,
+-				widget->u.text.text + widget->u.text.idx,
+-				widget->u.text.len - widget->u.text.idx);
+-		widget->u.text.idx--;
+-		widget->u.text.len--;
+-		widget->u.text.text[widget->u.text.len] = 0;
+-
+-		fb_font_width(&font_style, widget->u.text.text,
+-				widget->u.text.len, &widget->u.text.width);
++		text_edit(widget, widget->u.text.all ? 0 : widget->u.text.idx -
++				(int)utf8_prev(widget->u.text.text, widget->u.text.idx), "", 0);
++		caret_moved = true;
++		break;
+ 
++	case NSFB_KEY_DELETE:
++		if (widget->u.text.all) {
++			text_edit(widget, 0, "", 0);
++		} else if (widget->u.text.idx < widget->u.text.len) {
++			int next = utf8_next(widget->u.text.text,
++					widget->u.text.len, widget->u.text.idx);
++			int gone = next - widget->u.text.idx;
++			widget->u.text.idx = next;
++			text_edit(widget, gone, "", 0);
++		}
+ 		caret_moved = true;
+ 		break;
+ 
+@@ -369,7 +413,8 @@
+ 	case NSFB_KEY_RIGHT:
+ 		if (widget->u.text.idx < widget->u.text.len) {
+ 			if (modifier == FBTK_MOD_CLEAR)
+-				widget->u.text.idx++;
++				widget->u.text.idx = utf8_next(widget->u.text.text,
++						widget->u.text.len, widget->u.text.idx);
+ 			else
+ 				widget->u.text.idx = widget->u.text.len;
+ 
+@@ -380,7 +425,8 @@
+ 	case NSFB_KEY_LEFT:
+ 		if (widget->u.text.idx > 0) {
+ 			if (modifier == FBTK_MOD_CLEAR)
+-				widget->u.text.idx--;
++				widget->u.text.idx = utf8_prev(widget->u.text.text,
++						widget->u.text.idx);
+ 			else
+ 				widget->u.text.idx = 0;
+ 
+@@ -430,41 +476,49 @@
+ 
+ 	default:
+ 		if (modifier & FBTK_MOD_LCTRL || modifier & FBTK_MOD_RCTRL) {
+-			/* CTRL pressed, don't enter any text */
++			/* the shortcuts of libvui's text boxes */
+ 			if (value == NSFB_KEY_u) {
+-				/* CTRL+U: clear writable */
+-				widget->u.text.idx = 0;
+-				widget->u.text.len = 0;
+-				widget->u.text.text[widget->u.text.len] = '\0';
+-				widget->u.text.width = 0;
++				widget->u.text.all = true;
++				text_edit(widget, 0, "", 0);
+ 				caret_moved = true;
++			} else if (value == NSFB_KEY_a) {
++				widget->u.text.all = true;
++			} else if (value == NSFB_KEY_c || value == NSFB_KEY_x) {
++				/* shortcut: all of the text or nothing; part of it, if the address bar ever selects one */
++				framebuffer_clipboard_table->set(widget->u.text.text,
++						widget->u.text.len, NULL, 0);
++				if (value == NSFB_KEY_x) {
++					widget->u.text.all = true;
++					text_edit(widget, 0, "", 0);
++					caret_moved = true;
++				}
++			} else if (value == NSFB_KEY_v) {
++				char *clip;
++				size_t n;
++				framebuffer_clipboard_table->get(&clip, &n);
++				if (clip != NULL) {
++					n = strcspn(clip, "\r\n"); /* one line */
++					text_edit(widget, 0, clip, n);
++					free(clip);
++					caret_moved = true;
++				}
+ 			}
+ 			break;
+ 		}
+ 
+-		/* allow for new character and null */
+-		temp = realloc(widget->u.text.text, widget->u.text.len + 2);
+-		if (temp == NULL) {
++		int ucs4 = fbtk_keycode_to_ucs4(value, modifier);
++		if (ucs4 < ' ')
+ 			break;
+-		}
+-
+-		widget->u.text.text = temp;
+-		memmove(widget->u.text.text + widget->u.text.idx + 1,
+-				widget->u.text.text + widget->u.text.idx,
+-				widget->u.text.len - widget->u.text.idx);
+-		widget->u.text.text[widget->u.text.idx] =
+-				fbtk_keycode_to_ucs4(value, modifier);
+-		widget->u.text.idx++;
+-		widget->u.text.len++;
+-		widget->u.text.text[widget->u.text.len] = '\0';
+-
+-		fb_font_width(&font_style, widget->u.text.text,
+-				widget->u.text.len, &widget->u.text.width);
++		char typed[6];
++		text_edit(widget, 0, typed, utf8_from_ucs4(ucs4, typed));
+ 		caret_moved = true;
+ 		break;
+ 	}
+ 
+ 	if (caret_moved) {
++		widget->u.text.all = false;
++		fb_font_width(&font_style, widget->u.text.text,
++				widget->u.text.len, &widget->u.text.width);
+ 		fb_font_width(&font_style, widget->u.text.text,
+ 				widget->u.text.idx, &widget->u.text.idx_offset);
+ 		fbtk_set_caret(widget, true,
+@@ -493,6 +547,15 @@
+ 	int border;
+ 	size_t idx;
+ 
++	if (cbi->event->type != NSFB_EVENT_KEY_DOWN ||
++	    cbi->event->value.keycode >= NSFB_KEY_MOUSE_2)
++		return 0;
++	if (!fbtk_get_caret(widget, &fh, &fh, &fh)) {
++		fbtk_select_text(widget);
++		return 0;
++	}
++	widget->u.text.all = false;
++
+ 	fb_text_font_style(widget, &fh, &border, &font_style);
+ 
+ 	widget->u.text.idx = widget->u.text.len;
+@@ -523,6 +586,8 @@
+ text_input_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+ 	fbtk_set_caret(widget, false, 0, 0, 0, NULL);
++	widget->u.text.all = false;
++	fbtk_request_redraw(widget);
+ 
+ 	return 0;
+ }
+@@ -539,6 +604,28 @@
+ 
+ /* exported function documented in fbtk.h */
+ void
++fbtk_select_text(fbtk_widget_t *widget)
++{
++	plot_font_style_t font_style;
++	int fh;
++	int border;
++
++	fbtk_set_focus(widget);
++	if (widget->u.text.text == NULL)
++		widget->u.text.text = calloc(1, 1);
++	fb_text_font_style(widget, &fh, &border, &font_style);
++	widget->u.text.idx = widget->u.text.len;
++	fb_font_width(&font_style, widget->u.text.text,
++			widget->u.text.idx, &widget->u.text.idx_offset);
++	fbtk_set_caret(widget, true, widget->u.text.idx_offset + border,
++			border, widget->height - border - border,
++			fb_text_input_remove_caret_cb);
++	widget->u.text.all = widget->u.text.len > 0;
++	fbtk_request_redraw(widget);
++}
++
++/* exported function documented in fbtk.h */
++void
+ fbtk_set_text(fbtk_widget_t *widget, const char *text)
+ {
+ 	plot_font_style_t font_style;
+@@ -553,8 +640,11 @@
+ 			return; /* text is being set to the same thing */
+ 		free(widget->u.text.text);
+ 	}
++	/* a new tab: its address comes after the focus, and typing must replace it too */
++	bool all = widget->u.text.all || widget->u.text.len == 0;
+ 	widget->u.text.text = strdup(text);
+ 	widget->u.text.len = strlen(text);
++	widget->u.text.all = false;
+ 	widget->u.text.idx = widget->u.text.len;
+ 
+ 
+@@ -566,6 +656,7 @@
+ 
+ 	if (fbtk_get_caret(widget, &c_x, &c_y, &c_h)) {
+ 		/* Widget has caret; move it to end of new string */
++		widget->u.text.all = all && widget->u.text.len > 0;
+ 		fbtk_set_caret(widget, true,
+ 				widget->u.text.idx_offset + border,
+ 				border,
+--- a/netsurf/frontends/framebuffer/fbtk/widget.h
++++ b/netsurf/frontends/framebuffer/fbtk/widget.h
+@@ -181,6 +181,7 @@
+ 		struct {
+ 			char* text;
+ 			bool outline;
++			bool all; /* all of the text is selected */
+ 			fbtk_enter_t enter;
+ 			void *pw;
+ 			int idx; /* caret pos in text */
+--- a/netsurf/frontends/framebuffer/fbtk.h
++++ b/netsurf/frontends/framebuffer/fbtk.h
+@@ -297,6 +297,12 @@
+  */
+ int fbtk_set_mapping(fbtk_widget_t *widget, bool mapped);
+ 
++/** The Shift and Ctrl keys that are down (gui_shortcut() keeps it). */
++extern fbtk_modifier_type gui_modifiers;
++
++/** Change the background colour of a widget. */
++void fbtk_set_colour(fbtk_widget_t *widget, colour bg);
++
+ /**
+  * Set the z order of a widget.
+  */
+@@ -544,6 +550,9 @@
+  * @param pw The context tp pass to the callback
+  * @return new widget handle or NULL on error.
+  */
++/** Give a writable text widget the focus with all of its text selected: typing replaces it. */
++void fbtk_select_text(fbtk_widget_t *widget);
++
+ fbtk_widget_t *fbtk_create_text_button(fbtk_widget_t *window, int x, int y, int width, int height, colour bg, colour fg, fbtk_callback click, void *pw);
+ 
+ 
+--- a/netsurf/frontends/framebuffer/font_freetype.c
++++ b/netsurf/frontends/framebuffer/font_freetype.c
+@@ -26,6 +26,7 @@
+ #include "utils/filepath.h"
+ #include "utils/utf8.h"
+ #include "utils/log.h"
++#include "utils/utils.h"
+ #include "utils/nsoption.h"
+ #include "netsurf/utf8.h"
+ #include "netsurf/layout.h"
+@@ -143,12 +144,23 @@
+         return newf;
+ }
+ 
++/* VEL OS: where to look for a character the page's font lacks (the fonts-noto port) */
++static const char *const fallback_files[] = {
++	"DejaVuSans.ttf",
++	"noto/NotoSans-Regular.ttf",
++	"noto/NotoSansArabic-Regular.ttf",
++	"noto/NotoSansHebrew-Regular.ttf",
++	"noto/NotoSansDevanagari-Regular.ttf",
++	"noto/NotoSansJP-Regular.otf",
++};
++static fb_faceid_t *fallback[NOF_ELEMENTS(fallback_files)];
++
+ /* exported interface documented in framebuffer/font.h */
+ bool fb_font_init(void)
+ {
+         FT_Error error;
+         FT_ULong max_cache_size;
+-        FT_UInt max_faces = 6;
++        FT_UInt max_faces = 12;
+ 	fb_faceid_t *fb_face;
+ 
+         /* freetype library initialise */
+@@ -303,6 +315,12 @@
+ 	}
+ 
+         
++	for (size_t i = 0; i < NOF_ELEMENTS(fallback_files); i++) {
++		char path[PATH_MAX];
++		snprintf(path, sizeof(path), "/usr/share/fonts/%s", fallback_files[i]);
++		fallback[i] = fb_new_face(path, NULL, fallback_files[i]);
++	}
++
+         /* set the default render mode */
+         if (nsoption_bool(fb_font_monochrome) == true)
+                 ft_load_type = FT_LOAD_MONOCHROME; /* faster but less pretty */
+@@ -413,6 +431,15 @@
+ 
+         glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
+ 			fb_face->cidx, ucs4);
++	for (size_t i = 0; glyph_index == 0 && i < NOF_ELEMENTS(fallback); i++) {
++		FT_UInt found = fallback[i] == NULL ? 0 : FTC_CMapCache_Lookup(
++				ft_cmap_cache, (FTC_FaceID)fallback[i],
++				fallback[i]->cidx, ucs4);
++		if (found != 0) {
++			srec.face_id = (FTC_FaceID)fallback[i];
++			glyph_index = found;
++		}
++	}
+ 
+         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
+                                             &srec, 
+--- a/netsurf/frontends/framebuffer/framebuffer.c
++++ b/netsurf/frontends/framebuffer/framebuffer.c
+@@ -40,6 +40,8 @@
+ #include "framebuffer/framebuffer.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/bitmap.h"
++#include "framebuffer/image_data.h"
++#include <velos/wm.h>
+ 
+ /* netsurf framebuffer library handle */
+ static nsfb_t *nsfb;
+@@ -643,6 +645,7 @@
+ bool
+ framebuffer_set_cursor(struct fbtk_bitmap *bm)
+ {
++    wm_send(WM_REQ_CURSOR, bm == &caret_image ? WM_CURSOR_TEXT : WM_CURSOR_ARROW, NULL);
+     return nsfb_cursor_set(nsfb, (nsfb_colour_t *)bm->pixdata, bm->width, bm->height, bm->width, bm->hot_x, bm->hot_y);
+ }
+ 
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -44,6 +44,14 @@
+ #include "netsurf/cookie_db.h"
+ #include "content/fetch.h"
+ 
++#include <velos/vui.h>
++#include <velos/wm.h>
++#include "desktop/searchweb.h"
++#include "utils/file.h"
++#include "utils/utils.h"
++#include "framebuffer/font.h"
++#include "netsurf/plot_style.h"
++#include "framebuffer/velos_front.h"
+ #include "framebuffer/gui.h"
+ #include "framebuffer/fbtk.h"
+ #include "framebuffer/framebuffer.h"
+@@ -63,6 +71,22 @@
+ 
+ static bool fb_complete = false;
+ 
++fbtk_modifier_type gui_modifiers = FBTK_MOD_CLEAR;
++
++/* VEL OS: tabs. Every gui window fills the space under one strip of tabs, and only the current one is mapped. */
++#define TAB_HEIGHT 24
++#define MAX_TABS 16 /* shortcut: more windows open, but get no tab until others close */
++static fbtk_widget_t *tab_strip;
++static fbtk_widget_t *tab_button[MAX_TABS + 1]; /* the last one opens a tab */
++static struct gui_window *tab_of[MAX_TABS];
++static struct gui_window *tab_current;
++static void tabs_update(void);
++static void tab_select(struct gui_window *gw);
++static void tab_open(void);
++static void tab_close(void *gw);
++static void tabs_create(void);
++static void throbber_advance(void *pw);
++
+ struct gui_window *input_window = NULL;
+ struct gui_window *search_current_window;
+ struct gui_window *window_list = NULL;
+@@ -566,6 +590,8 @@
+ 		return NSERROR_BAD_PARAMETER;
+ 	}
+ 
++	nsoption_set_bool(enable_javascript, true);
++
+ 	/* set system colours for framebuffer ui */
+ 	nsoption_set_colour(sys_colour_ActiveBorder, 0x00000000);
+ 	nsoption_set_colour(sys_colour_ActiveCaption, 0x00ddddcc);
+@@ -850,7 +876,7 @@
+ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+ 	struct gui_window *gw = cbi->context;
+-	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
++	fbtk_modifier_type modifier = gui_modifiers;
+ 	int ucs4 = -1;
+ 
+ 	NSLOG(netsurf, INFO, "got value %d", cbi->event->value.keycode);
+@@ -1135,7 +1161,8 @@
+ 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+ 		return 0;
+ 
+-	fb_complete = true;
++	/* not now: it would free the button this callback belongs to */
++	framebuffer_schedule(0, tab_close, tab_current);
+ 
+ 	return 0;
+ }
+@@ -1167,7 +1194,7 @@
+ 	nsurl *url;
+ 	nserror error;
+ 
+-	error = nsurl_create(text, &url);
++	error = search_web_omni(text, SEARCH_WEB_OMNI_NONE, &url);
+ 	if (error != NSERROR_OK) {
+ 		fb_warn_user("Errorcode:", messages_get_errorcode(error));
+ 	} else {
+@@ -1649,7 +1676,7 @@
+ 
+ 	NSLOG(netsurf, INFO, "Normal window");
+ 
+-	gw->window = fbtk_create_window(fbtk, 0, 0, 0, 0, 0);
++	gw->window = fbtk_create_window(fbtk, 0, TAB_HEIGHT, 0, 0, 0);
+ 
+ 	statusbar_width = nsoption_int(toolbar_status_size) *
+ 		fbtk_get_width(gw->window) / 10000;
+@@ -1752,7 +1779,7 @@
+ 	int toolbar_height = fbtk_get_height(gw->toolbar);
+ 
+ 	/* Resize the main window widget */
+-	resized = fbtk_set_pos_and_size(gw->window, 0, 0, 0, 0);
++	resized = fbtk_set_pos_and_size(gw->window, 0, TAB_HEIGHT, 0, 0);
+ 	if (!resized)
+ 		return;
+ 
+@@ -1819,6 +1846,151 @@
+ }
+ 
+ 
++static void tabs_update(void)
++{
++	struct gui_window *gw = window_list;
++	int n = 0, i, width;
++
++	if (tab_strip == NULL)
++		return;
++	while (gw != NULL && gw->next != NULL)
++		gw = gw->next; /* the oldest is the last */
++	for (; gw != NULL && n < MAX_TABS; gw = gw->prev)
++		tab_of[n++] = gw;
++	for (i = n; i < MAX_TABS; i++)
++		tab_of[i] = NULL;
++
++	fbtk_set_pos_and_size(tab_strip, 0, 0, 0, TAB_HEIGHT);
++	width = min(200, (fbtk_get_width(tab_strip) - TAB_HEIGHT) / max(n, 1));
++	for (i = 0; i < MAX_TABS; i++) {
++		if (i < n) {
++			char label[64];
++			int text_width;
++			size_t len;
++			plot_font_style_t style = { .family = PLOT_FONT_FAMILY_SANS_SERIF,
++				.size = 11 * PLOT_STYLE_SCALE, .weight = 400 };
++
++			/* the button does not clip: cut the title to its width */
++			fb_font_position(&style, tab_of[i]->title,
++					strlen(tab_of[i]->title), width - 16,
++					&len, &text_width);
++			snprintf(label, sizeof(label), "%.*s", (int)len, tab_of[i]->title);
++			fbtk_set_pos_and_size(tab_button[i], i * width, 0, width, TAB_HEIGHT);
++			fbtk_set_text(tab_button[i], label);
++			fbtk_set_colour(tab_button[i], tab_of[i] == tab_current ?
++					FB_FRAME_COLOUR : FB_SCROLL_COLOUR);
++		}
++		fbtk_set_mapping(tab_button[i], i < n);
++	}
++	fbtk_set_pos_and_size(tab_button[MAX_TABS], n * width, 0, TAB_HEIGHT, TAB_HEIGHT);
++	fbtk_request_redraw(tab_strip);
++}
++
++static void tab_select(struct gui_window *gw)
++{
++	if (tab_current != NULL && tab_current != gw)
++		fbtk_set_mapping(tab_current->window, false);
++	tab_current = gw;
++	fbtk_set_mapping(gw->window, true);
++	fbtk_set_focus(gw->browser);
++	wm_set_title(gw->title);
++	tabs_update();
++}
++
++static void tab_open(void)
++{
++	nsurl *url;
++
++	if (nsurl_create("about:blank", &url) != NSERROR_OK)
++		return;
++	browser_window_create(BW_CREATE_HISTORY | BW_CREATE_TAB |
++			BW_CREATE_FOREGROUND | BW_CREATE_FOCUS_LOCATION,
++			url, NULL, tab_current ? tab_current->bw : NULL, NULL);
++	nsurl_unref(url);
++}
++
++static void tab_close(void *pw)
++{
++	struct gui_window *gw = pw;
++
++	if (window_list == NULL || window_list->next == NULL)
++		fb_complete = true; /* the last one ends the program */
++	else
++		browser_window_destroy(gw->bw);
++}
++
++static int tab_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++{
++	int i = (int)(intptr_t)cbi->context;
++
++	(void)widget;
++	if (cbi->event->type != NSFB_EVENT_KEY_DOWN)
++		return 0;
++	if (cbi->event->value.keycode == NSFB_KEY_MOUSE_1) {
++		if (i == MAX_TABS)
++			tab_open();
++		else if (tab_of[i] != NULL)
++			tab_select(tab_of[i]);
++	} else if (cbi->event->value.keycode == NSFB_KEY_MOUSE_2 &&
++			i < MAX_TABS && tab_of[i] != NULL) {
++		framebuffer_schedule(0, tab_close, tab_of[i]);
++	}
++	return 0;
++}
++
++static void tabs_create(void)
++{
++	int i;
++
++	tab_strip = fbtk_create_window(fbtk, 0, 0, 0, TAB_HEIGHT, FB_SCROLL_COLOUR);
++	for (i = 0; i <= MAX_TABS; i++)
++		tab_button[i] = fbtk_create_text_button(tab_strip, 0, 0,
++				TAB_HEIGHT, TAB_HEIGHT, FB_FRAME_COLOUR,
++				FB_COLOUR_BLACK, tab_click, (void *)(intptr_t)i);
++	fbtk_set_text(tab_button[MAX_TABS], " +");
++	fbtk_set_mapping(tab_strip, true);
++	tabs_update();
++}
++
++bool gui_shortcut(nsfb_event_t *event)
++{
++	int code = event->value.keycode;
++	bool down = event->type == NSFB_EVENT_KEY_DOWN;
++	fbtk_modifier_type mod = code == NSFB_KEY_LCTRL ? FBTK_MOD_LCTRL :
++		code == NSFB_KEY_RCTRL ? FBTK_MOD_RCTRL :
++		code == NSFB_KEY_LSHIFT ? FBTK_MOD_LSHIFT :
++		code == NSFB_KEY_RSHIFT ? FBTK_MOD_RSHIFT : FBTK_MOD_CLEAR;
++	bool ctrl, shift;
++
++	gui_modifiers = down ? gui_modifiers | mod : gui_modifiers & ~mod;
++	ctrl = (gui_modifiers & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL)) != 0;
++	shift = (gui_modifiers & (FBTK_MOD_LSHIFT | FBTK_MOD_RSHIFT)) != 0;
++	if (!down || tab_current == NULL)
++		return false;
++	if (code == NSFB_KEY_F5 || (ctrl && code == NSFB_KEY_r)) {
++		browser_window_reload(tab_current->bw, true);
++	} else if (!ctrl) {
++		return false;
++	} else if (code == NSFB_KEY_t) {
++		tab_open();
++	} else if (code == NSFB_KEY_w) {
++		framebuffer_schedule(0, tab_close, tab_current);
++	} else if (code == NSFB_KEY_l) {
++		fbtk_select_text(tab_current->url);
++	} else if (code == NSFB_KEY_TAB) {
++		struct gui_window *to = shift ? tab_current->next : tab_current->prev;
++		if (to == NULL) { /* around: the list goes from the newest to the oldest */
++			to = window_list;
++			while (!shift && to->next != NULL)
++				to = to->next;
++		}
++		tab_select(to);
++	} else {
++		return false;
++	}
++	return true;
++}
++
+ static struct gui_window *
+ gui_window_create(struct browser_window *bw,
+ 		struct gui_window *existing,
+@@ -1837,11 +2009,19 @@
+ 
+ 	create_normal_browser_window(gw, nsoption_int(fb_furniture_size));
+ 
+-	/* map and request redraw of gui window */
+-	fbtk_set_mapping(gw->window, true);
+-
+ 	/* Add it to the window list */
+ 	gui_window_add_to_window_list(gw);
++	snprintf(gw->title, sizeof(gw->title), "New tab");
++
++	if (tab_current == NULL || (flags & GW_CREATE_TAB) == 0 ||
++	    (flags & GW_CREATE_FOREGROUND) != 0) {
++		tab_select(gw);
++		if (flags & GW_CREATE_FOCUS_LOCATION)
++			fbtk_select_text(gw->url);
++	} else {
++		fbtk_set_mapping(gw->window, false);
++		tabs_update();
++	}
+ 
+ 	return gw;
+ }
+@@ -1849,10 +2029,21 @@
+ static void
+ gui_window_destroy(struct gui_window *gw)
+ {
++	struct gui_window *other = gw->prev != NULL ? gw->prev : gw->next;
++
+ 	gui_window_remove_from_window_list(gw);
++	framebuffer_schedule(-1, tab_close, gw);
++	framebuffer_schedule(-1, throbber_advance, gw);
+ 
+ 	fbtk_destroy_widget(gw->window);
+ 
++	if (tab_current == gw) {
++		tab_current = NULL;
++		if (other != NULL)
++			tab_select(other);
++	}
++	tabs_update();
++
+ 	free(gw);
+ }
+ 
+@@ -1952,6 +2143,15 @@
+ }
+ 
+ static void
++gui_window_set_title(struct gui_window *gw, const char *title)
++{
++	snprintf(gw->title, sizeof(gw->title), "%s", title);
++	if (gw == tab_current)
++		wm_set_title(gw->title);
++	tabs_update();
++}
++
++static void
+ gui_window_set_status(struct gui_window *g, const char *text)
+ {
+ 	fbtk_set_text(g->status, text);
+@@ -2156,6 +2356,7 @@
+ 	.get_dimensions = gui_window_get_dimensions,
+ 	.event = gui_window_event,
+ 
++	.set_title = gui_window_set_title,
+ 	.set_url = gui_window_set_url,
+ 	.set_status = gui_window_set_status,
+ 	.set_pointer = gui_window_set_pointer,
+@@ -2190,6 +2391,7 @@
+ 		.window = &framebuffer_window_table,
+ 		.clipboard = framebuffer_clipboard_table,
+ 		.fetch = framebuffer_fetch_table,
++		.download = framebuffer_download_table,
+ 		.utf8 = framebuffer_utf8_table,
+ 		.bitmap = framebuffer_bitmap_table,
+ 		.layout = framebuffer_layout_table,
+@@ -2249,6 +2451,8 @@
+ 	fbtk = fbtk_init(nsfb);
+ 
+ 	fbtk_enable_oskb(fbtk);
++	tabs_create();
++	vui_first_window_taken(); /* the dialogs open windows of their own */
+ 
+ 	urldb_load_cookies(nsoption_charp(cookie_file));
+ 
+@@ -2256,7 +2460,9 @@
+ 
+ 	NSLOG(netsurf, INFO, "calling browser_window_create");
+ 
+-	ret = nsurl_create(feurl, &url);
++	/* a path: the file manager opens a page */
++	ret = feurl[0] == '/' ? netsurf_path_to_nsurl(feurl, &url) :
++		nsurl_create(feurl, &url);
+ 	if (ret == NSERROR_OK) {
+ 		ret = browser_window_create(BW_CREATE_HISTORY,
+ 					      url,
+@@ -2270,7 +2476,8 @@
+ 	} else {
+ 		framebuffer_run();
+ 
+-		browser_window_destroy(bw);
++		while (window_list != NULL)
++			browser_window_destroy(window_list->bw);
+ 	}
+ 
+ 	netsurf_exit();
+@@ -2307,6 +2514,7 @@
+ 	fewidth = width;
+ 	feheight = height;
+ 
++	tabs_update();
+ 	for (gw = window_list; gw != NULL; gw = gw->next) {
+ 		resize_normal_browser_window(gw,
+ 				nsoption_int(fb_furniture_size));
+--- a/netsurf/frontends/framebuffer/gui.h
++++ b/netsurf/frontends/framebuffer/gui.h
+@@ -45,6 +45,7 @@
+ 	struct fbtk_widget_s *browser;
+ 	struct fbtk_widget_s *toolbar;
+ 	struct fbtk_widget_s *bottom_right;
++	char title[64];
+ 
+ 	int throbber_index;
+ 
+@@ -55,6 +56,9 @@
+ 
+ extern struct gui_window *window_list;
+ 
++/** The browser's own keys (tabs, address bar), before the focused widget. \return true if it was one */
++bool gui_shortcut(struct nsfb_event_s *event);
++
+ void gui_resize(struct fbtk_widget_s *root, int width, int height);
+ 
+ #endif /* NETSURF_FB_GUI_H */

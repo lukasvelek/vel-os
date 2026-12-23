@@ -1,0 +1,853 @@
+# VEL OS: tools/po-check.py says what is missing
+msgid ""
+msgstr ""
+"Language: he\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Plain text"
+msgstr "טקסט פשוט"
+
+msgid "Untitled"
+msgstr "ללא שם"
+
+msgid "%s - Editor"
+msgstr "%s - עורך"
+
+msgid "Save"
+msgstr "שמירה"
+
+msgid "Cannot write that file."
+msgstr "אי אפשר לכתוב את הקובץ."
+
+msgid "Save As"
+msgstr "שמירה בשם"
+
+msgid "Open"
+msgstr "פתיחה"
+
+msgid "Cannot open that file."
+msgstr "אי אפשר לפתוח את הקובץ."
+
+msgid "Unsaved changes"
+msgstr "שינויים שלא נשמרו"
+
+msgid "Don't save"
+msgstr "לא לשמור"
+
+msgid "Cancel"
+msgstr "ביטול"
+
+msgid "Save changes to %s?"
+msgstr "לשמור את השינויים ב-%s?"
+
+msgid "Save changes to %d file?"
+msgid_plural "Save changes to %d files?"
+msgstr[0] "לשמור את השינויים בקובץ %d?"
+msgstr[1] "לשמור את השינויים ב-%d קבצים?"
+
+msgid "Ln %d, Col %d"
+msgstr "שורה %d, עמודה %d"
+
+msgid "Spaces: %d"
+msgstr "רווחים: %d"
+
+msgid "Tabs"
+msgstr "טאבים"
+
+msgid "Find"
+msgstr "חיפוש"
+
+msgid "Not found."
+msgstr "לא נמצא."
+
+msgid "Find:"
+msgstr "חיפוש:"
+
+msgid "Go to line:"
+msgstr "מעבר לשורה:"
+
+msgid "Done"
+msgstr "סיום"
+
+msgid "The printer did not take it."
+msgstr "המדפסת לא קיבלה את העבודה."
+
+msgid "Sent to the printer (job %d)."
+msgstr "נשלח למדפסת (עבודה %d)."
+
+msgid "Print"
+msgstr "הדפסה"
+
+msgid "Editor"
+msgstr "עורך"
+
+msgid "New"
+msgstr "חדש"
+
+msgid "Open…"
+msgstr "פתיחה…"
+
+msgid "Save As…"
+msgstr "שמירה בשם…"
+
+msgid "Print…"
+msgstr "הדפסה…"
+
+msgid "Close tab"
+msgstr "סגירת לשונית"
+
+msgid "Undo"
+msgstr "ביטול פעולה"
+
+msgid "Redo"
+msgstr "ביצוע מחדש"
+
+msgid "Cut"
+msgstr "גזירה"
+
+msgid "Copy"
+msgstr "העתקה"
+
+msgid "Paste"
+msgstr "הדבקה"
+
+msgid "Select all"
+msgstr "בחירת הכול"
+
+msgid "Find…"
+msgstr "חיפוש…"
+
+msgid "Go to line…"
+msgstr "מעבר לשורה…"
+
+msgid "Line numbers"
+msgstr "מספרי שורות"
+
+msgid "File"
+msgstr "קובץ"
+
+msgid "Edit"
+msgstr "עריכה"
+
+msgid "View"
+msgstr "תצוגה"
+
+msgid "List"
+msgstr "רשימה"
+
+msgid "Grid"
+msgstr "רשת"
+
+msgid "Trash"
+msgstr "אשפה"
+
+msgid "Some of the trash could not be deleted."
+msgstr "חלק מהאשפה לא נמחק."
+
+msgid "Cannot move that to the trash."
+msgstr "אי אפשר להעביר את הפריט לאשפה."
+
+msgid "Delete everything in the trash for good?"
+msgstr "למחוק לצמיתות את כל האשפה?"
+
+msgid "Open the trash, select an entry that was moved there, and make sure its old place is free."
+msgstr "יש לפתוח את האשפה, לבחור פריט שהועבר אליה ולוודא שמקומו הקודם פנוי."
+
+msgid "Move to the trash"
+msgstr "העברה לאשפה"
+
+msgid "Empty the trash"
+msgstr "ריקון האשפה"
+
+msgid "Show the trash"
+msgstr "הצגת האשפה"
+
+msgid "Restore from the trash"
+msgstr "שחזור מהאשפה"
+
+msgid "Actions"
+msgstr "פעולות"
+
+msgid "Files"
+msgstr "קבצים"
+
+msgid "Up"
+msgstr "למעלה"
+
+msgid "Home"
+msgstr "בית"
+
+msgid "Desktop"
+msgstr "שולחן עבודה"
+
+msgid "Documents"
+msgstr "מסמכים"
+
+msgid "Downloads"
+msgstr "הורדות"
+
+msgid "Pictures"
+msgstr "תמונות"
+
+msgid "Music"
+msgstr "מוזיקה"
+
+msgid "Computer"
+msgstr "מחשב"
+
+msgid "Too many tries: wait %ld s"
+msgstr "יותר מדי ניסיונות: יש להמתין %ld שניות"
+
+msgid "Login incorrect"
+msgstr "פרטי הכניסה שגויים"
+
+msgid "Welcome to VEL OS"
+msgstr "ברוכים הבאים ל-VEL OS"
+
+msgid "User name:"
+msgstr "שם משתמש:"
+
+msgid "Password:"
+msgstr "סיסמה:"
+
+msgid "Log in"
+msgstr "כניסה"
+
+msgid "Restart"
+msgstr "הפעלה מחדש"
+
+msgid "Shut down"
+msgstr "כיבוי"
+
+msgid "Volume %d%%"
+msgstr "עוצמה %d%%"
+
+msgid "vol --"
+msgstr "עוצמה --"
+
+msgid "vol %d%%"
+msgstr "עוצמה %d%%"
+
+msgid "Packages…"
+msgstr "חבילות…"
+
+msgid "Log out…"
+msgstr "יציאה…"
+
+msgid "About vel-os"
+msgstr "על vel-os"
+
+msgid "Keyboard shortcuts"
+msgstr "קיצורי מקלדת"
+
+msgid "Settings…"
+msgstr "הגדרות…"
+
+msgid "Force quit…"
+msgstr "סגירה בכפייה…"
+
+msgid "Lock screen"
+msgstr "נעילת המסך"
+
+msgid "Restart…"
+msgstr "הפעלה מחדש…"
+
+msgid "Shut down…"
+msgstr "כיבוי…"
+
+msgid "Log out now? Unsaved work in open windows is lost."
+msgstr "לצאת עכשיו? עבודה שלא נשמרה בחלונות פתוחים תאבד."
+
+msgid "Restart the computer now? Unsaved work in open windows is lost."
+msgstr "להפעיל את המחשב מחדש? עבודה שלא נשמרה בחלונות פתוחים תאבד."
+
+msgid "Shut down the computer now? Unsaved work in open windows is lost."
+msgstr "לכבות את המחשב? עבודה שלא נשמרה בחלונות פתוחים תאבד."
+
+msgid ""
+"Super or Alt+F1: this menu\n"
+"Alt+Tab: the next window\n"
+"Tab, Shift+Tab: the next control\n"
+"Enter: the default button\n"
+"Esc: Cancel, or close a menu\n"
+"Ctrl+Alt+L: lock the screen\n"
+"Ctrl+Alt+Esc: force quit\n"
+"Print Screen: a screenshot\n"
+"In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\n"
+"X cut, C copy, V paste, A all, F find, G go to line"
+msgstr ""
+"Super או Alt+F1: תפריט זה\n"
+"Alt+Tab: החלון הבא\n"
+"Tab, Shift+Tab: הפקד הבא\n"
+"Enter: כפתור ברירת המחדל\n"
+"Esc: ביטול או סגירת תפריט\n"
+"Ctrl+Alt+L: נעילת המסך\n"
+"Ctrl+Alt+Esc: סגירה בכפייה\n"
+"Print Screen: צילום מסך\n"
+"ביישומים, עם Ctrl: N חדש, O פתיחה, S שמירה, W סגירה, Z ביטול, Y ביצוע מחדש,\n"
+"X גזירה, C העתקה, V הדבקה, A הכול, F חיפוש, G מעבר לשורה"
+
+msgid "Force quit %s? Its unsaved work is lost."
+msgstr "לסגור את %s בכפייה? עבודה שלא נשמרה תאבד."
+
+msgid "Force quit"
+msgstr "סגירה בכפייה"
+
+msgid "No window has the keys: click the one to quit first."
+msgstr "אין חלון פעיל: יש ללחוץ קודם על החלון לסגירה."
+
+msgid "Packages…  (checked %s)"
+msgstr "חבילות…  (נבדק %s)"
+
+msgid "No system update signed since %s"
+msgstr "אין עדכון מערכת חתום מאז %s"
+
+msgid "System update %s available"
+msgstr "עדכון מערכת %s זמין"
+
+msgid "Packages…  (update %s)"
+msgstr "חבילות…  (עדכון %s)"
+
+msgid "%s %d %s"
+msgstr "%s %d %s"
+
+msgid "Mon"
+msgstr "ב׳"
+
+msgid "Tue"
+msgstr "ג׳"
+
+msgid "Wed"
+msgstr "ד׳"
+
+msgid "Thu"
+msgstr "ה׳"
+
+msgid "Fri"
+msgstr "ו׳"
+
+msgid "Sat"
+msgstr "ש׳"
+
+msgid "Sun"
+msgstr "א׳"
+
+msgid "Jan"
+msgstr "ינו׳"
+
+msgid "Feb"
+msgstr "פבר׳"
+
+msgid "Mar"
+msgstr "מרץ"
+
+msgid "Apr"
+msgstr "אפר׳"
+
+msgid "May"
+msgstr "מאי"
+
+msgid "Jun"
+msgstr "יוני"
+
+msgid "Jul"
+msgstr "יולי"
+
+msgid "Aug"
+msgstr "אוג׳"
+
+msgid "Sep"
+msgstr "ספט׳"
+
+msgid "Oct"
+msgstr "אוק׳"
+
+msgid "Nov"
+msgstr "נוב׳"
+
+msgid "Dec"
+msgstr "דצמ׳"
+
+msgid "January"
+msgstr "ינואר"
+
+msgid "February"
+msgstr "פברואר"
+
+msgid "March"
+msgstr "מרץ"
+
+msgid "April"
+msgstr "אפריל"
+
+msgid "May "
+msgstr "מאי"
+
+msgid "June"
+msgstr "יוני"
+
+msgid "July"
+msgstr "יולי"
+
+msgid "August"
+msgstr "אוגוסט"
+
+msgid "September"
+msgstr "ספטמבר"
+
+msgid "October"
+msgstr "אוקטובר"
+
+msgid "November"
+msgstr "נובמבר"
+
+msgid "December"
+msgstr "דצמבר"
+
+msgid "Mo"
+msgstr "ב׳"
+
+msgid "Tu"
+msgstr "ג׳"
+
+msgid "We"
+msgstr "ד׳"
+
+msgid "Th"
+msgstr "ה׳"
+
+msgid "Fr"
+msgstr "ו׳"
+
+msgid "Sa"
+msgstr "ש׳"
+
+msgid "Su"
+msgstr "א׳"
+
+msgid "Calendar"
+msgstr "לוח שנה"
+
+msgid "New window"
+msgstr "חלון חדש"
+
+msgid "Show all windows"
+msgstr "הצגת כל החלונות"
+
+msgid "✓ Keep in dock"
+msgstr "✓ השארה במעגן"
+
+msgid "Keep in dock"
+msgstr "השארה במעגן"
+
+msgid "✓ Open at login"
+msgstr "✓ פתיחה בכניסה"
+
+msgid "Open at login"
+msgstr "פתיחה בכניסה"
+
+msgid "Quit"
+msgstr "יציאה מהיישום"
+
+msgid "Runs in background: %.24s"
+msgstr "רץ ברקע: %.24s"
+
+msgid "%.*s quit unexpectedly"
+msgstr "%.*s נסגר באופן לא צפוי"
+
+msgid "Log out %s…"
+msgstr "יציאה של %s…"
+
+msgid "Desktop picture"
+msgstr "תמונת רקע"
+
+msgid "no network card"
+msgstr "אין כרטיס רשת"
+
+msgid "Network"
+msgstr "רשת"
+
+msgid "That address was not accepted (card name, ADDRESS/PREFIX, gateway)."
+msgstr "הכתובת לא התקבלה (שם כרטיס, כתובת/קידומת, שער)."
+
+msgid "No such card."
+msgstr "אין כרטיס כזה."
+
+msgid "Full name"
+msgstr "שם מלא"
+
+msgid "That name can't be stored (no colons)."
+msgstr "אי אפשר לשמור את השם (ללא נקודתיים)."
+
+msgid "Password"
+msgstr "סיסמה"
+
+msgid "The password is changed."
+msgstr "הסיסמה שונתה."
+
+msgid "The current password is wrong, or the new ones differ."
+msgstr "הסיסמה הנוכחית שגויה, או שהחדשות אינן זהות."
+
+msgid "Change password"
+msgstr "שינוי סיסמה"
+
+msgid "Current password"
+msgstr "סיסמה נוכחית"
+
+msgid "New password, twice"
+msgstr "סיסמה חדשה, פעמיים"
+
+msgid "Change"
+msgstr "שינוי"
+
+msgid "made when remote login is first turned on"
+msgstr "ייווצר בהפעלה הראשונה של כניסה מרחוק"
+
+msgid "none"
+msgstr "אין"
+
+msgid "Display"
+msgstr "תצוגה"
+
+msgid "Appearance"
+msgstr "מראה"
+
+msgid "Language"
+msgstr "שפה"
+
+msgid "Keyboard"
+msgstr "מקלדת"
+
+msgid "Mouse"
+msgstr "עכבר"
+
+msgid "Sound"
+msgstr "קול"
+
+msgid "Sharing"
+msgstr "שיתוף"
+
+msgid "Users"
+msgstr "משתמשים"
+
+msgid "Login items"
+msgstr "פריטי כניסה"
+
+msgid "About"
+msgstr "על המערכת"
+
+msgid "Slate"
+msgstr "צפחה"
+
+msgid "Blue"
+msgstr "כחול"
+
+msgid "Green"
+msgstr "ירוק"
+
+msgid "Black"
+msgstr "שחור"
+
+msgid "Choose…"
+msgstr "בחירה…"
+
+msgid "None"
+msgstr "ללא"
+
+msgid "Dark"
+msgstr "כהה"
+
+msgid "Light"
+msgstr "בהיר"
+
+msgid "High contrast"
+msgstr "ניגודיות גבוהה"
+
+msgid "Never"
+msgstr "אף פעם"
+
+msgid "1 min"
+msgstr "דקה"
+
+msgid "5 min"
+msgstr "5 דק׳"
+
+msgid "15 min"
+msgstr "15 דק׳"
+
+msgid "Use my language there too"
+msgstr "שימוש בשפה שלי גם שם"
+
+msgid "no sound server"
+msgstr "אין שרת קול"
+
+msgid "Use this address"
+msgstr "שימוש בכתובת זו"
+
+msgid "Use DHCP"
+msgstr "שימוש ב-DHCP"
+
+msgid "Change password…"
+msgstr "שינוי סיסמה…"
+
+msgid "%ux%u (the largest is %ux%u)"
+msgstr "%ux%u (הגדול ביותר %ux%u)"
+
+msgid "Prague"
+msgstr "פראג"
+
+msgid "London"
+msgstr "לונדון"
+
+msgid "New York"
+msgstr "ניו יורק"
+
+msgid "Remove"
+msgstr "הסרה"
+
+msgid "Add"
+msgstr "הוספה"
+
+msgid "On"
+msgstr "פועל"
+
+msgid "Off"
+msgstr "כבוי"
+
+msgid "Screen"
+msgstr "מסך"
+
+msgid "Resolution"
+msgstr "רזולוציה"
+
+msgid "Scale and text size"
+msgstr "קנה מידה וגודל טקסט"
+
+msgid "Desktop colour"
+msgstr "צבע רקע"
+
+msgid "Theme"
+msgstr "ערכת נושא"
+
+msgid "Hide the dock automatically"
+msgstr "הסתרת המעגן אוטומטית"
+
+msgid "Lock the screen after"
+msgstr "נעילת המסך אחרי"
+
+msgid "Language, from the next login"
+msgstr "שפה, מהכניסה הבאה"
+
+msgid "Login screen"
+msgstr "מסך הכניסה"
+
+msgid "Layout"
+msgstr "פריסה"
+
+msgid "Key repeat delay"
+msgstr "השהיית חזרת מקשים"
+
+msgid "Key repeat interval"
+msgstr "מרווח חזרת מקשים"
+
+msgid "Pointer speed"
+msgstr "מהירות המצביע"
+
+msgid "Double-click speed"
+msgstr "מהירות לחיצה כפולה"
+
+msgid "Natural scrolling"
+msgstr "גלילה טבעית"
+
+msgid "Volume"
+msgstr "עוצמה"
+
+msgid "Status"
+msgstr "מצב"
+
+msgid "Card and address/prefix"
+msgstr "כרטיס וכתובת/קידומת"
+
+msgid "Gateway and DNS"
+msgstr "שער ו-DNS"
+
+msgid "Apply"
+msgstr "החלה"
+
+msgid "Remote login (SSH, keys only)"
+msgstr "כניסה מרחוק (SSH, מפתחות בלבד)"
+
+msgid "Host key"
+msgstr "מפתח המחשב"
+
+msgid "Firewall"
+msgstr "חומת אש"
+
+msgid "Ports open to others"
+msgstr "יציאות פתוחות לאחרים"
+
+msgid "Add a program"
+msgstr "הוספת תוכנית"
+
+msgid "Allow in background"
+msgstr "הרשאה לפעול ברקע"
+
+msgid "System"
+msgstr "מערכת"
+
+msgid "Kernel"
+msgstr "ליבה"
+
+msgid "Memory"
+msgstr "זיכרון"
+
+msgid "Time zone"
+msgstr "אזור זמן"
+
+msgid "Settings"
+msgstr "הגדרות"
+
+msgid "No"
+msgstr "לא"
+
+msgid "OK"
+msgstr "אישור"
+
+msgid "Yes"
+msgstr "כן"
+
+msgid "Printer (ipp://host/path):"
+msgstr "מדפסת (ipp://host/path):"
+
+msgid "That file exists. Replace it?"
+msgstr "הקובץ קיים. להחליף אותו?"
+
+msgid "Archives"
+msgstr "ארכיונים"
+
+msgid "Calculator"
+msgstr "מחשבון"
+
+msgid "Disk usage"
+msgstr "שימוש בדיסק"
+
+msgid "Logs"
+msgstr "יומנים"
+
+msgid "Paint"
+msgstr "ציור"
+
+msgid "Search"
+msgstr "חיפוש"
+
+msgid "Store"
+msgstr "חנות"
+
+msgid "Tasks"
+msgstr "משימות"
+
+msgid "Terminal"
+msgstr "מסוף"
+
+msgid "Web browser"
+msgstr "דפדפן"
+
+msgid "button"
+msgstr "כפתור"
+
+msgid "switch"
+msgstr "מתג"
+
+msgid "slider"
+msgstr "מחוון"
+
+msgid "password field"
+msgstr "שדה סיסמה"
+
+msgid "text field"
+msgstr "שדה טקסט"
+
+msgid "list"
+msgstr "רשימה"
+
+msgid "star"
+msgstr "כוכבית"
+
+msgid "empty"
+msgstr "ריק"
+
+msgid "space"
+msgstr "רווח"
+
+msgid "new line"
+msgstr "שורה חדשה"
+
+msgid "Text"
+msgstr "טקסט"
+
+msgid "Screen reader (Ctrl+Alt+S)"
+msgstr "קורא מסך (Ctrl+Alt+S)"
+
+msgid "Welcome"
+msgstr "ברוכים הבאים"
+
+msgid "Keyboard and time"
+msgstr "מקלדת ושעון"
+
+msgid "Your account"
+msgstr "החשבון שלך"
+
+msgid "Larger text"
+msgstr "טקסט גדול יותר"
+
+msgid "Try it here"
+msgstr "אפשר לנסות כאן"
+
+msgid "Short: 8 characters or more are safer"
+msgstr "קצרה: 8 תווים או יותר בטוחים יותר"
+
+msgid "Good"
+msgstr "טובה"
+
+msgid "Strong"
+msgstr "חזקה"
+
+msgid "User name"
+msgstr "שם משתמש"
+
+msgid "Password again"
+msgstr "הסיסמה שוב"
+
+msgid "All of this can be changed in Settings later."
+msgstr "את כל אלה אפשר לשנות אחר כך בהגדרות."
+
+msgid "Next"
+msgstr "הבא"
+
+msgid "The full name can't have : or ,"
+msgstr "השם המלא לא יכול להכיל : או ,"
+
+msgid "The user name: a small letter, then small letters, digits, - or _"
+msgstr "שם המשתמש: אות לטינית קטנה, ואז אותיות קטנות, ספרות, - או _"
+
+msgid "That user name is taken"
+msgstr "שם המשתמש הזה תפוס"
+
+msgid "The account needs a password"
+msgstr "לחשבון דרושה סיסמה"
+
+msgid "The passwords differ"
+msgstr "הסיסמאות שונות"
+
+msgid "The account could not be made"
+msgstr "לא ניתן היה ליצור את החשבון"
+
+msgid "Keyboard layout"
+msgstr "פריסת מקלדת"
+
+msgid "Back"
+msgstr "חזרה"
+
+msgid "Apps that may use the network"
+msgstr "יישומים שמותר להם להשתמש ברשת"

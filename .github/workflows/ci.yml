@@ -12,7 +12,7 @@ permissions:
 env:
   PACKAGES: >-
     clang lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
-    mtools e2fsprogs openssl tzdata python3 perl lbzip2 bzip2 xz-utils unzip rsync pkgconf gettext locales openssh-client
+    mtools e2fsprogs openssl tzdata python3 perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client
 jobs:
   ports:
     if: github.event_name != 'push'
@@ -44,6 +44,7 @@ jobs:
         run: sh tools/ci-ports.sh 3600
       - run: make -j"$(nproc)"
       - run: make test
+      - run: make test-linux
       - run: make test-headless
       - uses: actions/upload-artifact@v4
         if: failure()

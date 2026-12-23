@@ -98,4 +98,16 @@ while True:
             # the events go to the mouse that was polled last, which is the new one
             command('input-send-event',
                     events=[{'type': 'rel', 'data': {'axis': 'x', 'value': 5}}])
+    if b'test: plug a network card in' in log:  # USB Ethernet (M29), on a network of its own
+        print('test-host: network card:', command('netdev_add', type='user', id='usbnet', net='10.0.5.0/24',
+              guestfwd=[{'str': 'tcp:10.0.5.100:80-cmd:sh tools/http-test.sh'}]),
+              command('device_add', driver='usb-net', id='hotnet', bus='xhci.0', port='5', netdev='usbnet'), flush=True)
+        log = log.replace(b'test: plug a network card in', b'')
+    if b'test: unplug the network card' in log:
+        print('test-host: unplugged the network card:', command('device_del', id='hotnet'), flush=True)
+        for _ in range(50):
+            if 'return' in command('netdev_del', id='usbnet'):
+                break
+            time.sleep(0.1)
+        log = log.replace(b'test: unplug the network card', b'')
     log = log[-4096:]  # enough to hold a marker split across reads

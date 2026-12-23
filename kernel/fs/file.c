@@ -103,7 +103,7 @@ static const struct file_ops vnode_ops = { .read = vnode_read, .write = vnode_wr
 struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t *err)
 {
     uint64_t mode = flags & O_ACCMODE;
-    struct vnode *v = vfs_lookup(path);
+    struct vnode *v = flags & O_NOFOLLOW ? vfs_lookup_link(path) : vfs_lookup(path);
     bool created = false;
 
     if (v != NULL && (flags & O_CREAT) && (flags & O_EXCL))
@@ -122,6 +122,8 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
     uint32_t want = mode == O_RDONLY ? VFS_R : mode == O_WRONLY ? VFS_W : VFS_R | VFS_W;
     if (*err == 0 && mode == O_ACCMODE)
         *err = -EINVAL;
+    else if (*err == 0 && v->type == VFS_LINK) // only with O_NOFOLLOW
+        *err = -ELOOP;
     else if (*err == 0 && !created && !vfs_permitted(v, want))
         *err = -EACCES; // a file this call made opens as asked, whatever its mode (POSIX)
     else if (*err == 0 && v->type == VFS_DIR && mode != O_RDONLY)

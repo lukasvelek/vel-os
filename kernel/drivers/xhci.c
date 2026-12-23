@@ -116,6 +116,7 @@ struct usb_dev {
     uint8_t *in;
     struct ring *ep[32];        // by DCI; 1 is endpoint 0
     bool gone;                  // unplugged: transfers fail at once (and ones waiting end)
+    bool released;              // and the controller is done with its memory
     // hubs: the status change endpoint's descriptor, the ports that reported a change (bit n:
     // port n; set in IRQ context), and the device on each port
     uint8_t hub_ep[7];
@@ -336,6 +337,11 @@ int64_t usb_bulk(struct usb_dev *u, int dci, uint64_t phys, uint32_t len)
     return cc == CC_SUCCESS || cc == CC_SHORT ? (int64_t)(len - r->residual) : -EIO;
 }
 
+bool usb_gone(struct usb_dev *u)
+{
+    return __atomic_load_n(&u->released, __ATOMIC_ACQUIRE);
+}
+
 // a halted endpoint (it answered STALL): Reset Endpoint, then its dequeue pointer past what was
 // queued (the rest of the failed TD), and for all but endpoint 0 the device's halt cleared too
 // (xHCI 4.6.8, USB 2.0 9.4.5), so the next transfer works
@@ -508,14 +514,27 @@ static struct usb_dev *enumerate(struct xhci *x, struct usb_dev *parent, uint8_t
     uint16_t vendor = buf[8] | buf[9] << 8, product = buf[10] | buf[11] << 8;
 
     step = "configuration";
-    if (usb_control(u, 0x80, 6, 0x200, 0, 9, buf_phys) < 0)
-        goto fail;
-    uint32_t total = buf[2] | buf[3] << 8;
-    if (total > PAGE_SIZE)
-        total = PAGE_SIZE;
-    uint8_t config = buf[5];
-    if (usb_control(u, 0x80, 6, 0x200, 0, total, buf_phys) < 0
-        || usb_control(u, 0x00, 9, config, 0, 0, 0) < 0)
+    // the first configuration, but of a network card's several the one with CDC-ECM (the first may be Windows' RNDIS)
+    uint32_t total = 0;
+    int configs = buf[4] == 2 ? buf[17] : 1;
+    for (int c = 0; c < configs && c < 8; c++)
+    {
+        if (usb_control(u, 0x80, 6, (uint16_t)(0x200 | c), 0, 9, buf_phys) < 0)
+            goto fail;
+        total = buf[2] | buf[3] << 8;
+        if (total > PAGE_SIZE)
+            total = PAGE_SIZE;
+        if (usb_control(u, 0x80, 6, (uint16_t)(0x200 | c), 0, total, buf_phys) < 0)
+            goto fail;
+        bool ecm = false;
+        for (const uint8_t *p = buf; p + 9 <= buf + total && p[0] >= 2; p += p[0])
+            ecm |= p[1] == 4 && p[5] == 2 && p[6] == 6;
+        if (ecm)
+            break;
+        if (c == configs - 1 && c > 0) // none has it: the first after all
+            configs = 1, c = -1;
+    }
+    if (total < 9 || usb_control(u, 0x00, 9, buf[5], 0, 0, 0) < 0)
         goto fail;
 
     // the configuration stays in buf, which the class driver may keep reading during its probe
@@ -540,6 +559,8 @@ static struct usb_dev *enumerate(struct xhci *x, struct usb_dev *parent, uint8_t
                 driver = "hid";
             else if (usb_storage_probe(u, p, end) == 0)
                 driver = "storage";
+            else if (usb_net_probe(u, p, end) == 0)
+                driver = "network";
             else
                 continue;
             break;
@@ -590,6 +611,7 @@ static void detach(struct usb_dev *u)
             if (u->ep[i]->report != NULL)
                 pmm_free(u->ep[i]->buf); // usb_poll's buffer is the controller's from then on
         }
+    __atomic_store_n(&u->released, true, __ATOMIC_RELEASE);
     kprintf("usb: port %s: unplugged\n", u->path);
 }
 

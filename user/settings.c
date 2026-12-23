@@ -52,7 +52,7 @@ static void picture_chosen(const char *path, void *ctx) { (void)ctx; keep("wallp
 static void on_picture(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    vui_file_dialog("Desktop picture", false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
+    vui_file_dialog(_("Desktop picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
 }
 static void on_no_picture(vui_widget *w, void *ctx) { (void)w, (void)ctx; keep("wallpaper-image", ""); }
 
@@ -68,10 +68,9 @@ static void net_refresh(void)
         strcat(text, line);
     if (f)
         fclose(f);
-    for (char *p = text; *p; p++) // one line in the label
-        if (*p == '\n')
-            *p = ';';
-    vui_label_set_text(net_status, text[0] ? text : "no network card");
+    if (text[0])
+        text[strlen(text) - 1] = '\0'; // a line for each card, without the last line's end
+    vui_label_set_text(net_status, text[0] ? text : _("no network card"));
 }
 
 // runs a program with `input` on its stdin; its exit status, or -1
@@ -104,7 +103,7 @@ static void on_net_apply(vui_widget *w, void *ctx)
     char *argv[] = { "/bin/netconf", (char *)vui_textbox_text(net_card), (char *)vui_textbox_text(net_addr),
                      (char *)vui_textbox_text(net_gw), dns[0] ? (char *)dns : NULL, NULL };
     if (run(argv, NULL) != 0)
-        vui_message_box("Network", "That address was not accepted (card name, ADDRESS/PREFIX, gateway).");
+        vui_message_box(_("Network"), _("That address was not accepted (card name, ADDRESS/PREFIX, gateway)."));
     net_refresh();
 }
 
@@ -113,7 +112,7 @@ static void on_net_dhcp(vui_widget *w, void *ctx)
     (void)w, (void)ctx;
     char *argv[] = { "/bin/netconf", (char *)vui_textbox_text(net_card), "dhcp", NULL };
     if (run(argv, NULL) != 0)
-        vui_message_box("Network", "No such card.");
+        vui_message_box(_("Network"), _("No such card."));
     net_refresh();
 }
 
@@ -126,7 +125,7 @@ static void on_full_name(vui_widget *w, void *ctx)
     (void)w, (void)ctx;
     char *argv[] = { "/bin/passwd", "-f", (char *)vui_textbox_text(full_name), NULL };
     if (run(argv, NULL) != 0)
-        vui_message_box("Full name", "That name can't be stored (no colons).");
+        vui_message_box(_("Full name"), _("That name can't be stored (no colons)."));
 }
 
 static void on_pw_change(vui_widget *w, void *ctx)
@@ -139,12 +138,12 @@ static void on_pw_change(vui_widget *w, void *ctx)
     memset(input, 0, sizeof(input));
     if (status == 0)
     {
-        vui_message_box("Password", "The password is changed.");
+        vui_message_box(_("Password"), _("The password is changed."));
         vui_window_close(pw_win);
         pw_win = NULL;
     }
     else
-        vui_message_box("Password", "The current password is wrong, or the new ones differ.");
+        vui_message_box(_("Password"), _("The current password is wrong, or the new ones differ."));
 }
 
 static void on_password(vui_widget *w, void *ctx)
@@ -152,25 +151,25 @@ static void on_password(vui_widget *w, void *ctx)
     (void)w, (void)ctx;
     if (pw_win)
         return;
-    pw_win = vui_window_new("Change password", 0, 0);
+    pw_win = vui_window_new(_("Change password"), 0, 0);
     if (pw_win == NULL)
         return;
     vui_widget *root = vui_root(pw_win);
-    vui_label(root, "Current password");
+    vui_label(root, _("Current password"));
     pw_old = vui_textbox(root, 24);
-    vui_label(root, "New password, twice");
+    vui_label(root, _("New password, twice"));
     pw_new = vui_textbox(root, 24);
     pw_again = vui_textbox(root, 24);
     vui_textbox_set_password(pw_old, true);
     vui_textbox_set_password(pw_new, true);
     vui_textbox_set_password(pw_again, true);
-    vui_button_set_default(vui_button(root, "Change", on_pw_change, NULL));
+    vui_button_set_default(vui_button(root, _("Change"), on_pw_change, NULL));
 }
 
 // Sharing (M55d, M56): remote login is the service "ssh", whose port the firewall opens while it runs
 static vui_widget *sharing_login, *sharing_key, *sharing_firewall, *sharing_ports; // NULL: not on the page
 
-static void first_line(const char *path, const char *start, char *out, size_t size) // the lines beginning with start, joined
+static void first_line(const char *path, const char *start, char *out, size_t size) // the lines beginning with start, joined; a long list goes on in the next line
 {
     char line[256];
     FILE *f = fopen(path, "r");
@@ -180,7 +179,10 @@ static void first_line(const char *path, const char *start, char *out, size_t si
         line[strcspn(line, "\n")] = '\0';
         size_t len = strlen(out);
         if (strncmp(line, start, strlen(start)) == 0)
-            snprintf(out + len, size - len, "%s%s", len ? ", " : "", line + strlen(start));
+        {
+            const char *last = strrchr(out, '\n');
+            snprintf(out + len, size - len, "%s%s", len == 0 ? "" : strlen(last ? last : out) > 30 ? ",\n" : ", ", line + strlen(start));
+        }
     }
     if (f)
         fclose(f);
@@ -196,7 +198,13 @@ static void sharing_refresh(vui_window *win, void *ctx)
     if (sharing_key)
     {
         first_line("/run/ssh-fingerprint", "Fingerprint: ", text, sizeof(text));
-        vui_label_set_text(sharing_key, text[0] ? text : "made when remote login is first turned on");
+        size_t len = strlen(text);
+        if (len > 28 && len + 1 < sizeof(text)) // "SHA256:" and 43 characters: two lines
+        {
+            memmove(text + 29, text + 28, len - 28 + 1);
+            text[28] = '\n';
+        }
+        vui_label_set_text(sharing_key, text[0] ? text : _("made when remote login is first turned on"));
     }
     if (sharing_firewall)
     {
@@ -207,8 +215,8 @@ static void sharing_refresh(vui_window *win, void *ctx)
     {
         first_line("/proc/net/firewall", "service ", ports, sizeof(ports));
         first_line("/proc/net/firewall", "allow ", more, sizeof(more));
-        snprintf(text, sizeof(text), "%s%s%s", ports, ports[0] && more[0] ? ", " : "", more);
-        vui_label_set_text(sharing_ports, text[0] ? text : "none");
+        snprintf(text, sizeof(text), "%s%s%s", ports, ports[0] && more[0] ? ",\n" : "", more);
+        vui_label_set_text(sharing_ports, text[0] ? text : _("none"));
     }
 }
 
@@ -226,9 +234,10 @@ static void on_firewall(vui_widget *w, void *ctx)
 
 // ---- rows and sections ----
 
-enum { DISPLAY, APPEARANCE, KEYBOARD, MOUSE, SOUND, NETWORK, SHARING, USERS, LOGIN, ABOUT, NSECTIONS };
-static const char *const section_names[NSECTIONS] = { "Display", "Appearance", "Keyboard", "Mouse", "Sound", "Network",
-                                                      "Sharing", "Users", "Login items", "About" };
+enum { DISPLAY, APPEARANCE, LANGUAGE, KEYBOARD, MOUSE, SOUND, NETWORK, SHARING, USERS, LOGIN, ABOUT, NSECTIONS };
+static const char *const section_names[NSECTIONS] = { N_("Display"), N_("Appearance"), N_("Language"), N_("Keyboard"),
+                                                      N_("Mouse"), N_("Sound"), N_("Network"), N_("Sharing"), N_("Users"),
+                                                      N_("Login items"), N_("About") };
 
 static unsigned screen_w, screen_h, boot_w, boot_h;
 
@@ -253,33 +262,58 @@ static void row_scale(vui_widget *r)
 
 static void row_colour(vui_widget *r)
 {
-    vui_button(r, "Slate", on_wallpaper, "2B3038");
-    vui_button(r, "Blue", on_wallpaper, "204060");
-    vui_button(r, "Green", on_wallpaper, "205040");
-    vui_button(r, "Black", on_wallpaper, "000000");
+    vui_button(r, _("Slate"), on_wallpaper, "2B3038");
+    vui_button(r, _("Blue"), on_wallpaper, "204060");
+    vui_button(r, _("Green"), on_wallpaper, "205040");
+    vui_button(r, _("Black"), on_wallpaper, "000000");
 }
 
 static void row_picture(vui_widget *r)
 {
-    vui_button(r, "Choose…", on_picture, NULL);
-    vui_button(r, "None", on_no_picture, NULL);
+    vui_button(r, _("Choose…"), on_picture, NULL);
+    vui_button(r, _("None"), on_no_picture, NULL);
 }
 
 static void row_theme(vui_widget *r)
 {
-    vui_button(r, "Dark", on_theme, "dark");
-    vui_button(r, "Light", on_theme, "light");
-    vui_button(r, "High contrast", on_theme, "contrast"); // M37e
+    vui_button(r, _("Dark"), on_theme, "dark");
+    vui_button(r, _("Light"), on_theme, "light");
+    vui_button(r, _("High contrast"), on_theme, "contrast"); // M37e
 }
+static void on_reader(vui_widget *w, void *ctx) { (void)ctx; keep_int("reader", vui_checkbox_checked(w)); }
+static void row_reader(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("reader", 0) == 1, on_reader, NULL); } // M64
 static void row_autohide(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("dock-autohide", 0) == 1, on_autohide, NULL); }
 
 static void row_lock(vui_widget *r)
 {
-    vui_button(r, "Never", on_lock_idle, "0");
-    vui_button(r, "1 min", on_lock_idle, "60");
-    vui_button(r, "5 min", on_lock_idle, "300");
-    vui_button(r, "15 min", on_lock_idle, "900");
+    vui_button(r, _("Never"), on_lock_idle, "0");
+    vui_button(r, _("1 min"), on_lock_idle, "60");
+    vui_button(r, _("5 min"), on_lock_idle, "300");
+    vui_button(r, _("15 min"), on_lock_idle, "900");
 }
+
+// M63: the languages /usr/share/locale has, by their own names
+static void on_language(vui_widget *w, void *code) { (void)w; keep("language", code); }
+static void on_language_login(vui_widget *w, void *ctx) // /etc/locale is the greeter's, and of users who chose none
+{
+    (void)w, (void)ctx;
+    char code[4], path[PATH_MAX], cmd[PATH_MAX + 40];
+    vel_setting("language", code, sizeof(code), "en");
+    FILE *f = vel_settings_path(path, sizeof(path), "vel/locale") ? fopen(path, "w") : NULL;
+    if (f == NULL)
+        return;
+    fprintf(f, "%s\n", code);
+    if (fclose(f) == 0 && snprintf(cmd, sizeof(cmd), "vauth /usr/bin/cp %s /etc/locale", path) < (int)sizeof(cmd))
+        wm_spawn(cmd);
+}
+
+static void row_language(vui_widget *r)
+{
+    vui_button(r, "English", on_language, "en");
+    vui_button(r, "Čeština", on_language, "cs");
+    vui_button(r, "עברית", on_language, "he");
+}
+static void row_language_login(vui_widget *r) { vui_button(r, _("Use my language there too"), on_language_login, NULL); }
 
 static void row_layout(vui_widget *r)
 {
@@ -297,7 +331,7 @@ static void row_volume(vui_widget *r)
 {
     int v = sound_master();
     if (v < 0)
-        vui_label(r, "no sound server");
+        vui_label(r, _("no sound server"));
     else
         vui_slider(r, 0, 100, v, on_volume, NULL);
 }
@@ -328,8 +362,8 @@ static void row_net_gateway(vui_widget *r)
 
 static void row_net_buttons(vui_widget *r)
 {
-    vui_button(r, "Use this address", on_net_apply, NULL);
-    vui_button(r, "Use DHCP", on_net_dhcp, NULL);
+    vui_button(r, _("Use this address"), on_net_apply, NULL);
+    vui_button(r, _("Use DHCP"), on_net_dhcp, NULL);
 }
 
 static void row_full_name(vui_widget *r)
@@ -338,10 +372,10 @@ static void row_full_name(vui_widget *r)
     full_name = vui_textbox(r, 20);
     if (pw && pw->pw_gecos)
         vui_textbox_set_text(full_name, pw->pw_gecos);
-    vui_button(r, "Save", on_full_name, NULL);
+    vui_button(r, _("Save"), on_full_name, NULL);
 }
 
-static void row_password(vui_widget *r) { vui_button(r, "Change password…", on_password, NULL); }
+static void row_password(vui_widget *r) { vui_button(r, _("Change password…"), on_password, NULL); }
 
 static void row_system(vui_widget *r)
 {
@@ -384,16 +418,16 @@ static void row_memory(vui_widget *r)
 static void row_screen(vui_widget *r)
 {
     char text[64];
-    snprintf(text, sizeof(text), "%ux%u (the largest is %ux%u)", screen_w, screen_h, boot_w, boot_h);
+    snprintf(text, sizeof(text), _("%ux%u (the largest is %ux%u)"), screen_w, screen_h, boot_w, boot_h);
     vui_label(r, text);
 }
 
 static void row_zone(vui_widget *r)
 {
     vui_button(r, "UTC", on_zone, "UTC0");
-    vui_button(r, "Prague", on_zone, "CET-1CEST,M3.5.0,M10.5.0/3");
-    vui_button(r, "London", on_zone, "GMT0BST,M3.5.0/1,M10.5.0");
-    vui_button(r, "New York", on_zone, "EST5EDT,M3.2.0,M11.1.0");
+    vui_button(r, _("Prague"), on_zone, "CET-1CEST,M3.5.0,M10.5.0/3");
+    vui_button(r, _("London"), on_zone, "GMT0BST,M3.5.0/1,M10.5.0");
+    vui_button(r, _("New York"), on_zone, "EST5EDT,M3.2.0,M11.1.0");
 }
 
 // ---- login items and background items (M53b, session.h) ----
@@ -433,16 +467,16 @@ static void row_login_items(vui_widget *r)
     {
         vui_widget *item = vui_hbox(list);
         vui_expand(vui_label(item, login_lines[i]));
-        vui_button(item, "Remove", on_login_remove, (void *)i);
+        vui_button(item, _("Remove"), on_login_remove, (void *)i);
     }
     if (n == 0)
-        vui_label(list, "None");
+        vui_label(list, _("None"));
 }
 
 static void row_login_add(vui_widget *r)
 {
     login_new = vui_textbox(r, 16);
-    vui_button(r, "Add", on_login_add, NULL);
+    vui_button(r, _("Add"), on_login_add, NULL);
 }
 
 static void row_background(vui_widget *r)
@@ -453,10 +487,39 @@ static void row_background(vui_widget *r)
     {
         vui_widget *item = vui_hbox(list);
         vui_expand(vui_label(item, bg_names[i]));
-        vui_button(item, bg_on[i] ? "On" : "Off", on_background_switch, (void *)i);
+        vui_button(item, bg_on[i] ? _("On") : _("Off"), on_background_switch, (void *)i);
     }
     if (n == 0)
-        vui_label(list, "None");
+        vui_label(list, _("None"));
+}
+
+// M54c: the installed apps that declare the network permission; without it velrun refuses them sockets from their next start
+static struct vui_bundle apps[32];
+
+static void on_app_network(vui_widget *w, void *ctx)
+{
+    const char *id = apps[(long)ctx].id;
+    app_network(id, !app_network(id, -1));
+    vui_timer(w->win, 1, false, reshow, NULL);
+}
+
+static void row_app_network(vui_widget *r)
+{
+    vui_widget *list = vui_vbox(r);
+    int n = vui_bundles(apps, 32), shown = 0;
+    for (long i = 0; i < n; i++)
+    {
+        char words[132];
+        snprintf(words, sizeof(words), " %s ", apps[i].permissions);
+        if (strstr(words, " network ") == NULL)
+            continue;
+        vui_widget *item = vui_hbox(list);
+        vui_expand(vui_label(item, apps[i].name));
+        vui_button(item, app_network(apps[i].id, -1) ? _("On") : _("Off"), on_app_network, (void *)i);
+        shown++;
+    }
+    if (shown == 0)
+        vui_label(list, _("None"));
 }
 
 static const struct row {
@@ -464,22 +527,24 @@ static const struct row {
     const char *label;
     void (*make)(vui_widget *row);
 } rows[] = {
-    { DISPLAY, "Screen", row_screen }, { DISPLAY, "Resolution", row_resolution }, { DISPLAY, "Scale and text size", row_scale },
-    { DISPLAY, "Desktop colour", row_colour }, { DISPLAY, "Desktop picture", row_picture },
-    { APPEARANCE, "Theme", row_theme }, { APPEARANCE, "Hide the dock automatically", row_autohide },
-    { APPEARANCE, "Lock the screen after", row_lock },
-    { KEYBOARD, "Layout", row_layout }, { KEYBOARD, "Key repeat delay", row_delay }, { KEYBOARD, "Key repeat interval", row_rate },
-    { MOUSE, "Pointer speed", row_speed }, { MOUSE, "Double-click speed", row_double }, { MOUSE, "Natural scrolling", row_natural },
-    { SOUND, "Volume", row_volume },
-    { NETWORK, "Status", row_net_status }, { NETWORK, "Card and address/prefix", row_net_address },
-    { NETWORK, "Gateway and DNS", row_net_gateway }, { NETWORK, "Apply", row_net_buttons },
-    { SHARING, "Remote login (SSH, keys only)", row_remote_login }, { SHARING, "Host key", row_fingerprint },
-    { SHARING, "Firewall", row_firewall }, { SHARING, "Ports open to others", row_ports },
-    { USERS, "Full name", row_full_name }, { USERS, "Password", row_password },
-    { LOGIN, "Open at login", row_login_items }, { LOGIN, "Add a program", row_login_add },
-    { LOGIN, "Allow in background", row_background },
-    { ABOUT, "System", row_system }, { ABOUT, "Kernel", row_kernel }, { ABOUT, "Memory", row_memory },
-    { ABOUT, "Time zone", row_zone },
+    { DISPLAY, N_("Screen"), row_screen }, { DISPLAY, N_("Resolution"), row_resolution }, { DISPLAY, N_("Scale and text size"), row_scale },
+    { DISPLAY, N_("Desktop colour"), row_colour }, { DISPLAY, N_("Desktop picture"), row_picture },
+    { APPEARANCE, N_("Theme"), row_theme }, { APPEARANCE, N_("Screen reader (Ctrl+Alt+S)"), row_reader },
+    { APPEARANCE, N_("Hide the dock automatically"), row_autohide },
+    { APPEARANCE, N_("Lock the screen after"), row_lock },
+    { LANGUAGE, N_("Language, from the next login"), row_language }, { LANGUAGE, N_("Login screen"), row_language_login },
+    { KEYBOARD, N_("Layout"), row_layout }, { KEYBOARD, N_("Key repeat delay"), row_delay }, { KEYBOARD, N_("Key repeat interval"), row_rate },
+    { MOUSE, N_("Pointer speed"), row_speed }, { MOUSE, N_("Double-click speed"), row_double }, { MOUSE, N_("Natural scrolling"), row_natural },
+    { SOUND, N_("Volume"), row_volume },
+    { NETWORK, N_("Status"), row_net_status }, { NETWORK, N_("Card and address/prefix"), row_net_address },
+    { NETWORK, N_("Gateway and DNS"), row_net_gateway }, { NETWORK, N_("Apply"), row_net_buttons },
+    { SHARING, N_("Remote login (SSH, keys only)"), row_remote_login }, { SHARING, N_("Host key"), row_fingerprint },
+    { SHARING, N_("Firewall"), row_firewall }, { SHARING, N_("Ports open to others"), row_ports },
+    { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
+    { LOGIN, N_("Open at login"), row_login_items }, { LOGIN, N_("Add a program"), row_login_add },
+    { LOGIN, N_("Allow in background"), row_background }, { LOGIN, N_("Apps that may use the network"), row_app_network },
+    { ABOUT, N_("System"), row_system }, { ABOUT, N_("Kernel"), row_kernel }, { ABOUT, N_("Memory"), row_memory },
+    { ABOUT, N_("Time zone"), row_zone },
 };
 #define NROWS (int)(sizeof(rows) / sizeof(rows[0]))
 
@@ -501,7 +566,7 @@ static bool matches(const char *text, const char *filter) // case-insensitive su
 
 static bool row_shown(const struct row *r, const char *filter)
 {
-    return filter[0] ? matches(r->label, filter) || matches(section_names[r->section], filter) : r->section == current;
+    return filter[0] ? matches(_(r->label), filter) || matches(_(section_names[r->section]), filter) : r->section == current;
 }
 
 // a 1 px ROW_LINE between rows
@@ -524,7 +589,7 @@ static void show(void)
             first = false;
             vui_widget *r = vui_hbox(content); // UI.md's settings row: 36 px, the label left, the control right
             vui_box_set(r, 5, 8);
-            vui_expand(vui_label(r, rows[i].label));
+            vui_expand(vui_label(r, _(rows[i].label)));
             rows[i].make(r);
         }
     sharing_refresh(NULL, NULL);
@@ -545,7 +610,7 @@ static void list_sections(void)
         if (any)
         {
             listed[nlisted++] = s;
-            vui_list_add(sidebar, section_names[s]);
+            vui_list_add(sidebar, _(section_names[s]));
             if (s == current)
                 vui_list_select(sidebar, nlisted - 1);
         }
@@ -580,12 +645,30 @@ static void on_search(vui_widget *w, void *ctx)
     show();
 }
 
-int main(void)
+// settings --selftest: every section laid out, and no text cut off (M63)
+static int selftest(vui_window *win)
+{
+    int cut = 0;
+    for (current = 0; current < NSECTIONS; current++)
+    {
+        show();
+        vui_update(win);
+        int n = vui_cut_off(vui_root(win));
+        if (n)
+            printf("settings-selftest: %d cut off in %s\n", n, section_names[current]);
+        cut += n;
+    }
+    printf("settings-selftest: %s, %s, sidebar on the %s\n", cut ? "FAILED" : "ok", _("Display"),
+           sidebar->x > content->x ? "right" : "left");
+    return cut != 0;
+}
+
+int main(int argc, char **argv)
 {
     FILE *f = fopen("/dev/fbmode", "r");
     if (f)
         fscanf(f, "%ux%u %ux%u", &screen_w, &screen_h, &boot_w, &boot_h), fclose(f);
-    vui_window *win = vui_window_new("Settings", 680, 440);
+    vui_window *win = vui_window_new(_("Settings"), 680, 440);
     if (win == NULL)
         return 1;
     vui_widget *main_row = vui_hbox(vui_root(win));
@@ -594,11 +677,15 @@ int main(void)
     vui_box_set(side, 0, 6);
     search = vui_textbox(side, 12);
     vui_textbox_on_change(search, on_search, NULL);
+    vui_name(search, _("Search"));
     sidebar = vui_list(side, NSECTIONS, on_section, NULL);
+    vui_name(sidebar, _("Settings"));
     content = vui_scroll(main_row, 400);
     vui_expand(content->parent); // the scroll area takes the rest of the width
     list_sections();
     show();
+    if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
+        return selftest(win);
     vui_timer(win, 1000, true, sharing_refresh, NULL);
     return vui_run(win);
 }

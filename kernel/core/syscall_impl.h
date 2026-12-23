@@ -1,0 +1,37 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include "core/syscall.h"
+#include "fs/file.h"
+
+// What syscall.c shares with the Linux calls (linux.c, M50a).
+struct interrupt_frame;
+
+#define LINUX_ROOT "/compat/linux" // where Linux programs find their files before the real /
+
+// one of VEL OS's own calls (SYS_*), as a program's: pointers are the user's
+int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
+// a Linux program's call, number and arguments in f: its result
+int64_t syscall_linux(struct interrupt_frame *f);
+bool linux_restartable(uint64_t nr); // SA_RESTART resumes it
+// path, absolute and canonical, becomes the one under /compat/linux (inside the process's root) if there is something there
+void linux_path(char *path, size_t root_len);
+
+int64_t copy_from_user(void *dst, uint64_t src, size_t len); // 0 or -EFAULT
+int64_t copy_to_user(uint64_t dst, const void *src, size_t len);
+int64_t copy_string_from_user(char *dst, uint64_t src, size_t size); // 0, -EFAULT or -E2BIG
+int64_t copy_path_from_user(char *path, uint64_t user); // path: VFS_PATH_MAX bytes; canonical
+const char *inside_root(const char *path);
+struct file *fd_get(int64_t fd); // with a reference
+int64_t fd_install(struct file *f, bool cloexec);
+int64_t stat_path(uint64_t user_path, bool follow, struct sys_stat *st);
+int64_t stat_fd(int64_t fd, struct sys_stat *st);
+int64_t poll_fds(struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms);
+
+static inline void file_auto_unref(struct file **f)
+{
+    if (*f != NULL)
+        file_unref(*f);
+}
+#define AUTO_FILE __attribute__((cleanup(file_auto_unref)))

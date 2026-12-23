@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld gcc g++ make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3 lbzip2
+sudo apt install clang lld gcc g++ make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3 lbzip2 pkgconf flex bison gperf xxd libpng-dev zlib1g-dev
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -36,6 +36,8 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
 | `make iso` | M61a: `build/vel-os.iso`, the live system with the installer (`sudo vinstall`), for a CD or a USB stick, BIOS and UEFI. `ANSWERS=file` makes one that installs by itself: **it erases the disk the file names** |
+| `make test-linux` | M50a: this machine's own glibc, python3, bash, coreutils, tar and git run in VEL OS (tools/linux-test.sh). One minute without KVM; needs a C compiler with static glibc (`libc6-dev`) |
+| `make test-swap` | M65: a 512 MiB machine with a swap partition runs a program that needs 600 MiB (tools/swap-test.sh). Four minutes without KVM |
 | `make test-install` | M61a: installs from such an ISO to an empty disk in QEMU, checks the disk with Linux's tools and boots it (tools/install-test.sh). About ten minutes without KVM |
 | `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |

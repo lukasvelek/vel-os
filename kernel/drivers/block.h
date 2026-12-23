@@ -47,6 +47,9 @@ bool block_mounted(struct block_dev *d);
 bool block_writable(struct block_dev *d, uint64_t off, uint64_t len);
 struct block_dev *ramdisk_new(void *data, uint64_t bytes); // "ram0" (the live system's root, a module of the boot loader)
 void block_sync(void); // every write so far is on its disk when this returns (unmount, fsync)
+// Straight to or from the driver, past the cache, for the one owner of d (swap): a kernel buffer, at most PAGE_SIZE to
+// read and the disk's max_write to write. 0, -EINVAL or -EIO
+int block_direct(struct block_dev *d, uint64_t lba, uint32_t count, void *buf, bool write);
 // M36g: sectors [first, first + count) of disk are encrypted on the medium (AES-256-XTS, the sector number from first as tweak): the
 // cache holds them in plain text, decrypting as the driver reads and encrypting as it writes. One range.
 void block_crypt_range(struct block_dev *disk, uint64_t first, uint64_t count, const uint8_t key[64]);

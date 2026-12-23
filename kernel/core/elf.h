@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 struct uspace;
 struct vnode;
@@ -20,6 +21,11 @@ struct elf_info {
 // address 0 to the end of its last segment; ET_EXEC: 0) and *interp (its PT_INTERP path, a string
 // inside head, or NULL), or -ENOEXEC.
 int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, const char **interp);
+
+// Whether the program (checked by elf_check, which gave interp) makes Linux's system calls (M50a): its ld.so is glibc's or
+// musl's, or, linked statically, it says so (a GNU ABI note or OS ABI).
+// shortcut: a static program that says nothing (Go's) counts as Linux's only under /compat/linux
+bool elf_is_linux(const void *head, size_t head_len, const char *interp);
 
 // Reads the PT_LOAD segments of file (which starts with head) into the address space pml4, an ET_DYN
 // file at base (ignored for ET_EXEC), below limit, and adds them to us. 0 with info set; -ENOEXEC if

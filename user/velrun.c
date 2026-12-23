@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <velos/vui.h>
 #include "raw_syscall.h"
+#include "session.h"
 
 int main(int argc, char **argv)
 {
@@ -45,6 +46,7 @@ int main(int argc, char **argv)
         end = p + strcspn(p, " ");
         network |= end - p == 7 && strncmp(p, "network", 7) == 0;
     }
+    network = network && app_network(a->id, -1); // Settings can take it back
     const char *home = getenv("HOME");
     if (home != NULL && a->id[0] && strchr(a->id, '/') == NULL && a->id[0] != '.')
     {

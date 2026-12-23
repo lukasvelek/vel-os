@@ -12,6 +12,7 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
+#include "mm/swap.h"
 #include "net/firewall.h"
 #include "net/net.h"
 #include "net/socket.h"
@@ -168,8 +169,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
     switch (n->kind)
     {
         case MEMINFO:
-            return ksnprintf(buf, size, "MemTotal: %lu kB\nMemFree: %lu kB\n", pmm_usable_pages() * (PAGE_SIZE / 1024),
-                             pmm_free_pages() * (PAGE_SIZE / 1024));
+            return ksnprintf(buf, size, "MemTotal: %lu kB\nMemFree: %lu kB\nSwapTotal: %lu kB\nSwapFree: %lu kB\n", pmm_usable_pages() * (PAGE_SIZE / 1024),
+                             pmm_free_pages() * (PAGE_SIZE / 1024), swap_total_pages() * (PAGE_SIZE / 1024), swap_free_pages() * (PAGE_SIZE / 1024));
         case MOUNTS:
             return vfs_format_mounts(buf, size);
         case NETSTATUS:

@@ -160,12 +160,61 @@ void xts_set_key(struct xts *x, const uint8_t *key, int half_len)
     aes_set_key(&x->tweak, key + half_len, half_len);
 }
 
+// AES-NI: the round keys above are what the instructions take, both ways
+static int have_ni(void)
+{
+    static int known; // 1: no, 2: yes
+    if (known == 0)
+    {
+        uint32_t a = 1, b, c = 0, d;
+        __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+        known = c >> 25 & 1 ? 2 : 1;
+    }
+    return known == 2;
+}
+
+// xts_crypt's loop: t is the first tweak. The kernel is built without SSE, so a program's registers are in there: put back
+// after use (a thread switch in between saves and restores ours, like any).
+static void xts_ni(const uint32_t *rk, int rounds, const uint8_t t[16], uint8_t *data, size_t blocks, int decrypt)
+{
+    static const uint32_t poly[4] __attribute__((aligned(16))) = { 0x87, 0, 1, 0 };
+    uint8_t saved[48];
+#define ROUNDS(op) \
+        "1: movdqu (%[data]), %%xmm1\n pxor %%xmm0, %%xmm1\n" \
+        "movdqu (%[rk]), %%xmm2\n pxor %%xmm2, %%xmm1\n" \
+        "mov $16, %%eax\n" \
+        "2: movdqu (%[rk],%%rax), %%xmm2\n " op " %%xmm2, %%xmm1\n add $16, %%rax\n cmp %[last], %%rax\n jne 2b\n" \
+        "movdqu (%[rk],%%rax), %%xmm2\n " op "last %%xmm2, %%xmm1\n" \
+        "pxor %%xmm0, %%xmm1\n movdqu %%xmm1, (%[data])\n" \
+        "pshufd $0x13, %%xmm0, %%xmm2\n psrad $31, %%xmm2\n pand %[poly], %%xmm2\n paddq %%xmm0, %%xmm0\n pxor %%xmm2, %%xmm0\n" \
+        "add $16, %[data]\n dec %[n]\n jnz 1b\n"
+#define RUN(op) \
+    __asm__ volatile ("movdqu %%xmm0, (%[s])\n movdqu %%xmm1, 16(%[s])\n movdqu %%xmm2, 32(%[s])\n movdqu (%[t]), %%xmm0\n" ROUNDS(op) \
+                      "movdqu (%[s]), %%xmm0\n movdqu 16(%[s]), %%xmm1\n movdqu 32(%[s]), %%xmm2\n" \
+                      : [data] "+r"(data), [n] "+r"(blocks) \
+                      : [rk] "r"(rk), [last] "r"((uint64_t)rounds * 16), [t] "r"(t), [s] "r"(saved), [poly] "m"(poly) \
+                      : "rax", "memory", "cc")
+    if (blocks == 0)
+        return;
+    if (decrypt)
+        RUN("aesdec");
+    else
+        RUN("aesenc");
+#undef RUN
+#undef ROUNDS
+}
+
 void xts_crypt(const struct xts *x, uint64_t unit, uint8_t *data, size_t len, int decrypt)
 {
     uint8_t t[16] = { 0 }, block[16];
     for (int i = 0; i < 8; i++)
         t[i] = (uint8_t)(unit >> (8 * i));
     aes_encrypt_block(&x->tweak, t, t);
+    if (have_ni())
+    {
+        xts_ni(decrypt ? x->data.dk : x->data.ek, x->data.rounds, t, data, len / 16, decrypt);
+        return;
+    }
     for (size_t off = 0; off + 16 <= len; off += 16)
     {
         for (int i = 0; i < 16; i++)

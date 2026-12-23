@@ -16,6 +16,7 @@
 //   listen=tcp/22 udp/53           ports the firewall (M56) opens while the service runs or listens (system services)
 //   every=6h / at=03:00            a timer: runs the command then (s, m, h, d); one missed while the
 //                                  machine was off runs at the next start
+//   files=N, processes=N, memory=N     limits (setrlimit); memory in MiB, of each of its processes
 //   sandbox=no-new-privs|no-network   no_new_privs, or that and a filter refusing sockets (M38a)
 // A file named NAME.off is switched off (M53b): vsvc watches the directory, so a file that appears starts and one
 // removed or renamed away stops.
@@ -36,6 +37,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -60,6 +62,7 @@ struct svc {
     char after[8][64];
     int nafter;
     enum restart restart;
+    long limit[3];                  // files, processes, memory; 0: none
     int oneshot, delay, sandbox;    // sandbox: 1 no_new_privs, 2 and no sockets
     char sockpath[108];
     int tcp_port, listen_fd;
@@ -194,6 +197,12 @@ static int load(const char *name)
             s->every = parse_period(v);
         else if (strcmp(k, "at") == 0 && strlen(v) == 5 && v[2] == ':')
             s->at = atoi(v) * 60 + atoi(v + 3);
+        else if (strcmp(k, "files") == 0)
+            s->limit[0] = atol(v);
+        else if (strcmp(k, "processes") == 0)
+            s->limit[1] = atol(v);
+        else if (strcmp(k, "memory") == 0)
+            s->limit[2] = atol(v);
         else if (strcmp(k, "sandbox") == 0)
             s->sandbox = strcmp(v, "no-network") == 0 ? 2 : strcmp(v, "no-new-privs") == 0 ? 1 : 0;
         else
@@ -317,6 +326,15 @@ static void start(struct svc *s, time_t now)
             close(fd);
         for (int i = 0; i < s->nenv; i++)
             putenv(s->env[i]);
+        for (int i = 0; i < 3; i++)
+        {
+            rlim_t n = i == 2 ? (rlim_t)s->limit[i] << 20 : (rlim_t)s->limit[i];
+            if (n && setrlimit((int[]){ RLIMIT_NOFILE, RLIMIT_NPROC, RLIMIT_AS }[i], &(struct rlimit){ n, n }) < 0)
+            {
+                fprintf(stderr, "vsvc: %s: a limit was refused: %s\n", s->name, strerror(errno));
+                _exit(126);
+            }
+        }
         if (s->user[0] && getuid() == 0)
         {
             struct passwd *pw = getpwnam(s->user);
@@ -634,7 +652,11 @@ static int run_daemon(void)
             s->state = FAILED;
         }
         else if (s->listen_fd >= 0 || is_timer(s))
+        {
             rest(s, boot);
+            if (is_timer(s) && s->next_timer < boot + s->delay) // one that is due waits for the delay too
+                s->next_timer = boot + s->delay;
+        }
         else if (s->delay > 0)
         {
             s->state = BACKOFF;

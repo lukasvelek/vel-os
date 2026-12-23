@@ -24,12 +24,11 @@ static bool installed(const char *name)
     return stat(path, &st) == 0;
 }
 
-// M36c: what the panel's `vupdate check` found (/tmp/vupdate-<uid>/result): "update available: N" or "up to date: N"
+// M36c: what the vupdate-check service found (/var/cache/vupdate-check/result): "update available: N" or "up to date: N"
 static const char *system_line(char *buf, size_t size)
 {
-    char path[64], line[64] = "";
-    snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
-    FILE *f = fopen(path, "r");
+    char line[64] = "";
+    FILE *f = fopen("/var/cache/vupdate-check/result", "r");
     if (f == NULL || fgets(line, sizeof(line), f) == NULL)
         snprintf(buf, size, "System: not checked yet");
     else

@@ -1,0 +1,854 @@
+# VEL OS: tools/po-check.py says what is missing
+msgid ""
+msgstr ""
+"Language: cs\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=3; plural=(n==1) ? 0 : (n>=2 && n<=4) ? 1 : 2;\n"
+
+msgid "Plain text"
+msgstr "Prostý text"
+
+msgid "Untitled"
+msgstr "Bez názvu"
+
+msgid "%s - Editor"
+msgstr "%s - Editor"
+
+msgid "Save"
+msgstr "Uložit"
+
+msgid "Cannot write that file."
+msgstr "Soubor nejde zapsat."
+
+msgid "Save As"
+msgstr "Uložit jako"
+
+msgid "Open"
+msgstr "Otevřít"
+
+msgid "Cannot open that file."
+msgstr "Soubor nejde otevřít."
+
+msgid "Unsaved changes"
+msgstr "Neuložené změny"
+
+msgid "Don't save"
+msgstr "Neukládat"
+
+msgid "Cancel"
+msgstr "Zrušit"
+
+msgid "Save changes to %s?"
+msgstr "Uložit změny v souboru %s?"
+
+msgid "Save changes to %d file?"
+msgid_plural "Save changes to %d files?"
+msgstr[0] "Uložit změny v %d souboru?"
+msgstr[1] "Uložit změny ve %d souborech?"
+msgstr[2] "Uložit změny v %d souborech?"
+
+msgid "Ln %d, Col %d"
+msgstr "Řádek %d, sloupec %d"
+
+msgid "Spaces: %d"
+msgstr "Mezery: %d"
+
+msgid "Tabs"
+msgstr "Tabulátory"
+
+msgid "Find"
+msgstr "Najít"
+
+msgid "Not found."
+msgstr "Nenalezeno."
+
+msgid "Find:"
+msgstr "Najít:"
+
+msgid "Go to line:"
+msgstr "Přejít na řádek:"
+
+msgid "Done"
+msgstr "Hotovo"
+
+msgid "The printer did not take it."
+msgstr "Tiskárna úlohu nepřijala."
+
+msgid "Sent to the printer (job %d)."
+msgstr "Odesláno na tiskárnu (úloha %d)."
+
+msgid "Print"
+msgstr "Tisk"
+
+msgid "Editor"
+msgstr "Editor"
+
+msgid "New"
+msgstr "Nový"
+
+msgid "Open…"
+msgstr "Otevřít…"
+
+msgid "Save As…"
+msgstr "Uložit jako…"
+
+msgid "Print…"
+msgstr "Tisk…"
+
+msgid "Close tab"
+msgstr "Zavřít kartu"
+
+msgid "Undo"
+msgstr "Zpět"
+
+msgid "Redo"
+msgstr "Znovu"
+
+msgid "Cut"
+msgstr "Vyjmout"
+
+msgid "Copy"
+msgstr "Kopírovat"
+
+msgid "Paste"
+msgstr "Vložit"
+
+msgid "Select all"
+msgstr "Vybrat vše"
+
+msgid "Find…"
+msgstr "Najít…"
+
+msgid "Go to line…"
+msgstr "Přejít na řádek…"
+
+msgid "Line numbers"
+msgstr "Čísla řádků"
+
+msgid "File"
+msgstr "Soubor"
+
+msgid "Edit"
+msgstr "Úpravy"
+
+msgid "View"
+msgstr "Zobrazení"
+
+msgid "List"
+msgstr "Seznam"
+
+msgid "Grid"
+msgstr "Mřížka"
+
+msgid "Trash"
+msgstr "Koš"
+
+msgid "Some of the trash could not be deleted."
+msgstr "Část koše se nepodařilo smazat."
+
+msgid "Cannot move that to the trash."
+msgstr "Položku nejde přesunout do koše."
+
+msgid "Delete everything in the trash for good?"
+msgstr "Trvale smazat vše v koši?"
+
+msgid "Open the trash, select an entry that was moved there, and make sure its old place is free."
+msgstr "Otevřete koš, vyberte položku, která tam byla přesunuta, a zkontrolujte, že je její původní místo volné."
+
+msgid "Move to the trash"
+msgstr "Přesunout do koše"
+
+msgid "Empty the trash"
+msgstr "Vysypat koš"
+
+msgid "Show the trash"
+msgstr "Zobrazit koš"
+
+msgid "Restore from the trash"
+msgstr "Obnovit z koše"
+
+msgid "Actions"
+msgstr "Akce"
+
+msgid "Files"
+msgstr "Soubory"
+
+msgid "Up"
+msgstr "Nahoru"
+
+msgid "Home"
+msgstr "Domů"
+
+msgid "Desktop"
+msgstr "Plocha"
+
+msgid "Documents"
+msgstr "Dokumenty"
+
+msgid "Downloads"
+msgstr "Stažené"
+
+msgid "Pictures"
+msgstr "Obrázky"
+
+msgid "Music"
+msgstr "Hudba"
+
+msgid "Computer"
+msgstr "Počítač"
+
+msgid "Too many tries: wait %ld s"
+msgstr "Příliš mnoho pokusů: počkejte %ld s"
+
+msgid "Login incorrect"
+msgstr "Nesprávné přihlášení"
+
+msgid "Welcome to VEL OS"
+msgstr "Vítejte ve VEL OS"
+
+msgid "User name:"
+msgstr "Uživatelské jméno:"
+
+msgid "Password:"
+msgstr "Heslo:"
+
+msgid "Log in"
+msgstr "Přihlásit"
+
+msgid "Restart"
+msgstr "Restartovat"
+
+msgid "Shut down"
+msgstr "Vypnout"
+
+msgid "Volume %d%%"
+msgstr "Hlasitost %d%%"
+
+msgid "vol --"
+msgstr "hlas. --"
+
+msgid "vol %d%%"
+msgstr "hlas. %d%%"
+
+msgid "Packages…"
+msgstr "Balíčky…"
+
+msgid "Log out…"
+msgstr "Odhlásit…"
+
+msgid "About vel-os"
+msgstr "O systému vel-os"
+
+msgid "Keyboard shortcuts"
+msgstr "Klávesové zkratky"
+
+msgid "Settings…"
+msgstr "Nastavení…"
+
+msgid "Force quit…"
+msgstr "Vynutit ukončení…"
+
+msgid "Lock screen"
+msgstr "Zamknout obrazovku"
+
+msgid "Restart…"
+msgstr "Restartovat…"
+
+msgid "Shut down…"
+msgstr "Vypnout…"
+
+msgid "Log out now? Unsaved work in open windows is lost."
+msgstr "Odhlásit se? Neuložená práce v otevřených oknech se ztratí."
+
+msgid "Restart the computer now? Unsaved work in open windows is lost."
+msgstr "Restartovat počítač? Neuložená práce v otevřených oknech se ztratí."
+
+msgid "Shut down the computer now? Unsaved work in open windows is lost."
+msgstr "Vypnout počítač? Neuložená práce v otevřených oknech se ztratí."
+
+msgid ""
+"Super or Alt+F1: this menu\n"
+"Alt+Tab: the next window\n"
+"Tab, Shift+Tab: the next control\n"
+"Enter: the default button\n"
+"Esc: Cancel, or close a menu\n"
+"Ctrl+Alt+L: lock the screen\n"
+"Ctrl+Alt+Esc: force quit\n"
+"Print Screen: a screenshot\n"
+"In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\n"
+"X cut, C copy, V paste, A all, F find, G go to line"
+msgstr ""
+"Super nebo Alt+F1: tato nabídka\n"
+"Alt+Tab: další okno\n"
+"Tab, Shift+Tab: další prvek\n"
+"Enter: výchozí tlačítko\n"
+"Esc: Zrušit, nebo zavřít nabídku\n"
+"Ctrl+Alt+L: zamknout obrazovku\n"
+"Ctrl+Alt+Esc: vynutit ukončení\n"
+"Print Screen: snímek obrazovky\n"
+"V aplikacích: Ctrl+N nový, O otevřít, S uložit, W zavřít, Z zpět, Y znovu,\n"
+"X vyjmout, C kopírovat, V vložit, A vše, F najít, G přejít na řádek"
+
+msgid "Force quit %s? Its unsaved work is lost."
+msgstr "Vynutit ukončení okna %s? Neuložená práce se ztratí."
+
+msgid "Force quit"
+msgstr "Vynutit ukončení"
+
+msgid "No window has the keys: click the one to quit first."
+msgstr "Žádné okno není aktivní: nejdřív klikněte na to, které chcete ukončit."
+
+msgid "Packages…  (checked %s)"
+msgstr "Balíčky…  (kontrola %s)"
+
+msgid "No system update signed since %s"
+msgstr "Žádná aktualizace systému podepsaná od %s"
+
+msgid "System update %s available"
+msgstr "K dispozici je aktualizace systému %s"
+
+msgid "Packages…  (update %s)"
+msgstr "Balíčky…  (aktualizace %s)"
+
+msgid "%s %d %s"
+msgstr "%s %d. %s"
+
+msgid "Mon"
+msgstr "po"
+
+msgid "Tue"
+msgstr "út"
+
+msgid "Wed"
+msgstr "st"
+
+msgid "Thu"
+msgstr "čt"
+
+msgid "Fri"
+msgstr "pá"
+
+msgid "Sat"
+msgstr "so"
+
+msgid "Sun"
+msgstr "ne"
+
+msgid "Jan"
+msgstr "led"
+
+msgid "Feb"
+msgstr "úno"
+
+msgid "Mar"
+msgstr "bře"
+
+msgid "Apr"
+msgstr "dub"
+
+msgid "May"
+msgstr "kvě"
+
+msgid "Jun"
+msgstr "čvn"
+
+msgid "Jul"
+msgstr "čvc"
+
+msgid "Aug"
+msgstr "srp"
+
+msgid "Sep"
+msgstr "zář"
+
+msgid "Oct"
+msgstr "říj"
+
+msgid "Nov"
+msgstr "lis"
+
+msgid "Dec"
+msgstr "pro"
+
+msgid "January"
+msgstr "leden"
+
+msgid "February"
+msgstr "únor"
+
+msgid "March"
+msgstr "březen"
+
+msgid "April"
+msgstr "duben"
+
+msgid "May "
+msgstr "květen"
+
+msgid "June"
+msgstr "červen"
+
+msgid "July"
+msgstr "červenec"
+
+msgid "August"
+msgstr "srpen"
+
+msgid "September"
+msgstr "září"
+
+msgid "October"
+msgstr "říjen"
+
+msgid "November"
+msgstr "listopad"
+
+msgid "December"
+msgstr "prosinec"
+
+msgid "Mo"
+msgstr "Po"
+
+msgid "Tu"
+msgstr "Út"
+
+msgid "We"
+msgstr "St"
+
+msgid "Th"
+msgstr "Čt"
+
+msgid "Fr"
+msgstr "Pá"
+
+msgid "Sa"
+msgstr "So"
+
+msgid "Su"
+msgstr "Ne"
+
+msgid "Calendar"
+msgstr "Kalendář"
+
+msgid "New window"
+msgstr "Nové okno"
+
+msgid "Show all windows"
+msgstr "Zobrazit všechna okna"
+
+msgid "✓ Keep in dock"
+msgstr "✓ Ponechat v doku"
+
+msgid "Keep in dock"
+msgstr "Ponechat v doku"
+
+msgid "✓ Open at login"
+msgstr "✓ Otevřít po přihlášení"
+
+msgid "Open at login"
+msgstr "Otevřít po přihlášení"
+
+msgid "Quit"
+msgstr "Ukončit"
+
+msgid "Runs in background: %.24s"
+msgstr "Běží na pozadí: %.24s"
+
+msgid "%.*s quit unexpectedly"
+msgstr "Program %.*s neočekávaně skončil"
+
+msgid "Log out %s…"
+msgstr "Odhlásit: %s…"
+
+msgid "Desktop picture"
+msgstr "Obrázek plochy"
+
+msgid "no network card"
+msgstr "žádná síťová karta"
+
+msgid "Network"
+msgstr "Síť"
+
+msgid "That address was not accepted (card name, ADDRESS/PREFIX, gateway)."
+msgstr "Adresa nebyla přijata (název karty, ADRESA/PREFIX, brána)."
+
+msgid "No such card."
+msgstr "Taková karta není."
+
+msgid "Full name"
+msgstr "Celé jméno"
+
+msgid "That name can't be stored (no colons)."
+msgstr "Jméno nejde uložit (bez dvojteček)."
+
+msgid "Password"
+msgstr "Heslo"
+
+msgid "The password is changed."
+msgstr "Heslo je změněno."
+
+msgid "The current password is wrong, or the new ones differ."
+msgstr "Současné heslo je chybné, nebo se nová hesla liší."
+
+msgid "Change password"
+msgstr "Změna hesla"
+
+msgid "Current password"
+msgstr "Současné heslo"
+
+msgid "New password, twice"
+msgstr "Nové heslo, dvakrát"
+
+msgid "Change"
+msgstr "Změnit"
+
+msgid "made when remote login is first turned on"
+msgstr "vytvoří se při prvním zapnutí vzdáleného přihlášení"
+
+msgid "none"
+msgstr "žádné"
+
+msgid "Display"
+msgstr "Obrazovka"
+
+msgid "Appearance"
+msgstr "Vzhled"
+
+msgid "Language"
+msgstr "Jazyk"
+
+msgid "Keyboard"
+msgstr "Klávesnice"
+
+msgid "Mouse"
+msgstr "Myš"
+
+msgid "Sound"
+msgstr "Zvuk"
+
+msgid "Sharing"
+msgstr "Sdílení"
+
+msgid "Users"
+msgstr "Uživatelé"
+
+msgid "Login items"
+msgstr "Po přihlášení"
+
+msgid "About"
+msgstr "O systému"
+
+msgid "Slate"
+msgstr "Břidlice"
+
+msgid "Blue"
+msgstr "Modrá"
+
+msgid "Green"
+msgstr "Zelená"
+
+msgid "Black"
+msgstr "Černá"
+
+msgid "Choose…"
+msgstr "Vybrat…"
+
+msgid "None"
+msgstr "Žádné"
+
+msgid "Dark"
+msgstr "Tmavý"
+
+msgid "Light"
+msgstr "Světlý"
+
+msgid "High contrast"
+msgstr "Vysoký kontrast"
+
+msgid "Never"
+msgstr "Nikdy"
+
+msgid "1 min"
+msgstr "1 min"
+
+msgid "5 min"
+msgstr "5 min"
+
+msgid "15 min"
+msgstr "15 min"
+
+msgid "Use my language there too"
+msgstr "Použít můj jazyk i tam"
+
+msgid "no sound server"
+msgstr "zvukový server neběží"
+
+msgid "Use this address"
+msgstr "Použít tuto adresu"
+
+msgid "Use DHCP"
+msgstr "Použít DHCP"
+
+msgid "Change password…"
+msgstr "Změnit heslo…"
+
+msgid "%ux%u (the largest is %ux%u)"
+msgstr "%ux%u (největší je %ux%u)"
+
+msgid "Prague"
+msgstr "Praha"
+
+msgid "London"
+msgstr "Londýn"
+
+msgid "New York"
+msgstr "New York"
+
+msgid "Remove"
+msgstr "Odebrat"
+
+msgid "Add"
+msgstr "Přidat"
+
+msgid "On"
+msgstr "Zapnuto"
+
+msgid "Off"
+msgstr "Vypnuto"
+
+msgid "Screen"
+msgstr "Obrazovka"
+
+msgid "Resolution"
+msgstr "Rozlišení"
+
+msgid "Scale and text size"
+msgstr "Měřítko a velikost textu"
+
+msgid "Desktop colour"
+msgstr "Barva plochy"
+
+msgid "Theme"
+msgstr "Motiv"
+
+msgid "Hide the dock automatically"
+msgstr "Automaticky skrývat dok"
+
+msgid "Lock the screen after"
+msgstr "Zamknout obrazovku po"
+
+msgid "Language, from the next login"
+msgstr "Jazyk, od příštího přihlášení"
+
+msgid "Login screen"
+msgstr "Přihlašovací obrazovka"
+
+msgid "Layout"
+msgstr "Rozložení"
+
+msgid "Key repeat delay"
+msgstr "Prodleva opakování kláves"
+
+msgid "Key repeat interval"
+msgstr "Interval opakování kláves"
+
+msgid "Pointer speed"
+msgstr "Rychlost ukazatele"
+
+msgid "Double-click speed"
+msgstr "Rychlost dvojkliku"
+
+msgid "Natural scrolling"
+msgstr "Přirozené posouvání"
+
+msgid "Volume"
+msgstr "Hlasitost"
+
+msgid "Status"
+msgstr "Stav"
+
+msgid "Card and address/prefix"
+msgstr "Karta a adresa/prefix"
+
+msgid "Gateway and DNS"
+msgstr "Brána a DNS"
+
+msgid "Apply"
+msgstr "Použít"
+
+msgid "Remote login (SSH, keys only)"
+msgstr "Vzdálené přihlášení (SSH, jen klíče)"
+
+msgid "Host key"
+msgstr "Klíč počítače"
+
+msgid "Firewall"
+msgstr "Firewall"
+
+msgid "Ports open to others"
+msgstr "Porty otevřené ostatním"
+
+msgid "Add a program"
+msgstr "Přidat program"
+
+msgid "Allow in background"
+msgstr "Povolit na pozadí"
+
+msgid "System"
+msgstr "Systém"
+
+msgid "Kernel"
+msgstr "Jádro"
+
+msgid "Memory"
+msgstr "Paměť"
+
+msgid "Time zone"
+msgstr "Časové pásmo"
+
+msgid "Settings"
+msgstr "Nastavení"
+
+msgid "No"
+msgstr "Ne"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Yes"
+msgstr "Ano"
+
+msgid "Printer (ipp://host/path):"
+msgstr "Tiskárna (ipp://počítač/cesta):"
+
+msgid "That file exists. Replace it?"
+msgstr "Soubor už existuje. Nahradit?"
+
+msgid "Archives"
+msgstr "Archivy"
+
+msgid "Calculator"
+msgstr "Kalkulačka"
+
+msgid "Disk usage"
+msgstr "Využití disku"
+
+msgid "Logs"
+msgstr "Protokoly"
+
+msgid "Paint"
+msgstr "Malování"
+
+msgid "Search"
+msgstr "Hledání"
+
+msgid "Store"
+msgstr "Obchod"
+
+msgid "Tasks"
+msgstr "Úlohy"
+
+msgid "Terminal"
+msgstr "Terminál"
+
+msgid "Web browser"
+msgstr "Webový prohlížeč"
+
+msgid "button"
+msgstr "tlačítko"
+
+msgid "switch"
+msgstr "přepínač"
+
+msgid "slider"
+msgstr "posuvník"
+
+msgid "password field"
+msgstr "pole hesla"
+
+msgid "text field"
+msgstr "textové pole"
+
+msgid "list"
+msgstr "seznam"
+
+msgid "star"
+msgstr "hvězdička"
+
+msgid "empty"
+msgstr "prázdné"
+
+msgid "space"
+msgstr "mezera"
+
+msgid "new line"
+msgstr "nový řádek"
+
+msgid "Text"
+msgstr "Text"
+
+msgid "Screen reader (Ctrl+Alt+S)"
+msgstr "Čtečka obrazovky (Ctrl+Alt+S)"
+
+msgid "Welcome"
+msgstr "Vítejte"
+
+msgid "Keyboard and time"
+msgstr "Klávesnice a čas"
+
+msgid "Your account"
+msgstr "Váš účet"
+
+msgid "Larger text"
+msgstr "Větší text"
+
+msgid "Try it here"
+msgstr "Vyzkoušejte zde"
+
+msgid "Short: 8 characters or more are safer"
+msgstr "Krátké: bezpečnější je 8 a více znaků"
+
+msgid "Good"
+msgstr "Dobré"
+
+msgid "Strong"
+msgstr "Silné"
+
+msgid "User name"
+msgstr "Uživatelské jméno"
+
+msgid "Password again"
+msgstr "Heslo znovu"
+
+msgid "All of this can be changed in Settings later."
+msgstr "To vše lze později změnit v Nastavení."
+
+msgid "Next"
+msgstr "Další"
+
+msgid "The full name can't have : or ,"
+msgstr "Celé jméno nesmí obsahovat : ani ,"
+
+msgid "The user name: a small letter, then small letters, digits, - or _"
+msgstr "Uživatelské jméno: malé písmeno, pak malá písmena, číslice, - nebo _"
+
+msgid "That user name is taken"
+msgstr "Toto uživatelské jméno je obsazené"
+
+msgid "The account needs a password"
+msgstr "Účet potřebuje heslo"
+
+msgid "The passwords differ"
+msgstr "Hesla se liší"
+
+msgid "The account could not be made"
+msgstr "Účet se nepodařilo vytvořit"
+
+msgid "Keyboard layout"
+msgstr "Rozložení klávesnice"
+
+msgid "Back"
+msgstr "Zpět"
+
+msgid "Apps that may use the network"
+msgstr "Aplikace, které smějí používat síť"

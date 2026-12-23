@@ -4,6 +4,7 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "mm/swap.h"
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/syscall.h"
@@ -158,7 +159,7 @@ void uspace_copy(struct uspace *dst, struct uspace *src)
 {
     mutex_lock(&src->lock);
     *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_top = src->mmap_top,
-                            .count = src->count, .resident = src->resident };
+                            .count = src->count, .resident = src->resident, .linux_abi = src->linux_abi, .max = { src->max[0], src->max[1] } };
     struct vm_area **link = &dst->areas;
     for (struct vm_area *a = src->areas; a != NULL; a = a->next)
     {
@@ -193,6 +194,8 @@ static enum fault_result fault_locked(struct uspace *us, uint64_t addr, bool wri
     if (a == NULL || !(a->prot & PROT_READ) || (write && !(a->prot & PROT_WRITE))
         || (exec && !(a->prot & PROT_EXEC)))
         return FAULT_SEGV;
+    if (e & PTE_SWAP)
+        return vmm_swap_in(addr) ? FAULT_OK : FAULT_OOM; // shortcut: a failing swap disk looks like no memory
     if (a->file == NULL)
     {
         if (!vmm_user_map_zero(addr, pte_flags(a->prot)))
@@ -224,7 +227,25 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
     mutex_lock(&us->lock);
     enum fault_result r = fault_locked(us, addr, write, exec);
     mutex_unlock(&us->lock);
+    while (r == FAULT_OOM && swap_wait()) // others' idle pages went out meanwhile
+    {
+        mutex_lock(&us->lock);
+        r = fault_locked(us, addr, write, exec);
+        mutex_unlock(&us->lock);
+    }
     return r;
+}
+
+int64_t uspace_program(struct uspace *us, char *out, size_t size)
+{
+    mutex_lock(&us->lock);
+    struct vm_area *a = us->areas;
+    while (a != NULL && a->file == NULL)
+        a = a->next;
+    const char *path = a != NULL ? pcache_path(a->file) : NULL;
+    int64_t n = path != NULL ? (int64_t)ksnprintf(out, size, "%s", path) : -ENOENT;
+    mutex_unlock(&us->lock);
+    return n < (int64_t)size ? n : -ENAMETOOLONG;
 }
 
 void uspace_where(struct uspace *us, uint64_t addr, char *out, size_t size)
@@ -293,6 +314,38 @@ size_t uspace_format_maps(struct uspace *us, char *buf, size_t size)
     return n;
 }
 
+bool uspace_swap_in(struct uspace *us)
+{
+    bool ok = true;
+    mutex_lock(&us->lock);
+    for (struct vm_area *a = us->areas; a != NULL && ok; a = a->next)
+        for (uint64_t va = a->start; ok && (va = vmm_swap_find(va, a->end)) < a->end; va += PAGE_SIZE)
+            ok = vmm_swap_in(va);
+    mutex_unlock(&us->lock);
+    return ok;
+}
+
+// M65: [addr, end) stays in memory until this thread's next system call, since the kernel is about to touch it
+static void pin(struct uspace *us, uint64_t addr, uint64_t end)
+{
+    struct thread_user *t = thread_user(thread_current());
+    uint32_t n = t->npins;
+    if (n > 0 && n <= THREAD_PINS && addr >= t->pins[n - 1].start && addr <= t->pins[n - 1].end) // strings, a byte or a page at a time
+        t->pins[n - 1].end = end > t->pins[n - 1].end ? end : t->pins[n - 1].end;
+    else
+    {
+        if (n < THREAD_PINS)
+            t->pins[n].start = addr, t->pins[n].end = end;
+        if (n <= THREAD_PINS)
+            __atomic_store_n(&t->npins, n + 1, __ATOMIC_SEQ_CST); // one more than fit: all of the process stays
+    }
+    if (swap_active()) // a round that did not see the pin is over once we had the lock
+    {
+        mutex_lock(&us->lock);
+        mutex_unlock(&us->lock);
+    }
+}
+
 static bool user_access(uint64_t addr, uint64_t len, bool write)
 {
     if (len == 0)
@@ -301,6 +354,7 @@ static bool user_access(uint64_t addr, uint64_t len, bool write)
         return false;
 
     struct uspace *us = &thread_current_process()->mem;
+    pin(us, addr, addr + len);
     for (uint64_t page = ALIGN_DOWN(addr, PAGE_SIZE); page < addr + len; page += PAGE_SIZE)
     {
         uint64_t e = vmm_user_entry(page);
@@ -360,6 +414,20 @@ void uspace_unmap_all(struct uspace *us)
     mutex_unlock(&us->lock);
 }
 
+// RLIMIT_AS: would mapping len bytes at addr (whatever is there now goes) pass the limit?
+static bool over_limit(struct uspace *us, uint64_t addr, uint64_t len)
+{
+    if (us->max[0] == UINT64_MAX)
+        return false;
+    uint64_t used = len;
+    for (struct vm_area *a = us->areas; a != NULL; a = a->next)
+    {
+        uint64_t from = a->start > addr ? a->start : addr, to = a->end < addr + len ? a->end : addr + len;
+        used += a->end - a->start - (from < to ? to - from : 0);
+    }
+    return used > us->max[0];
+}
+
 static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags,
                            struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared)
 {
@@ -379,6 +447,8 @@ static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint6
     {
         if (addr % PAGE_SIZE != 0 || addr < PAGE_SIZE || addr > USER_LIMIT - len)
             return -EINVAL;
+        if (over_limit(us, addr, len))
+            return -ENOMEM;
         int64_t err = unmap(us, addr, addr + len);
         if (err < 0)
             return err;
@@ -386,7 +456,7 @@ static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint6
     else
     {
         addr = uspace_find_gap(us, len); // shortcut: ignores the address hint
-        if (addr == 0)
+        if (addr == 0 || over_limit(us, addr, len))
             return -ENOMEM;
     }
 
@@ -480,7 +550,7 @@ static uint64_t brk_locked(struct uspace *us, uint64_t addr)
         for (struct vm_area *a = us->areas; a != NULL; a = a->next)
             if (a->start < new_end && a->end > old_end)
                 return us->brk; // would run into another mapping
-        if (uspace_add(us, old_end, new_end, PROT_READ | PROT_WRITE) < 0)
+        if (over_limit(us, old_end, new_end - old_end) || uspace_add(us, old_end, new_end, PROT_READ | PROT_WRITE) < 0)
             return us->brk;
     }
     else if (new_end < old_end && unmap(us, new_end, old_end) < 0)

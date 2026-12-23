@@ -4,8 +4,8 @@
 
 // AES (128 and 256-bit keys) and the XTS mode (IEEE 1619) for disk sectors (M36g). Shared by the kernel (drivers/crypt.c)
 // and the host's tools/vcrypt.c, so both see one implementation. Freestanding.
-// shortcut: table lookups indexed by secret data (cache-timing leaks), and no AES-NI: replace with the instructions when
-// the disk speed shows it, and before anything that is not a local disk uses it.
+// xts_crypt uses the cpu's AES instructions where it has them (M65); the rest is
+// shortcut: table lookups indexed by secret data (cache-timing leaks): only for a local disk on a cpu without AES-NI.
 
 struct aes_key
 {

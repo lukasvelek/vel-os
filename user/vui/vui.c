@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include "settings.h"
+#include "reader.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -29,12 +30,124 @@
 #define MAX_WATCHES 8
 #define MAX_WINDOWS 8 // a program's windows
 
+// ---- translations (M63) ----
+static struct text { char *id, *str[4]; } *texts; // sorted by id; str[1..]: the plural forms
+static int ntexts;
+
+static int text_cmp(const void *a, const void *b) { return strcmp(((const struct text *)a)->id, ((const struct text *)b)->id); }
+
+// the quoted strings from *p on (they may go over several lines), joined in place; *p goes past them
+static char *po_string(char **p)
+{
+    char *s = *p + strcspn(*p, "\"\n"), *start = s, *out = s;
+    while (*s == '"')
+    {
+        for (s++; *s && *s != '"' && *s != '\n'; s++)
+            if (*s == '\\' && s[1])
+                s++, *out++ = *s == 'n' ? '\n' : *s == 't' ? '\t' : *s;
+            else
+                *out++ = *s;
+        s += strcspn(s, "\n");
+        s += strspn(s, "\r\n");
+    }
+    *p = s;
+    if (out < s || *s == '\0')
+        *out = '\0';
+    return start;
+}
+
+static const char *language(void) // "cs" of cs_CZ.UTF-8
+{
+    static char lang[4];
+    const char *env = getenv("LANG");
+    size_t n = env ? strspn(env, "abcdefghijklmnopqrstuvwxyz") : 0;
+    if (lang[0] == '\0')
+        snprintf(lang, sizeof(lang), "%.*s", n == 2 || n == 3 ? (int)n : 2, n == 2 || n == 3 ? env : "en");
+    return lang;
+}
+
+static void texts_load(void)
+{
+    static bool done;
+    if (done)
+        return;
+    done = true;
+    char path[64];
+    struct stat st;
+    snprintf(path, sizeof(path), "/usr/share/locale/%s/vel.po", language());
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char *po = fd >= 0 && fstat(fd, &st) == 0 ? calloc(1, st.st_size + 1) : NULL; // kept: the texts are in it
+    bool ok = po && read(fd, po, st.st_size) == st.st_size;
+    if (fd >= 0)
+        close(fd);
+    int room = 0;
+    struct text *t = NULL;
+    for (char *p = po; ok && *p;)
+    {
+        if (strncmp(p, "msgid ", 6) == 0)
+        {
+            if (ntexts == room)
+            {
+                struct text *more = realloc(texts, (room += 256) * sizeof(*texts));
+                if (more == NULL)
+                    break;
+                texts = more;
+            }
+            t = &texts[ntexts++];
+            *t = (struct text){ .id = po_string(&p) };
+        }
+        else if (t && strncmp(p, "msgstr ", 7) == 0)
+            t->str[0] = po_string(&p);
+        else if (t && strncmp(p, "msgstr[", 7) == 0 && p[7] >= '0' && p[7] < '4')
+        {
+            int form = p[7] - '0';
+            t->str[form] = po_string(&p);
+        }
+        else // a comment, msgid_plural, an empty line
+        {
+            p += strcspn(p, "\n");
+            p += *p == '\n';
+        }
+    }
+    if (ntexts)
+        qsort(texts, ntexts, sizeof(*texts), text_cmp);
+}
+
+static const struct text *text_find(const char *id)
+{
+    texts_load();
+    struct text key = { .id = (char *)id };
+    return id && id[0] && ntexts ? bsearch(&key, texts, ntexts, sizeof(*texts), text_cmp) : NULL;
+}
+
+const char *vui_tr(const char *text)
+{
+    const struct text *t = text_find(text);
+    return t && t->str[0] && t->str[0][0] ? t->str[0] : text;
+}
+
+const char *vui_trn(const char *one, const char *many, long n)
+{
+    const struct text *t = text_find(one);
+    // shortcut: Czech's rule and English's (Hebrew's too) are built in; read Plural-Forms when a language needs another
+    int form = strcmp(language(), "cs") == 0 ? (n == 1 ? 0 : n >= 2 && n <= 4 ? 1 : 2) : n != 1;
+    return t && t->str[form] && t->str[form][0] ? t->str[form] : n == 1 ? one : many;
+}
+
+bool vui_rtl(void)
+{
+    const char *l = language();
+    return strcmp(l, "he") == 0 || strcmp(l, "ar") == 0 || strcmp(l, "fa") == 0;
+}
+
 static bool theme_load(void);
 static void tip_hide(vui_window *win);
 static void tip_fire(vui_window *win, void *ctx);
 static vui_widget *tip_owner(vui_widget *w);
 static void dirty_rect(vui_window *win, int x, int y, int width, int height);
 static void theme_tick(vui_window *win, void *ctx);
+static void say_widget(char how, vui_widget *w);
+static long long now_ms(void);
 static void tell_reload(void);
 static void menubar_pick(void *item, int index);
 static void scale_check(void);
@@ -67,6 +180,7 @@ struct vui_window {
     int scale;                  // (M32c) 1 or 2: a logical pixel is scale x scale on the screen
     size_t size;
     int w, h, req_w, req_h;
+    int screen_w;               // vui_window_screen_width, or 0
     char title[32];
     char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
@@ -76,6 +190,7 @@ struct vui_window {
     int cx0, cy0, cx1, cy1;     // drawing is clipped to this
     int mods, buttons, pointer_x, pointer_y;
     long long last_down_ms;     // the last button press, for double clicks
+    long long key_ms;           // the last key press (M64)
     int last_down_x, last_down_y, last_down_button;
     bool caps;
     int cursor;                 // the shape last asked of wm
@@ -647,7 +762,8 @@ void vui_measure(vui_widget *w)
 
 void vui_place(vui_widget *w, int x, int y, int width, int height)
 {
-    w->x = x;
+    vui_widget *p = w->parent;
+    w->x = p && vui_rtl() ? 2 * p->x + p->w - x - width : x; // M63: right to left mirrors each box in its parent
     w->y = y;
     w->w = width;
     w->h = height;
@@ -691,6 +807,7 @@ static void free_tree(vui_widget *w)
     if (w->ops->destroy)
         w->ops->destroy(w);
     free(w->tip);
+    free(w->name);
     free(w);
 }
 
@@ -703,6 +820,7 @@ void vui_destroy(vui_widget *w)
     if (win->focus && in_tree(w, win->focus)) win->focus = NULL;
     if (win->hover && in_tree(w, win->hover)) win->hover = NULL;
     if (win->grab && in_tree(w, win->grab)) win->grab = NULL;
+    tip_hide(win); // its text may be freed here
     vui_invalidate(w);
     vui_widget **link = &parent->first;
     vui_widget *prev = NULL;
@@ -769,8 +887,11 @@ void vui_focus(vui_widget *w)
         return;
     if (win->focus)
         vui_invalidate(win->focus);
+    char how = win->focus ? READER_NOW : READER_THEN; // the first focus comes with the window, after its title
     win->focus = w;
     vui_invalidate(w);
+    if (win->active)
+        say_widget(how, w);
 }
 
 // the focusable widgets in tree order: stored in out (when not NULL), counted
@@ -929,7 +1050,7 @@ static void label_draw(vui_widget *w)
     for (const char *s = ((struct label *)w)->text;; s++, y += VUI_FONT_H + 2)
     {
         int n = (int)strcspn(s, "\n");
-        vui_text_n(w->win, w->x, y, s, n, vui_theme.fg);
+        vui_text_n(w->win, vui_rtl() ? w->x + w->w - text_width_n(s, n) : w->x, y, s, n, vui_theme.fg);
         if (s[n] == '\0')
             break;
         s += n;
@@ -956,6 +1077,8 @@ void vui_label_set_text(vui_widget *label, const char *text)
     free(l->text);
     l->text = xstrdup(text);
     vui_changed(label);
+    if (now_ms() - label->win->key_ms < 3000 && text[strspn(text, " ")]) // an answer to the user, not a clock
+        say_widget(READER_THEN, label);
 }
 
 // A rectangle with corners of radius r cut (UI.md's shapes); covered or not, no blending, like wm's
@@ -1113,7 +1236,7 @@ static void checkbox_measure(vui_widget *w, int *pw, int *ph)
 static void checkbox_draw(vui_widget *w)
 {
     struct checkbox *c = (struct checkbox *)w;
-    int tx = w->x + w->w - TOGGLE_W, ty = w->y + (w->h - TOGGLE_H) / 2;
+    int tx = vui_rtl() ? w->x : w->x + w->w - TOGGLE_W, ty = w->y + (w->h - TOGGLE_H) / 2;
     uint32_t track = c->checked ? vui_theme.accent_on : vui_theme.border;
     fill_round_ring(w->win, tx, ty, TOGGLE_W, TOGGLE_H, TOGGLE_H / 2, track, vui_has_focus(w) ? vui_theme.accent : track);
     int kx = c->checked ? tx + TOGGLE_W - 14 : tx + 2;
@@ -1121,7 +1244,7 @@ static void checkbox_draw(vui_widget *w)
         fill_round_ring(w->win, kx, ty + 2, 12, 12, 6, vui_theme.knob, vui_theme.knob_ring);
     else
         fill_round(w->win, kx, ty + 2, 12, 12, 6, vui_theme.icon);
-    vui_text(w->win, w->x, w->y + (w->h - VUI_FONT_H) / 2, c->text, vui_theme.fg);
+    vui_text(w->win, vui_rtl() ? w->x + w->w - vui_text_width(c->text) : w->x, w->y + (w->h - VUI_FONT_H) / 2, c->text, vui_theme.fg);
 }
 
 static void checkbox_toggle(vui_widget *w)
@@ -1129,6 +1252,7 @@ static void checkbox_toggle(vui_widget *w)
     struct checkbox *c = (struct checkbox *)w;
     c->checked = !c->checked;
     vui_invalidate(w);
+    say_widget(READER_NOW, w);
     if (c->on_toggle)
         c->on_toggle(w, c->ctx);
 }
@@ -1217,6 +1341,7 @@ static void slider_move(vui_widget *w, int value)
         return;
     s->value = value;
     vui_invalidate(w);
+    say_widget(READER_NOW, w);
     if (s->on_change)
         s->on_change(w, s->ctx);
 }
@@ -1358,6 +1483,14 @@ static int tb_width(struct textbox *t, int from, int to)
     return w;
 }
 
+// where the visible text starts, from the box's left: right to left, a text that fits is at the right
+static int textbox_start(vui_widget *w)
+{
+    struct textbox *t = (struct textbox *)w;
+    int room = w->w - 2 * TEXT_PAD - 2 - tb_width(t, t->scroll, t->len);
+    return TEXT_PAD + (vui_rtl() && t->scroll == 0 && room > 0 ? room : 0);
+}
+
 static void textbox_scroll(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
@@ -1396,7 +1529,7 @@ static void textbox_draw(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
     fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
-    int x0 = w->x + TEXT_PAD, y = w->y + (w->h - VUI_FONT_H) / 2, x = x0, right = w->x + w->w - TEXT_PAD;
+    int x0 = w->x + textbox_start(w), y = w->y + (w->h - VUI_FONT_H) / 2, x = x0, right = w->x + w->w - TEXT_PAD;
     int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
     // M39a: the visible text is shaped as one line (Arabic joins, right-to-left runs are ordered); a password is stars
     char *shown = t->buf + t->scroll;
@@ -1501,7 +1634,7 @@ static void textbox_insert(struct textbox *t, const char *text, int n)
 static int textbox_column(vui_widget *w, int x) // the nearest gap between characters
 {
     struct textbox *t = (struct textbox *)w;
-    int at = x - w->x - TEXT_PAD, acc = 0, i = t->scroll;
+    int at = x - w->x - textbox_start(w), acc = 0, i = t->scroll;
     for (; i < t->len; i = tb_next(t, i))
     {
         int adv = tb_adv(t, i);
@@ -1512,7 +1645,7 @@ static int textbox_column(vui_widget *w, int x) // the nearest gap between chara
     return i;
 }
 
-static int textbox_event(vui_widget *w, const struct vui_event *e)
+static int textbox_input(vui_widget *w, const struct vui_event *e)
 {
     // shortcut: no undo; the mouse selects by dragging, with no word or line selection
     struct textbox *t = (struct textbox *)w;
@@ -1645,6 +1778,32 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
     return 0;
 }
 
+// the event, and what it did for the reader: the character typed, removed or moved to; of a password only that it was one
+static int textbox_event(vui_widget *w, const struct vui_event *e)
+{
+    struct textbox *t = (struct textbox *)w;
+    if (e->type != VUI_KEY)
+        return textbox_input(w, e);
+    char *old = xstrdup(t->buf);
+    int len = t->len, cur = t->cur, used = textbox_input(w, e); // Enter may have closed the window, but w lives on until vui_run frees it
+    if (used && e->key != VUI_KEY_ENTER)
+    {
+        if (t->password)
+        {
+            if (t->len != len)
+                vui_say(_("star"), -1);
+        }
+        else if (t->len > len && t->cur > cur)
+            vui_say(t->buf + cur, t->cur - cur);
+        else if (t->len < len)
+            vui_say(old + t->cur, len - t->len);
+        else if (t->cur != cur)
+            vui_say(t->buf + t->cur, t->cur < t->len ? tb_next(t, t->cur) - t->cur : 0);
+    }
+    free(old);
+    return used;
+}
+
 static void textbox_destroy(vui_widget *w)
 {
     free(((struct textbox *)w)->buf);
@@ -1733,6 +1892,7 @@ static void list_draw(vui_widget *w)
 {
     struct list *l = (struct list *)w;
     vui_window *win = w->win;
+    bool rtl = vui_rtl();
     vui_fill(win, w->x, w->y, w->w, w->h, vui_theme.field);
     vui_frame(win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
     for (int r = 0; r < l->rows && l->top + r < l->n; r++)
@@ -1740,14 +1900,14 @@ static void list_draw(vui_widget *w)
         int i = l->top + r, y = w->y + 1 + r * ROW_H;
         bool sel = i == l->selected;
         if (sel)
-            vui_fill(win, w->x + 1, y, w->w - 2 - BAR_W, ROW_H, vui_theme.accent);
-        vui_text(win, w->x + FIELD_PAD, y + 1, l->items[i], sel ? vui_theme.accent_fg : vui_theme.field_fg);
+            vui_fill(win, w->x + 1 + (rtl ? BAR_W : 0), y, w->w - 2 - BAR_W, ROW_H, vui_theme.accent);
+        vui_text(win, rtl ? w->x + w->w - FIELD_PAD - vui_text_width(l->items[i]) : w->x + FIELD_PAD, y + 1, l->items[i], sel ? vui_theme.accent_fg : vui_theme.field_fg);
     }
     if (l->n > l->rows) // a scroll bar: where the visible rows are among all of them
     {
         int track = w->h - 2, thumb = imax(6, track * l->rows / l->n);
         int at = (track - thumb) * l->top / (l->n - l->rows);
-        vui_fill(win, w->x + w->w - 1 - BAR_W, w->y + 1 + at, BAR_W, thumb, vui_theme.border);
+        vui_fill(win, rtl ? w->x + 1 : w->x + w->w - 1 - BAR_W, w->y + 1 + at, BAR_W, thumb, vui_theme.border);
     }
 }
 
@@ -1768,6 +1928,7 @@ static void list_pick(vui_widget *w, int i)
     l->selected = i;
     list_show_selected(l);
     vui_invalidate(w);
+    say_widget(READER_NOW, w);
     if (l->on_select)
         l->on_select(w, l->ctx);
 }
@@ -1970,7 +2131,7 @@ uint32_t *vui_canvas_pixels(vui_widget *canvas, int *width, int *height)
 void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int height)
 {
     int x0 = imax(x, 0), y0 = imax(y, 0);
-    int x1 = imin(x + width, ((struct canvas *)canvas)->cw), y1 = imin(y + height, ((struct canvas *)canvas)->ch);
+    int x1 = imin(x + width, canvas->w), y1 = imin(y + height, canvas->h);
     if (x0 < x1 && y0 < y1)
         dirty_rect(canvas->win, canvas->x + x0, canvas->y + y0, x1 - x0, y1 - y0);
 }
@@ -2038,6 +2199,8 @@ void vui_scale_set(int percent)
     tell_reload();
 }
 
+void vui_first_window_taken(void) { first_taken = true; }
+
 vui_window *vui_window_new(const char *title, int width, int height)
 {
     size_t size;
@@ -2076,6 +2239,13 @@ vui_window *vui_window_new(const char *title, int width, int height)
     windows[nwindows++] = win;
     wm_window_send(&win->wm, WM_REQ_APP, 0, program_invocation_short_name); // M37c: the dock groups windows by program
     return win;
+}
+
+void vui_window_screen_width(vui_window *win, int pixels)
+{
+    win->screen_w = pixels;
+    win->sized = false;
+    win->need_layout = true;
 }
 
 void vui_window_set_title(vui_window *win, const char *title)
@@ -2149,6 +2319,11 @@ int vui_update(vui_window *win)
         if (!win->sized)
         {
             win->w = imax(win->req_w ? win->req_w : win->root->pw, 1);
+            if (win->screen_w)
+            {
+                win->w = win->screen_w * 4 / win->scale;
+                win->w += P(win, win->w + 1) <= win->screen_w; // rounded, but never past the edge
+            }
             win->h = imax(win->req_h ? win->req_h : win->root->ph, 1);
             if ((size_t)PW(win) * P(win, win->h) * 4 > win->size) // the buffer is the screen: a window can't be bigger
                 win->h = (int)(win->size / ((size_t)PW(win) * 4)) * 4 / win->scale;
@@ -2326,6 +2501,105 @@ static vui_window *modal_win;
 
 // M37e, UI.md's dialogs: a key nothing took. Enter presses the default button; Esc presses Cancel or No, or closes a
 // message box
+// ---- the screen reader (M64) ----
+void vui_name(vui_widget *w, const char *name)
+{
+    free(w->name);
+    w->name = xstrdup(name);
+}
+
+// the text of the label before w in its box, or before the box
+static const char *label_before(vui_widget *w)
+{
+    for (int up = 0; w->parent && up < 2; up++, w = w->parent)
+    {
+        const char *text = NULL;
+        for (vui_widget *k = w->parent->first; k && k != w; k = k->next)
+            if (k->ops == &label_ops && ((struct label *)k)->text[0])
+                text = ((struct label *)k)->text;
+        if (text)
+            return text;
+    }
+    return "";
+}
+
+void vui_describe(vui_widget *w, char *out, size_t n)
+{
+    const char *name = w->name ? w->name : "", *role = "", *value = "";
+    char number[160];
+    if (w->ops == &label_ops)
+        name = w->name ? name : ((struct label *)w)->text;
+    else if (w->ops == &button_ops)
+    {
+        name = w->name ? name : ((struct button *)w)->text;
+        role = _("button");
+        if (w->parent && ((struct box *)w->parent)->horizontal && w->parent->ops == &box_ops && w->parent->first != w && w->parent->first->ops == &label_ops)
+            value = ((struct label *)w->parent->first)->text; // Settings: "Dark, button, Theme"
+    }
+    else if (w->ops == &checkbox_ops)
+    {
+        struct checkbox *c = (struct checkbox *)w;
+        name = w->name ? name : c->text[0] ? c->text : label_before(w);
+        role = _("switch");
+        value = c->checked ? _("On") : _("Off");
+    }
+    else if (w->ops == &slider_ops)
+    {
+        name = w->name ? name : label_before(w);
+        role = _("slider");
+        snprintf(number, sizeof(number), "%d", ((struct slider *)w)->value);
+        value = number;
+    }
+    else if (w->ops == &textbox_ops)
+    {
+        struct textbox *t = (struct textbox *)w;
+        name = w->name ? name : label_before(w);
+        role = t->password ? _("password field") : _("text field");
+        value = t->password ? "" : t->buf;
+    }
+    else if (w->ops == &list_ops)
+    {
+        struct list *l = (struct list *)w;
+        name = w->name ? name : label_before(w);
+        role = _("list");
+        snprintf(number, sizeof(number), "%.100s, %d / %d", l->selected >= 0 ? l->items[l->selected] : "", l->selected + 1, l->n);
+        value = number;
+        if (l->selected >= 0) // moving through it: the row first
+        {
+            snprintf(out, n, "%s, %s%s%s", number, name, name[0] ? ", " : "", role);
+            return;
+        }
+    }
+    snprintf(out, n, "%s%s%s%s%s", name, name[0] && role[0] ? ", " : "", role, value[0] ? ", " : "", value);
+}
+
+static void say_widget(char how, vui_widget *w)
+{
+    char text[READER_LINE];
+    vui_describe(w, text, sizeof(text));
+    if (text[0] && w->win->active)
+        reader_send(how, text);
+}
+
+void vui_say(const char *text, int n)
+{
+    char say[READER_LINE];
+    snprintf(say, sizeof(say), "%.*s", n < 0 ? (int)strlen(text) : n, text);
+    reader_send(READER_NOW, say[0] == '\0' ? _("empty") : strspn(say, " \t\n") < strlen(say) ? say : say[0] == ' ' ? _("space") : _("new line"));
+}
+
+static vui_window *modal_win;
+
+static void say_window(vui_window *win) // it has the keys now: its title, a dialog's texts, and where the focus is
+{
+    reader_send(READER_NOW, win->title);
+    for (vui_widget *k = win->root->first; k && win == modal_win; k = k->next)
+        if (k->ops == &label_ops)
+            say_widget(READER_THEN, k);
+    if (win->focus)
+        say_widget(READER_THEN, win->focus);
+}
+
 static struct button *find_button(vui_widget *w, const char *text)
 {
     if (w->flags & VUI_HIDDEN)
@@ -2350,7 +2624,7 @@ static void dialog_key(vui_window *win, int code)
     struct button *b = NULL;
     if (code == VUI_KEY_ENTER)
         b = find_button(win->root, NULL);
-    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, "Cancel")) && !(b = find_button(win->root, "No"))
+    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, _("Cancel"))) && !(b = find_button(win->root, _("No")))
              && win == modal_win)
     {
         vui_quit(win);
@@ -2371,6 +2645,8 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
     }
     if (!pressed)
         return;
+    win->key_ms = now_ms();
+    reader_send(READER_STOP, "");
     if (code == 0 && from->c) // M39b: the input method committed text: every character of it, as typed
     {
         for (const char *s = from->text; *s;)
@@ -2462,6 +2738,8 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         win->active = e->a != 0;
         if (win->focus)
             vui_invalidate(win->focus);
+        if (win->active)
+            say_window(win);
         break;
     case WM_MENU:
         if (e->c == 1) // an item picked in the panel
@@ -2873,13 +3151,25 @@ static void message_ok(vui_widget *w, void *ctx)
     vui_quit(ctx);
 }
 
+int vui_cut_off(vui_widget *w)
+{
+    int n = 0;
+    if (w->flags & VUI_HIDDEN)
+        return 0;
+    if (w->ops == &label_ops || w->ops == &button_ops || w->ops == &checkbox_ops)
+        n = w->w < w->pw;
+    for (vui_widget *k = w->first; k; k = k->next)
+        n += vui_cut_off(k) + (w->win && w->w && !(w->flags & VUI_CLIP) && (k->x < w->x || k->x + k->w > w->x + w->w));
+    return n;
+}
+
 vui_window *vui_message_box(const char *title, const char *text)
 {
     vui_window *win = vui_window_new(title, 0, 0);
     if (win)
     {
         vui_label(vui_root(win), text);
-        vui_button_set_default(vui_button(vui_root(win), "OK", message_ok, win));
+        vui_button_set_default(vui_button(vui_root(win), _("OK"), message_ok, win));
         modal_win = win;
     }
     return win;
@@ -2916,8 +3206,8 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
     c->win = win, c->yes = yes, c->ctx = ctx;
     vui_label(vui_root(win), text);
     vui_widget *row = vui_hbox(vui_root(win));
-    vui_button_set_default(vui_button(row, "Yes", confirm_yes, c));
-    vui_button(row, "No", confirm_no, c);
+    vui_button_set_default(vui_button(row, _("Yes"), confirm_yes, c));
+    vui_button(row, _("No"), confirm_no, c);
     modal_win = win;
     return win;
 }
@@ -2964,13 +3254,13 @@ vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx)
         uri[strcspn(uri, "\r\n")] = '\0';
     if (f)
         fclose(f);
-    vui_label(vui_root(win), "Printer (ipp://host/path):");
+    vui_label(vui_root(win), _("Printer (ipp://host/path):"));
     p->uri = vui_textbox(vui_root(win), 36);
     vui_textbox_set_text(p->uri, uri);
     vui_textbox_on_enter(p->uri, print_go, p);
     vui_widget *row = vui_hbox(vui_root(win));
-    vui_button_set_default(vui_button(row, "Print", print_go, p));
-    vui_button(row, "Cancel", print_cancel, p);
+    vui_button_set_default(vui_button(row, _("Print"), print_go, p));
+    vui_button(row, _("Cancel"), print_cancel, p);
     vui_focus(p->uri);
     modal_win = win;
     return win;
@@ -3076,7 +3366,7 @@ static void dialog_choose(vui_widget *w, void *ctx)
         struct overwrite *o = xcalloc(sizeof(*o));
         o->d = d;
         snprintf(o->path, sizeof(o->path), "%s", path);
-        if (vui_confirm("Save As", "That file exists. Replace it?", dialog_overwrite, o))
+        if (vui_confirm(_("Save As"), _("That file exists. Replace it?"), dialog_overwrite, o))
             return;
         free(o);
     }
@@ -3145,12 +3435,17 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     d->name = vui_textbox(row, 24);
     vui_expand(d->name);
     vui_textbox_on_enter(d->name, dialog_choose, d);
-    vui_button_set_default(vui_button(row, save ? "Save" : "Open", dialog_choose, d));
-    vui_button(row, "Cancel", dialog_cancel, d);
+    vui_button_set_default(vui_button(row, save ? _("Save") : _("Open"), dialog_choose, d));
+    vui_button(row, _("Cancel"), dialog_cancel, d);
     dialog_show(d);
     vui_focus(d->name);
     modal_win = d->win;
     return d->win;
+}
+
+void vui_file_dialog_name(vui_window *dialog, const char *name)
+{
+    vui_textbox_set_text(dialog->focus, name); // the name's box has the focus when the dialog opens
 }
 
 // ---- themes (M32c) ----
@@ -3241,7 +3536,7 @@ vui_window *vui_menu(const char *title, const char *const *items, int count, vui
     m->ctx = ctx;
     vui_widget *list = vui_list(vui_root(m->win), count < 12 ? count : 12, menu_pick, m);
     for (int i = 0; i < count; i++)
-        vui_list_add(list, items[i]);
+        vui_list_add(list, _(items[i])); // a program marks its own with N_()
     vui_list_on_activate(list, menu_pick, m);
     vui_on_key(m->win, menu_key, NULL);
     return m->win;
@@ -3421,7 +3716,7 @@ static void scroll_draw(vui_widget *w)
     {
         int thumb = imax(w->h * w->h / s->content->ph, 12);
         int at = (w->h - thumb) * s->offset / (s->content->ph - w->h);
-        vui_fill(w->win, w->x + w->w - BAR_W, w->y + at, BAR_W, thumb, vui_theme.border);
+        vui_fill(w->win, vui_rtl() ? w->x : w->x + w->w - BAR_W, w->y + at, BAR_W, thumb, vui_theme.border);
     }
 }
 
@@ -3495,6 +3790,7 @@ static void tip_fire(vui_window *win, void *ctx)
 
 void vui_tooltip(vui_widget *w, const char *text)
 {
+    tip_hide(w->win);
     free(w->tip);
     w->tip = xstrdup(text);
 }
@@ -3554,12 +3850,13 @@ static void menubar_pick(void *item, int index)
 vui_widget *vui_menubar_add(vui_widget *bar, const char *label, const char *const *items, int count, vui_menu_cb cb, void *ctx)
 {
     struct menubar_item *m = xcalloc(sizeof(*m));
+    label = _(label);
     *m = (struct menubar_item){ label, items, count, cb, ctx };
     vui_window *win = bar->win;
     for (int i = 0; i < count && win->nmenu_items < 32; i++)
     {
         struct wm_request r = { .type = WM_REQ_MENU, .height = win->nmenu_items, .y0 = win->nmenu_items == 0 };
-        snprintf(r.text, sizeof(r.text), "%s\t%s", label, items[i]);
+        snprintf(r.text, sizeof(r.text), "%s\t%s", label, _(items[i]));
         if (write(win->wm.requests, &r, sizeof(r)) != sizeof(r))
             break;
         win->menu_items[win->nmenu_items].bar_item = m;

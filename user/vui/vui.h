@@ -55,6 +55,24 @@ enum { VUI_KEY_ESC = 1, VUI_KEY_BACKSPACE = 14, VUI_KEY_TAB = 15, VUI_KEY_ENTER 
        VUI_KEY_HOME = 102, VUI_KEY_UP = 103, VUI_KEY_LEFT = 105, VUI_KEY_RIGHT = 106, VUI_KEY_END = 107,
        VUI_KEY_DOWN = 108, VUI_KEY_DELETE = 111 };
 
+// ---- translations (M63) ----
+// The text in the user's language: $LANG (wm sets it from the `language` setting) picks /usr/share/locale/LANG/vel.po,
+// one catalogue for all of VEL OS. A text it lacks comes back as it is, in English. The result stays valid.
+const char *vui_tr(const char *text);
+const char *vui_trn(const char *one, const char *many, long n); // the plural form for n; both hold the same %d
+bool vui_rtl(void);             // the language runs right to left: the layout is mirrored
+int vui_cut_off(vui_widget *w); // how many labels, buttons and checkboxes under w are narrower than their text (tests)
+#define _(text) vui_tr(text)
+#define N_(text) text           // marks a text for tools/po-check.py that is translated where it is used
+
+// ---- the screen reader (M64) ----
+// The built-in widgets describe themselves (a control takes its name from the label before it), and libvui tells the
+// reader about the focus, typed keys and changes. A widget of yours, or a button with only a picture, needs vui_name.
+void vui_name(vui_widget *w, const char *name);
+void vui_describe(vui_widget *w, char *out, size_t n); // "Volume, slider, 40"; "" for what has nothing to say (a box)
+void vui_say(const char *text, int n); // n bytes, now, in place of what is being said: a line or character of a text
+                                       // the user moved to. Not a password.
+
 // ---- widgets ----
 struct vui_ops {
     // the preferred size (children, if any, are measured with vui_measure first)
@@ -83,6 +101,7 @@ struct vui_widget {
     int pw, ph;       // what measure said
     unsigned flags;
     int cursor;       // the pointer's shape over it: 0 arrow, 1 text (wm.h's WM_CURSOR_*)
+    char *name;       // (M64) what the screen reader calls it, or NULL: vui_name
     char *tip;        // (M32b) its tooltip, or NULL: vui_tooltip
 };
 
@@ -152,6 +171,9 @@ struct vui_bundle
     char path[256], id[64], name[64], version[32], exec[320], types[128], feed[256], permissions[128]; // exec: absolute
 };
 int vui_bundles(struct vui_bundle *out, int max); // how many were found
+// For a program that draws its first window itself (over <velos/wm.h>) and wants only libvui's dialogs, before the first
+// (M34a: the browser). Run one with vui_run(dialog), then vui_window_close(dialog).
+void vui_first_window_taken(void);
 // Dialogs are windows of the program (they need vui_run to run) and return NULL if wm refuses another window.
 vui_window *vui_message_box(const char *title, const char *text); // the text and an OK button
 // A menu: a popup (wm's WM_REQ_POPUP: no bar, at the pointer, above the windows) of the items; a click on one calls cb
@@ -169,6 +191,7 @@ vui_window *vui_menubar_menu(void); // the menu opened last, for tests
 bool vui_filter_match(const char *filter, const char *name);
 typedef void (*vui_path_cb)(const char *path, void *ctx);
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx);
+void vui_file_dialog_name(vui_window *dialog, const char *name); // right after vui_file_dialog: the name it suggests
 // Modal dialogs (M32b): while a message box, confirm or file dialog of this program is open, its other windows get no
 // pointer, key, wheel or drop events. vui_confirm asks Yes or No and calls yes(ctx) on Yes; the file dialog asks before
 // it chooses a file that exists (Save As). shortcut: the blocked windows are not raised over the dialog.
@@ -215,7 +238,7 @@ void vui_list_select(vui_widget *list, int index);      // does not call on_sele
 typedef void (*vui_canvas_event)(vui_widget *canvas, const struct vui_event *e, void *ctx);
 vui_widget *vui_canvas(vui_widget *parent, int width, int height, vui_canvas_event on_event, void *ctx);
 uint32_t *vui_canvas_pixels(vui_widget *canvas, int *width, int *height); // rows of `width` pixels
-void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int height);
+void vui_canvas_invalidate(vui_widget *canvas, int x, int y, int width, int height); // a widget of yours too
 
 // ---- drawing, for draw ops; clipped to the window and to what is being redrawn ----
 struct vui_theme {
@@ -242,6 +265,7 @@ bool vui_text_covered(const char *text);   // pixels
 // at the first vui_update (vui_run does it).
 vui_window *vui_window_new(const char *title, int width, int height);
 void vui_window_set_title(vui_window *win, const char *title);
+void vui_window_screen_width(vui_window *win, int pixels); // as wide as so many pixels of the screen, whatever the scale (the panel)
 void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx); // the close box; the default quits the loop
 // keys no widget used (Escape, for one), with the same fields as VUI_KEY
 typedef void (*vui_key_cb)(vui_window *win, const struct vui_event *e, void *ctx);

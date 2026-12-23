@@ -66,6 +66,7 @@ struct VelosSysdepTags :
 	Uname,
 	GetHostname,
 	GetRlimit,
+	Sysconf,
 	ClockGet,
 	ClockSet,
 	Sleep,

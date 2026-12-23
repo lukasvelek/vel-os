@@ -27,6 +27,7 @@ struct elf64_phdr {
 #define EM_X86_64  62
 #define PT_LOAD    1
 #define PT_INTERP  3
+#define PT_NOTE    4
 #define PF_X       1
 #define PF_W       2
 #define PF_R       4
@@ -157,4 +158,30 @@ int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_le
 
     info->end = prev_end;
     return 0;
+}
+
+bool elf_is_linux(const void *head, size_t head_len, const char *interp)
+{
+    if (interp != NULL)
+        return strncmp(interp, "/lib64/ld-linux", 15) == 0 || strncmp(interp, "/lib/ld-musl", 12) == 0;
+    const uint8_t *file = head;
+    const struct elf64_ehdr *eh = head;
+    if (eh->ident[7] == 3) // ELFOSABI_GNU
+        return true;
+    const struct elf64_phdr *ph = (const struct elf64_phdr *)(file + eh->phoff);
+    for (int i = 0; i < eh->phnum; i++)
+    {
+        // a note: namesz 4, descsz, type 1 (NT_GNU_ABI_TAG), "GNU", OS 0 (Linux)
+        struct { uint32_t namesz, descsz, type; char name[4]; uint32_t os; } note;
+        if (ph[i].type != PT_NOTE || ph[i].filesz < sizeof(note) || ph[i].offset > head_len || head_len - ph[i].offset < sizeof(note))
+            continue;
+        for (uint64_t at = 0; at + sizeof(note) <= ph[i].filesz && ph[i].offset + at + sizeof(note) <= head_len;)
+        {
+            memcpy(&note, file + ph[i].offset + at, sizeof(note));
+            if (note.namesz == 4 && note.type == 1 && memcmp(note.name, "GNU", 4) == 0 && note.os == 0)
+                return true;
+            at += 12 + (((uint64_t)note.namesz + 3) & ~3ULL) + (((uint64_t)note.descsz + 3) & ~3ULL);
+        }
+    }
+    return false;
 }

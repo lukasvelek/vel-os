@@ -73,7 +73,7 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall
+CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall welcome
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -82,7 +82,7 @@ $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate
+VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate
 VUI_STB := build/user/vui/stb.o
 # M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
 TEXT_PORTS := freetype harfbuzz fribidi
@@ -91,9 +91,9 @@ TEXT_LIBS := build/ports/harfbuzz/root/usr/lib/libharfbuzz.a build/ports/freetyp
 TEXT_CFLAGS := -Ibuild/ports/freetype/root/usr/include/freetype2 -Ibuild/ports/harfbuzz/root/usr/include/harfbuzz \
 	-Ibuild/ports/fribidi/root/usr/include/fribidi
 $(TEXT_LIBS): $(TEXT_PORTS:%=build/ports/%/installed)
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=build/ports/%/installed)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=build/ports/%/installed)
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -Iuser/vui $(TEXT_CFLAGS) -c $< -o $@
+	$(CC) $(USER_CFLAGS) -fPIE -Iuser/vui $(TEXT_CFLAGS) -c $< -o $@ # PIE: ports that link it are (M34a)
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@
@@ -108,7 +108,9 @@ $(SYSROOT)/include/velos/theme.h: user/vui/theme.h $(MLIBC)
 # M37d: the settings file's reader (user/vui/settings.h) as <velos/settings.h>
 $(SYSROOT)/include/velos/settings.h: user/vui/settings.h $(MLIBC)
 	cp $< $@
-build/user/wm.o: user/vui/theme.h user/vui/settings.h
+$(addprefix build/user/,vinstall.o passwd.o welcome.o): user/account.h
+build/user/reader.o: user/vui/reader.h user/sound.h
+build/user/wm.o: user/vui/theme.h user/vui/settings.h user/vui/reader.h
 $(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
 $(VUI_BINS:%=build/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=build/root/bin/%): $(VUI_LIB) $(TEXT_LIBS)
@@ -226,6 +228,7 @@ build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/instal
 build/ports/harfbuzz/installed: build/ports/llvm/installed build/ports/freetype/installed # M39a: libc++ headers, FreeType
 build/ports/qt/installed: build/ports/llvm/installed build/ports/freetype/installed build/ports/harfbuzz/installed # M41: libc++, fonts
 build/ports/autoconf/installed: build/ports/m4/installed # builds its own m4 from the m4 port's sources
+build/ports/netsurf/installed: $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(foreach p,curl mbedtls zlib libpng libjpeg-turbo libwebp libiconv expat,build/ports/$(p)/installed) # M34a
 build/ports/libtool/installed build/ports/automake/installed: build/ports/autoconf/installed
 
 # the window server's protocol (user/wm.h), for ports that open windows (SDL) as <velos/wm.h>. mlibc only has to be
@@ -312,6 +315,8 @@ define build_img
 	cp /usr/share/zoneinfo/Europe/Prague build/root/etc/localtime # date's time zone (M26f; tzdata)
 	mkdir -p build/root/usr/lib/locale # C.UTF-8 for setlocale (M39a): glibc's compiled locale, which mlibc reads (libc-bin)
 	cp -r /usr/lib/locale/C.utf8 build/root/usr/lib/locale/
+	python3 tools/po-check.py # M63: what the translations lack; the languages Settings offers, for the ports:
+	for l in cs_CZ he_IL; do [ ! -f /usr/share/i18n/locales/$$l ] || localedef --no-archive -c -i $$l -f UTF-8 $(CURDIR)/build/root/usr/lib/locale/$$l.utf8 2>/dev/null || true; done
 	ln -sfn /proc/net/resolv.conf build/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
 	mkdir -p build/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
 	cp -r kernel kernel.mk linker.ld build/root/usr/src/vel-os/
@@ -526,6 +531,16 @@ test-powercut: build/vel-os.img
 build/vcrypt: tools/vcrypt.c kernel/lib/aes.c kernel/lib/vcrypt.c kernel/lib/monocypher/monocypher.c
 	@mkdir -p build
 	cc -O2 -Ikernel/lib -o $@ $^
+
+# M65: 512 MiB of memory and a swap partition
+.PHONY: test-swap
+test-swap: build/vel-os.img
+	sh tools/swap-test.sh build/vel-os.img $(OVMF)
+
+# M50a: this machine's own glibc, python3, bash and coreutils run in VEL OS
+.PHONY: test-linux
+test-linux: build/vel-os.img
+	sh tools/linux-test.sh build/vel-os.img $(OVMF)
 
 .PHONY: test-crypt
 test-crypt: build/vel-os.img build/vcrypt

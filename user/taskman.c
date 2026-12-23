@@ -7,7 +7,7 @@
 #include <string.h>
 #include <velos/vui.h>
 
-static vui_widget *list;
+static vui_widget *list, *memory;
 static int pids[256];
 
 static void refresh(vui_window *win, void *ctx)
@@ -42,6 +42,23 @@ static void refresh(vui_window *win, void *ctx)
         closedir(proc);
     if (sel >= 0)
         vui_list_select(list, sel);
+
+    long total = 0, avail = 0, stotal = 0, sfree = 0; // kB
+    char line[96], text[96];
+    FILE *f = fopen("/proc/meminfo", "r");
+    while (f && fgets(line, sizeof(line), f))
+    {
+        sscanf(line, "MemTotal: %ld", &total);
+        sscanf(line, "MemFree: %ld", &avail);
+        sscanf(line, "SwapTotal: %ld", &stotal);
+        sscanf(line, "SwapFree: %ld", &sfree);
+    }
+    if (f)
+        fclose(f);
+    int len = snprintf(text, sizeof(text), "Memory %ld of %ld MiB", (total - avail) / 1024, total / 1024);
+    if (stotal > 0) // M65
+        snprintf(text + len, sizeof(text) - (size_t)len, ", swap %ld of %ld MiB", (stotal - sfree) / 1024, stotal / 1024);
+    vui_label_set_text(memory, text);
 }
 
 static void on_end(vui_widget *w, void *ctx)
@@ -59,6 +76,7 @@ int main(void)
         return 1;
     vui_widget *root = vui_root(win);
     list = vui_list(root, 14, NULL, NULL);
+    memory = vui_label(root, "");
     vui_widget *bar = vui_hbox(root);
     vui_button(bar, "End task", on_end, NULL);
     refresh(win, NULL);

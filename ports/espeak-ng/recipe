@@ -1,0 +1,23 @@
+# eSpeak NG (M64): the speech synthesizer the screen reader talks with, /usr/bin/espeak-ng, a program of its own because
+# it is GPLv3. No sound output of its own (--stdout writes a WAV; /bin/reader sends it to soundd), no mbrola or sonic, and no speech-player voices (the only C++).
+version=1.52.0-1
+desc="eSpeak NG, a speech synthesizer for many languages"
+url=https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz
+sha256=bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23
+
+build() {
+	args="-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DUSE_ASYNC=OFF -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF -DUSE_SPEECHPLAYER=OFF"
+	# SONIC_*: else cmake fetches sonic with git, although it is switched off
+	args="$args -DSONIC_LIB=none -DSONIC_INC=/none"
+	# first for the build machine: the program compiles its own dictionaries and phonemes, which are the same everywhere
+	[ -f host/build.ninja ] || cmake -S $tree -B host $args > host.log
+	ninja -C host
+	[ -f cross/build.ninja ] || cmake -S $tree -B cross $args -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+		-DCMAKE_C_COMPILER=velos-cc -DCMAKE_CXX_COMPILER=velos-c++ -DCMAKE_C_COMPILER_WORKS=1 -DCMAKE_CXX_COMPILER_WORKS=1 \
+		-DCMAKE_INSTALL_PREFIX=/usr > cross.log
+	ninja -C cross espeak-ng-bin
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/share
+	strip -o $DESTDIR/usr/bin/espeak-ng cross/src/espeak-ng
+	rm -rf $DESTDIR/usr/share/espeak-ng-data
+	cp -r host/espeak-ng-data $DESTDIR/usr/share/
+}

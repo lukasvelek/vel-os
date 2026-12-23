@@ -1,0 +1,14 @@
+# expat (M34a): /usr/lib/libexpat.a and <expat.h> (static): the XML parser NetSurf's libdom reads XHTML and SVG with.
+version=2.6.4-1
+desc="expat, the XML parser library (static)"
+url=https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.xz
+sha256=a695629dae047055b37d50a0ff4776d1d45d0a4c842cf4ccee158441f55ff7ee
+
+build() {
+	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --without-xmlwf --without-examples --without-tests --without-docbook"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
+	make -j$JOBS -C lib
+	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include
+	cp lib/.libs/libexpat.a $DESTDIR/usr/lib/
+	cp $tree/lib/expat.h $tree/lib/expat_external.h expat_config.h $DESTDIR/usr/include/
+}

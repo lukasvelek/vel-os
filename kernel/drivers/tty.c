@@ -250,27 +250,35 @@ int16_t tty_poll(struct tty *t, int16_t events)
 int64_t tty_ioctl(struct tty *t, uint64_t request, uint64_t arg)
 {
     uint64_t flags;
+    size_t tm_size = sizeof(struct sys_termios);
+    if (request >= SYS_LINUX_TCGETS && request <= SYS_LINUX_TCSETSF)
+    {
+        request -= SYS_LINUX_TCGETS - SYS_TCGETS;
+        tm_size = offsetof(struct sys_termios, cc) + 19; // the same, cut short
+    }
     switch (request)
     {
         case SYS_TCGETS:
         {
-            if (!user_writable(arg, sizeof(struct sys_termios)))
+            if (!user_writable(arg, tm_size))
                 return -EFAULT;
             flags = spin_lock_irqsave(&t->lock);
             struct sys_termios tm = t->termios;
             spin_unlock_irqrestore(&t->lock, flags);
-            memcpy((void *)arg, &tm, sizeof(tm));
+            memcpy((void *)arg, &tm, tm_size);
             return 0;
         }
         case SYS_TCSETS:
         case SYS_TCSETSW: // output is never queued: nothing to drain
         case SYS_TCSETSF:
         {
-            if (!user_readable(arg, sizeof(struct sys_termios)))
+            if (!user_readable(arg, tm_size))
                 return -EFAULT;
-            struct sys_termios tm;
-            memcpy(&tm, (const void *)arg, sizeof(tm));
+            struct sys_termios tm, given;
+            memcpy(&given, (const void *)arg, tm_size);
             flags = spin_lock_irqsave(&t->lock);
+            tm = t->termios;
+            memcpy(&tm, &given, tm_size);
             if (request == SYS_TCSETSF)
                 t->in_tail = t->in_head;
             bool was_canon = t->termios.lflag & SYS_ICANON;

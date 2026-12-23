@@ -24,7 +24,7 @@ static void log_in(vui_widget *w, void *ctx)
     if (ok < 0)
     {
         char text[64];
-        snprintf(text, sizeof(text), "Too many tries: wait %ld s", wait);
+        snprintf(text, sizeof(text), _("Too many tries: wait %ld s"), wait);
         vui_label_set_text(message, text);
         return;
     }
@@ -36,7 +36,7 @@ static void log_in(vui_widget *w, void *ctx)
     }
     memset(password, 0, sizeof(password));
     sleep(1); // slows down guessing, as login does
-    vui_label_set_text(message, "Login incorrect");
+    vui_label_set_text(message, _("Login incorrect"));
     vui_focus(password_box);
 }
 
@@ -72,19 +72,19 @@ int main(int argc, char **argv)
         return 1;
     }
     vui_widget *root = vui_root(win);
-    vui_label(root, "Welcome to VEL OS");
-    vui_label(root, "User name:");
+    vui_label(root, _("Welcome to VEL OS"));
+    vui_label(root, _("User name:"));
     user_box = vui_textbox(root, 24);
     vui_textbox_on_enter(user_box, next_field, NULL);
-    vui_label(root, "Password:");
+    vui_label(root, _("Password:"));
     password_box = vui_textbox(root, 24);
     vui_textbox_set_password(password_box, true);
     vui_textbox_on_enter(password_box, log_in, NULL);
     message = vui_label(root, "                        "); // room for what goes here
     vui_widget *row = vui_hbox(root);
     vui_box_set(row, 0, 6);
-    vui_button(row, "Log in", log_in, NULL);
-    vui_button(row, "Restart", restart, NULL);
-    vui_button(row, "Shut down", shut_down, NULL);
+    vui_button(row, _("Log in"), log_in, NULL);
+    vui_button(row, _("Restart"), restart, NULL);
+    vui_button(row, _("Shut down"), shut_down, NULL);
     return vui_run(win) < 0;
 }

@@ -17,7 +17,6 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
@@ -57,7 +56,7 @@ static void on_volume(vui_widget *w, void *step)
         v += (int)(long)step;
         v = sound_set_master(v < 0 ? 0 : v > 100 ? 100 : v); // what soundd says it is now
         char text[24];
-        snprintf(text, sizeof(text), "Volume %d%%", v);
+        snprintf(text, sizeof(text), _("Volume %d%%"), v);
         wm_notify(text);
     }
     refresh();
@@ -80,7 +79,7 @@ static void refresh(void)
     static char vol[24], net[32], zone[64];
     int v = sound_master();
     char text[32];
-    snprintf(text, sizeof(text), v < 0 ? "vol --" : "vol %d%%", v);
+    snprintf(text, sizeof(text), v < 0 ? _("vol --") : _("vol %d%%"), v);
     set_label(volume_label, vol, sizeof(vol), text);
 
     FILE *f = fopen("/proc/net/status", "r");
@@ -112,9 +111,9 @@ static void refresh(void)
 
 // ---- the vel menu (M37b) ----
 enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN };
-static char packages_item[48] = "Packages\u2026", log_out_item[48] = "Log out\u2026";
-static const char *vel_items[] = { "About vel-os", "Keyboard shortcuts", "Settings\u2026", packages_item, "Force quit\u2026", "Lock screen",
-                                   log_out_item, "Restart\u2026", "Shut down\u2026" };
+static char packages_item[64] = N_("Packages\u2026"), log_out_item[64] = N_("Log out\u2026");
+static const char *vel_items[] = { N_("About vel-os"), N_("Keyboard shortcuts"), N_("Settings\u2026"), packages_item, N_("Force quit\u2026"), N_("Lock screen"),
+                                   log_out_item, N_("Restart\u2026"), N_("Shut down\u2026") };
 
 static void quit_with(void *status)
 {
@@ -129,9 +128,9 @@ static void kill_window(void *id)
 static void on_vel(int index, void *ctx)
 {
     (void)ctx;
-    static const char *const ask[] = { [VEL_LOG_OUT] = "Log out now? Unsaved work in open windows is lost.",
-                                       [VEL_RESTART] = "Restart the computer now? Unsaved work in open windows is lost.",
-                                       [VEL_SHUT_DOWN] = "Shut down the computer now? Unsaved work in open windows is lost." };
+    static const char *const ask[] = { [VEL_LOG_OUT] = N_("Log out now? Unsaved work in open windows is lost."),
+                                       [VEL_RESTART] = N_("Restart the computer now? Unsaved work in open windows is lost."),
+                                       [VEL_SHUT_DOWN] = N_("Shut down the computer now? Unsaved work in open windows is lost.") };
     static const long status[] = { [VEL_LOG_OUT] = 0, [VEL_RESTART] = WM_EXIT_REBOOT, [VEL_SHUT_DOWN] = WM_EXIT_SHUTDOWN };
     switch (index)
     {
@@ -148,15 +147,15 @@ static void on_vel(int index, void *ctx)
             }
         if (f)
             fclose(f);
-        vui_message_box("About vel-os", text);
+        vui_message_box(_("About vel-os"), text);
         break;
     }
     case VEL_SHORTCUTS: // M37e
-        vui_message_box("Keyboard shortcuts",
-                        "Super or Alt+F1: this menu\nAlt+Tab: the next window\nTab, Shift+Tab: the next control\n"
+        vui_message_box(_("Keyboard shortcuts"),
+                        _("Super or Alt+F1: this menu\nAlt+Tab: the next window\nTab, Shift+Tab: the next control\n"
                         "Enter: the default button\nEsc: Cancel, or close a menu\nCtrl+Alt+L: lock the screen\n"
                         "Ctrl+Alt+Esc: force quit\nPrint Screen: a screenshot\n"
-                        "In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\nX cut, C copy, V paste, A all, F find, G go to line");
+                        "In apps: Ctrl+N new, O open, S save, W close, Z undo, Y redo,\nX cut, C copy, V paste, A all, F find, G go to line"));
         break;
     case VEL_SETTINGS: wm_spawn("settings"); break;
     case VEL_PACKAGES: wm_spawn("store"); break;
@@ -165,17 +164,17 @@ static void on_vel(int index, void *ctx)
             if (windows[i].open && windows[i].focused)
             {
                 char text[96];
-                snprintf(text, sizeof(text), "Force quit %s? Its unsaved work is lost.", windows[i].title);
-                vui_confirm("Force quit", text, kill_window, (void *)(long)i);
+                snprintf(text, sizeof(text), _("Force quit %s? Its unsaved work is lost."), windows[i].title);
+                vui_confirm(_("Force quit"), text, kill_window, (void *)(long)i);
                 return;
             }
-        vui_message_box("Force quit", "No window has the keys: click the one to quit first.");
+        vui_message_box(_("Force quit"), _("No window has the keys: click the one to quit first."));
         break;
     case VEL_LOCK: wm_lock(); break;
     case VEL_LOG_OUT:
     case VEL_RESTART:
     case VEL_SHUT_DOWN:
-        vui_confirm(vel_items[index], ask[index], quit_with, (void *)status[index]);
+        vui_confirm(_(vel_items[index]), ask[index], quit_with, (void *)status[index]);
         break;
     }
 }
@@ -284,77 +283,60 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
     windows[e->a].focused = e->c != 0;
     snprintf(windows[e->a].title, sizeof(windows[e->a].title), "%s", e->text);
     build_dock();
-    const char *name = "Desktop"; // the focused window's name, or this
+    const char *name = _("Desktop"); // the focused window's name, or this
     for (int i = 0; i < MAX_WINDOWS; i++)
         if (windows[i].open && windows[i].focused && !windows[i].minimized)
             name = windows[i].title;
     vui_label_set_text(app_label, name);
 }
 
-// M36c: `vupdate check` runs in a child 40 s after login and every 6 hours; when it says a newer kernel is in the repository
-// (its answer is in /tmp/vupdate-<uid>/result) the panel says so once per version. shortcut: no retry after a failed check until
-// the next 6 hours
-static pid_t check_pid;
+// M36c: the vupdate-check service (/etc/vsvc) asks the repository every 6 hours; when its answer names a newer kernel the
+// panel says so once per version
 static char noticed[16];
 static int warned_stale; // M46b: said once per session that the server's newest update is old
 
-static void check_updates(int ticks)
+static void check_updates(void)
 {
-    int status;
-    if (check_pid > 0 && waitpid(check_pid, &status, WNOHANG) == check_pid)
+    static time_t seen;
+    struct stat st;
+    if (stat("/var/cache/vupdate-check/result", &st) < 0 || st.st_mtime == seen)
+        return;
+    FILE *f = fopen("/var/cache/vupdate-check/result", "r");
+    if (f == NULL)
+        return;
+    seen = st.st_mtime;
+    char line[64] = "";
+    long signed_at = 0;
+    if (fgets(line, sizeof(line), f) == NULL)
+        line[0] = '\0';
+    if (fscanf(f, "signed %ld", &signed_at) != 1)
+        signed_at = 0;
+    fclose(f);
+    // M46b: a check that worked says when; a server whose newest signed update is a month old may be held back
+    // (someone replaying old files keeps updates away without breaking a signature)
+    if (noticed[0] == '\0')
     {
-        check_pid = 0;
-        char path[64], line[64] = "";
-        snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
-        FILE *f = fopen(path, "r");
-        long signed_at = 0;
-        if (f)
-        {
-            if (fgets(line, sizeof(line), f) == NULL)
-                line[0] = '\0';
-            if (fscanf(f, "signed %ld", &signed_at) != 1)
-                signed_at = 0;
-            fclose(f);
-        }
-        // M46b: a check that worked says when; a server whose newest signed update is a month old may be held back
-        // (someone replaying old files keeps updates away without breaking a signature)
-        time_t now = time(NULL);
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 0 && noticed[0] == '\0')
-        {
-            char when[16];
-            strftime(when, sizeof(when), "%H:%M", localtime(&now));
-            snprintf(packages_item, sizeof(packages_item), "Packages\u2026  (checked %s)", when);
-        }
-        if (signed_at > 0 && now - signed_at > 30L * 86400 && !warned_stale)
-        {
-            warned_stale = 1;
-            char text[64], day[16];
-            time_t t = (time_t)signed_at;
-            strftime(day, sizeof(day), "%d %b %Y", localtime(&t));
-            snprintf(text, sizeof(text), "No system update signed since %s", day);
-            wm_notify(text);
-        }
-        char version[16];
-        if (sscanf(line, "update available: %15s", version) == 1 && strcmp(version, noticed) != 0)
-        {
-            snprintf(noticed, sizeof(noticed), "%s", version);
-            char text[40];
-            snprintf(text, sizeof(text), "System update %s available", version);
-            wm_notify(text);
-            snprintf(packages_item, sizeof(packages_item), "Packages\u2026  (update %s)", version); // the menu's badge
-        }
+        char when[16];
+        strftime(when, sizeof(when), "%H:%M", localtime(&seen));
+        snprintf(packages_item, sizeof(packages_item), _("Packages\u2026  (checked %s)"), when);
     }
-    if (check_pid <= 0 && (ticks == 40 || ticks % 21600 == 0))
+    if (signed_at > 0 && seen - signed_at > 30L * 86400 && !warned_stale)
     {
-        check_pid = fork();
-        if (check_pid == 0)
-        {
-            int null = open("/dev/null", O_WRONLY);
-            dup2(null, STDOUT_FILENO);
-            dup2(null, STDERR_FILENO);
-            execl("/bin/vupdate", "vupdate", "check", (char *)NULL);
-            _exit(127);
-        }
+        warned_stale = 1;
+        char text[64], day[16];
+        time_t t = (time_t)signed_at;
+        strftime(day, sizeof(day), "%d %b %Y", localtime(&t));
+        snprintf(text, sizeof(text), _("No system update signed since %s"), day);
+        wm_notify(text);
+    }
+    char version[16];
+    if (sscanf(line, "update available: %15s", version) == 1 && strcmp(version, noticed) != 0)
+    {
+        snprintf(noticed, sizeof(noticed), "%s", version);
+        char text[40];
+        snprintf(text, sizeof(text), _("System update %s available"), version);
+        wm_notify(text);
+        snprintf(packages_item, sizeof(packages_item), _("Packages\u2026  (update %s)"), version); // the menu's badge
     }
 }
 
@@ -364,8 +346,10 @@ static void tick(vui_window *w, void *ctx)
     (void)ctx;
     static int ticks;
     if (ticks++ % 5 == 0)
+    {
         refresh();
-    check_updates(ticks);
+        check_updates();
+    }
     dock_tick();
     time_t now = time(NULL);
     struct tm tm;
@@ -377,10 +361,10 @@ static void tick(vui_window *w, void *ctx)
     {
         strcpy(clock_shown, text);
         vui_label_set_text(clock_label, text);
-        char day[8], month[8], date[16];
+        char day[8], month[8], date[32];
         strftime(day, sizeof(day), "%a", &tm);
         strftime(month, sizeof(month), "%b", &tm);
-        snprintf(date, sizeof(date), "%s %d %s", day, tm.tm_mday, month); // "Sat 5 Dec"
+        snprintf(date, sizeof(date), _("%s %d %s"), _(day), tm.tm_mday, _(month)); // "Sat 5 Dec"
         if (strcmp(date, date_shown) != 0)
         {
             strcpy(date_shown, date);
@@ -388,6 +372,10 @@ static void tick(vui_window *w, void *ctx)
         }
     }
 }
+
+// strftime's short names (mlibc's are English unless the program sets a locale), for tools/po-check.py:
+// N_("Mon") N_("Tue") N_("Wed") N_("Thu") N_("Fri") N_("Sat") N_("Sun") N_("Jan") N_("Feb") N_("Mar") N_("Apr") N_("May")
+// N_("Web browser") (ports/netsurf) N_("Jun") N_("Jul") N_("Aug") N_("Sep") N_("Oct") N_("Nov") N_("Dec")
 
 // ---- the calendar under the date (M37b) ----
 static void calendar_measure(vui_widget *w, int *pw, int *ph)
@@ -409,11 +397,13 @@ static void calendar_draw(vui_widget *w)
     int year = tm.tm_year + 1900, days = days_in[tm.tm_mon] + (tm.tm_mon == 1 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
     char text[32];
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
-    strftime(text, sizeof(text), "%B %Y", &tm);
+    static const char *const months[] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May "), N_("June"), N_("July"),
+                                         N_("August"), N_("September"), N_("October"), N_("November"), N_("December") }; // "May ": the short one is "May"
+    snprintf(text, sizeof(text), "%s %d", _(months[tm.tm_mon]), year);
     vui_text(w->win, w->x + (w->w - vui_text_width(text)) / 2, w->y + 2, text, vui_theme.strong);
-    static const char *const names[] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+    static const char *const names[] = { N_("Mo"), N_("Tu"), N_("We"), N_("Th"), N_("Fr"), N_("Sa"), N_("Su") };
     for (int d = 0; d < 7; d++)
-        vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(names[d])) / 2, w->y + 22, names[d], vui_theme.disabled);
+        vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(_(names[d]))) / 2, w->y + 22, _(names[d]), vui_theme.disabled);
     int col = (first.tm_wday + 6) % 7; // Monday first
     for (int day = 1, row = 0; day <= days; day++)
     {
@@ -432,7 +422,7 @@ static const struct vui_ops calendar_ops = { calendar_measure, NULL, calendar_dr
 static void on_date(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    vui_window *cal = vui_window_new("Calendar", 0, 0);
+    vui_window *cal = vui_window_new(_("Calendar"), 0, 0);
     if (cal == NULL)
         return;
     vui_window_popup(cal);
@@ -568,8 +558,8 @@ static void load_pins(void)
     FILE *f = home_file(path, sizeof(path), "dock") ? fopen(path, "r") : NULL;
     if (f == NULL) // the first log in
     {
-        static const char *const first[] = { "terminal", "files", "edit", "calc", "calendar" }; // M37f: and the new apps
-        for (int i = 0; i < 5; i++)
+        static const char *const first[] = { "terminal", "files", "browser", "edit", "calc", "calendar" }; // M37f: and the new apps, M34a: the browser
+        for (int i = 0; i < (int)(sizeof(first) / sizeof(first[0])); i++)
             snprintf(pinned[npinned++], sizeof(pinned[0]), "%s", first[i]);
         return;
     }
@@ -722,16 +712,16 @@ static void tile_menu(struct tile *t)
     for (int i = 0; i < n; i++) // shortcut: a minimized window is in parentheses, not muted: menus are plain lists
         ITEM(ACT_WINDOW, ids[i], windows[ids[i]].minimized ? "(%s)" : windows[ids[i]].focused ? "\u2713 %s" : "%s", windows[ids[i]].title);
     if (t->app >= 0)
-        ITEM(ACT_NEW, 0, "New window");
+        ITEM(ACT_NEW, 0, "%s", _("New window"));
     if (n > 1)
-        ITEM(ACT_SHOW_ALL, 0, "Show all windows");
+        ITEM(ACT_SHOW_ALL, 0, "%s", _("Show all windows"));
     if (t->app >= 0)
     {
-        ITEM(ACT_PIN, 0, pin_index(apps[t->app].file) >= 0 ? "\u2713 Keep in dock" : "Keep in dock");
-        ITEM(ACT_LOGIN, 0, at_login(apps[t->app].exec, false) ? "\u2713 Open at login" : "Open at login");
+        ITEM(ACT_PIN, 0, "%s", pin_index(apps[t->app].file) >= 0 ? _("\u2713 Keep in dock") : _("Keep in dock"));
+        ITEM(ACT_LOGIN, 0, "%s", at_login(apps[t->app].exec, false) ? _("\u2713 Open at login") : _("Open at login"));
     }
     if (n > 0)
-        ITEM(ACT_QUIT, 0, "Quit");
+        ITEM(ACT_QUIT, 0, "%s", _("Quit"));
 #undef ITEM
     vui_menu(t->label, menu_items, k, on_tile_menu, NULL);
 }
@@ -766,7 +756,7 @@ static void add_tile(int app, const char *prog)
     struct tile *t = calloc(1, sizeof(*t));
     t->app = app;
     snprintf(t->prog, sizeof(t->prog), "%s", app >= 0 ? apps[app].prog : prog);
-    snprintf(t->label, sizeof(t->label), "%s", app >= 0 ? apps[app].name : prog);
+    snprintf(t->label, sizeof(t->label), "%s", app >= 0 ? _(apps[app].name) : prog);
     vui_widget_init(&t->w, dock_row, &tile_ops);
     vui_tooltip(&t->w, t->label);
 }
@@ -848,7 +838,7 @@ static void on_background(vui_window *w, int fd, void *ctx)
             if (background_item_is_new(e->name))
             {
                 char text[48];
-                snprintf(text, sizeof(text), "Runs in background: %.24s", e->name);
+                snprintf(text, sizeof(text), _("Runs in background: %.24s"), e->name);
                 wm_notify(text);
             }
         }
@@ -871,7 +861,7 @@ static void on_crash(vui_window *w, int fd, void *ctx)
             char *dash = e->len ? strrchr(e->name, '-') : NULL;
             if (dash == NULL || stat(path, &st) < 0 || st.st_uid != getuid())
                 continue;
-            snprintf(text, sizeof(text), "%.*s quit unexpectedly", (int)(dash - e->name < 24 ? dash - e->name : 24), e->name);
+            snprintf(text, sizeof(text), _("%.*s quit unexpectedly"), (int)(dash - e->name < 24 ? dash - e->name : 24), e->name);
             wm_notify(text);
         }
 }
@@ -926,21 +916,22 @@ int main(void)
         return 1;
     }
     close(info);
-    win = vui_window_new("panel", screen.width, 0);
+    win = vui_window_new("panel", 0, 0);
     if (win == NULL)
     {
         fprintf(stderr, "panel: run me from wm\n");
         return 1;
     }
     vui_window_panel(win);
+    vui_window_screen_width(win, (int)screen.width);
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *bar = vui_hbox(vui_root(win));
     vui_box_set(bar, 4, 6);
     const char *user = getenv("USER");
     if (user)
-        snprintf(log_out_item, sizeof(log_out_item), "Log out %s\u2026", user);
+        snprintf(log_out_item, sizeof(log_out_item), _("Log out %s\u2026"), user);
     vui_menubar_add(vui_menubar(bar), "vel", vel_items, sizeof(vel_items) / sizeof(vel_items[0]), on_vel, NULL);
-    app_label = vui_label(bar, "Desktop");
+    app_label = vui_label(bar, _("Desktop"));
     menus_box = vui_hbox(bar);
     vui_box_set(menus_box, 0, 4);
     vui_expand(menus_box);

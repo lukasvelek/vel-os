@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "mm/vmm.h"
+#include "mm/swap.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "arch/x86_64/cpu.h"
@@ -17,6 +18,9 @@ static uint64_t kernel_pml4;    // physical address
 // Guards all page tables (the kernel half is shared by every address space).
 static spinlock_t vmm_lock = SPINLOCK_INIT_LEVEL(LOCK_VMM);
 
+static uint64_t tables_made;    // by next_table, under vmm_lock
+static uint64_t kernel_tables;  // those of the kernel half, which are never freed
+
 #define PTE_HUGE (1ULL << 7)  // in a PD entry: a 2 MiB page, not a table (PTE_PAT's bit in a PT entry)
 #define PTE_HUGE_PAT (1ULL << 12) // a 2 MiB page's PAT bit
 
@@ -25,10 +29,14 @@ static spinlock_t vmm_lock = SPINLOCK_INIT_LEVEL(LOCK_VMM);
 static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
 {
     if (!(table[index] & PTE_PRESENT))
+    {
         table[index] = pmm_alloc() | PTE_PRESENT | PTE_WRITE;
+        tables_made++;
+    }
     else if (table[index] & PTE_HUGE)
     {
         uint64_t big = table[index], small = pmm_alloc();
+        tables_made++;
         uint64_t *t = PHYS_TO_VIRT(small);
         uint64_t keep = (big & ~(PTE_ADDR | PTE_HUGE | PTE_HUGE_PAT)) | (big & PTE_HUGE_PAT ? PTE_PAT : 0);
         for (int i = 0; i < 512; i++)
@@ -39,6 +47,11 @@ static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
     table[index] |= flags & PTE_USER;      // user pages need the user bit at every level
 
     return PHYS_TO_VIRT(table[index] & PTE_ADDR);
+}
+
+uint64_t vmm_kernel_tables(void)
+{
+    return __atomic_load_n(&kernel_tables, __ATOMIC_RELAXED);
 }
 
 void vmm_map(uint64_t virt, uint64_t phys, uint64_t flags)
@@ -52,10 +65,12 @@ void vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags
     kassert(virt < USER_END || !(flags & PTE_WRITE) || (flags & PTE_NX));
     uint64_t irq = spin_lock_irqsave(&vmm_lock);
 
-    uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);
+    uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys), made = tables_made;
     uint64_t *pdpt = next_table(pml4, (virt >> 39) & 0x1FF, flags);
     uint64_t *pd   = next_table(pdpt, (virt >> 30) & 0x1FF, flags);
     uint64_t *pt   = next_table(pd,   (virt >> 21) & 0x1FF, flags);
+    if (virt >= USER_END)
+        kernel_tables += tables_made - made;
 
     uint64_t *pte = &pt[(virt >> 12) & 0x1FF];
     uint64_t old = *pte;
@@ -206,7 +221,11 @@ static void free_table(uint64_t table_phys, int level)
     for (int i = 0; i < 512; i++)
     {
         if (!(table[i] & PTE_PRESENT))
+        {
+            if (level == 0 && (table[i] & PTE_SWAP))
+                swap_slot_put((table[i] & PTE_ADDR) >> 12);
             continue;
+        }
 
         if (level > 0)
             free_table(table[i] & PTE_ADDR, level - 1);
@@ -270,7 +289,7 @@ static uint64_t fork_table(uint64_t *src, int level)
     {
         uint64_t e = src[i];
 
-        if (!(e & PTE_PRESENT))
+        if (!(e & PTE_PRESENT) && !(level == 0 && (e & PTE_SWAP)))
             continue;
 
         if (level > 0)
@@ -289,7 +308,10 @@ static uint64_t fork_table(uint64_t *src, int level)
             e = (e & ~PTE_WRITE) | PTE_COW;
         src[i] = e;
         dst[i] = e;
-        pmm_ref(e & PTE_ADDR);
+        if (e & PTE_PRESENT)
+            pmm_ref(e & PTE_ADDR);
+        else
+            swap_slot_ref((e & PTE_ADDR) >> 12);
     }
 
     return dst_phys;
@@ -480,6 +502,11 @@ static uint64_t unmapped; // pages unmap_leaf took away in this vmm_user_unmap (
 static void unmap_leaf(uint64_t *pte, uint64_t va, uint64_t shared)
 {
     unmapped++;
+    if (!(*pte & PTE_PRESENT)) { // in swap
+        swap_slot_put((*pte & PTE_ADDR) >> 12);
+        *pte = 0;
+        return;
+    }
     invlpg(va);
     if (shared) { // another cpu may still use the page: freed after the shootdown
         *pte = (*pte & ~PTE_PRESENT) | PTE_DOOMED;
@@ -501,7 +528,7 @@ uint64_t vmm_user_unmap(uint64_t start, uint64_t end)
     bool shared = shared_address_space();
     uint64_t irq = spin_lock_irqsave(&vmm_lock);
     unmapped = 0;
-    walk_user_locked(start, end, unmap_leaf, shared, PTE_PRESENT);
+    walk_user_locked(start, end, unmap_leaf, shared, PTE_PRESENT | PTE_SWAP);
     if (shared) {
         smp_tlb_shootdown(SMP_TLB_ALL);
         walk_user_locked(start, end, free_doomed_leaf, 0, PTE_DOOMED);
@@ -525,8 +552,95 @@ static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)
 void vmm_user_protect(uint64_t start, uint64_t end, uint64_t flags)
 {
     uint64_t irq = spin_lock_irqsave(&vmm_lock);
-    walk_user_locked(start, end, protect_leaf, flags, PTE_PRESENT);
+    walk_user_locked(start, end, protect_leaf, flags, PTE_PRESENT | PTE_SWAP);
     if (shared_address_space())
         smp_tlb_shootdown(SMP_TLB_ALL);
     spin_unlock_irqrestore(&vmm_lock, irq);
+}
+
+// ---- swap (M65) ----
+
+struct take {
+    const struct vmm_pin *pins;
+    int npins;
+    struct vmm_swapped *out;
+    uint32_t n, max;
+};
+
+static void take_leaf(uint64_t *pte, uint64_t va, uint64_t arg)
+{
+    struct take *t = (struct take *)arg;
+    uint64_t e = *pte;
+    if (t->n == t->max || !(e & PTE_USER) || (e & PTE_SHARED))
+        return;
+    if (e & PTE_ACCESSED) // in use lately. The TLBs keep their copies: at worst a page in use goes out and comes back
+    {
+        *pte = e & ~PTE_ACCESSED;
+        return;
+    }
+    if (pmm_refcount(e & PTE_ADDR) != 1) // shared since a fork, or the page cache's. shortcut: such pages stay
+        return;
+    for (int i = 0; i < t->npins; i++)
+        if (va < t->pins[i].end && va + PAGE_SIZE > t->pins[i].start)
+            return;
+    uint64_t slot = swap_slot_new();
+    if (slot == 0)
+    {
+        t->max = t->n; // full
+        return;
+    }
+    t->out[t->n++] = (struct vmm_swapped){ va, e & PTE_ADDR, slot, e };
+    *pte = slot << 12 | PTE_SWAP | (e & (PTE_USER | PTE_WRITE | PTE_COW | PTE_NX));
+}
+
+uint32_t vmm_swap_take(uint64_t start, uint64_t end, const struct vmm_pin *pins, int npins, struct vmm_swapped *out, uint32_t max)
+{
+    struct take t = { pins, npins, out, 0, max };
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    walk_user_locked(start, end, take_leaf, (uint64_t)&t, PTE_PRESENT);
+    if (t.n > 0)
+        smp_tlb_shootdown(SMP_TLB_ALL); // from here on nobody writes to the pages
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return t.n;
+}
+
+void vmm_swap_undo(const struct vmm_swapped *s)
+{
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    *user_leaf(s->va) = s->entry;
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    swap_slot_put(s->slot);
+}
+
+bool vmm_swap_in(uint64_t va)
+{
+    va = ALIGN_DOWN(va, PAGE_SIZE);
+    uint64_t e = vmm_user_entry(va), slot = (e & PTE_ADDR) >> 12, page = pmm_alloc_user();
+    if (page == 0)
+        return false;
+    if (!swap_read(slot, page))
+    {
+        pmm_free(page);
+        return false;
+    }
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    // a fork's other half has the slot too: each reads its own copy, writable once the first write asks for it (PTE_COW)
+    *user_leaf(va) = page | (e & ~PTE_ADDR & ~PTE_SWAP) | PTE_PRESENT | PTE_ACCESSED;
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    swap_slot_put(slot);
+    return true;
+}
+
+static void find_leaf(uint64_t *pte, uint64_t va, uint64_t arg)
+{
+    if (!(*pte & PTE_PRESENT) && va < *(uint64_t *)arg)
+        *(uint64_t *)arg = va;
+}
+
+uint64_t vmm_swap_find(uint64_t start, uint64_t end)
+{
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    walk_user_locked(start, end, find_leaf, (uint64_t)&end, PTE_SWAP);
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return end;
 }

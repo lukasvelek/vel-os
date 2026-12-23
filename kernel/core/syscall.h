@@ -136,6 +136,12 @@
 #define SYS_UTIME_OMIT (-2)
 #define SYS_MOUNT       110 // mount(device, directory): "/dev/vdb1", its filesystem found out (ext2 to 4, FAT32, exFAT); root only (M59a)
 #define SYS_UMOUNT      111 // umount(directory): -EBUSY while anything in it is in use
+#define SYS_SWAP        112 // swap(device or NULL): on it, or with NULL off (everything comes back first); root only (M65)
+#define SYS_RLIMIT      113 // rlimit(resource, const uint64_t new[2] or NULL, uint64_t old[2] or NULL): the soft and the hard limit
+#define SYS_RLIMIT_NPROC  6 // processes of the user; root has no such limit (Linux's numbers)
+#define SYS_RLIMIT_NOFILE 7 // file descriptors, at most 1024
+#define SYS_RLIMIT_AS     9 // bytes of address space, checked by mmap and brk
+#define SYS_MACHINE     114 // machine(what) -> 0: processors, 1: pages of memory, 2: free ones
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
@@ -176,6 +182,11 @@
 #define SYS_TCSETS      0x5402
 #define SYS_TCSETSW     0x5403     // the same: output is never queued
 #define SYS_TCSETSF     0x5404     // and drops unread input
+// Linux programs' (M50a): Linux's own struct termios (19 control characters), with the speeds after it in the 2s
+#define SYS_LINUX_TCGETS 0x15401
+#define SYS_LINUX_TCSETS 0x15402
+#define SYS_LINUX_TCSETSW 0x15403
+#define SYS_LINUX_TCSETSF 0x15404
 #define SYS_TCFLSH      0x540B     // a value: 0 input, 1 output, 2 both
 #define SYS_TIOCSCTTY   0x540E     // a value: the caller (a session leader) takes it as controlling terminal; 1: from another session (root)
 #define SYS_TIOCGPGRP   0x540F     // int32_t *: the foreground process group (gets Ctrl-C)
@@ -293,6 +304,7 @@
 #define ENOSYS  38
 #define ERANGE  34
 #define ENOTEMPTY 39
+#define ELOOP   40
 #define ENOTSOCK 88
 #define EMSGSIZE 90
 #define EPROTONOSUPPORT 93
@@ -330,7 +342,8 @@
 #define SIG_IGN 1
 #define SA_NOCLDSTOP 0x1
 #define SA_SIGINFO   0x4
-#define SA_ONSTACK   0x08000000
+#define SA_ONSTACK   0x08000000 // on the alternate stack; only Linux programs can set one so far (M50a)
+#define SS_DISABLE   2
 #define SA_RESTORER  0x04000000
 #define SA_RESTART   0x10000000 // read, write, waitpid, open, accept, recv/send, ioctl and lock waits go on after the handler
 #define SA_NODEFER   0x40000000
@@ -354,6 +367,7 @@
 #define O_NOCTTY    0x100
 #define O_NONBLOCK  0x800
 #define O_CLOEXEC   0x80000
+#define O_NOFOLLOW  0x20000 // -ELOOP if the last name is a symlink
 #define F_DUPFD 0
 #define F_GETFD 1
 #define F_SETFD 2
@@ -376,6 +390,7 @@
 #define SHM_RND    020000
 #define FD_CLOEXEC 1
 #define AT_REMOVEDIR 0x200
+#define AT_FDCWD (-100)
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2

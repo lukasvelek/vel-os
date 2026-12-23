@@ -569,10 +569,13 @@ static void run_tests(bool aml)
         }
 
         timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
-        // pages the kernel heap and kernel stacks took count as free: they keep them, and how
+        // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
         // many depends on how many threads happened to overlap; so do cached file pages, which
         // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
-        free_after[run] = pmm_free_pages() + heap_pages() + sched_stack_pages() + pcache_pages();
+        uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages() };
+        free_after[run] = kept[0] + kept[1] + kept[2] + kept[3] + kept[4];
+        kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files\n",
+                kept[0], kept[1], kept[2], kept[3], kept[4]);
     }
 
     if (free_after[0] != free_after[1])

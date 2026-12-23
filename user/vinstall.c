@@ -11,6 +11,7 @@
 #include <time.h>
 #include "crypt.h"
 #include "gpt.h"
+#include "account.h"
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
@@ -89,17 +90,6 @@ static void ask(const char *prompt, char *out, size_t size, bool echo)
     out[strcspn(out, "\n")] = '\0';
 }
 
-static bool good_user(const char *s)
-{
-    size_t n = strlen(s);
-    if (n == 0 || n > 32 || !islower((unsigned char)s[0]) || strcmp(s, "root") == 0)
-        return false;
-    for (; *s; s++)
-        if (!islower((unsigned char)*s) && !isdigit((unsigned char)*s) && *s != '-' && *s != '_')
-            return false;
-    return true;
-}
-
 static bool good_name(const char *s)
 {
     for (; *s; s++)
@@ -165,17 +155,24 @@ static void ask_everything(void)
         }
         printf("That is not one of the disks that can be used.\n");
     }
-    do
+    // M61b: with no screen there is no assistant either
+    ask("Make your account now? (yes, or no to be asked on the first start): ", line, sizeof(line), true);
+    bool later = strcmp(line, "no") == 0 && access("/dev/fb0", F_OK) == 0;
+    while (!later)
+    {
         ask("Your full name: ", fullname, sizeof(fullname), true);
-    while (!good_name(fullname) && printf("Without : and , please.\n"));
-    for (;;)
+        if (good_name(fullname))
+            break;
+        printf("Without : and , please.\n");
+    }
+    while (!later)
     {
         ask("Your user name (small letters and digits): ", user, sizeof(user), true);
-        if (good_user(user))
+        if (account_name_ok(user))
             break;
         printf("It must start with a small letter, then small letters, digits, - or _.\n");
     }
-    for (;;)
+    while (!later)
     {
         ask("A password: ", password, sizeof(password), false);
         ask("The password again: ", again, sizeof(again), false);
@@ -223,8 +220,9 @@ static void read_answers(const char *path)
     }
     fclose(f);
     memset(line, 0, sizeof(line));
-    if (disk[0] == '\0' || password[0] == '\0' || !good_user(user) || !good_name(fullname))
-        die(path, "it must give disk=, a good user= and password=");
+    // with neither user= nor password= the first start asks (M61b)
+    if (disk[0] == '\0' || ((user[0] || password[0]) && (password[0] == '\0' || !account_name_ok(user))) || !good_name(fullname))
+        die(path, "it must give disk=, and a good user= and password= or neither");
     const char *why = bad_disk(disk);
     if (why != NULL)
         die(disk, why);
@@ -355,33 +353,31 @@ static void write_text(const char *path, mode_t mode, const char *text)
         die(path, NULL);
 }
 
+static uint64_t memory_bytes(void)
+{
+    unsigned long kib = 0;
+    FILE *f = fopen("/proc/meminfo", "re");
+    if (f == NULL || fscanf(f, "MemTotal: %lu", &kib) != 1)
+        kib = 1 << 20;
+    if (f != NULL)
+        fclose(f);
+    return (uint64_t)kib << 10;
+}
+
 static void make_account(void)
 {
-    char text[1024], salt[24] = "$6$", hash[SHA512_CRYPT_MAX];
-    static const char set[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    uint8_t random[16];
-    if (getentropy(random, sizeof(random)) != 0)
-        die("random numbers", NULL);
-    for (int i = 0; i < 16; i++)
-        salt[3 + i] = set[random[i] % 64];
-    salt[19] = '\0';
-    if (sha512_crypt(password, salt, hash) == NULL)
-        die("the password", "it can't be stored");
+    // root has no password: the first user is in wheel and uses sudo
+    write_text(TARGET "/etc/passwd", 0644, "root:x:0:0:root:/root:/bin/sh\n");
+    write_text(TARGET "/etc/group", 0644, "root:x:0:\nwheel:x:10:\n");
+    write_text(TARGET "/etc/shadow", 0600, "root:*:20000:0:99999:7:::\n");
+    if (user[0] == '\0') // M61b: the Welcome assistant asks on the first start
+        write_text(TARGET "/etc/welcome", 0644, "");
+    else if (account_add(TARGET, user, fullname, password, true) < 0)
+        die("the account", "it can't be made");
     memset(password, 0, sizeof(password));
 
-    snprintf(text, sizeof(text), "root:x:0:0:root:/root:/bin/sh\n%s:x:1000:1000:%s:/home/%s:/bin/sh\n", user, fullname[0] ? fullname : user, user);
-    write_text(TARGET "/etc/passwd", 0644, text);
-    snprintf(text, sizeof(text), "root:x:0:\n%s:x:1000:\nwheel:x:10:%s\n", user, user);
-    write_text(TARGET "/etc/group", 0644, text);
-    // root has no password: the first user is in wheel and uses sudo
-    snprintf(text, sizeof(text), "root:*:20000:0:99999:7:::\n%s:%s:20000:0:99999:7:::\n", user, hash);
-    write_text(TARGET "/etc/shadow", 0600, text);
-    memset(text, 0, sizeof(text));
-
-    char home[80];
-    snprintf(home, sizeof(home), TARGET "/home/%s", user);
-    if ((mkdir(TARGET "/home", 0755) < 0 && errno != EEXIST) || mkdir(home, 0700) < 0 || chown(home, 1000, 1000) < 0)
-        die(home, NULL);
+    char text[40];
+    uint8_t random[16];
     if (getentropy(random, sizeof(random)) != 0)
         die("random numbers", NULL);
     for (int i = 0; i < 16; i++)
@@ -423,8 +419,12 @@ int main(int argc, char **argv)
     printf("Partitioning %s\n", disk);
     if (!gpt_open(&g, disk) || !gpt_new(&g))
         die(disk, NULL);
-    int e = gpt_add(&g, ESP_BYTES, gpt_type("efi"), "EFI system"), r = gpt_add(&g, 0, gpt_type("linux"), "VEL OS");
-    if (e == 0 || r == 0 || !gpt_save(&g))
+    // M65: a disk with room gets swap, as large as the memory but at most 8 GiB. The root stays partition 2
+    uint64_t bytes = g.sectors * g.ss, swap = bytes >= 16ull << 30 ? memory_bytes() : 0;
+    swap = swap > 8ull << 30 ? 8ull << 30 : swap & ~(uint64_t)(GPT_ALIGN - 1);
+    int e = gpt_add(&g, ESP_BYTES, gpt_type("efi"), "EFI system"), r = gpt_add(&g, swap ? bytes - ESP_BYTES - swap - 4 * GPT_ALIGN : 0, gpt_type("linux"), "VEL OS");
+    int w = swap ? gpt_add(&g, 0, gpt_type("swap"), "swap") : 0;
+    if (e == 0 || r == 0 || (swap && w == 0) || !gpt_save(&g))
         die(disk, NULL);
     close(g.fd);
     gpt_part_dev(disk, e, esp, sizeof(esp));
@@ -449,6 +449,14 @@ int main(int argc, char **argv)
     walk("/", TARGET, CHECK);
     printf("\nMaking your account\n");
     make_account();
+    if (w) // for swapon -a
+    {
+        char hex[34] = "";
+        for (int i = 0; i < 16; i++)
+            snprintf(hex + 2 * i, 3, "%02x", g.part[w - 1].guid[i]);
+        strcat(hex, "\n");
+        write_text(TARGET "/etc/swap", 0644, hex);
+    }
     mkdir(TARGET "/var", 0755), mkdir(TARGET "/var/log", 0755);
 
     printf("Installing the boot loader\n");

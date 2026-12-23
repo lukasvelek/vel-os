@@ -10,3 +10,5 @@ gz archive
 xz archive
 zst archive
 velimg velimg
+html /usr/bin/netsurf-fb
+htm /usr/bin/netsurf-fb

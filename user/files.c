@@ -228,7 +228,7 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
     bool to_grid = !(list->flags & VUI_HIDDEN);
     list->flags ^= VUI_HIDDEN;
     grid->flags ^= VUI_HIDDEN;
-    vui_button_set_text(w, to_grid ? "List" : "Grid");
+    vui_button_set_text(w, to_grid ? _("List") : _("Grid"));
     vui_focus(to_grid ? grid : list);
     vui_changed(vui_root(w->win));
 }
@@ -259,7 +259,7 @@ static void empty_trash(void *ctx)
 {
     (void)ctx;
     if (trash_empty() < 0)
-        vui_message_box("Trash", "Some of the trash could not be deleted.");
+        vui_message_box(_("Trash"), _("Some of the trash could not be deleted."));
     show();
 }
 
@@ -276,12 +276,12 @@ static void on_action(int item, void *ctx)
         char name[PATH_MAX];
         snprintf(name, sizeof(name), "%s", vui_list_item(list, i));
         if (trash_move(name) < 0)
-            vui_message_box("Trash", "Cannot move that to the trash.");
+            vui_message_box(_("Trash"), _("Cannot move that to the trash."));
         show();
     }
     else if (item == 1)
     {
-        vui_confirm("Trash", "Delete everything in the trash for good?", empty_trash, NULL);
+        vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), empty_trash, NULL);
     }
     else if (item == 3) // the selected entry of the trash folder goes back
     {
@@ -290,7 +290,7 @@ static void on_action(int item, void *ctx)
         if (i < 0 || snprintf(name, sizeof(name), "%s", vui_list_item(list, i)) < 0)
             return;
         if (trash_dir(dir, sizeof(dir)) < 0 || strcmp(cwd, dir) != 0 || trash_restore(name) < 0)
-            vui_message_box("Trash", "Open the trash, select an entry that was moved there, and make sure its old place is free.");
+            vui_message_box(_("Trash"), _("Open the trash, select an entry that was moved there, and make sure its old place is free."));
         show();
     }
     else if (trash_dir(dir, sizeof(dir)) == 0 && chdir(dir) == 0)
@@ -314,14 +314,14 @@ static void on_drag_row(vui_widget *w, int i, void *ctx)
 static void on_actions(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    static const char *const items[] = { "Move to the trash", "Empty the trash", "Show the trash", "Restore from the trash" };
-    vui_menu("Actions", items, 4, on_action, NULL);
+    static const char *const items[] = { N_("Move to the trash"), N_("Empty the trash"), N_("Show the trash"), N_("Restore from the trash") };
+    vui_menu(_("Actions"), items, 4, on_action, NULL);
 }
 
 int main(int argc, char **argv)
 {
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
-    vui_window *win = vui_window_new("Files", 600, 0);
+    vui_window *win = vui_window_new(_("Files"), 600, 0);
     if (win == NULL)
         return 1;
     const char *home = getenv("HOME");
@@ -331,9 +331,9 @@ int main(int argc, char **argv)
         chdir("/");
     vui_widget *root = vui_root(win);
     vui_widget *bar = vui_hbox(root);
-    vui_button(bar, "Up", on_up, NULL);
-    vui_button(bar, "Actions", on_actions, NULL);
-    view_button = vui_button(bar, "Grid", on_view, NULL);
+    vui_button(bar, _("Up"), on_up, NULL);
+    vui_button(bar, _("Actions"), on_actions, NULL);
+    view_button = vui_button(bar, _("Grid"), on_view, NULL);
     path_label = vui_label(bar, "");
     vui_widget *body = vui_hbox(root);
     vui_box_set(body, 0, 6);
@@ -342,15 +342,15 @@ int main(int argc, char **argv)
     char trash[PATH_MAX], sub[PATH_MAX];
     if (home)
     {
-        add_place("Home", home);
-        static const char *const usual[] = { "Desktop", "Documents", "Downloads", "Pictures", "Music" };
+        add_place(_("Home"), home);
+        static const char *const usual[] = { N_("Desktop"), N_("Documents"), N_("Downloads"), N_("Pictures"), N_("Music") };
         for (int i = 0; i < 5; i++)
             if (snprintf(sub, sizeof(sub), "%s/%s", home, usual[i]) < (int)sizeof(sub))
                 add_place(usual[i], sub);
     }
     if (trash_dir(trash, sizeof(trash)) == 0)
-        add_place("Trash", trash);
-    add_place("Computer", "/");
+        add_place(_("Trash"), trash);
+    add_place(_("Computer"), "/");
     vui_widget *main_box = vui_vbox(body);
     vui_box_set(main_box, 0, 0);
     vui_expand(main_box);
@@ -375,7 +375,7 @@ int main(int argc, char **argv)
                 bad = i;
         }
         bool ok = good >= 0 && bad >= 0 && make_thumb("good.png", &tiles[good]) && tiles[good].w > 0 && tiles[good].w <= THUMB
-                  && !make_thumb("bad.png", &tiles[bad]) && nplaces >= 2 && strcmp(vui_list_item(places, nplaces - 1), "Computer") == 0;
+                  && !make_thumb("bad.png", &tiles[bad]) && nplaces >= 2 && strcmp(vui_list_item(places, nplaces - 1), _("Computer")) == 0;
         bool japanese = false; // M39a: a file with a Japanese name shows (its tile, its glyphs)
         for (int i = 0; i < ntiles; i++)
             japanese |= strcmp(tiles[i].name, "\u65e5\u672c\u8a9e.txt") == 0 && vui_text_covered(tiles[i].name);

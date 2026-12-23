@@ -894,6 +894,51 @@ static int wm_kill_client(void)
     return !gone;
 }
 
+// test --wm-browser, run by wm (M34a): as the panel, it starts NetSurf on a page and looks at the screen: the style sheet's
+// background, and a box that only the page's script writes
+static int wm_browser_client(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    char page[512];
+    snprintf(page, sizeof(page), "<!DOCTYPE html><html><head><title>vel page</title><style>body { background: #%06x }"
+             " #box { width: 32px; height: 32px; background: #%06x }</style></head><body>"
+             "<script>document.write('<div id=\"box\"></div>');</script></body></html>\n", WM_TEST_COLOUR + 20, WM_TEST_COLOUR + 21);
+    if (px == NULL || write_file("/tmp/page.html", page) != 0)
+        return printf("wm-browser: no window or page\n"), 1;
+    memset(px, 0, 64 * 16 * 4);
+    wm_panel();
+    wm_present(64, 16);
+    wm_spawn("/usr/bin/netsurf-fb /tmp/page.html");
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    struct wm_event e;
+    int id = -1;
+    bool titled = false;
+    long back = 0, box = 0;
+    for (int i = 0; i < 100 && !(titled && box == 32 * 32); i++)
+    {
+        if (dnd_wait(&me, WM_WINDOW, 300, &e) && e.b != 0)
+        {
+            id = e.a;
+            titled |= strcmp(e.text, "vel page") == 0;
+        }
+        if (titled)
+        {
+            box = count_on_screen(WM_TEST_COLOUR + 21);
+            back = count_on_screen(WM_TEST_COLOUR + 20); // after the box: it is there when the box is
+        }
+    }
+    if (id >= 0)
+        wm_kill(id);
+    unlink("/tmp/page.html");
+    bool ok = titled && back > 100000 && box == 32 * 32;
+    if (ok)
+        printf("wm-browser: ok\n");
+    else
+        printf("wm-browser: window %d, titled %d, background %ld, box %ld\n", id, titled, back, box);
+    return !ok;
+}
+
 static int wm_victim_client(void)
 {
     size_t size;
@@ -1418,6 +1463,90 @@ static void look_menu(int item, void *ctx)
     look_pick = item;
 }
 
+// M64: every built-in widget has a name and a role for the screen reader, and `reader --print` hears the focus, typed
+// keys and changes, but never a password
+static int reader_client(void)
+{
+    char dir[] = "/tmp/readerXXXXXX", said[4096] = "";
+    int out[2], n = 0, bad = 0;
+    if (mkdtemp(dir) == NULL || pipe(out) < 0)
+        return 1;
+    setenv("XDG_RUNTIME_DIR", dir, 1);
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        dup2(out[1], STDOUT_FILENO);
+        execl("/bin/reader", "reader", "--print", (char *)NULL);
+        _exit(127);
+    }
+    close(out[1]);
+    n = read(out[0], said, sizeof(said) - 1); // "ready"
+    vui_window *win = vui_window_new("speech", 0, 0);
+    vui_widget *root = vui_root(win), *w[7];
+    vui_label(root, "Name:");
+    w[0] = vui_textbox(root, 12);
+    vui_label(root, "Secret:");
+    w[1] = vui_textbox(root, 12);
+    vui_textbox_set_password(w[1], true);
+    vui_textbox_set_text(w[1], "zq");
+    w[2] = vui_checkbox(root, "Hidden", false, NULL, NULL);
+    vui_label(root, "Volume");
+    w[3] = vui_slider(root, 0, 100, 40, NULL, NULL);
+    w[4] = vui_button(root, "Go", NULL, NULL);
+    vui_label(root, "Places");
+    w[5] = vui_list(root, 3, NULL, NULL);
+    vui_list_add(w[5], "Home");
+    vui_list_add(w[5], "Trash");
+    w[6] = vui_canvas(root, 8, 8, NULL, NULL);
+    vui_name(w[6], "Picture");
+    static const char *const want[] = { "Name:, text field", "Secret:, password field", "Hidden, switch, Off", "Volume, slider, 40",
+                                        "Go, button", "Places, list, , 0 / 2", "Picture" };
+    for (int i = 0; i < 7; i++)
+    {
+        char text[256];
+        vui_describe(w[i], text, sizeof(text));
+        if (strcmp(text, want[i]) != 0)
+            printf("wm-reader: %s, not %s\n", text, want[i]), bad++;
+    }
+    vui_update(win);
+    vui_send(win, WM_FOCUS, 1, 0, 0);
+    vui_key(win, 47); // v
+    vui_key(win, 14); // Backspace
+    vui_key(win, 15); // Tab: the password box
+    vui_key(win, 45); // x
+    vui_key(win, 15);
+    vui_key(win, 57); // Space: the switch
+    vui_key(win, 15);
+    vui_key(win, 106); // Right: the slider
+    vui_key(win, 15);
+    vui_key(win, 15);
+    vui_key(win, 108); // Down: the list
+    usleep(300000);
+    kill(pid, SIGTERM);
+    waitpid(pid, NULL, 0);
+    for (int more; n < (int)sizeof(said) - 1 && (more = read(out[0], said + n, sizeof(said) - 1 - n)) > 0;)
+        n += more;
+    said[n < 0 ? 0 : n] = '\0';
+    static const char *const heard[] = { "!speech\n", "+Name:, text field\n", "!v\n", "!v\n", "!Secret:, password field\n", "!star\n",
+        "!Hidden, switch, Off\n", "!Hidden, switch, On\n", "!Volume, slider, 40\n", "!Volume, slider, 45\n", "!Go, button\n", "!Home, 1 / 2, Places, list\n" };
+    const char *at = said;
+    for (size_t i = 0; i < sizeof(heard) / sizeof(heard[0]) && at; i++)
+        if ((at = strstr(at, heard[i])) == NULL)
+            printf("wm-reader: no %s", heard[i]), bad++;
+        else
+            at += strlen(heard[i]);
+    if (strstr(said, "zq") || strstr(said, "!x"))
+        printf("wm-reader: a password was sent\n"), bad++;
+    char path[64];
+    snprintf(path, sizeof(path), "%s/reader", dir);
+    unlink(path);
+    rmdir(dir);
+    if (bad)
+        fputs(said, stdout);
+    printf(bad ? "wm-reader: FAILED\n" : "wm-reader: ok\n");
+    return bad != 0;
+}
+
 static int vui_client(void)
 {
     int bad = 0;
@@ -1701,6 +1830,8 @@ static int vui_client(void)
                 seen = count_on_screen(0x123499);
             }
             VCHECK(seen == 225);
+            vui_window_screen_width(sw, 601); // the panel's way: 401 logical pixels are 601
+            VCHECK(vui_update(sw) == 0 && vui_root(sw)->w == 401);
             vui_scale_set(1); // M32c's value still means 100 %
             VCHECK(vui_scale() == 100 && vui_update(sw) == 0);
             seen = 0;
@@ -1950,6 +2081,10 @@ static void test_graphics(void)
     status = run_capture(killwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
     printf("%s", out);
+    char *web[] = { "/bin/wm", "/bin/test", "--wm-browser", NULL };
+    status = run_capture(web, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-browser: ok\n") == 0, "NetSurf: a page's title, style sheet and script, in a window");
+    printf("%s", out);
     char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
     status = run_capture(max, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-max: ok\n") == 0, "wm: a window can ask to be maximized and restored (WM_RESIZE)");
@@ -2004,6 +2139,33 @@ static void test_graphics(void)
     status = run_capture(dndwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
     printf("%s", out);
+    char *welcome[] = { "/bin/wm", "/bin/welcome", "--selftest", NULL };
+    status = run_capture(welcome, out, sizeof(out));
+    fputs(out, stdout);
+    check(exited_with(status, 0) && strstr(out, "welcome-selftest: ok\n") != NULL, "Welcome assistant: no text cut off, and the account page takes only a good name and matching passwords");
+    // a new user (M61b): the account, its home and its first settings
+    char newbie[16] = "newbie", home[80]; // make test runs this twice on one disk
+    for (int i = 2; getpwnam(newbie) != NULL; i++)
+        snprintf(newbie, sizeof(newbie), "newbie%d", i);
+    char *adduser[] = { "/bin/passwd", "-a", newbie, NULL };
+    capture_input = "pw-of-newbie\npw-of-newbie\n";
+    status = run_capture(adduser, out, sizeof(out));
+    int twice = run_capture(adduser, out, sizeof(out));
+    capture_input = NULL;
+    struct stat nh, ns;
+    struct passwd *np = getpwnam(newbie);
+    snprintf(home, sizeof(home), "/home/%s", newbie);
+    check(exited_with(status, 0) && !exited_with(twice, 0) && np && np->pw_uid > 1000 && stat(home, &nh) == 0 && nh.st_uid == np->pw_uid && (nh.st_mode & 0777) == 0700
+              && stat(strcat(home, "/.config/vel/settings"), &ns) == 0 && ns.st_uid == np->pw_uid,
+          "passwd -a: a new user with a home and settings of their own; a taken name is refused");
+    char *readerwm[] = { "/bin/wm", "/bin/test", "--wm-reader", NULL };
+    status = run_capture(readerwm, out, sizeof(out));
+    fputs(out, stdout);
+    check(exited_with(status, 0) && strstr(out, "wm-reader: ok\n") != NULL, "screen reader: each widget has a name and a role; the focus, keys and changes are said, a password never");
+    char *espeak[] = { "/bin/dash", "-c", "/usr/bin/espeak-ng -v cs --stdout ahoj | /usr/bin/wc -c", NULL };
+    status = run_capture(espeak, out, sizeof(out));
+    check(exited_with(status, 0) && atoi(out) > 8000, "espeak-ng: Czech speech as a WAV");
+
     char *vui[] = { "/bin/wm", "/bin/test", "--vui-client", NULL };
     status = run_capture(vui, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "vui-client: ok\n") == 0, "libvui: a click, typed keys, Tab and only the changed rows presented");
@@ -2012,6 +2174,29 @@ static void test_graphics(void)
     write_file("/tmp/e1.txt", "first file\n");
     write_file("/tmp/e2.txt", "second file\n");
     write_file("/tmp/hello.c", "#include <stdio.h>\nint main(void)\n{\n    printf(\"hello\\n\");\n    return 0;\n}\n");
+    static const struct { const char *lang, *want, *plurals; } langs[] = { // M63
+        { "C.UTF-8", "settings-selftest: ok, Display, sidebar on the left\n", "Save changes to 1 file?|Save changes to 2 files?|Save changes to 5 files?\n" },
+        { "cs_CZ.UTF-8", "settings-selftest: ok, Obrazovka, sidebar on the left\n", "Uložit změny v 1 souboru?|Uložit změny ve 2 souborech?|Uložit změny v 5 souborech?\n" },
+        { "he_IL.UTF-8", "settings-selftest: ok, תצוגה, sidebar on the right\n", "לשמור את השינויים בקובץ 1?|לשמור את השינויים ב-2 קבצים?|לשמור את השינויים ב-5 קבצים?\n" } };
+    bool no_key = access("/run/ssh-fingerprint", F_OK) != 0; // the longest text on the Sharing page
+    if (no_key)
+        write_file("/run/ssh-fingerprint", "Fingerprint: SHA256:WmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmW\n");
+    for (int i = 0; i < 3; i++)
+    {
+        char *setwm[] = { "/bin/wm", "/bin/settings", "--selftest", NULL }, *plurals[] = { "/bin/test", "--plurals", NULL };
+        setenv("LANG", langs[i].lang, 1);
+        status = run_capture(setwm, out, sizeof(out));
+        bool ok = exited_with(status, 0) && strstr(out, langs[i].want) != NULL;
+        if (!ok)
+            fputs(out, stdout);
+        check(ok, "settings: no text cut off, in English, Czech and Hebrew (mirrored)");
+        status = run_capture(plurals, out, sizeof(out));
+        check(exited_with(status, 0) && strcmp(out, langs[i].plurals) == 0, "translations: the plural forms of English, Czech and Hebrew");
+    }
+    unsetenv("LANG");
+    if (no_key)
+        unlink("/run/ssh-fingerprint");
+
     char *editwm[] = { "/bin/wm", "/bin/edit", "--selftest", "/tmp/e1.txt", "/tmp/e2.txt", "/tmp/hello.c", NULL };
     status = run_capture(editwm, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, undo past a paste, cut and paste");
@@ -2200,7 +2385,9 @@ static void test_soundd(void)
     close(bad);
     check(sound_control(ctl, SOUND_MASTER_VOLUME, 50) == 0 && sound_control(ctl, SOUND_MASTER_VOLUME, 100) == 0 && kill(srv, 0) == 0,
           "soundd: sets the master volume");
-    int q40 = sound_set_master(40), q100 = sound_set_master(100); // (a frame on another connection may be handled before or after)
+    uint32_t now = 0; // ctl's frames are handled once it has an answer; before that its 100 could come after the 40
+    check(sound_control(ctl, SOUND_GET_MASTER, 0) == 0 && read(ctl, &now, 4) == 4 && now == 100, "soundd: the volume just set");
+    int q40 = sound_set_master(40), q100 = sound_set_master(100);
     check(q40 == 40 && q100 == 100,
           "soundd: answers a query of the master volume");
     close(ctl);
@@ -4073,12 +4260,12 @@ static void test_vupdate_fetch(void)
     check(exited_with(status, 0) && strstr(out, "update available: 1000") != NULL, "vupdate check reads the repository's update manifest");
 
     use_repo("good"); // no argument: the repo line of /etc/vpkg.conf plus /update
-    char *plain[] = { "/bin/vupdate", "check", NULL }; // M36c: what the panel runs; the store reads its answer from the file
-    char path[64], result[64];
-    snprintf(path, sizeof(path), "/tmp/vupdate-%d/result", (int)getuid());
+    char *plain[] = { "/bin/vupdate", "check", NULL }; // M36c: what the vupdate-check service runs; the store reads its answer from the file
+    char result[64];
+    struct stat rst;
     status = run_capture(plain, out, sizeof(out));
-    read_file(path, result, sizeof(result));
-    check(exited_with(status, 0) && strncmp(result, "update available: 1000\nsigned 1", 31) == 0, // M46b: and when it was signed
+    read_file("/var/cache/vupdate-check/result", result, sizeof(result));
+    check(exited_with(status, 0) && stat("/var/cache/vupdate-check/result", &rst) == 0 && (rst.st_mode & 0777) == 0644 && strncmp(result, "update available: 1000\nsigned 1", 31) == 0, // M46b: and when it was signed
           "vupdate check with no argument asks the configured repository and leaves its answer for the panel and the store");
     char *good[] = { "/bin/vupdate", "fetch", NULL };
     status = run_capture(good, out, sizeof(out));
@@ -4795,6 +4982,11 @@ static void test_app_updates(void)
     check(exited_with(run_capture(probe, out, sizeof(out)), 1) && exited_with(run_capture(netprobe, out, sizeof(out)), 0)
               && stat("/tmp/au/home/.config/org.velos.probe", &st) == 0,
           "app permissions: a bundle without the network permission cannot open a socket");
+    mkdir("/tmp/au/home/.config/vel", 0755);
+    app_network("org.velos.netprobe", 0);
+    int refused = exited_with(run_capture(netprobe, out, sizeof(out)), 1);
+    app_network("org.velos.netprobe", 1);
+    check(refused && exited_with(run_capture(netprobe, out, sizeof(out)), 0), "app permissions: the network permission can be taken back and given again");
     char *outside[] = { "/bin/velrun", "/tmp/au/src/Hello.app", NULL };
     check(exited_with(run_capture(outside, out, sizeof(out)), 127), "app permissions: velrun runs only installed bundles");
     if (old_home != NULL)
@@ -5229,6 +5421,312 @@ static int trace_refused(void) // as user: another user's process, and what a tr
     if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) != -1 || errno != EPERM)
         return 7;
     return 0;
+}
+
+// M65: more memory than the machine has (tools/swap-test.sh: 512 MiB and a swap partition, /dev/vdb1)
+#define SWAP_MIB 600
+static long swap_kb(const char *key)
+{
+    char text[512], *at;
+    return read_file("/proc/meminfo", text, sizeof(text)) > 0 && (at = strstr(text, key)) ? atol(at + strlen(key)) : -1;
+}
+
+static bool swap_page_ok(const uint64_t *p, uint64_t i)
+{
+    return p[0] == i * 0x9E3779B97F4A7C15ull && memcmp(p + 1, "VEL-SWAP-SECRET", 15) == 0 && p[511] == ~i;
+}
+
+static bool swap_all_ok(const uint64_t *mem, uint64_t pages)
+{
+    for (uint64_t i = 0; i < pages; i++)
+        if (!swap_page_ok(mem + i * 512, i))
+            return printf("swap: page %lu is wrong\n", (unsigned long)i), false;
+    return true;
+}
+
+static uint64_t *swap_fill(uint64_t pages)
+{
+    uint64_t *mem = mmap(NULL, pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for (uint64_t i = 0; mem != MAP_FAILED && i < pages; i++)
+    {
+        mem[i * 512] = i * 0x9E3779B97F4A7C15ull;
+        memcpy(&mem[i * 512 + 1], "VEL-SWAP-SECRET", 15);
+        mem[i * 512 + 511] = ~i;
+    }
+    return mem;
+}
+
+// a symlink isn't opened with O_NOFOLLOW, though its target would be
+static void test_nofollow(void)
+{
+    char d[] = "/tmp/nofollowXXXXXX", to[64], link[64];
+    if (mkdtemp(d) == NULL)
+        return;
+    snprintf(to, sizeof(to), "%s/to", d);
+    snprintf(link, sizeof(link), "%s/link", d);
+    int fd = open(to, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
+    bool ok = fd >= 0 && symlink(to, link) == 0;
+    close(fd);
+    fd = open(link, O_RDONLY);
+    ok &= fd >= 0;
+    close(fd);
+    ok &= open(link, O_RDONLY | O_NOFOLLOW) < 0 && errno == ELOOP && open(link, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600) < 0 && errno == ELOOP;
+    check(ok, "open: O_NOFOLLOW refuses a symlink");
+    unlink(link);
+    unlink(to);
+    rmdir(d);
+}
+
+// M50a: programs of a real Linux, on the disk tools/linux-test.sh makes
+static void test_linux(void)
+{
+    char out[8192];
+    struct stat st;
+    mkdir("/compat", 0755);
+    mkdir("/compat/linux", 0755);
+    char *mount[] = { "/bin/mount", "/dev/vdb1", "/compat/linux", NULL }, *umount[] = { "/bin/umount", "/media/vdb1", NULL };
+    if (stat("/media/vdb1/test/check", &st) < 0 || !exited_with(run_capture(umount, out, sizeof(out)), 0) || !exited_with(run_capture(mount, out, sizeof(out)), 0) || stat("/compat/linux/test/check", &st) < 0)
+    {
+        printf("test: linux: only in make test-linux's machine\n");
+        return;
+    }
+    static char *const runs[][4] = { { "/compat/linux/test/check", NULL }, { "/compat/linux/test/check-static", NULL },
+                                     { "/compat/linux/bin/bash", "/test/check.sh", NULL },
+                                     { "/compat/linux/bin/python3", "/test/check.py", NULL } };
+    for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++)
+    {
+        int status = run_capture(runs[i], out, sizeof(out));
+        printf("%s", out);
+        char name[128];
+        snprintf(name, sizeof(name), "a Linux program: %s %s", runs[i][0], runs[i][1] != NULL ? runs[i][1] : "");
+        check(exited_with(status, 0), name);
+    }
+}
+
+static void test_swap(void)
+{
+    struct stat st;
+    if (stat("/dev/vdb1", &st) < 0 || swap_kb("MemTotal: ") > 600 * 1024)
+    {
+        printf("test: swap: only in make test-swap's machine\n");
+        return;
+    }
+    char out[256];
+    uint64_t pages = SWAP_MIB * 256ull;
+    pid_t pid = fork();
+    int status = 0;
+    if (pid == 0)
+        _exit(swap_all_ok(swap_fill(pages), pages) ? 0 : 1);
+    waitpid(pid, &status, 0);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "without swap, a program larger than memory is killed");
+
+    char *onroot[] = { "/bin/swapon", "/dev/vda2", NULL }, *on[] = { "/bin/swapon", "/dev/vdb1", NULL }, *off[] = { "/bin/swapoff", NULL };
+    check(!exited_with(run_capture(onroot, out, sizeof(out)), 0), "swapon refuses the root partition");
+    check(exited_with(run_capture(on, out, sizeof(out)), 0) && swap_kb("SwapTotal: ") > 1000 * 1024 && !exited_with(run_capture(on, out, sizeof(out)), 0), "swapon");
+
+    // a reader blocked in a system call keeps its buffer; the answers of another program meanwhile
+    int in[2], back[2];
+    if (pipe(in) < 0 || pipe(back) < 0)
+        return;
+    pid_t echo = fork();
+    if (echo == 0)
+    {
+        close(in[1]);
+        char *buf = malloc(1 << 20);
+        memset(buf, 7, 1 << 20);
+        for (long n; (n = read(in[0], buf + 500000, 4096)) > 0;)
+            write(back[1], buf + 500000, n);
+        _exit(0);
+    }
+    pid = fork();
+    if (pid == 0)
+    {
+        time_t t0 = time(NULL), t1;
+        uint64_t *mem = swap_fill(pages);
+        t1 = time(NULL);
+        if (mem == MAP_FAILED || !swap_all_ok(mem, pages))
+            _exit(1);
+        printf("test: swap: %d MiB written in %ld s, read back in %ld s\n", SWAP_MIB, (long)(t1 - t0), (long)(time(NULL) - t1));
+        fflush(stdout);
+        pid_t half = fork(); // both have the pages that are out; each writes its own
+        for (uint64_t i = 0; i < 20000; i++)
+            mem[i * 512 + 100] = half == 0 ? i : i + 1;
+        for (uint64_t i = 0; i < 20000; i++)
+            if (mem[i * 512 + 100] != (half == 0 ? i : i + 1) || !swap_page_ok(mem + i * 512, i))
+                _exit(2);
+        if (half == 0)
+            _exit(0);
+        int s = -1;
+        waitpid(half, &s, 0);
+        munmap(mem, pages * 2048); // slots of pages that are never read again
+        _exit(half > 0 && s == 0 ? 0 : 3);
+    }
+    long long worst = 0;
+    long least = swap_kb("SwapFree: ");
+    for (status = -1; waitpid(pid, &status, WNOHANG) == 0; usleep(100000))
+    {
+        struct timespec a, b;
+        char c = 'x';
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        if (write(in[1], &c, 1) != 1 || read(back[0], &c, 1) != 1 || c != 'x')
+            worst = 1 << 30;
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        long long ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+        worst = ms > worst ? ms : worst;
+        long k = swap_kb("SwapFree: ");
+        least = k < least ? k : least;
+    }
+    printf("test: swap: %ld MiB were out at the most; another program answered within %lld ms\n", (swap_kb("SwapTotal: ") - least) / 1024, worst);
+    check(exited_with(status, 0), "with swap it finishes with the right contents, after a fork too");
+    check(worst < 2000, "other programs answer meanwhile");
+
+    uint64_t *mem = swap_fill(100 * 256); // out, then back at swapoff
+    pid = fork();
+    if (pid == 0)
+        _exit(swap_fill(400 * 256) == MAP_FAILED);
+    waitpid(pid, &status, 0);
+    long before = swap_kb("SwapTotal: ") - swap_kb("SwapFree: ");
+    status = run_capture(off, out, sizeof(out));
+    printf("test: swap: %ld MiB came back at swapoff\n", before / 1024);
+    check(before > 10 * 1024 && exited_with(status, 0) && swap_kb("SwapTotal: ") == 0 && swap_all_ok(mem, 100 * 256), "swapoff brings everything back");
+    munmap(mem, 100 * 4096 * 256);
+    close(in[1]);
+    waitpid(echo, NULL, 0);
+    close(in[0]), close(back[0]), close(back[1]);
+}
+
+// M55a: limits, and users taking turns on the cpus
+static int counted_by(uid_t uid, int procs, int ms, int *go)
+{
+    int p[2];
+    if (pipe(p) < 0)
+        return -1;
+    for (int i = 0; i < procs; i++)
+        if (fork() == 0)
+        {
+            setuid(uid);
+            unsigned long long n = 0;
+            struct timespec a, b;
+            while (!__atomic_load_n(go, __ATOMIC_ACQUIRE))
+                usleep(1000);
+            clock_gettime(CLOCK_MONOTONIC, &a);
+            do
+            {
+                for (volatile int k = 0; k < 20000; k++)
+                    ;
+                n++;
+                clock_gettime(CLOCK_MONOTONIC, &b);
+            } while ((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < ms);
+            write(p[1], &n, sizeof(n));
+            _exit(0);
+        }
+    close(p[1]);
+    return p[0];
+}
+
+static unsigned long long counted(int fd)
+{
+    unsigned long long sum = 0, n;
+    while (read(fd, &n, sizeof(n)) == sizeof(n))
+        sum += n;
+    close(fd);
+    return sum;
+}
+
+static void test_limits(void)
+{
+    struct rlimit r;
+    int status;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        int bad = 0;
+        if (setrlimit(RLIMIT_NOFILE, &(struct rlimit){ 20, 30 }) < 0 || getrlimit(RLIMIT_NOFILE, &r) < 0 || r.rlim_cur != 20 || r.rlim_max != 30)
+            bad = 1;
+        int last = -1;
+        for (int fd; (fd = dup(0)) >= 0;)
+            last = fd;
+        if (last != 19 || errno != EMFILE || dup2(0, 20) >= 0)
+            bad = 2;
+        if (setrlimit(RLIMIT_AS, &(struct rlimit){ 1 << 30, 1 << 30 }) < 0 || mmap(NULL, 1100UL << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED
+            || errno != ENOMEM || mmap(NULL, 8 << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
+            bad = 3;
+        if (setrlimit(RLIMIT_NPROC, &(struct rlimit){ 5, 5 }) < 0 || setuid(4242) < 0)
+            bad = 4;
+        int made = 0;
+        pid_t kids[16];
+        for (pid_t k; made < 16 && (k = fork()) >= 0; made++)
+        {
+            if (k == 0)
+                pause();
+            kids[made] = k;
+        }
+        if (made != 4 || errno != EAGAIN)
+            bad = 5;
+        for (int i = 0; i < made; i++)
+            kill(kids[i], SIGKILL), waitpid(kids[i], NULL, 0);
+        if (setrlimit(RLIMIT_NPROC, &(struct rlimit){ 5, 6 }) == 0 || errno != EPERM || setrlimit(RLIMIT_NPROC, &(struct rlimit){ 7, 5 }) == 0)
+            bad = 6;
+        _exit(bad);
+    }
+    waitpid(pid, &status, 0);
+    if (!exited_with(status, 0))
+        printf("test: limits: step %d\n", WEXITSTATUS(status));
+    check(exited_with(status, 0), "setrlimit: descriptors, processes and address space, and only root raises a hard limit");
+
+    int *go = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    check(cpus > 1, "sysconf knows the processors");
+    int many = counted_by(4243, (int)cpus * 6, 2000, go), few = counted_by(4244, (int)cpus, 2000, go);
+    usleep(300000);
+    __atomic_store_n(go, 1, __ATOMIC_RELEASE);
+    unsigned long long a = counted(many), b = counted(few);
+    while (waitpid(-1, NULL, WNOHANG) > 0)
+        ;
+    munmap(go, 4096);
+    printf("test: limits: a user with %ld busy programs got %llu, one with %ld got %llu\n", cpus * 6, a, cpus, b);
+    check(b > a / 3, "two users share the cpus about evenly, however many programs each runs");
+}
+
+// M29: a USB Ethernet adapter (tools/test-host.py plugs QEMU's in, on a network of its own) comes, works and goes
+static int usb_net_there(int want)
+{
+    char text[512] = "";
+    for (int t = 0; t < 200; t++, usleep(100000))
+        if (read_file("/proc/net/status", text, sizeof(text)) >= 0 && (strstr(text, "10.0.5.") != NULL) == want)
+            return 1;
+    return 0;
+}
+
+static void test_usb_net(void)
+{
+    char out[4096];
+    printf("test: plug a network card in\n");
+    fflush(stdout);
+    int there = usb_net_there(1);
+    check(there, "USB Ethernet: an adapter plugged in gets an address over DHCP");
+    if (!there)
+        return;
+    int good = 0;
+    for (int n = 0; n < 64; n++) // every length of the request's frame against the 64-byte packets, whole ones too
+    {
+        char url[100];
+        snprintf(url, sizeof(url), "http://10.0.5.100/%.*s", n, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        char *get[] = { "/bin/fetch", url, NULL };
+        good += exited_with(run_capture(get, out, sizeof(out)), 0) && strstr(out, "hello from the host") != NULL;
+    }
+    printf("test: USB Ethernet: %d of 64 pages\n", good);
+    check(good == 64, "USB Ethernet: pages fetched through it, with requests of 64 lengths");
+    printf("test: unplug the network card\n");
+    fflush(stdout);
+    check(usb_net_there(0), "USB Ethernet: an adapter pulled out is gone from the list");
+    bool dns = false;
+    for (int i = 0; i < 100 && !dns; i++)
+    {
+        usleep(100000);
+        dns = read_file("/proc/net/resolv.conf", out, sizeof(out)) > 0 && strcmp(out, "nameserver 10.0.2.3\n") == 0;
+    }
+    check(dns, "USB Ethernet: and its name server too, the other card's is back");
 }
 
 static void test_ptrace(void)
@@ -6128,6 +6626,12 @@ int main(int argc, char **argv)
         return pty_child();
     if (argc == 3 && strcmp(argv[1], "--wm-client") == 0)
         return wm_client(atoi(argv[2]));
+    if (argc == 2 && strcmp(argv[1], "--plurals") == 0)
+    {
+        for (int i = 0; i < 3; i++)
+            printf(vui_trn("Save changes to %d file?", "Save changes to %d files?", "125"[i] - '0'), "125"[i] - '0'), fputs(i < 2 ? "|" : "\n", stdout);
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--wm-mode") == 0)
         return wm_mode_client();
     if (argc == 2 && strcmp(argv[1], "--autostarted") == 0)
@@ -6151,12 +6655,16 @@ int main(int argc, char **argv)
         return wm_lock_client();
     if (argc == 2 && strcmp(argv[1], "--wm-two") == 0)
         return wm_two_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-browser") == 0)
+        return wm_browser_client();
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
     if (argc == 2 && strcmp(argv[1], "--wm-victim") == 0)
         return wm_victim_client();
     if (argc == 2 && strcmp(argv[1], "--wm-max") == 0)
         return wm_max_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-reader") == 0)
+        return reader_client();
     if (argc == 2 && strcmp(argv[1], "--vui-client") == 0)
         return vui_client();
     if (argc >= 2 && strcmp(argv[1], "--argc") == 0)
@@ -6211,6 +6719,11 @@ int main(int argc, char **argv)
     GROUP(test_memory_pressure);
     GROUP(test_userland);
     GROUP(test_ptrace);
+    GROUP(test_swap);
+    GROUP(test_linux);
+    GROUP(test_nofollow);
+    GROUP(test_usb_net);
+    GROUP(test_limits);
     GROUP(test_sigchld);
     GROUP(test_partitions);
     GROUP(test_firewall);

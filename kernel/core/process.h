@@ -9,6 +9,7 @@
 
 #define ARGS_MAX       16384       // most arguments (and, separately, environment strings) a program can start with
 #define ARGS_MAX_BYTES (256 * 1024) // their total size, NULs included
+#define USER_PROCESSES 200         // a user's RLIMIT_NPROC unless root raised it: leaves root some of PROCESS_MAX
 #define FD_MAX         1024        // a bit each in cloexec
 
 struct file;
@@ -57,6 +58,7 @@ struct process {
     uint64_t cloexec[FD_MAX / 64]; // bit n % 64 of word n / 64: fd n closes at execve
 #define CLOEXEC_GET(p, fd) (((p)->cloexec[(fd) / 64] >> ((fd) % 64)) & 1)
 #define CLOEXEC_SET(p, fd, on) ((p)->cloexec[(fd) / 64] = ((p)->cloexec[(fd) / 64] & ~(1ULL << ((fd) % 64))) | ((uint64_t)(on) << ((fd) % 64)))
+    uint64_t nofile[2], nproc[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
     char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;
@@ -73,6 +75,8 @@ struct process {
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
     uint64_t start_fs_base;
+    struct vfork *vfork;         // the vfork caller waiting for it (process.c), or NULL
+    uint64_t start_set_tid;      // process_fork's set_tid
     // ptrace and /proc/PID/mem (M62), guarded by process_lock:
     uint64_t pml4;               // its address space, for process_visit
     uint32_t visitors;           // others using its memory: it neither exits nor replaces its program meanwhile
@@ -91,7 +95,8 @@ int64_t process_spawn(const char *path, char *const argv[]);
 int process_wait(int64_t pid);
 
 // The system calls. f is the caller's saved user registers.
-int64_t process_fork(struct interrupt_frame *f);
+// vfork: returns only when the child has run execve or ended. stack: where the child's starts (0: where the caller's is); set_tid: a word of the child's memory that gets its pid, or 0
+int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid, bool vfork);
 int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[], char *const envp[]);
 int64_t process_waitpid(int64_t pid, int *status, int options);
 __attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE or W_SIGNALED; ends all threads
@@ -99,9 +104,9 @@ __attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE o
 struct sysfilter *sysfilter_ref(struct sysfilter *s);
 void sysfilter_put(struct sysfilter *s);
 // clone (M26b): a new thread of the current process, starting in user mode with f's registers but
-// rax 0, rsp stack and fs base tls. Returns its tid or -errno.
-int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls);
-__attribute__((noreturn)) void process_thread_exit(void); // the last thread's exit ends the process with 0
+// rax 0, rsp stack and fs base tls. Returns its tid or -errno. set_tid (or 0) gets the tid before it runs; clear_tid: thread_user's
+int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid);
+__attribute__((noreturn)) void process_thread_exit(int status); // the last thread's exit ends the process with status
 int64_t process_gettid(void);
 int64_t process_tgkill(int64_t pid, int64_t tid, int sig);
 int64_t process_kill(int64_t pid, int sig); // only processes the caller may signal (same user, or root)
@@ -109,6 +114,8 @@ int64_t process_kill_group(int64_t pgid, int sig); // for the kernel (Ctrl-C): n
 int64_t process_sigaction(int sig, const struct sys_sigaction *act, struct sys_sigaction *old);
 int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old);
 void process_sigreturn(struct interrupt_frame *f);
+void process_mask_call(uint64_t mask); // blocked signals until the current call ends (ppoll, sigsuspend)
+void process_mask_restore(void);
 int64_t process_getppid(void);
 int64_t process_setsid(void);
 // /proc (M26f): what ps shows of a process, copied out from under the process lock
@@ -119,7 +126,15 @@ struct process_info {
     char name[64];
 };
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
+int64_t process_rlimit(int resource, const uint64_t set[2], uint64_t old[2]); // SYS_RLIMIT
 int process_unshare(uint64_t flags); // SYS_UNSHARE
+// M65, for the reclaim thread: the living process with the next higher pid than *after, which it then holds, or NULL. It
+// can't end or run another program until process_leave
+struct process *process_next(int64_t *after);
+void process_leave(struct process *p);
+uint64_t process_address_space(struct process *p);
+struct vmm_pin;
+int process_pins(struct process *p, struct vmm_pin *out, int max); // its threads' pins; -1: too many, leave it alone
 int64_t process_login(uint64_t op, uint64_t id, uint64_t sig); // SYS_LOGIN
 int process_snapshot(struct process_info *out, int max); // how many it filled
 int64_t process_getsid(int64_t pid);

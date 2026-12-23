@@ -300,6 +300,7 @@ static int do_install(const char *dir)
     path_of(path, sizeof(path), "trying");
     write_file(path, "0\n", 2);
     add_previous_entry();
+    unlink("/var/cache/vupdate-check/result"); // it named this version; the next check writes it anew
     flush_all();
     printf("vupdate: version %s is in place; reboot to try it (two unconfirmed boots put the old kernel back)\n", version);
     return 0;
@@ -482,7 +483,10 @@ static int do_check(const char *arg)
     char dir[256], url[256];
     if (arg == NULL || strncmp(arg, "http", 4) == 0)
     {
-        snprintf(dir, sizeof(dir), "/tmp/vupdate-%d", (int)getuid());
+        if (getuid() == 0)
+            snprintf(dir, sizeof(dir), "/var/cache/vupdate-check"); // the vupdate-check service's; the panel and the store read it
+        else
+            snprintf(dir, sizeof(dir), "/tmp/vupdate-%d", (int)getuid());
         update_url(arg, url, sizeof(url));
         if (stage(url, dir, 0) < 0)
             return 1;

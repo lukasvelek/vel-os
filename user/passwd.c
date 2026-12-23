@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include "auth.h"
+#include "account.h"
 
 // rewrites `path` with field `field` (0 = the name) of `name`'s line set to `value`, through a temporary file and a rename
 static int set_field(const char *path, const char *name, int field, const char *value, mode_t mode)
@@ -58,10 +59,13 @@ int main(int argc, char **argv)
             return fprintf(stderr, "passwd: cannot write /etc/passwd\n"), 1;
         return 0;
     }
-    if (argc == 2 && getuid() == 0)
+    bool add = argc == 3 && strcmp(argv[1], "-a") == 0 && getuid() == 0; // sudo passwd -a NAME: a new user, not an admin
+    if (add)
+        snprintf(name, sizeof(name), "%s", argv[2]);
+    else if (argc == 2 && getuid() == 0)
         snprintf(name, sizeof(name), "%s", argv[1]);
     else if (argc != 1)
-        return fprintf(stderr, "usage: passwd [USER] | passwd -f FULL-NAME\n"), 2;
+        return fprintf(stderr, "usage: passwd [USER] | passwd -f FULL-NAME | sudo passwd -a NEW-USER\n"), 2;
 
     char old[128], new1[128], new2[128];
     if (getuid() != 0)
@@ -78,17 +82,16 @@ int main(int argc, char **argv)
     if (strcmp(new1, new2) != 0 || new1[0] == '\0')
         return fprintf(stderr, new1[0] ? "passwd: the two differ\n" : "passwd: empty\n"), 1;
 
-    unsigned char raw[12];
-    int r = open("/dev/urandom", O_RDONLY);
-    if (r < 0 || read(r, raw, sizeof(raw)) != (long)sizeof(raw))
-        return fprintf(stderr, "passwd: no random salt\n"), 1;
-    close(r);
-    static const char b64[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    char setting[32] = "$6$", hash[SHA512_CRYPT_MAX];
-    for (int i = 0; i < 12; i++)
-        setting[3 + i] = b64[raw[i] % 64];
-    setting[15] = '\0';
-    if (sha512_crypt(new1, setting, hash) == NULL)
+    if (add)
+    {
+        umask(022);
+        int uid = account_add("", name, "", new1, false);
+        if (uid < 0)
+            return fprintf(stderr, "passwd: cannot add %s: the name is taken or not allowed, or /etc can't be written\n", name), 1;
+        return account_settings(name, uid, "welcome=1\n") ? 0 : 1; // M61b: the personal steps at the first login
+    }
+    char hash[SHA512_CRYPT_MAX];
+    if (!account_hash(new1, hash))
         return fprintf(stderr, "passwd: hashing failed\n"), 1;
     memset(new1, 0, sizeof(new1));
     memset(new2, 0, sizeof(new2));

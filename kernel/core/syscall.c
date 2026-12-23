@@ -1,5 +1,5 @@
 #include <stdint.h>
-#include "core/syscall.h"
+#include "core/syscall_impl.h"
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/sched.h"
@@ -25,6 +25,7 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/uspace.h"
+#include "mm/swap.h"
 #include "mm/vmm.h"
 #include "fs/rlock.h"
 #include "fs/sysvshm.h"
@@ -55,7 +56,7 @@ void syscall_init(void)
 // ---- user memory ----
 
 // Copies a NUL-terminated user string into dst (size bytes): 0, or -EFAULT / -E2BIG.
-static int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
+int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
 {
     for (size_t i = 0; i < size; i++)
     {
@@ -92,7 +93,7 @@ static int64_t under_root(char path[PATH_MAX])
 }
 
 // the reverse, for paths the process reads back (the working directory, an fd's path)
-static const char *inside_root(const char *path)
+const char *inside_root(const char *path)
 {
     const char *root = thread_current_process()->root;
     size_t rl = strlen(root);
@@ -101,15 +102,32 @@ static const char *inside_root(const char *path)
     return path[rl] == '\0' ? "/" : path + rl;
 }
 
-static int64_t copy_path_from_user(char path[PATH_MAX], uint64_t user)
+int64_t copy_path_from_user(char *path, uint64_t user)
 {
-    char raw[PATH_MAX];
-    int64_t err = copy_string_from_user(raw, user, sizeof(raw));
-    if (err == -E2BIG)
-        return -ENAMETOOLONG;
+    char raw[PATH_MAX] = "";
+    struct process *p = thread_current_process();
+    struct thread_user *u = thread_user(thread_current());
+    int64_t at = p->mem.linux_abi ? u->at_fd[0] : AT_FDCWD;
+    u->at_fd[0] = u->at_fd[1]; // a call's second path has its own directory
+    int64_t err = user == 0 && at >= 0 ? 0 : copy_string_from_user(raw, user, sizeof(raw));
+    if (err < 0)
+        return err == -E2BIG ? -ENAMETOOLONG : err;
+    if (at >= 0 && raw[0] != '/' && (user == 0 || raw[0] != '\0'))
+    {
+        AUTO_FILE struct file *f = fd_get(at);
+        if (f == NULL)
+            return -EBADF;
+        if (f->path == NULL || (user != 0 && f->type != SYS_STAT_DIR))
+            return user == 0 ? -EINVAL : -ENOTDIR;
+        err = vfs_abspath(inside_root(f->path), user == 0 ? "." : raw, path);
+    }
+    else
+        err = vfs_abspath(p->cwd, raw, path);
     if (err == 0)
-        err = vfs_abspath(thread_current_process()->cwd, raw, path);
-    return err < 0 ? err : under_root(path);
+        err = under_root(path);
+    if (err == 0 && p->mem.linux_abi)
+        linux_path(path, strlen(p->root));
+    return err;
 }
 
 // Copies a user string array (NULL-terminated pointers; a NULL array means empty) into
@@ -145,14 +163,14 @@ static int64_t copy_strings_from_user(char *strs[ARGS_MAX + 1], char *buf, size_
     return 0;
 }
 
-static int64_t copy_from_user(void *dst, uint64_t src, size_t len)
+int64_t copy_from_user(void *dst, uint64_t src, size_t len)
 {
     if (!user_readable(src, len))
         return -EFAULT;
     return user_copy(dst, (const void *)src, len); // -EFAULT too if a page went away since the check
 }
 
-static int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
+int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
 {
     if (!user_writable(dst, len))
         return -EFAULT;
@@ -163,7 +181,7 @@ static int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
 
 // The file at fd with a reference of the caller's (drop it with file_unref, or declare it AUTO_FILE): a
 // close, dup2 or exec on another thread then cannot free it under a read that is asleep (M30a).
-static struct file *fd_get(int64_t fd)
+struct file *fd_get(int64_t fd)
 {
     if (fd < 0 || fd >= FD_MAX)
         return NULL;
@@ -175,13 +193,6 @@ static struct file *fd_get(int64_t fd)
     spin_unlock_irqrestore(&p->fd_lock, flags);
     return f;
 }
-
-static void file_put(struct file **f)
-{
-    if (*f != NULL)
-        file_unref(*f);
-}
-#define AUTO_FILE __attribute__((cleanup(file_put)))
 
 // puts f (which it takes over) at fd, closing what was there; the old one, or NULL
 static struct file *fd_swap(int64_t fd, struct file *f, bool cloexec)
@@ -215,7 +226,7 @@ static int64_t fd_install_from(struct file *f, bool cloexec, int64_t min)
 {
     struct process *p = thread_current_process();
     uint64_t flags = spin_lock_irqsave(&p->fd_lock);
-    for (int64_t fd = min; fd < FD_MAX; fd++)
+    for (int64_t fd = min; fd < (int64_t)p->nofile[0]; fd++)
     {
         if (p->fds[fd] == NULL)
         {
@@ -230,7 +241,7 @@ static int64_t fd_install_from(struct file *f, bool cloexec, int64_t min)
     return -EMFILE;
 }
 
-static int64_t fd_install(struct file *f, bool cloexec)
+int64_t fd_install(struct file *f, bool cloexec)
 {
     return fd_install_from(f, cloexec, 0);
 }
@@ -368,7 +379,7 @@ static int64_t sys_dup(int64_t fd)
 static int64_t sys_dup2(int64_t old, int64_t new, uint64_t flags)
 {
     AUTO_FILE struct file *f = fd_get(old);
-    if (f == NULL || new < 0 || new >= FD_MAX)
+    if (f == NULL || new < 0 || new >= (int64_t)thread_current_process()->nofile[0])
         return -EBADF;
     if (flags & ~(uint64_t)O_CLOEXEC)
         return -EINVAL;
@@ -467,7 +478,7 @@ static int64_t sys_fcntl(int64_t fd, uint64_t cmd, uint64_t arg)
     {
         case F_DUPFD:
         case F_DUPFD_CLOEXEC:
-            if (arg >= FD_MAX)
+            if (arg >= p->nofile[0])
                 return -EINVAL;
             file_ref(f);
             return fd_install_from(f, cmd == F_DUPFD_CLOEXEC, (int64_t)arg);
@@ -500,33 +511,39 @@ static void fill_stat(struct sys_stat *st, uint32_t type, const struct vnode *v)
                              .atime = v->atime, .mtime = v->mtime, .ctime = v->ctime };
 }
 
-static int64_t sys_fstat(int64_t fd, uint64_t out)
+int64_t stat_fd(int64_t fd, struct sys_stat *st)
 {
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
 
     // pipes, sockets and the console have no vnode: they are the caller's, rw-------
-    struct sys_stat st;
     if (f->vnode != NULL)
-        fill_stat(&st, f->type, f->vnode);
+        fill_stat(st, f->type, f->vnode);
     else
     {
         const struct cred *c = current_cred();
-        st = (struct sys_stat){ .type = f->type, .mode = 0600, .uid = c->euid, .gid = c->egid, .nlink = 1,
+        *st = (struct sys_stat){ .type = f->type, .mode = 0600, .uid = c->euid, .gid = c->egid, .nlink = 1,
                                 .ino = (uint64_t)f }; // unique while it is open
         if (f->type == SYS_STAT_SHM)
         {
             uint64_t npages;
             shm_pages(f, &npages);
-            st.size = npages * PAGE_SIZE;
+            st->size = npages * PAGE_SIZE;
         }
     }
-    return copy_to_user(out, &st, sizeof(st));
+    return 0;
+}
+
+static int64_t sys_fstat(int64_t fd, uint64_t out)
+{
+    struct sys_stat st;
+    int64_t err = stat_fd(fd, &st);
+    return err < 0 ? err : copy_to_user(out, &st, sizeof(st));
 }
 
 // stat and (follow false) lstat
-static int64_t sys_stat(uint64_t user_path, uint64_t out, bool follow)
+int64_t stat_path(uint64_t user_path, bool follow, struct sys_stat *st)
 {
     char path[PATH_MAX];
     int64_t err = copy_path_from_user(path, user_path);
@@ -536,11 +553,17 @@ static int64_t sys_stat(uint64_t user_path, uint64_t out, bool follow)
     struct vnode *v = follow ? vfs_lookup(path) : vfs_lookup_link(path);
     if (v == NULL)
         return -ENOENT;
-    struct sys_stat st;
-    fill_stat(&st, v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v)
+    fill_stat(st, v->type == VFS_DIR ? SYS_STAT_DIR : v->type == VFS_DEV ? devfs_stat_type(v)
                  : v->type == VFS_LINK ? SYS_STAT_LINK : v->type == VFS_SOCK ? SYS_STAT_SOCKET : SYS_STAT_FILE, v);
     vfs_put(v);
-    return copy_to_user(out, &st, sizeof(st));
+    return 0;
+}
+
+static int64_t sys_stat(uint64_t user_path, uint64_t out, bool follow)
+{
+    struct sys_stat st;
+    int64_t err = stat_path(user_path, follow, &st);
+    return err < 0 ? err : copy_to_user(out, &st, sizeof(st));
 }
 
 static int64_t sys_access(uint64_t user_path, uint64_t mode)
@@ -728,6 +751,24 @@ static int64_t sys_mount(uint64_t user_source, uint64_t user_path, bool mount)
         return err < 0 ? err : vfs_umount(path);
     ksnprintf(plain, sizeof(plain), "%s", source);
     return vfs_mount_dev(plain, path);
+}
+
+static int64_t sys_swap(uint64_t user_source)
+{
+    char path[PATH_MAX];
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    int64_t err = user_source == 0 ? 0 : copy_path_from_user(path, user_source);
+    return err < 0 ? err : user_source == 0 ? swap_off() : swap_on(path);
+}
+
+static int64_t sys_rlimit(uint64_t resource, uint64_t user_new, uint64_t user_old)
+{
+    uint64_t set[2], old[2];
+    if (user_new != 0 && copy_from_user(set, user_new, sizeof(set)) < 0)
+        return -EFAULT;
+    int64_t err = resource > SYS_RLIMIT_AS ? -EINVAL : process_rlimit((int)resource, user_new ? set : NULL, old);
+    return err < 0 ? err : user_old != 0 ? copy_to_user(user_old, old, sizeof(old)) : 0;
 }
 
 static int64_t sys_umask(uint64_t mask)
@@ -1403,31 +1444,31 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
     return n;
 }
 
+// n <= SOCKET_POLL_MAX; fds is the kernel's copy
+int64_t poll_fds(struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
+{
+    struct file **files = kmalloc((n + 1) * sizeof(*files));
+    for (uint64_t i = 0; i < n; i++)
+        files[i] = fds[i].fd >= 0 ? fd_get(fds[i].fd) : NULL;
+    int64_t ready = socket_poll(files, fds, n, timeout_ms);
+    for (uint64_t i = 0; i < n; i++)
+        if (files[i] != NULL)
+            file_unref(files[i]);
+    kfree(files);
+    return ready;
+}
+
 static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
 {
     if (n > SOCKET_POLL_MAX)
         return -EINVAL;
     struct sys_pollfd *fds = kmalloc((n + 1) * sizeof(*fds));
-    struct file **files = kmalloc((n + 1) * sizeof(*files));
-    int64_t ready;
-    if (n > 0 && copy_from_user(fds, user_fds, n * sizeof(fds[0])) < 0)
-    {
+    int64_t ready = n > 0 ? copy_from_user(fds, user_fds, n * sizeof(fds[0])) : 0;
+    if (ready == 0)
+        ready = poll_fds(fds, n, timeout_ms);
+    if (ready >= 0 && n > 0 && copy_to_user(user_fds, fds, n * sizeof(fds[0])) < 0)
         ready = -EFAULT;
-        n = 0;
-    }
-    else
-    {
-        for (uint64_t i = 0; i < n; i++)
-            files[i] = fds[i].fd >= 0 ? fd_get(fds[i].fd) : NULL;
-        ready = socket_poll(files, fds, n, timeout_ms);
-        for (uint64_t i = 0; i < n; i++)
-            if (files[i] != NULL)
-                file_unref(files[i]);
-        if (ready >= 0 && n > 0 && copy_to_user(user_fds, fds, n * sizeof(fds[0])) < 0)
-            ready = -EFAULT;
-    }
     kfree(fds);
-    kfree(files);
     return ready;
 }
 
@@ -1722,42 +1763,16 @@ static bool filter_allows(const struct sysfilter *s, uint64_t nr, uint64_t a2, u
     return true;
 }
 
-void syscall_dispatch(struct interrupt_frame *f)
+int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
 {
-    struct thread_user *thread = thread_user(thread_current());
-    thread->orig_rax = (int64_t)f->rax;
-    if (thread->tracer != NULL)
-    {
-        f->rax = (uint64_t)-ENOSYS; // what a tracer sees at entry, as on Linux
-        process_trace_syscall(f);
-        f->rax = (uint64_t)thread->orig_rax; // it may have changed the call; the filter below judges what it is now
-    }
-    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
-    uint64_t syscall_nr = f->rax;
     struct uspace *mem = &thread_current_process()->mem;
     int64_t result;
 
-    struct sysfilter *filter = __atomic_load_n(&thread_current_process()->filter, __ATOMIC_ACQUIRE);
-    uint32_t action;
-    if (filter != NULL && !filter_allows(filter, f->rax, a2, &action))
-    {
-        if (action == SYS_FILTER_KILL)
-        {
-            kprintf("[%s killed: system call %lu is not allowed by its filter]\n", thread_current_name(), f->rax);
-            process_exit(W_SIGNALED(SIGSYS));
-        }
-        f->rax = (uint64_t)-EPERM;
-        process_trace_syscall(f);
-        signal_deliver(f);
-        thread->orig_rax = -1;
-        return;
-    }
-
-    switch (f->rax)
+    switch (nr)
     {
         case SYS_EXIT:        process_exit(W_EXITCODE(a1));
-        case SYS_THREAD_EXIT: process_thread_exit();
-        case SYS_CLONE:       result = process_clone(f, a1, a2); break;
+        case SYS_THREAD_EXIT: process_thread_exit(W_EXITCODE(0));
+        case SYS_CLONE:       result = process_clone(f, a1, a2, 0, 0); break;
         case SYS_FUTEX:       result = sys_futex(a1, a2, a3, a4); break;
         case SYS_GETTID:      result = process_gettid(); break;
         case SYS_TGKILL:      result = process_tgkill(a1, a2, (int)a3); break;
@@ -1765,7 +1780,7 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_NANOSLEEP:   result = sys_nanosleep(a1, a2); break;
         case SYS_REBOOT:      result = sys_reboot(a1); break;
         case SYS_READ:        result = sys_read(a1, a2, a3); break;
-        case SYS_FORK:        result = process_fork(f); break;
+        case SYS_FORK:        result = process_fork(f, 0, 0, false); break;
         case SYS_EXECVE:      result = sys_execve(f, a1, a2, a3); break;
         case SYS_WAITPID:     result = sys_waitpid(a1, a2, a3); break;
         case SYS_OPEN:        result = sys_open(a1, a2, a3); break;
@@ -1867,10 +1882,48 @@ void syscall_dispatch(struct interrupt_frame *f)
         case SYS_FDPATH:      result = sys_fdpath(a1, a2, a3); break;
         case SYS_MOUNT:       result = sys_mount(a1, a2, true); break;
         case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
+        case SYS_SWAP:        result = sys_swap(a1); break;
+        case SYS_MACHINE:     result = a1 == 0 ? (int64_t)sched_cpus() : a1 == 1 ? (int64_t)pmm_usable_pages()
+                                     : a1 == 2 ? (int64_t)pmm_free_pages() : -EINVAL; break;
+        case SYS_RLIMIT:      result = sys_rlimit(a1, a2, a3); break;
         case SYS_PTRACE:      result = process_ptrace((int64_t)a1, (int64_t)a2, a3, a4); break;
         default:              result = -ENOSYS; break;
     }
+    return result;
+}
 
+void syscall_dispatch(struct interrupt_frame *f)
+{
+    struct thread_user *thread = thread_user(thread_current());
+    thread->orig_rax = (int64_t)f->rax;
+    __atomic_store_n(&thread->npins, 0, __ATOMIC_RELEASE);
+    if (thread->tracer != NULL)
+    {
+        f->rax = (uint64_t)-ENOSYS; // what a tracer sees at entry, as on Linux
+        process_trace_syscall(f);
+        f->rax = (uint64_t)thread->orig_rax; // it may have changed the call; the filter below judges what it is now
+    }
+    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
+    uint64_t syscall_nr = f->rax;
+
+    struct sysfilter *filter = __atomic_load_n(&thread_current_process()->filter, __ATOMIC_ACQUIRE);
+    uint32_t action;
+    if (filter != NULL && !filter_allows(filter, f->rax, a2, &action))
+    {
+        if (action == SYS_FILTER_KILL)
+        {
+            kprintf("[%s killed: system call %lu is not allowed by its filter]\n", thread_current_name(), f->rax);
+            process_exit(W_SIGNALED(SIGSYS));
+        }
+        f->rax = (uint64_t)-EPERM;
+        process_trace_syscall(f);
+        signal_deliver(f);
+        thread->orig_rax = -1;
+        return;
+    }
+
+    bool linux_abi = thread_current_process()->mem.linux_abi; // before the call: execve may change it
+    int64_t result = linux_abi ? syscall_linux(f) : syscall_native(f, f->rax, a1, a2, a3, a4, a5, a6);
     f->rax = result;
     process_trace_syscall(f);
     // as on Linux, a handler with SA_RESTART resumes these calls; poll, sleeps and futex waits say EINTR
@@ -1878,8 +1931,11 @@ void syscall_dispatch(struct interrupt_frame *f)
     bool restartable = nr == SYS_READ || nr == SYS_WRITE || nr == SYS_WAITPID || nr == SYS_OPEN || nr == SYS_ACCEPT
                        || nr == SYS_ACCEPT4 || nr == SYS_SENDTO || nr == SYS_RECVFROM || nr == SYS_SENDMSG
                        || nr == SYS_RECVMSG || nr == SYS_IOCTL || nr == SYS_FCNTL || nr == SYS_PREAD || nr == SYS_PWRITE;
+    if (linux_abi)
+        restartable = linux_restartable(nr);
     thread_user(thread_current())->restart_nr = restartable ? (int64_t)nr : -1;
     signal_deliver(f); // a signal that arrived during the call: its handler runs (or the process ends) now
     thread_user(thread_current())->restart_nr = -1;
+    process_mask_restore(); // no handler took the call's own signal mask (ppoll, sigsuspend) with it
     thread->orig_rax = -1;
 }

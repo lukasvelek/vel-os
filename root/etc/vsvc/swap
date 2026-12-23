@@ -1,0 +1,3 @@
+# swap (M65), on the partitions /etc/swap names; without that file nothing happens
+command=/bin/swapon -a
+type=oneshot

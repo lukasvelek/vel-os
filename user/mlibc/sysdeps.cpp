@@ -730,9 +730,26 @@ int Sysdeps<GetHostname>::operator()(char *buffer, size_t bufsize) {
 }
 
 int Sysdeps<GetRlimit>::operator()(int resource, struct rlimit *limit) {
-	limit->rlim_cur = limit->rlim_max = resource == RLIMIT_NOFILE ? 1024 // the kernel's FD_MAX
-		: resource == RLIMIT_STACK ? 8 << 20 : RLIM_INFINITY;
+	if (sc(SYS_RLIMIT, resource, 0, (long)limit) == 0)
+		return 0;
+	limit->rlim_cur = limit->rlim_max = resource == RLIMIT_STACK ? 8 << 20 : RLIM_INFINITY;
 	return 0;
+}
+
+int Sysdeps<Sysconf>::operator()(int name, long *value) {
+	struct rlimit limit;
+	switch (name) {
+		case _SC_NPROCESSORS_CONF:
+		case _SC_NPROCESSORS_ONLN: *value = sc(SYS_MACHINE, 0); return 0;
+		case _SC_PHYS_PAGES: *value = sc(SYS_MACHINE, 1); return 0;
+		case _SC_AVPHYS_PAGES: *value = sc(SYS_MACHINE, 2); return 0;
+		case _SC_OPEN_MAX:
+		case _SC_CHILD_MAX:
+			sc(SYS_RLIMIT, name == _SC_OPEN_MAX ? RLIMIT_NOFILE : RLIMIT_NPROC, 0, (long)&limit);
+			*value = (long)limit.rlim_cur;
+			return 0;
+		default: return EINVAL; // the C library's own answer
+	}
 }
 
 int Sysdeps<Fork>::operator()(pid_t *child) {
@@ -866,9 +883,12 @@ int Sysdeps<Flock>::operator()(int, int) {
 	return 0;
 }
 
-// shortcut: limits cannot be lowered or raised: setrlimit accepts and ignores
-int Sysdeps<SetRlimit>::operator()(int, const struct rlimit *) {
-	return 0;
+// shortcut: only the kernel's three limits count (descriptors, processes, address space); others are accepted and ignored
+int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
+	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS)
+		return 0;
+	long r = sc(SYS_RLIMIT, resource, (long)limit, 0);
+	return r < 0 ? -r : 0;
 }
 
 // shortcut: no resource accounting, so everything reads zero

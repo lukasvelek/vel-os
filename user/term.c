@@ -40,6 +40,7 @@ struct term {
     vui_widget base;
     struct flanterm_context *ft;
     uint32_t *px;    // what Flanterm draws, cols * CELL_W by rows * CELL_H
+    uint32_t *shown; // as it was when last invalidated, in the same block
     int cols, rows;
     int master;      // the pty's
     // shortcut: a resize starts a new Flanterm screen and plays the last 64 KiB the program wrote into
@@ -135,7 +136,7 @@ static void free_with_size(void *p, size_t size)
 // a screen of cols x rows cells; false if out of memory
 static bool new_screen(struct term *t, int cols, int rows)
 {
-    uint32_t *px = calloc((size_t)cols * CELL_W * rows * CELL_H, 4);
+    uint32_t *px = calloc((size_t)cols * CELL_W * rows * CELL_H, 2 * 4); // and `shown`
     bool own = profile > 0;
     struct flanterm_context *ft = px ? flanterm_fb_init(malloc, free_with_size, px, cols * CELL_W, rows * CELL_H, cols * CELL_W * 4,
                                      8, 16, 8, 8, 8, 0, NULL, NULL, NULL, own ? &profiles[profile].bg : NULL,
@@ -162,6 +163,7 @@ static bool new_screen(struct term *t, int cols, int rows)
     free(t->wide);
     t->ft = ft;
     t->px = px;
+    t->shown = px + (size_t)cols * CELL_W * rows * CELL_H;
     t->wide = wide;
     t->cols = cols;
     t->rows = rows;
@@ -330,7 +332,18 @@ static void on_master(vui_window *win, int fd, void *ctx)
             break;
     }
     flanterm_flush(t->ft);
-    vui_invalidate(&t->base);
+    // M40c: only the lines that changed; one with characters of ours over Flanterm's always (term_draw)
+    size_t line = (size_t)t->cols * CELL_W * CELL_H;
+    for (int r = 0; r < t->rows; r++)
+    {
+        bool wide = false;
+        for (int i = 0; i < t->cols && !wide; i++)
+            wide = t->wide[r * t->cols + i] != 0;
+        if (!wide && memcmp(t->shown + r * line, t->px + r * line, line * 4) == 0)
+            continue;
+        memcpy(t->shown + r * line, t->px + r * line, line * 4);
+        vui_canvas_invalidate(&t->base, 0, r * CELL_H, t->cols * CELL_W, CELL_H);
+    }
 }
 
 // the program on the slave of a new pty, in a session of its own (so it gets the pty as its

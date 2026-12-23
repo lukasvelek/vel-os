@@ -42,7 +42,7 @@ struct file *file_alloc(const struct file_ops *ops, uint32_t type);
 void file_ref(struct file *f);
 void file_unref(struct file *f); // closes it when the last reference goes
 
-// open(2): flags are O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY (others are
+// open(2): flags are O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW (others are
 // ignored); mode is a new file's permission bits, umask applied. NULL and -errno in *err on failure
 struct file *file_open(const char *path, uint64_t flags, uint32_t mode, int64_t *err);
 struct file *console_open(void);  // the keyboard (through the tty) and the screen

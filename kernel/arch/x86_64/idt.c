@@ -176,15 +176,15 @@ void isr_handler(struct interrupt_frame *f)
 
     // a system call touching user memory (AC set: user_access_begin, or user_copy) that another thread
     // unmapped or protected since user_readable checked it (M26b): fill it in as a user fault would
-    extern char user_copy_insn[], user_copy_fixup[];
-    if (f->vector == 14 && ((f->rflags & (1ULL << 18)) || f->rip == (uint64_t)user_copy_insn)
+    extern char user_copy_insn[], user_copy_tail[], user_copy_fixup[];
+    if (f->vector == 14 && ((f->rflags & (1ULL << 18)) || f->rip == (uint64_t)user_copy_insn || f->rip == (uint64_t)user_copy_tail)
         && thread_current_process() != NULL) {
         uint64_t cr2;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         if (cr2 < USER_LIMIT) {
             if (uspace_fault(&thread_current_process()->mem, cr2, f->error_code & 2, false) == FAULT_OK)
                 return;
-            if (f->rip == (uint64_t)user_copy_insn) {
+            if (f->rip == (uint64_t)user_copy_insn || f->rip == (uint64_t)user_copy_tail) {
                 f->rip = (uint64_t)user_copy_fixup; // user_copy returns -EFAULT
                 return;
             }

@@ -241,6 +241,12 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
     return 0;
 }
 
+int block_direct(struct block_dev *d, uint64_t lba, uint32_t count, void *buf, bool write)
+{
+    int err = resolve(&d, &lba, count);
+    return err < 0 ? err : write ? d->write(d, lba, count, buf) : d->read(d, lba, count, buf);
+}
+
 int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf)
 {
     int err = resolve(&d, &lba, count);

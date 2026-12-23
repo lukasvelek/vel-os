@@ -42,6 +42,7 @@ struct thread {
     bool queued;            // in rq[cpu]'s queue (guarded by its lock)
     bool running;           // current on cpu (guarded by rq[cpu]'s lock)
     struct thread_user user; // process.c's
+    uint32_t uid;           // its user, for dequeue (UINT32_MAX: the kernel); set when it leaves the cpu
     struct fpu_state fpu;  // user x87/SSE registers while the thread is switched out
 };
 
@@ -66,6 +67,7 @@ struct runq {
     spinlock_t lock;
     struct thread *head, *tail;   // ready to run, first in first out
     uint32_t len;
+    uint32_t last_uid;            // whose thread ran last
     struct thread *zombies;       // exited on this cpu, waiting to be freed
 };
 static struct runq rqs[MAX_CPUS];
@@ -127,6 +129,11 @@ uint64_t sched_stack_pages(void)
     return __atomic_load_n(&stack_slots, __ATOMIC_RELAXED) * (STACK_SIZE / PAGE_SIZE);
 }
 
+uint32_t sched_cpus(void)
+{
+    return (uint32_t)__builtin_popcountll(__atomic_load_n(&online_cpus, __ATOMIC_RELAXED));
+}
+
 static struct runq *this_rq(void)
 {
     return &rqs[this_cpu()->id];
@@ -144,21 +151,41 @@ static void enqueue(struct runq *rq, struct thread *t)
     rq->len++;
 }
 
+// The first waiting thread of another user than the one that ran last, if there is one (M55a): users take turns, and
+// so do each user's threads, so one user's 16 compilers leave the other's desktop half the cpu.
+// shortcut: equal shares per cpu, and three busy users only take turns about evenly; add weights and run times when
+// someone needs a guaranteed share
 static struct thread *dequeue(struct runq *rq)
 {
-    struct thread *t = rq->head;
+    struct thread *t = rq->head, *before = NULL;
+    while (t != NULL && t->uid == rq->last_uid)
+        before = t, t = t->next;
+    if (t == NULL)
+        t = rq->head, before = NULL;
     if (t != NULL) {
-        rq->head = t->next;
-        if (rq->head == NULL)
-            rq->tail = NULL;
+        if (before != NULL)
+            before->next = t->next;
+        else
+            rq->head = t->next;
+        if (rq->tail == t)
+            rq->tail = before;
         rq->len--;
         t->queued = false;
     }
     return t;
 }
 
-// a thread from another cpu's queue for this one, or NULL. Called with this cpu's queue locked.
-static struct thread *steal(uint32_t me)
+static struct thread *first_not_of(const struct runq *rq, uint32_t uid)
+{
+    struct thread *t = rq->head;
+    while (t != NULL && t->uid == uid)
+        t = t->next;
+    return t;
+}
+
+// a thread from another cpu's queue for this one, or NULL; other: only one of another user than this cpu's last thread's.
+// Called with this cpu's queue locked.
+static struct thread *steal(uint32_t me, bool other)
 {
     for (uint32_t i = 1; i < MAX_CPUS; i++)
     {
@@ -167,7 +194,16 @@ static struct thread *steal(uint32_t me)
         if (!(online_cpus & 1ULL << c) || __atomic_load_n(&rq->len, __ATOMIC_RELAXED) == 0
             || !spin_trylock(&rq->lock))
             continue;
-        struct thread *t = dequeue(rq); // a queued thread is off its cpu (whose lock we now hold)
+        struct thread *t = NULL;
+        if (!other)
+            t = dequeue(rq); // a queued thread is off its cpu (whose lock we now hold)
+        else if (first_not_of(rq, rqs[me].last_uid) != NULL)
+        {
+            uint32_t last = rq->last_uid;
+            rq->last_uid = rqs[me].last_uid; // dequeue then takes that one
+            t = dequeue(rq);
+            rq->last_uid = last;
+        }
         if (t != NULL)
             __atomic_store_n(&t->cpu, me, __ATOMIC_RELEASE); // make_runnable may be reading it
         spin_unlock(&rq->lock);
@@ -180,7 +216,7 @@ static struct thread *steal(uint32_t me)
 static struct thread *thread_alloc(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
 {
     struct thread *t = kmalloc(sizeof(*t));
-    *t = (struct thread){ .name = name, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = stack_alloc() };
+    *t = (struct thread){ .name = name, .uid = UINT32_MAX, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = stack_alloc() };
     t->fpu = fpu_default;
 
     // Build the stack switch_context expects: RFLAGS, 6 saved registers, then the return address.
@@ -282,6 +318,8 @@ static void make_runnable(struct thread *t, uint32_t prefer)
     if (t->queued || t->running || t->dead)
         panic("make_runnable: thread %s is already queued, running or dead", t->name);
     enqueue(rq, t);
+    // taken: the next thread goes to another idle cpu, not to this one before it wakes
+    __atomic_fetch_and(&idle_cpus, ~(1ULL << target), __ATOMIC_SEQ_CST);
     spin_unlock(&rq->lock);
     // this cpu too: an interrupt that wakes a thread on an idle cpu returns to the idle loop,
     // and the IPI arrives once it has, instead of the next tick
@@ -292,6 +330,8 @@ static void make_runnable(struct thread *t, uint32_t prefer)
 struct thread *thread_create(const char *name, void (*entry)(void *), void *arg, uint64_t cr3)
 {
     struct thread *t = thread_alloc(name, entry, arg, cr3);
+    if (cr3 != 0 && thread_current_process() != NULL)
+        t->uid = process_uid(thread_current_process()); // a fork's or a thread's
     uint64_t flags = irq_save();
     t->cpu = this_cpu()->id;
     make_runnable(t, t->cpu);
@@ -326,6 +366,8 @@ static void schedule_locked(void)
 
     reap_zombies(rq);
 
+    if (!old->dead)
+        old->uid = old->process != NULL ? process_uid(old->process) : UINT32_MAX;
     if (old->dead) {
         old->next = rq->zombies;
         rq->zombies = old;
@@ -334,19 +376,28 @@ static void schedule_locked(void)
     }
 
     struct thread *next = dequeue(rq);
+    if (next != NULL && next != old && next->uid == rq->last_uid) {
+        // only one user's threads wait here: another user's may wait at another cpu
+        struct thread *t = steal(cpu->id, true);
+        if (t != NULL) {
+            enqueue(rq, next);
+            next = t;
+        }
+    }
     if (next == old) {
         // only the thread that yielded is runnable here: run another cpu's waiting thread if
         // there is one, or a cpu with one busy thread never shares the others' work
-        struct thread *t = steal(cpu->id);
+        struct thread *t = steal(cpu->id, false);
         if (t != NULL) {
             enqueue(rq, old);
             next = t;
         }
     }
     if (next == NULL)
-        next = steal(cpu->id);
+        next = steal(cpu->id, false);
     if (next == NULL)
         next = cpu->idle;
+    rq->last_uid = next->uid;
     if (next == cpu->idle)
         __atomic_fetch_or(&idle_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
     else

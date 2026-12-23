@@ -1,0 +1,1 @@
+extern struct gui_download_table *framebuffer_download_table;

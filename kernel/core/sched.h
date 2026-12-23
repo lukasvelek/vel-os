@@ -29,6 +29,16 @@ struct thread_user {
     int64_t restart_nr;     // a restartable call that just failed with EINTR (SA_RESTART runs it again), or -1
     struct thread *next;    // in its process's list of threads
     int64_t orig_rax;       // the system call it is in, or -1 (ptrace's orig_rax: a tracer may change it at entry)
+    // M65: user memory its system call uses (uspace.c's pin), which stays out of swap
+    #define THREAD_PINS 8
+    struct { uint64_t start, end; } pins[THREAD_PINS];
+    uint32_t npins;         // THREAD_PINS + 1: more than fit
+    // Linux programs (M50a):
+    int64_t at_fd[2];       // the directory descriptors of the call's paths (openat), or AT_FDCWD
+    uint64_t clear_tid;     // CLONE_CHILD_CLEARTID: this word becomes 0, with a futex wake, when the thread ends
+    uint64_t alt_sp, alt_size; // sigaltstack, for handlers with SA_ONSTACK; size 0: none
+    bool mask_saved;        // the call runs with a signal mask of its own; the one to go back to is saved_mask
+    uint64_t saved_mask;
     // ptrace (M62):
     struct process *tracer; // who traces it, or NULL; the rest matters only then
     uint32_t trace_opts;    // PTRACE_O_*
@@ -51,6 +61,8 @@ struct thread_user *thread_user(struct thread *t);
 struct thread *thread_current(void);
 const char *thread_current_name(void);
 void thread_set_process(struct process *p); // marks the current thread as running p
+uint32_t sched_cpus(void); // how many cpus run threads
+uint32_t process_uid(struct process *p); // process.c: who its cpu time counts for
 struct process *thread_current_process(void); // NULL in kernel threads
 void thread_set_cr3(uint64_t cr3); // switches the current thread to another address space
 void thread_set_fs_base(uint64_t base); // the current thread's user TLS pointer

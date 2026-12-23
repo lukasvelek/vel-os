@@ -17,30 +17,43 @@
 #include "lib/string.h"
 #include "mm/heap.h"
 
-#define CARDS_MAX 4
+#define CARDS_MAX 8
 
 struct card {
     struct netif netif;
-    struct nic *nic;
+    struct nic *nic;            // NULL: unplugged, the struct is free for the next card
     bool configured;            // has had an address (tcpip thread only)
     uint8_t tx[NIC_FRAME_MAX];  // the frame being sent; output runs under lwIP's core lock
 };
 
-static struct card *cards[CARDS_MAX]; // filled before net_init, then fixed
+static struct card *cards[CARDS_MAX]; // guarded by lwIP's core lock once net_init has run; a struct is never freed
 static int ncards;
 static int configured;
+static bool started;
+static void card_up(struct card *c);
 
 void net_register(struct nic *nic)
 {
-    if (ncards == CARDS_MAX)
+    if (started)
+        LOCK_TCPIP_CORE();
+    int i = 0;
+    while (i < ncards && cards[i]->nic != NULL)
+        i++;
+    struct card *c = NULL;
+    if (i < CARDS_MAX)
     {
-        kprintf("net: more than %d cards, %s not used\n", CARDS_MAX, nic->driver);
-        return;
+        c = i < ncards ? cards[i] : kmalloc(sizeof(*c));
+        memset(c, 0, sizeof(*c));
+        c->nic = nic;
+        cards[i] = c;
+        ncards = i == ncards ? ncards + 1 : ncards;
+        if (started)
+            card_up(c);
     }
-    struct card *c = kmalloc(sizeof(*c));
-    memset(c, 0, sizeof(*c));
-    c->nic = nic;
-    cards[ncards++] = c;
+    else
+        kprintf("net: more than %d cards, %s not used\n", CARDS_MAX, nic->driver);
+    if (started)
+        UNLOCK_TCPIP_CORE();
 }
 
 int net_configured(void)
@@ -76,6 +89,8 @@ size_t net_format_status(char *buf, size_t size)
     LOCK_TCPIP_CORE();
     for (int i = 0; i < ncards; i++)
     {
+        if (cards[i]->nic == NULL)
+            continue;
         struct netif *f = &cards[i]->netif;
         char name[8], addr[16], gw[16];
         ksnprintf(name, sizeof(name), "%c%c%u", f->name[0], f->name[1], f->num);
@@ -118,6 +133,8 @@ int net_configure(const char *line)
     struct netif *n = NULL;
     for (int i = 0; i < ncards; i++)
     {
+        if (cards[i]->nic == NULL)
+            continue;
         char name[8];
         struct netif *f = &cards[i]->netif;
         ksnprintf(name, sizeof(name), "%c%c%u", f->name[0], f->name[1], f->num);
@@ -214,6 +231,29 @@ static void card_status(struct netif *n)
     }
 }
 
+static void card_down(struct card *c)
+{
+    LOCK_TCPIP_CORE();
+    kprintf("net: %c%c%u (%s) is gone\n", c->netif.name[0], c->netif.name[1], c->netif.num, c->nic->driver);
+    dhcp_stop(&c->netif);
+    dhcp_cleanup(&c->netif);
+    netif_remove(&c->netif);
+    struct nic *nic = c->nic;
+    c->nic = NULL;
+    for (int i = 0; i < ncards && netif_default == NULL; i++) // another card carries the traffic now
+        if (cards[i]->nic != NULL && !ip4_addr_isany_val(*netif_ip4_addr(&cards[i]->netif)))
+            netif_set_default(&cards[i]->netif);
+    if (netif_default != NULL && dhcp_supplied_address(netif_default)) // the name servers may be the lost card's: ask for ours again
+    {
+        for (u8_t i = 0; i < DNS_MAX_SERVERS; i++)
+            dns_setserver(i, NULL);
+        dhcp_renew(netif_default);
+    }
+    UNLOCK_TCPIP_CORE();
+    if (nic->release != NULL)
+        nic->release(nic);
+}
+
 static void rx_thread(void *arg)
 {
     struct card *c = arg;
@@ -226,6 +266,12 @@ static void rx_thread(void *arg)
             continue;
         }
         size_t len = c->nic->recv(c->nic, p->payload);
+        if (len == NIC_GONE)
+        {
+            pbuf_free(p);
+            card_down(c);
+            return;
+        }
         if (!firewall_in(p->payload, len))
         {
             pbuf_free(p);
@@ -237,28 +283,29 @@ static void rx_thread(void *arg)
     }
 }
 
+static void card_up(struct card *c) // under lwIP's core lock
+{
+    struct netif *n = &c->netif;
+    netif_add(n, NULL, NULL, NULL, c, card_init, tcpip_input);
+    netif_set_status_callback(n, card_status);
+    netif_set_up(n);
+    n->ip6_autoconfig_enabled = 1;
+    netif_create_ip6_linklocal_address(n, 1);
+    netif_set_link_up(n); // shortcut: link state is not watched; a card is assumed plugged in
+    dhcp_start(n);
+    const uint8_t *m = c->nic->mac;
+    kprintf("net: %c%c%u is %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, asking DHCP for an address\n",
+            n->name[0], n->name[1], n->num, c->nic->driver, m[0], m[1], m[2], m[3], m[4], m[5]);
+    thread_create("net-rx", rx_thread, c, 0);
+}
+
 void net_init(void)
 {
     tcpip_init(NULL, NULL); // also adds 127.0.0.1 (lo)
 
     LOCK_TCPIP_CORE();
     for (int i = 0; i < ncards; i++)
-    {
-        struct card *c = cards[i];
-        struct netif *n = &c->netif;
-        netif_add(n, NULL, NULL, NULL, c, card_init, tcpip_input);
-        netif_set_status_callback(n, card_status);
-        netif_set_up(n);
-        n->ip6_autoconfig_enabled = 1;
-        netif_create_ip6_linklocal_address(n, 1);
-        netif_set_link_up(n); // shortcut: link state is not watched; a card is assumed plugged in
-        dhcp_start(n);
-        const uint8_t *m = c->nic->mac;
-        kprintf("net: %c%c%u is %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, asking DHCP for an address\n",
-                n->name[0], n->name[1], n->num, c->nic->driver, m[0], m[1], m[2], m[3], m[4], m[5]);
-    }
+        card_up(cards[i]);
+    started = true;
     UNLOCK_TCPIP_CORE();
-
-    for (int i = 0; i < ncards; i++)
-        thread_create("net-rx", rx_thread, cards[i], 0);
 }

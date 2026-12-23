@@ -24,6 +24,8 @@ struct uspace {
     uint32_t count;
     uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
     uint64_t mmap_top;       // mmap looks for room below this
+    uint64_t max[2];         // RLIMIT_AS in bytes, soft and hard
+    bool linux_abi;          // its program makes Linux's system calls (M50a)
     uint64_t resident;       // pages mapped, about (faulted in, less unmapped): picks the OOM victim
 };
 
@@ -55,10 +57,14 @@ int64_t uspace_access(struct uspace *us, uint64_t addr, void *buf, uint64_t len,
 size_t uspace_format_maps(struct uspace *us, char *buf, size_t size); // /proc/PID/maps; the length it needs
 
 // where addr is, for a backtrace: "path+0xoffset" in the file mapped there (its file offset), else "0xaddr"
+int64_t uspace_program(struct uspace *us, char *out, size_t size); // the path of the program itself (its lowest file); length
 void uspace_where(struct uspace *us, uint64_t addr, char *out, size_t size);
 
+bool uspace_swap_in(struct uspace *us); // swapoff: every page of the current address space, us, comes back; false: no memory
+
 // For system calls: true if the current process may read (write) [addr, addr + len).
-// Faults the pages in first, so the kernel can then access them directly.
+// Faults the pages in first, so the kernel can then access them directly; they stay in memory until the thread's next
+// system call (M65).
 bool user_readable(uint64_t addr, uint64_t len);
 bool user_writable(uint64_t addr, uint64_t len);
 
