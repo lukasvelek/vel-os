@@ -121,7 +121,7 @@ static vui_window *open_ime(vui_widget *w, void *ctx) // M39b
 }
 
 // ---- the vel menu (M37b) ----
-enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
+enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_SWITCH, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
 static char updates_badge[32]; // "Update 1.2"
 
 static void quit_with(void *status)
@@ -187,6 +187,7 @@ static void on_vel(int index, void *ctx)
         vui_message_box(_("Force quit"), _("No window has the keys: click the one to quit first."));
         break;
     case VEL_LOCK: wm_lock(); break;
+    case VEL_SWITCH: wm_switch_user(); break;
     case VEL_LOG_OUT:
     case VEL_RESTART:
     case VEL_SHUT_DOWN:
@@ -211,7 +212,9 @@ static vui_window *open_vel(vui_widget *w, void *ctx)
         { .text = _("Packages\u2026"), .id = VEL_PACKAGES, .icon = "store", .badge = updates_badge[0] ? updates_badge : NULL }, { 0 },
         { .text = _("Recent apps"), .flags = n ? 0 : VUI_MENU_DISABLED, .sub = n ? recent : NULL, .nsub = n }, { 0 },
         { .text = _("Force quit\u2026"), .id = VEL_FORCE_QUIT, .keys = "Ctrl Alt Esc" }, { 0 },
-        { .text = _("Lock screen"), .id = VEL_LOCK, .keys = "Ctrl Alt L" }, { .text = log_out, .id = VEL_LOG_OUT },
+        { .text = _("Lock screen"), .id = VEL_LOCK, .keys = "Ctrl Alt L" },
+        { .text = _("Switch user"), .id = VEL_SWITCH, .flags = getenv("WM_CAN_SWITCH") ? 0 : VUI_MENU_DISABLED },
+        { .text = log_out, .id = VEL_LOG_OUT },
         { .text = _("Restart\u2026"), .id = VEL_RESTART }, { .text = _("Shut down\u2026"), .id = VEL_SHUT_DOWN },
     };
     return vui_menu_open(w->win, w->x + (vui_rtl() ? -3 : 3), 0, w->w, THEME_PANEL_H + 5, 'b', items, COUNT(items), on_vel, NULL); // at (6, 30)
@@ -1099,14 +1102,7 @@ static void watch_background(vui_window *w)
 
 int main(void)
 {
-    struct { uint32_t width, height, pitch, bpp; } screen;
-    int info = open("/dev/fbinfo", O_RDONLY);
-    if (info < 0 || read(info, &screen, sizeof(screen)) != sizeof(screen))
-    {
-        fprintf(stderr, "panel: no framebuffer\n");
-        return 1;
-    }
-    close(info);
+    int screen_w = getenv("WM_SCREEN") ? atoi(getenv("WM_SCREEN")) : 0; // "WIDTHxHEIGHT", from wm
     win = vui_window_new("panel", 0, THEME_PANEL_H);
     if (win == NULL)
     {
@@ -1114,7 +1110,7 @@ int main(void)
         return 1;
     }
     vui_window_panel(win);
-    vui_window_screen_width(win, (int)screen.width);
+    vui_window_screen_width(win, screen_w > 0 ? screen_w : 1024);
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *bar = vui_hbox(vui_root(win)); // 12 px at each end, 16 between items: a menu button has 8 on each side
     vui_line(vui_root(win), VUI_COLOUR(outline));

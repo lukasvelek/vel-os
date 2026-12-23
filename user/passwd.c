@@ -8,6 +8,7 @@
 #include <pwd.h>
 #include "auth.h"
 #include "account.h"
+#include "keyring.h"
 
 // rewrites `path` with field `field` (0 = the name) of `name`'s line set to `value`, through a temporary file and a rename
 static int set_field(const char *path, const char *name, int field, const char *value, mode_t mode)
@@ -67,10 +68,11 @@ int main(int argc, char **argv)
     else if (argc != 1)
         return fprintf(stderr, "usage: passwd [USER] | passwd -f FULL-NAME | sudo passwd -a NEW-USER\n"), 2;
 
-    char old[128], new1[128], new2[128];
+    char old[128], was[128] = "", new1[128], new2[128];
     if (getuid() != 0)
     {
         ask("current password: ", old, sizeof(old), 0);
+        memcpy(was, old, sizeof(was)); // for the keyring (M53c)
         if (!password_ok(name, old))
         {
             sleep(1);
@@ -93,9 +95,15 @@ int main(int argc, char **argv)
     char hash[SHA512_CRYPT_MAX];
     if (!account_hash(new1, hash))
         return fprintf(stderr, "passwd: hashing failed\n"), 1;
-    memset(new1, 0, sizeof(new1));
-    memset(new2, 0, sizeof(new2));
-    if (set_field("/etc/shadow", name, 1, hash, 0600) < 0)
-        return fprintf(stderr, "passwd: cannot write /etc/shadow\n"), 1;
-    return 0;
+    int e = set_field("/etc/shadow", name, 1, hash, 0600);
+    if (e < 0)
+        fprintf(stderr, "passwd: cannot write /etc/shadow\n");
+    else if (getuid() == 0)
+        fprintf(stderr, "passwd: %s's keyring still has the old password: `secret change` as that user\n", name);
+    else if (keyring_tell("change", getuid(), was, new1) < 0)
+        fprintf(stderr, "passwd: the keyring still has another password: see `secret change`\n");
+    explicit_bzero(was, sizeof(was));
+    explicit_bzero(new1, sizeof(new1));
+    explicit_bzero(new2, sizeof(new2));
+    return e < 0;
 }

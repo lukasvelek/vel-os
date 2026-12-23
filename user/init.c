@@ -9,23 +9,28 @@
 #include <grp.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/reboot.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "raw_syscall.h"
+#include "seat.h"
 #include "wm.h"
+
+static void session_gone(pid_t p, int status);
 
 static int wait_for(int pid)
 {
     int status = 0, p;
     while ((p = wait(&status)) != pid && p > 0)
-        ; // an adopted orphan: nothing to do but collect it
+        session_gone(p, status); // or an adopted orphan: nothing to do but collect it
     return p == pid ? status : -1;
 }
 
@@ -96,74 +101,146 @@ static int greeter(char *user, size_t size)
     return status;
 }
 
-// in a child: become the user who logged in, with their environment and home
-static long login_id; // M55a: the session's, which its processes inherit
 
-static void become(struct passwd *pw)
-{
-    RAW3(SYS_LOGIN, SYS_LOGIN_JOIN, login_id, 0);
-    // group first: after setuid we are no longer root and may not change it
-    if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0)
-        _exit(126);
-    setenv("HOME", pw->pw_dir, 1);
-    setenv("USER", pw->pw_name, 1);
-    setenv("SHELL", pw->pw_shell, 1);
-    char run[64];
-    snprintf(run, sizeof(run), "/run/user/%u", (unsigned)pw->pw_uid);
-    setenv("XDG_RUNTIME_DIR", run, 1);
-    chdir(pw->pw_dir);
-}
+// ---- the seat (M55a): whose desktop has the screen and the keyboard ----
+// Each session at this machine is a wm with a socket to init ($WM_SEAT). "Switch user" sends 'S': init tells that wm
+// to let go ('P', answered with 'p'), takes the devices back and shows the greeter; whoever logs in there gets their
+// session back ('R') or a new one. The programs of a session in the background go on.
+// shortcut: soundd mixes every session, those in the background too
 
-// the user's session; what wm's exit status asked for (wm.h), or -1
-// shortcut: one desktop at a time (no headless wm, fast user switching, or CPU shares and limits per user); M55a part 2
-static int session(struct passwd *pw)
+#define MAX_LOCAL 4
+
+static struct local {
+    pid_t wm, services;
+    uid_t uid;
+    long login;
+    int seat;
+    int status;  // wm's, once wm is 0
+} locals[MAX_LOCAL];
+
+// the screen and the raw input devices are root's (0600) but for the user whose turn it is; a new owner ends what the
+// one before still has open (devfs.c). Sound goes through soundd.
+static void devices_to(uid_t uid, gid_t gid)
 {
-    // the console's user gets the screen and the raw input devices (root's, 0600, at boot); sound goes through soundd
     static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input" };
     for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
-        chown(devices[i], pw->pw_uid, pw->pw_gid);
-    // M55a: a login session for everything the user runs, and their /run/user/UID for sockets
-    login_id = RAW3(SYS_LOGIN, SYS_LOGIN_NEW, 0, 0);
-    char run[64];
-    snprintf(run, sizeof(run), "/run/user/%u", (unsigned)pw->pw_uid);
-    mkdir("/run/user", 0755);
-    mkdir(run, 0700);
-    chown(run, pw->pw_uid, pw->pw_gid);
+        chown(devices[i], uid, gid);
+}
 
-    // M53b: the user's services (~/.config/vsvc) run for as long as the session; log out stops them
-    int services = fork();
-    if (services == 0)
+static void on_child(int sig) { (void)sig; } // only to end the poll below
+
+static struct local *session_start(const struct passwd *pw)
+{
+    struct local *s = NULL;
+    for (int i = 0; i < MAX_LOCAL && s == NULL; i++)
+        if (locals[i].login == 0)
+            s = &locals[i];
+    int pair[2];
+    if (s == NULL || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
+        return NULL;
+    *s = (struct local){ .uid = pw->pw_uid, .seat = pair[0], .login = session_open(pw) };
+    if (s->login <= 0)
     {
-        become(pw);
-        execl("/bin/vsvc", "vsvc", "--user", (char *)NULL);
-        _exit(127);
+        close(pair[0]), close(pair[1]);
+        *s = (struct local){ 0 };
+        return NULL;
     }
-    int pid = fork();
-    if (pid == 0)
+    s->services = session_services(pw, s->login);
+    s->wm = fork();
+    if (s->wm == 0)
     {
-        become(pw);
+        char fd[16];
+        snprintf(fd, sizeof(fd), "%d", fcntl(pair[1], F_DUPFD, 40)); // above those wm gives its programs
+        session_become(pw, s->login);
+        setenv("WM_SEAT", fd, 1);
         char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/term", NULL };
         execv(argv[0], argv);
         _exit(127);
     }
-    int status = pid < 0 ? -1 : wait_for(pid);
-    if (services > 0 && kill(services, SIGTERM) == 0)
-        waitpid(services, NULL, 0); // ECHILD at once if wait_for already collected it
-    // log out ends every process of the session, also those that left wm's tree; what ignores SIGTERM gets SIGKILL
-    if (login_id > 0)
+    close(pair[1]);
+    return s;
+}
+
+// what is left of a session whose wm ended: log out ends every process of it, also those that left wm's tree
+static void session_end(struct local *s)
+{
+    if (s->services > 0 && kill(s->services, SIGTERM) == 0)
+        waitpid(s->services, NULL, 0); // ECHILD at once if it was collected already
+    session_signal(s->login, SIGTERM);
+    sleep(2);
+    session_signal(s->login, SIGKILL);
+    session_close(s->uid, s->login);
+    close(s->seat);
+    *s = (struct local){ 0 };
+}
+
+static void session_gone(pid_t p, int status) // a process ended: was it a session's?
+{
+    for (int i = 0; i < MAX_LOCAL; i++)
     {
-        RAW3(SYS_LOGIN, SYS_LOGIN_KILL, login_id, SIGTERM);
-        sleep(2);
-        RAW3(SYS_LOGIN, SYS_LOGIN_KILL, login_id, SIGKILL);
+        if (locals[i].services == p)
+            locals[i].services = 0;
+        if (locals[i].wm == p)
+            locals[i].wm = 0, locals[i].status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     }
-    if (fork() == 0)
+}
+
+static void collect(void)
+{
+    int status;
+    for (pid_t p; (p = waitpid(-1, &status, WNOHANG)) > 0;)
+        session_gone(p, status);
+}
+
+// the user's session at the screen until they log out or switch; what wm's exit status asked for (wm.h), 0 for a
+// switch, or -1
+static int session(struct passwd *pw)
+{
+    struct local *s = NULL;
+    collect();
+    for (int i = 0; i < MAX_LOCAL; i++)
+        if (locals[i].login > 0 && locals[i].wm == 0) // it ended while it was in the background
+            session_end(&locals[i]);
+        else if (locals[i].login > 0 && locals[i].uid == pw->pw_uid)
+            s = &locals[i];
+    signal(SIGCHLD, on_child);
+    signal(SIGPIPE, SIG_IGN);
+    devices_to(pw->pw_uid, pw->pw_gid);
+    if (s != NULL)
+        write(s->seat, "R", 1);
+    else if ((s = session_start(pw)) == NULL)
     {
-        execl("/bin/dash", "sh", "-c", "rm -rf \"$1\"", "sh", run, (char *)NULL);
-        _exit(127);
+        printf("init: no room for another session\n");
+        devices_to(0, 0);
+        return -1;
     }
-    for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); i++)
-        chown(devices[i], 0, 0);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    bool leaving = false;
+    int result = 0;
+    for (;;)
+    {
+        struct pollfd p = { .fd = s->seat, .events = POLLIN };
+        poll(&p, 1, leaving ? 100 : 1000);
+        collect();
+        if (s->wm <= 0)
+        {
+            result = s->wm < 0 ? -1 : s->status;
+            session_end(s);
+            break;
+        }
+        char what = 0;
+        if (!(p.revents & POLLIN) || read(s->seat, &what, 1) != 1)
+            continue;
+        if (what == 'S' && !leaving)
+        {
+            write(s->seat, "P", 1);
+            leaving = true;
+        }
+        else if (what == 'p')
+            break;
+    }
+    devices_to(0, 0);
+    signal(SIGCHLD, SIG_DFL);
+    return result;
 }
 
 int main(void)
@@ -229,6 +306,7 @@ int main(void)
         if (pw != NULL)
         {
             int asked = session(pw);
+            // shortcut: Restart in the vel menu does not wait for other users' sessions; the greeter's does ask
             if (asked == WM_EXIT_REBOOT)
                 reboot(RB_AUTOBOOT);
             if (asked == WM_EXIT_SHUTDOWN)

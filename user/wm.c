@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -40,6 +41,8 @@
 #include "theme.h"
 #include "round.h"
 #include "wm.h"
+#include "remote.h"
+#include "keysym.h"
 
 #define MAX_CLIENTS 16
 #define MAX_WORDS 8 // the words of a spawned program's command line
@@ -115,6 +118,7 @@ static long long note_until;
 static const struct vel_theme *theme = &vel_theme_dark; // M37a: the palette, theme in the settings (read_settings)
 static uint32_t wallpaper = 0x2B3038; // the desktop colour (DESKTOP): read_settings
 static void read_settings(void);
+static void load_wall(const char *path);
 static int hover_controls = -1; // the window whose three controls the pointer is over: they show their glyphs
 static uint32_t *wall_px;     // the desktop picture, screen sized, or NULL (load_wall)
 static char wall_path[PATH_MAX];
@@ -123,6 +127,12 @@ static int focused = -1;                  // the window last told it has the key
 static struct { uint32_t width, height, pitch, bpp; } screen;
 static uint32_t *back;                    // what we draw, then copy to fb0
 static int fb, input;
+static int seat = -1;                     // M55a: init's end of the screen: 'S' to it asks for another user's turn, 'P' and 'R' from it
+static bool paused;                       // another user has the screen: nothing is drawn or read, the programs go on
+static bool headless;                     // M55a: shown over the network: fb is a file, input a socket (remote.h)
+static bool damage_lost;                  // the viewer missed some damage: it hears of everything once there is room
+static int key_level = -1;                // a keysym's own Shift and AltGr (as key_mods), whatever keys the viewer holds
+static char key_text[8];                  // what it types if no key of the layout does
 static int px, py, buttons;               // the pointer
 static int dragging = -1, drag_dx, drag_dy; // a client whose window follows the pointer
 static int sizing = -1, sizing_mode;       // a client whose window is being resized by its edges: 1 right, 2 bottom, 4 left, 8 top
@@ -666,8 +676,22 @@ static void compose(void)
     draw_pointer();
 }
 
+static bool remote_send(struct remote_msg m)
+{
+    return write(input, &m, sizeof(m)) == sizeof(m);
+}
+
+static void remote_damage(int x0, int y0, int x1, int y1)
+{
+    if (damage_lost)
+        x0 = y0 = 0, x1 = (int)screen.width, y1 = (int)screen.height;
+    damage_lost = !remote_send((struct remote_msg){ REMOTE_DAMAGE, x0, y0, x1, y1 });
+}
+
 static void redraw(void)
 {
+    if (paused)
+        return;
     int n = ndamage;
     ndamage = 0;
     for (int i = 0; i < n; i++)
@@ -681,6 +705,8 @@ static void redraw(void)
         {
             lseek(fb, (off_t)lo * screen.pitch, SEEK_SET);
             write(fb, &back[lo * screen.width], (size_t)(hi - lo) * screen.pitch);
+            if (headless)
+                remote_damage(xlo, lo, xhi, hi);
             continue;
         }
         for (int y = lo; y < hi; y++) // devices have no pwrite
@@ -688,6 +714,8 @@ static void redraw(void)
             lseek(fb, (off_t)y * screen.pitch + xlo * 4, SEEK_SET);
             write(fb, &back[y * screen.width + xlo], (size_t)(xhi - xlo) * 4);
         }
+        if (headless)
+            remote_damage(xlo, lo, xhi, hi);
     }
 }
 
@@ -1255,6 +1283,8 @@ static void present(int idx, const struct wm_request *r)
             dirty_window(c);
         if (c->ime)
             ime_place();
+        if (first && idx == panel_idx && c->w != screen.width) // the size changed while it started
+            send_event(c, WM_RESIZE, (int)screen.width, (int)c->h, 0, NULL);
         if (first && c->panel && !c->ime)
             for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
                 tell_panel(order[i], true);
@@ -1386,6 +1416,10 @@ static void read_requests(int idx)
                     c->lock = false;
                     dirty(0, screen.height);
                 }
+                break;
+            case WM_REQ_SWITCH: // M55a
+                if (idx == panel_idx && seat >= 0 && !paused)
+                    write(seat, "S", 1);
                 break;
             case WM_REQ_QUIT: // the windows are asked to close; the main loop ends wm when they have
                 if (idx == panel_idx)
@@ -1617,9 +1651,11 @@ static void move_hw_cursor(void)
 }
 
 // WM_REQ_RESOLUTION: asks the kernel, then tells everyone
+static void screen_changed(void);
+
 static void set_resolution(const char *mode)
 {
-    int fd = open("/dev/fbmode", O_WRONLY);
+    int fd = headless ? -1 : open("/dev/fbmode", O_WRONLY); // the viewer's window sets a headless one's
     if (fd < 0)
         return;
     int r = write(fd, mode, strlen(mode));
@@ -1632,6 +1668,11 @@ static void set_resolution(const char *mode)
         return;
     }
     close(info);
+    screen_changed();
+}
+
+static void screen_changed(void) // screen has a new size: everything finds its place on it
+{
     px = px >= (int)screen.width ? (int)screen.width - 1 : px;
     py = py >= (int)screen.height ? (int)screen.height - 1 : py;
     for (int i = 0; i < MAX_CLIENTS; i++)
@@ -1656,6 +1697,12 @@ static void set_resolution(const char *mode)
             if (c->y < top_edge() + BAR)
                 c->y = top_edge() + BAR;
         }
+    }
+    if (wall_px) // it is as big as the screen
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s", wall_path);
+        load_wall(path);
     }
     dirty(0, screen.height);
     move_hw_cursor();
@@ -1854,8 +1901,11 @@ static void send_key(int code, bool pressed)
     struct client *c = &clients[target];
     static struct layout_keys keys; // M39a: a dead key or Compose waiting for the next key
     char both[24];
-    const char *text = pressed ? layout_text(layout, code, key_mods & 1, key_mods >> 1 & 1, key_mods >> 2 & 1) : "";
-    if (pressed)
+    int mods = key_level >= 0 ? key_level : key_mods;
+    const char *text = pressed ? layout_text(layout, code, mods & 1, mods >> 1 & 1, mods >> 2 & 1) : "";
+    if (pressed && key_text[0])
+        text = key_text;
+    else if (pressed)
         text = layout_feed(&keys, code, text, both);
     bool modifier = code == 42 || code == 54 || code == 29 || code == 97 || code == 56 || code == 100 || code == 58;
     if (modifier && !pressed && target != top() && top() >= 0) // it may have seen the press, before the menu opened
@@ -2069,6 +2119,8 @@ static int idle_seconds(void)
 // nothing says it was taken
 static void screenshot(void)
 {
+    if (headless && getuid() == 0) // the login screen: nobody has logged in, and whoever is there may be anybody
+        return;
     char path[PATH_MAX + 48];
     const char *home = getenv("HOME");
     snprintf(path, sizeof(path), "%s/screenshot-%ld.png", home ? home : "/tmp", (long)time(NULL));
@@ -2081,12 +2133,218 @@ static void screenshot(void)
     show_note(saved ? "Screenshot saved" : "Screenshot failed");
 }
 
+// ---- a headless desktop's viewer (remote.h) ----
+
+// The key and level (Shift, AltGr) that type a keysym's character in the layout, or its text as it is
+static int keysym_key(uint32_t sym)
+{
+    int code = keysym_code(sym);
+    char want[5];
+    if (code != 0 || keysym_char(sym) == 0)
+        return code;
+    keysym_utf8(keysym_char(sym), want);
+    static const int levels[] = { 0, 1, 4, 5 };
+    for (int l = 0; l < 4; l++)
+        for (code = 1; code < 58; code++)
+            if (strcmp(layout_text(layout, code, levels[l] & 1, 0, levels[l] >> 2), want) == 0)
+            {
+                key_level = levels[l];
+                return code;
+            }
+    snprintf(key_text, sizeof(key_text), "%s", want);
+    return 0;
+}
+
+// the clipboard is the file libvui keeps (vui_clipboard_set), so the viewer's text goes there and what programs put
+// there goes to the viewer
+static uint32_t clip_known; // a hash of the text both sides have
+static int clip_watch = -1;
+
+static uint32_t clip_hash(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ (unsigned char)s[i]) * 16777619u;
+    return h;
+}
+
+static void clip_path(char *path, size_t size)
+{
+    snprintf(path, size, "/tmp/clipboard-%d", (int)getuid());
+}
+
+static void clip_from_viewer(const char *text, size_t n)
+{
+    char path[64];
+    clip_path(path, sizeof(path));
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return;
+    clip_known = clip_hash(text, n);
+    write(fd, text, n);
+    close(fd);
+}
+
+static void clip_to_viewer(void) // something in /tmp was written
+{
+    static _Alignas(8) char packet[sizeof(struct remote_msg) + REMOTE_TEXT];
+    char path[64], events[4096];
+    while (read(clip_watch, events, sizeof(events)) > 0)
+        ;
+    clip_path(path, sizeof(path));
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    long n = fd >= 0 ? read(fd, packet + sizeof(struct remote_msg), REMOTE_TEXT) : -1;
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0 || clip_hash(packet + sizeof(struct remote_msg), n) == clip_known)
+        return;
+    *(struct remote_msg *)packet = (struct remote_msg){ .type = REMOTE_CLIP };
+    if (write(input, packet, sizeof(struct remote_msg) + n) > 0)
+        clip_known = clip_hash(packet + sizeof(struct remote_msg), n);
+}
+
+// the next input events, as read(/dev/input) gives them; 0 when there are none now, -1 when the viewer's side is gone
+static long read_input(struct sys_input_event *evs, size_t size)
+{
+    static _Alignas(8) char packet[65536];
+    key_level = -1;
+    key_text[0] = '\0';
+    if (!headless)
+        return read(input, evs, size);
+    long n;
+    while ((n = read(input, packet, sizeof(packet))) >= (long)sizeof(struct remote_msg))
+    {
+        struct remote_msg *m = (struct remote_msg *)packet;
+        size_t rest = n - sizeof(*m);
+        switch (m->type)
+        {
+        case REMOTE_EVENTS:
+            rest = rest < size ? rest : size;
+            memcpy(evs, m + 1, rest);
+            if (rest >= sizeof(*evs))
+                return (long)rest;
+            break;
+        case REMOTE_KEYSYM:
+            evs[0] = (struct sys_input_event){ .type = SYS_EV_KEY, .code = keysym_key(m->a), .value = m->b != 0 };
+            if (evs[0].code != 0 || key_text[0])
+                return sizeof(evs[0]);
+            break;
+        case REMOTE_SIZE:
+            if (m->a != (int)screen.width || m->b != (int)screen.height)
+            {
+                screen.width = clamp(m->a, REMOTE_MIN_W, REMOTE_MAX_W);
+                screen.height = clamp(m->b, REMOTE_MIN_H, REMOTE_MAX_H);
+                screen.pitch = screen.width * 4;
+                screen_changed();
+            }
+            remote_send((struct remote_msg){ REMOTE_SIZED, (int)screen.width, (int)screen.height, 0, 0 });
+            break;
+        case REMOTE_ATTACH:
+        {
+            static const int held[] = { 42, 54, 29, 97, 56, 100, 125 };
+            for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); i++)
+                send_key(held[i], false);
+            ctrl = alt = false;
+            key_mods = buttons = 0;
+            grab = dragging = sizing = pressed_idx = -1;
+            clip_known = 0;
+            remote_send((struct remote_msg){ REMOTE_SIZED, (int)screen.width, (int)screen.height, 0, 0 });
+            dirty(0, screen.height);
+            break;
+        }
+        case REMOTE_CLIP:
+            clip_from_viewer((char *)(m + 1), rest < REMOTE_TEXT ? rest : REMOTE_TEXT);
+            break;
+        }
+    }
+    return n == 0 ? -1 : 0;
+}
+
+static bool open_screen(void) // the machine's own
+{
+    int info = open("/dev/fbinfo", O_RDONLY | O_CLOEXEC);
+    bool ok = info >= 0 && read(info, &screen, sizeof(screen)) == sizeof(screen) && screen.bpp == 32;
+    if (info >= 0)
+        close(info);
+    if (!ok)
+    {
+        fprintf(stderr, "wm: needs a 32-bit framebuffer\n");
+        return false;
+    }
+    fb = open("/dev/fb0", O_WRONLY | O_CLOEXEC);
+    input = open("/dev/input", O_RDONLY | O_CLOEXEC);
+    if (fb < 0 || input < 0)
+    {
+        perror("wm: /dev/fb0 or /dev/input");
+        return false;
+    }
+    return true;
+}
+
+static void show_cursor(void) // the host's, if it draws one (virtio-gpu)
+{
+    cursorfd = headless ? -1 : open("/dev/fbcursor", O_WRONLY | O_CLOEXEC);
+    hw_cursor = cursorfd >= 0 && upload_cursor(shape);
+    move_hw_cursor();
+}
+
+// 'P': another user gets the screen, so ours is closed (init then takes the devices away, which ends whatever else of
+// this session has them open). 'R': it is ours again. Returns false when init is gone.
+static bool on_seat(void)
+{
+    char what;
+    if (read(seat, &what, 1) != 1)
+        return false;
+    if (what == 'P' && !paused)
+    {
+        paused = true;
+        close(fb), close(input);
+        if (cursorfd >= 0)
+            close(cursorfd);
+        fb = input = cursorfd = -1;
+        ctrl = alt = false;
+        key_mods = buttons = repeat_code = 0;
+        grab = dragging = sizing = pressed_idx = -1;
+        write(seat, "p", 1);
+    }
+    else if (what == 'R' && paused)
+    {
+        if (!open_screen())
+            return false;
+        paused = false;
+        last_input_ms = now_ms();
+        show_cursor();
+        screen_changed();
+    }
+    return true;
+}
+
+static bool open_headless(const char *how)
+{
+    int w, h;
+    if (sscanf(how, "%d,%d,%d,%d", &fb, &input, &w, &h) != 4)
+        return false;
+    unsetenv("WM_HEADLESS");
+    headless = true;
+    screen.width = clamp(w, REMOTE_MIN_W, REMOTE_MAX_W);
+    screen.height = clamp(h, REMOTE_MIN_H, REMOTE_MAX_H);
+    screen.pitch = screen.width * 4;
+    screen.bpp = 32;
+    fcntl(input, F_SETFL, O_NONBLOCK);
+    clip_watch = getuid() != 0 ? inotify_init1(IN_NONBLOCK | IN_CLOEXEC) : -1;
+    if (clip_watch >= 0)
+        inotify_add_watch(clip_watch, "/tmp", IN_CLOSE_WRITE);
+    return fcntl(fb, F_SETFD, FD_CLOEXEC) == 0 && fcntl(input, F_SETFD, FD_CLOEXEC) == 0;
+}
+
 static bool handle_input(void)
 {
     static bool moved, clicked;
     struct sys_input_event evs[64];
     long n;
-    while ((n = read(input, evs, sizeof(evs))) > 0)
+    if (paused)
+        return true;
+    while ((n = read_input(evs, sizeof(evs))) > 0)
         for (long i = 0; i < n / (long)sizeof(evs[0]); i++)
         {
             struct sys_input_event *e = &evs[i];
@@ -2201,7 +2459,7 @@ static bool handle_input(void)
                 if (e->value == 2) // the kernel's own repeat, if a device sends it: wm repeats
                     continue;
                 send_key(e->code, e->value != 0);
-                if (e->value && repeats(e->code) && key_target() >= 0)
+                if (e->value && !headless && repeats(e->code) && key_target() >= 0) // a viewer repeats its keys itself
                 {
                     repeat_code = e->code;
                     repeat_target = key_target();
@@ -2237,7 +2495,7 @@ static bool handle_input(void)
                 moved = true;
             }
         }
-    return true;
+    return !headless || n == 0;
 }
 
 int main(int argc, char **argv)
@@ -2259,23 +2517,35 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: wm program [args] [+ program [args]] ... (up to %d programs)\n", MAX_CLIENTS);
         return 1;
     }
-    int info = open("/dev/fbinfo", O_RDONLY);
-    if (info < 0 || read(info, &screen, sizeof(screen)) != sizeof(screen) || screen.bpp != 32)
+    const char *how = getenv("WM_HEADLESS");
+    if (how != NULL)
     {
-        fprintf(stderr, "wm: needs a 32-bit framebuffer\n");
-        return 1;
+        if (!open_headless(how))
+        {
+            fprintf(stderr, "wm: WM_HEADLESS is not FB,CTL,WIDTH,HEIGHT\n");
+            return 1;
+        }
+        max_w = REMOTE_MAX_W;
+        max_h = REMOTE_MAX_H;
     }
-    close(info);
-    max_w = screen.width;
-    max_h = screen.height;
-    fb = open("/dev/fb0", O_WRONLY | O_CLOEXEC);
-    input = open("/dev/input", O_RDONLY | O_CLOEXEC);
-    back = malloc((size_t)screen.width * screen.height * 4);
-    if (fb < 0 || input < 0 || back == NULL)
+    else
     {
-        perror("wm: /dev/fb0 or /dev/input");
-        return 1;
+        if (!open_screen())
+            return 1;
+        max_w = screen.width;
+        max_h = screen.height;
+        if (getenv("WM_SEAT") && fcntl(atoi(getenv("WM_SEAT")), F_SETFD, FD_CLOEXEC) == 0)
+            seat = atoi(getenv("WM_SEAT"));
+        unsetenv("WM_SEAT");
+        if (seat >= 0)
+            setenv("WM_CAN_SWITCH", "1", 1); // the panel's menu has "Switch user"
     }
+    char size[24];
+    snprintf(size, sizeof(size), "%ux%u", (unsigned)screen.width, (unsigned)screen.height);
+    setenv("WM_SCREEN", size, 1); // what the panel starts with; /dev/fbinfo is another screen's, or nobody's
+    back = malloc((size_t)max_w * max_h * 4);
+    if (back == NULL)
+        return 1;
     signal(SIGPIPE, SIG_IGN); // a client that exited: its read() of 0 says so
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     snprintf(socket_path, sizeof(socket_path), "/tmp/wm-%d.sock", (int)getpid());
@@ -2302,9 +2572,7 @@ int main(int argc, char **argv)
         fclose(km);
     px = screen.width * 3 / 4; // not under the first window, which is in the middle
     py = screen.height * 3 / 4;
-    cursorfd = open("/dev/fbcursor", O_WRONLY | O_CLOEXEC);
-    hw_cursor = cursorfd >= 0 && upload_cursor(SHAPE_ARROW); // virtio-gpu draws it on the host
-    move_hw_cursor();
+    show_cursor();
 
     last_input_ms = now_ms();
     read_settings();
@@ -2363,7 +2631,7 @@ int main(int argc, char **argv)
             note[0] = '\0';
             dirty(top_edge() + 7, top_edge() + 10 + SC(26));
         }
-        int idle = locked ? 0 : idle_seconds();
+        int idle = locked || paused ? 0 : idle_seconds();
         if (idle > 0 && now_ms() - last_input_ms >= idle * 1000LL)
         {
             last_input_ms = now_ms();
@@ -2373,13 +2641,19 @@ int main(int argc, char **argv)
         redraw();
 
         // sleep until there is input or a request (or a client closed its end)
-        struct pollfd fds[2 + MAX_CLIENTS] = { { .fd = input, .events = POLLIN } };
+        struct pollfd fds[4 + MAX_CLIENTS] = { { .fd = input, .events = damage_lost ? POLLIN | POLLOUT : POLLIN } };
         int n = 1;
         if (listener >= 0)
             fds[n++] = (struct pollfd){ .fd = listener, .events = POLLIN };
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (clients[i].pid != 0)
                 fds[n++] = (struct pollfd){ .fd = clients[i].requests, .events = POLLIN };
+        int clip_at = n;
+        if (clip_watch >= 0)
+            fds[n++] = (struct pollfd){ .fd = clip_watch, .events = POLLIN };
+        int seat_at = n;
+        if (seat >= 0)
+            fds[n++] = (struct pollfd){ .fd = seat, .events = POLLIN };
         int wait = repeat_tick();
         long long idle_left = idle > 0 ? idle * 1000LL - (now_ms() - last_input_ms) : -1;
         if (idle_left >= 0 && (wait < 0 || idle_left < wait))
@@ -2391,6 +2665,12 @@ int main(int argc, char **argv)
         poll(fds, n, wait); // EINTR (a child exited) just goes round again
         if (listener >= 0 && (fds[1].revents & POLLIN))
             accept_window();
+        if (seat >= 0 && fds[seat_at].revents && !on_seat())
+            break;
+        if (damage_lost && (fds[0].revents & POLLOUT))
+            remote_damage(0, 0, 0, 0);
+        if (clip_watch >= 0 && (fds[clip_at].revents & POLLIN))
+            clip_to_viewer();
     }
 
     for (int i = 0; i < MAX_CLIENTS; i++)

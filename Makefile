@@ -73,7 +73,7 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall welcome
+CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -166,6 +166,16 @@ $(ZLIB)/lib/libz.a: build/ports/zlib/installed
 build/root/bin/vpkg: build/user/vpkg.o $(VPKG_LIBS) $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(SYSROOT)/lib/crt1.o $< $(VPKG_LIBS) $(MLIBC) $(BUILTINS) -o $@
+
+# vncd (M55b) compresses with zlib and libjpeg-turbo
+VNCD_LIBS := build/ports/libjpeg-turbo/root/usr/lib/libjpeg.a $(ZLIB)/lib/libz.a
+build/user/vncd.o: USER_CFLAGS += -I$(ZLIB)/include -Ibuild/ports/libjpeg-turbo/root/usr/include
+build/user/vncd.o: build/ports/zlib/installed build/ports/libjpeg-turbo/installed
+build/ports/libjpeg-turbo/root/usr/lib/libjpeg.a: build/ports/libjpeg-turbo/installed
+build/user/vncd.o: USER_CFLAGS += -I$(MBEDTLS)/include # RDP is under TLS (M55c)
+build/user/vncd.o: build/ports/mbedtls/installed
+build/root/bin/vncd: LINK_EXTRA += $(VNCD_LIBS) $(FETCH_LIBS)
+build/root/bin/vncd: $(VNCD_LIBS) $(FETCH_LIBS)
 
 # vupdate (M36) checks the same ed25519 signatures: Monocypher too, no zlib
 build/user/vupdate.o: USER_CFLAGS += -Iuser/monocypher
@@ -515,6 +525,16 @@ iso: build/vel-os.img
 .PHONY: test-headless
 test-headless: build/vel-os.img
 	sh tools/headless-test.sh build/vel-os.img $(OVMF)
+
+.PHONY: test-vnc test-seat test-rdp
+test-rdp: build/vel-os.img
+	sh tools/rdp-test.sh build/vel-os.img $(OVMF)
+
+test-seat: build/vel-os.img
+	sh tools/seat-test.sh build/vel-os.img $(OVMF)
+
+test-vnc: build/vel-os.img
+	sh tools/vnc-test.sh build/vel-os.img $(OVMF)
 
 test-install: build/vel-os.img
 	sh tools/install-test.sh build/vel-os.img $(OVMF) $(LIMINE)

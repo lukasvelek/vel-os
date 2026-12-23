@@ -890,3 +890,24 @@ msgstr "Nová karta"
 
 msgid "tab"
 msgstr "karta"
+
+msgid "Remote desktop (VNC, through SSH)"
+msgstr "Vzdálená plocha (VNC, přes SSH)"
+
+msgid "Switch user"
+msgstr "Přepnout uživatele"
+
+msgid "Others are logged in"
+msgstr "Jsou přihlášeni další uživatelé"
+
+msgid "Their unsaved work is lost."
+msgstr "Přijdou o neuloženou práci."
+
+msgid "Remote desktop (Windows, RDP)"
+msgstr "Vzdálená plocha (Windows, RDP)"
+
+msgid "Certificate of remote desktop"
+msgstr "Certifikát vzdálené plochy"
+
+msgid "made when remote desktop is first turned on"
+msgstr "vytvoří se při prvním zapnutí vzdálené plochy"

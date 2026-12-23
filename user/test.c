@@ -6036,8 +6036,8 @@ static void test_desktop_agents(void)
         execl("/bin/wm", "wm", "/bin/vauth", "/bin/dash", "-c", "id > /tmp/vauth-out", (char *)NULL);
         _exit(127);
     }
-    lock_input = open("/dev/input", O_WRONLY);
     sleep(5); // the window is up and has the keys (a busy host is slow to start wm and vauth)
+    lock_input = open("/dev/input", O_WRONLY); // after the chown, which ends what was open before (M55a)
     static const int keys[] = { 22, 31, 18, 19, 28 }; // u s e r Enter
     for (int i = 0; i < 5; i++)
         lock_tap(keys[i]);

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""make test-vnc's checks (M55b), through an SSH tunnel. usage: vnc-test.py PORT DIR SSH-COMMAND..."""
+import subprocess, sys, time
+sys.path.insert(0, sys.path[0])
+from rfb import Rfb
+
+port, out, ssh = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+def on(cmd): return subprocess.run(ssh + ["dash"], input=cmd, capture_output=True, text=True, timeout=40).stdout # sh has no quotes
+def ok(cond, what):
+    print(("PASS " if cond else "FAIL ") + what, flush=True)
+    if not cond: sys.exit(1)
+
+ALL = [16, 7, -308, -26]
+def login(v, user, password):
+    v.run(20, lambda: len(set(v.px[i:i + 4].hex() for i in range(0, len(v.px), 4004))) > 4)
+    v.run(2)
+    v.type(user + "\n" + password + "\n")
+
+v = Rfb(port, [0, -308])
+ok(v.name == b"VEL OS", "a VNC client connects through the tunnel")
+login(v, "user", "wrong")
+v.run(4)
+v.png(out + "/greeter.png")
+ok(not on("ps").count(" panel") and 0 in v.seen, "a wrong password starts no session; the login screen came raw")
+v.type("user\n")
+start = time.time()
+ok(v.run(25, lambda: v.sizes[-1][2:] == (v.w, v.h) and time.time() - start > 8), "logging in")
+v.png(out + "/desktop.png")
+def panels(procs): # the panel's own children (an update check) carry its name too: only those wm started
+    lines = [l.split() for l in procs.split("\n") if l.strip()]
+    return {l[0] for l in lines if l[4] == "panel" and not any(m[0] == l[1] and m[4] == "panel" for m in lines)}
+procs = on("ps")
+first = panels(procs)
+ok(len(first) == 1 and " term" in procs, "the session runs: panel and term\n" + ("" if len(first) == 1 else procs))
+
+v.type("dash\n")
+v.run(2)
+v.type("echo Příliš-{žluťoučký}_kůň > /tmp/typed; echo $WM_SCREEN >> /tmp/typed; sleep 1234 &\n")
+v.run(3)
+v.png(out + "/typed.png")
+typed = on("cat /tmp/typed").split("\n")
+ok(typed[0] == "Příliš-{žluťoučký}_kůň", "keys type what the client means, letters of no key of the layout too: %r" % typed[0])
+
+v.cut("from the viewer: é")
+v.run(1)
+ok(on("cat /tmp/clipboard-1000") == "from the viewer: é", "the client's clipboard arrives")
+on("printf 'from VEL OS: ü' > /tmp/clipboard-1000")
+ok(v.run(5, lambda: v.clip == "from VEL OS: ü"), "and VEL OS's goes to the client: %r" % v.clip)
+
+def bright(x0, y0, x1, y1): return sum(1 for y in range(y0, y1, 3) for x in range(x0, x1, 3) if v.px[(y * v.w + x) * 4 + 1] > 150)
+before = bright(4, 30, 260, 400)
+v.click(20, 12)
+ok(v.run(8, lambda: bright(4, 30, 260, 400) > before + 100), "a click opens the vel menu")
+v.png(out + "/menu.png")
+v.key(0xff1b, 1), v.key(0xff1b, 0)
+v.run(1)
+v.resize(1280, 800)
+ok(v.run(8, lambda: (v.w, v.h) == (1280, 800)), "the desktop takes the client window's size")
+v.run(3)
+v.png(out + "/resized.png")
+v.s.close()
+time.sleep(2)
+
+ok("sleep" in on("ps"), "programs go on after the connection is gone")
+w = Rfb(port, ALL)
+login(w, "user", "user")
+ok(w.run(20, lambda: (w.w, w.h) == (1024, 768) and w.z is not None and len(w.sizes) > 1), "connecting again")
+w.run(5)
+w.png(out + "/again.png")
+procs = on("ps")
+ok(panels(procs) == first and "sleep" in procs and 16 in w.seen, "the same session is back, sent as ZRLE")
+
+second = Rfb(port, ALL)
+login(second, "user", "user")
+second.run(6)
+try:
+    w.run(5)
+    ok(False, "the first viewer is still there")
+except (EOFError, ConnectionError):
+    ok(True, "a second viewer takes the session over from the first")
+before = second.bytes
+second.run(3)
+ok(second.bytes - before < 200000, "a still desktop sends next to nothing (%d bytes in 3 s)" % (second.bytes - before))
+second.key(0xffe3, 1), second.key(0xffe9, 1), second.key(0xff08, 1) # Ctrl+Alt+Backspace ends wm, and so the session
+try:
+    second.run(10)
+    ok(False, "the connection outlived the session")
+except (EOFError, ConnectionError):
+    pass
+time.sleep(4)
+procs = on("ps")
+ok("panel" not in procs and "sleep" not in procs, "logging out ends the connection and every program of the session")
+third = Rfb(port, ALL)
+ok(third.name == b"VEL OS", "and vncd goes on")

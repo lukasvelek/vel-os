@@ -889,3 +889,24 @@ msgstr "לשונית חדשה"
 
 msgid "tab"
 msgstr "לשונית"
+
+msgid "Remote desktop (VNC, through SSH)"
+msgstr "שולחן עבודה מרוחק (VNC, דרך SSH)"
+
+msgid "Switch user"
+msgstr "החלפת משתמש"
+
+msgid "Others are logged in"
+msgstr "משתמשים אחרים מחוברים"
+
+msgid "Their unsaved work is lost."
+msgstr "עבודתם שלא נשמרה תאבד."
+
+msgid "Remote desktop (Windows, RDP)"
+msgstr "שולחן עבודה מרוחק (Windows, RDP)"
+
+msgid "Certificate of remote desktop"
+msgstr "האישור של שולחן העבודה המרוחק"
+
+msgid "made when remote desktop is first turned on"
+msgstr "נוצר כששולחן העבודה המרוחק מופעל לראשונה"

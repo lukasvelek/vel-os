@@ -4,6 +4,7 @@
 // the header layout). A frame with an unknown type or a bad length ends the connection.
 #pragma once
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -19,11 +20,17 @@ enum {
     SOUND_RATE = 4,          // payload: u32 Hz, 8000-192000: the rate of this client's PCM from now on (default 48000); soundd resamples it
 };
 
+static inline const char *sound_path(void) // a session over the network has a server of its own (M55c)
+{
+    const char *p = getenv("SOUND_SOCKET");
+    return p != NULL && strlen(p) < sizeof(((struct sockaddr_un *)0)->sun_path) ? p : SOUND_SOCKET;
+}
+
 // a connection to soundd, or -1
 static inline int sound_connect(void)
 {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
-    strcpy(a.sun_path, SOUND_SOCKET);
+    strcpy(a.sun_path, sound_path());
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd >= 0 && connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
     {

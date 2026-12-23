@@ -1,5 +1,6 @@
 // The sound server (M32a): owns /dev/dsp and mixes the streams of its clients (user/sound.h). init
-// starts it at boot as root. `soundd` runs the server; `soundd master N` sets the master volume (0-100).
+// starts it at boot as root. `soundd` runs the server; `soundd to FD` one for a session over the network, listening on
+// $SOUND_SOCKET, whose sound goes to the socket FD (M55c); `soundd master N` sets the master volume (0-100).
 //
 // Each client has a buffer of 16 KiB; soundd stops reading a client whose buffer is full, so that
 // client's write blocks, paced by the card like a write to /dev/dsp. Every round it takes up to 4 KiB
@@ -15,6 +16,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <time.h>
 #include "sound.h"
 
 #define MAX_CLIENTS 16
@@ -39,6 +41,7 @@ struct client
 
 static struct client clients[MAX_CLIENTS];
 static int master = 100, dsp = -1;
+static int away = -1; // M55c: the sound goes to this socket instead of the card (a session over the network)
 
 static int percent(uint32_t v)
 {
@@ -165,8 +168,28 @@ static void drop(struct client *c)
     c->fd = -1;
 }
 
+// at the card's pace, whoever listens: what the socket has no room for is lost
+static void play_away(const int16_t *out, int bytes)
+{
+    static int64_t due; // when what was sent so far has been heard
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    int64_t now = t.tv_sec * 1000000ll + t.tv_nsec / 1000;
+    if (due < now)
+        due = now;
+    send(away, out, (size_t)bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+    due += bytes / 4 * 1000000ll / 48000;
+    if (due - now > 60000) // 60 ms ahead, so a late round is not heard
+        usleep((useconds_t)(due - now - 60000));
+}
+
 static void play(const int16_t *out, int bytes)
 {
+    if (away >= 0)
+    {
+        play_away(out, bytes);
+        return;
+    }
     if (dsp < 0)
         dsp = open("/dev/dsp", O_WRONLY);
     for (int done = 0; dsp >= 0 && done < bytes;)
@@ -216,15 +239,15 @@ static int mix(void)
 static int serve(void)
 {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
-    strcpy(a.sun_path, SOUND_SOCKET);
-    unlink(SOUND_SOCKET);
+    snprintf(a.sun_path, sizeof(a.sun_path), "%s", sound_path());
+    unlink(a.sun_path);
     int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0 || bind(srv, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(srv, 8) < 0)
     {
-        dprintf(STDERR_FILENO, "soundd: cannot listen on %s: %s\n", SOUND_SOCKET, strerror(errno));
+        dprintf(STDERR_FILENO, "soundd: cannot listen on %s: %s\n", a.sun_path, strerror(errno));
         return 1;
     }
-    chmod(SOUND_SOCKET, 0666);
+    chmod(a.sun_path, away >= 0 ? 0600 : 0666);
     for (int i = 0; i < MAX_CLIENTS; i++)
         clients[i].fd = -1;
     for (;;)
@@ -267,7 +290,9 @@ static int serve(void)
 
 int main(int argc, char **argv)
 {
-    if (argc == 1)
+    if (argc == 3 && strcmp(argv[1], "to") == 0)
+        away = atoi(argv[2]);
+    if (argc == 1 || away >= 0)
         return serve();
     int fd = argc == 3 && strcmp(argv[1], "master") == 0 ? sound_connect() : -1;
     if (fd < 0 || sound_control(fd, SOUND_MASTER_VOLUME, atoi(argv[2])) < 0)
