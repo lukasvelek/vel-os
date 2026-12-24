@@ -32,8 +32,10 @@ part() # file, first line's pattern, last line's pattern, output name
 	echo "build/notices/$4"
 }
 
+mkdir -p "$out/vel-os"
+cp LICENSE "$out/vel-os/"
 cat > "$out/NOTICE" <<END
-VEL OS contains the programs and libraries below, each under its own licence; the texts are in the directories next to
+VEL OS itself is under the MIT licence (vel-os/LICENSE). It contains the programs and libraries below, each under its own licence; the texts are in the directories next to
 this file. The sources are at the addresses given, unchanged except for what ports/<name>/ in VEL OS's repository does.
 
 END

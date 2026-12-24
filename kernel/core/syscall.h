@@ -142,6 +142,7 @@
 #define SYS_RLIMIT_NOFILE 7 // file descriptors, at most 1024
 #define SYS_RLIMIT_AS     9 // bytes of address space, checked by mmap and brk
 #define SYS_MACHINE     114 // machine(what) -> 0: processors, 1: pages of memory, 2: free ones
+#define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
                            // (the C library's openat, fstatat, fchdir ... build their paths from it); -ENOTDIR for others
@@ -308,11 +309,13 @@
 #define ENOTSOCK 88
 #define EMSGSIZE 90
 #define EPROTONOSUPPORT 93
+#define ENOPROTOOPT 92 // no such socket option
 #define EOPNOTSUPP 95
 #define EAFNOSUPPORT 97
 #define EADDRINUSE 98
 #define EISCONN 106
 #define ENOTCONN 107
+#define ETOOMANYREFS 109
 #define ECONNREFUSED 111
 #define ETIMEDOUT 110
 
@@ -325,6 +328,7 @@
 #define SIGKILL 9
 #define SIGSEGV 11
 #define SIGPIPE 13
+#define SIGALRM  14
 #define SIGCHLD 17
 #define SIGSTOP 19
 #define SIGTRAP 5
@@ -380,6 +384,10 @@
 #define F_RDLCK  0
 #define F_WRLCK  1
 #define F_UNLCK  2
+#define LOCK_SH  1 // flock
+#define LOCK_EX  2
+#define LOCK_NB  4
+#define LOCK_UN  8
 #define IPC_PRIVATE 0
 #define IPC_CREAT  01000
 #define IPC_EXCL   02000

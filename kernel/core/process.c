@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "core/process.h"
 #include "core/syscall_impl.h"
+#include "drivers/timer.h"
 #include "drivers/tty.h"
 #include "core/elf.h"
 #include "core/kprintf.h"
@@ -99,6 +100,7 @@ static void trace_restart(struct interrupt_frame *f);
 static int trace_stop(struct interrupt_frame *f, int status, int sig, int code, uint64_t addr, uint64_t msg);
 static void trace_drop_all(struct process *tracer);
 static void drop_ctty(struct process *p);
+static void drop_timers(struct process *p, bool all);
 static __attribute__((noreturn)) void thread_leave(struct process *p);
 
 static struct process *current(void)
@@ -144,11 +146,12 @@ static void push_strings(uint8_t *blk, uint64_t base, uint64_t *sp, char *const 
 // our own), then the strings above (bytes of them, path's included: AT_EXECFN). 0 with *rsp, the
 // user rsp: 16-byte aligned and pointing at argc, as _start expects. -ENOMEM.
 static int64_t push_args(uint64_t pml4, uint64_t top, const char *path, char *const argv[], uint64_t argc, char *const envp[],
-                         uint64_t envc, uint64_t bytes, const uint64_t *aux, uint64_t aux_words, uint64_t *rsp)
+                         uint64_t envc, uint64_t bytes, const uint64_t *aux, uint64_t aux_words, bool compat, uint64_t *rsp)
 {
+    const uint64_t word = compat ? 4 : 8;
     uint64_t auxv[] = { AT_PAGESZ, PAGE_SIZE, AT_RANDOM, 0, AT_EXECFN, 0, AT_NULL, 0 };
     uint64_t words = 1 + argc + 1 + envc + 1 + aux_words + sizeof(auxv) / 8;
-    uint64_t size = ALIGN_UP(16 + bytes + words * 8 + 16, PAGE_SIZE); // + the random bytes, alignment
+    uint64_t size = ALIGN_UP(16 + bytes + words * word + 16, PAGE_SIZE); // + the random bytes, alignment
     uint64_t base = top - size;
     uint8_t *blk = kmalloc(size);
     uint64_t *ptrs = kmalloc((argc + envc + 1) * 8);
@@ -169,18 +172,22 @@ static int64_t push_args(uint64_t pml4, uint64_t top, const char *path, char *co
     push_strings(blk, base, &sp, execfn, 1, &auxv[5]);
     push_strings(blk, base, &sp, argv, argc, ptrs);
     push_strings(blk, base, &sp, envp, envc, ptrs + argc);
-    sp = ALIGN_DOWN(sp - words * 8, 16);
+    sp = ALIGN_DOWN(sp - words * word, 16);
 
-    uint64_t *w = (uint64_t *)(blk + (sp - base));
-    *w++ = argc;
+    uint8_t *w = blk + (sp - base);
+    #define PUT(v) do { uint64_t value = (v); memcpy(w, &value, word); w += word; } while (0)
+    PUT(argc);
     for (uint64_t i = 0; i < argc; i++)
-        *w++ = ptrs[i];
-    *w++ = 0;
+        PUT(ptrs[i]);
+    PUT(0);
     for (uint64_t i = 0; i < envc; i++)
-        *w++ = ptrs[argc + i];
-    *w++ = 0;
-    memcpy(w, aux, aux_words * 8);
-    memcpy(w + aux_words, auxv, sizeof(auxv));
+        PUT(ptrs[argc + i]);
+    PUT(0);
+    for (uint64_t i = 0; i < aux_words; i++)
+        PUT(aux[i]);
+    for (uint64_t i = 0; i < sizeof(auxv) / 8; i++)
+        PUT(auxv[i]);
+    #undef PUT
     kfree(ptrs);
 
     int64_t err = 0;
@@ -330,7 +337,7 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         size_t n = ksnprintf(ld_path, sizeof(ld_path), "%s%s", linux_abi ? LINUX_ROOT : "", interp);
         err = n < sizeof(ld_path) ? program_open(ld_path, &ld) : -ENAMETOOLONG;
     }
-    char full[VFS_PATH_MAX];
+    char full[VFS_PATH_MAX] = "";
     if (err == 0 && vfs_abspath(thread_current_process() != NULL ? thread_current_process()->cwd : "/", path, full) == 0)
         pcache_set_path(prog.file, full);
     if (err == 0 && ld.file != NULL)
@@ -338,7 +345,7 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     // the interpreter is position independent and has none of its own
     if (err == 0 && ld.file != NULL
         && (elf_check(ld.head, ld.head_len, ld.file->size, &ld_span, &ld_interp) < 0 || ld_span == 0
-            || ld_interp != NULL))
+            || ld_interp != NULL || elf_is_32bit(ld.head) != elf_is_32bit(prog.head)))
         err = -ENOEXEC;
     if (err < 0)
     {
@@ -350,7 +357,10 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     if (cred != NULL && (thread_current_process()->no_new_privs || no_setuid))
         mode &= ~(VFS_SETUID | VFS_SETGID); // no_new_privs (M38a), or a user traces it (M62): the caller's ids, not the file's
 
-    *mem = (struct uspace){ .lock = MUTEX_INIT, .linux_abi = linux_abi };
+    const bool compat = elf_is_32bit(prog.head);
+    *mem = (struct uspace){ .lock = MUTEX_INIT, .linux_abi = linux_abi, .compat = compat };
+    _Static_assert(sizeof(mem->exe) == sizeof(full), "a path fits");
+    memcpy(mem->exe, full, sizeof(full));
     uint64_t pml4 = vmm_new_address_space();
     struct elf_info info, ld_info = { 0 };
     uint64_t ld_base = 0;
@@ -362,23 +372,23 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     {
         ld_base = uspace_find_gap(mem, ld_span);
         err = ld_base == 0 ? -ENOMEM
-            : elf_load(pml4, ld.file, ld.head, ld.head_len, ld_base, USER_LIMIT, mem, &ld_info);
+            : elf_load(pml4, ld.file, ld.head, ld.head_len, ld_base, compat ? USER_LIMIT32 : USER_LIMIT, mem, &ld_info);
     }
     program_close(&prog);
     program_close(&ld);
 
     // the stack: an area that fills in as it's used, with the start-up block there from the start.
     // ASLR: its top moves down by up to 256 MiB (16 bits)
-    uint64_t stack_top = USER_LIMIT - (random_u64() % 65536) * PAGE_SIZE;
+    uint64_t stack_top = compat ? USER_LIMIT32 - (random_u64() % 2048) * PAGE_SIZE : USER_LIMIT - (random_u64() % 65536) * PAGE_SIZE;
     // AT_SECURE: ld.so then ignores LD_LIBRARY_PATH and LD_PRELOAD
     uint64_t secure = cred != NULL && (mode & (VFS_SETUID | VFS_SETGID));
-    uint64_t aux[] = { AT_PHDR, info.phdr, AT_PHENT, 56, AT_PHNUM, info.phnum, AT_BASE, ld_base,
+    uint64_t aux[] = { AT_PHDR, info.phdr, AT_PHENT, info.phentsize, AT_PHNUM, info.phnum, AT_BASE, ld_base,
                        AT_ENTRY, info.entry, AT_SECURE, secure };
     uint64_t rsp;
     if (err == 0)
         err = uspace_add(mem, stack_top - USER_STACK_SIZE, stack_top, PROT_READ | PROT_WRITE);
     if (err == 0)
-        err = push_args(pml4, stack_top, path, argv, argc, envp, envc, bytes, aux, sizeof(aux) / 8, &rsp);
+        err = push_args(pml4, stack_top, path, argv, argc, envp, envc, bytes, aux, sizeof(aux) / 8, compat, &rsp);
     if (err < 0)
     {
         vmm_free_address_space(pml4);
@@ -387,6 +397,8 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
     }
     *pml4_out = pml4;
     *frame = user_frame(ld_base != 0 ? ld_info.entry : info.entry, rsp);
+    if (compat)
+        frame->cs = GDT_USER_CODE32 | 3;
 
     // a setuid (setgid) program runs as its file's owner (group); the saved ids follow, as POSIX says
     if (cred != NULL)
@@ -486,6 +498,8 @@ static void process_start(void *arg)
         fpu_restore(&fpu_default);
     }
     thread_set_fs_base(p->start_fs_base);
+    if (p->start_segs.compat)
+        thread_set_segs(&p->start_segs);
     if (p->start_set_tid != 0)
         copy_to_user(p->start_set_tid, &(int32_t){ (int32_t)p->pid }, sizeof(int32_t));
 
@@ -716,6 +730,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     child->start_fpu = kmalloc(sizeof(struct fpu_state)); // kmalloc gives 16-byte alignment
     fpu_save(child->start_fpu);
     child->start_fs_base = thread_fs_base();
+    child->start_segs = thread_get_segs();
     child->pml4 = pml4;
     child->secure = parent->secure;
     bool joined = false;
@@ -809,6 +824,8 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
             p->actions[sig] = (struct sys_sigaction){ .handler = SIG_DFL };
     fpu_restore(&fpu_default);
     thread_set_fs_base(0);
+    if (mem.compat || thread_get_segs().compat)
+        thread_set_segs(&(struct thread_segs){ .compat = mem.compat, .ds = mem.compat ? GDT_USER_DATA | 3 : 0, .es = mem.compat ? GDT_USER_DATA | 3 : 0 });
     me()->clear_tid = me()->alt_size = 0;
     for (int fd = 0; fd < FD_MAX; fd++)
     {
@@ -821,6 +838,9 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
         }
     }
     memset(p->cloexec, 0, sizeof(p->cloexec));
+    flags = spin_lock_irqsave(&process_lock);
+    drop_timers(p, false);
+    spin_unlock_irqrestore(&process_lock, flags);
 
     set_name(p, path);
     *f = frame; // syscall_entry returns into the new program
@@ -1046,6 +1066,7 @@ struct clone_start {
     int64_t tid;
     uint64_t blocked;
     uint64_t fs_base, clear_tid;
+    struct thread_segs segs;
     int64_t tracer; // as struct process's start_tracer
     uint32_t trace_opts;
     bool seized, *joined;
@@ -1060,13 +1081,15 @@ static void thread_start(void *arg)
     struct interrupt_frame f = s->frame;
     fpu_restore(&s->fpu);
     thread_set_fs_base(s->fs_base);
+    if (s->segs.compat)
+        thread_set_segs(&s->segs);
     me()->clear_tid = s->clear_tid;
     kfree(s);
     signal_deliver(&f); // the process may have exited or been killed before it ever ran
     enter_user_frame(&f);
 }
 
-int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid)
+int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid, const struct thread_segs *segs)
 {
     struct process *p = current();
     if (stack == 0 || stack >= USER_LIMIT || tls >= USER_LIMIT)
@@ -1075,7 +1098,8 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, u
         return -EAGAIN; // shortcut: threads count against no limit of their own; add one if a program fork-bombs with threads
 
     struct clone_start *s = kmalloc(sizeof(*s));
-    *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .clear_tid = clear_tid, .frame = *f };
+    *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .clear_tid = clear_tid, .frame = *f,
+                               .segs = segs != NULL ? *segs : thread_get_segs() };
     bool joined = false, event = trace_inherit(PTRACE_O_TRACECLONE, &s->tracer, &s->trace_opts, &s->seized);
     s->joined = event ? &joined : NULL;
     s->frame.rax = 0;
@@ -1201,6 +1225,7 @@ void process_exit(int status)
             .addr = (uint32_t)p->pid | (uint64_t)p->cred.ruid << 32, .pad = { killed ? status & 0x7F : (status >> 8) & 0xFF } };
     }
     p->zombie = true;
+    drop_timers(p, true);
     p->status = status;
     trace_drop_all(p);
     if (me()->tracer != NULL && me()->tracer != p->parent)
@@ -1219,6 +1244,144 @@ void process_exit(int status)
     // into p, in a panic message that can't happen.
     spin_unlock(&process_lock);
     thread_exit();
+}
+
+// ---- timers that send signals (M50c) ----
+
+struct ptimer {
+    struct ptimer *next;
+    int64_t id;
+    int sig;
+    uint64_t at, interval; // at 0: off
+};
+#define PTIMERS_MAX 64
+#define TIMER_INTERVAL_MIN 100000 // 0.1 ms: a program can't keep the timer thread busy with ever shorter ones
+static struct waitq timers_changed = WAITQ_INIT;
+static bool timer_thread_runs; // under process_lock, like all of this
+
+static void timer_thread(void *arg)
+{
+    (void)arg;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (;;)
+    {
+        uint64_t now = timer_ns(), next = UINT64_MAX;
+        for (struct process *p = processes; p != NULL; p = p->next)
+            for (struct ptimer *t = p->timers; t != NULL; t = t->next)
+            {
+                if (t->at != 0 && t->at <= now)
+                {
+                    // times missed meanwhile count as this one, as a pending signal is pending once
+                    t->at = t->interval != 0 ? t->at + ((now - t->at) / t->interval + 1) * t->interval : 0;
+                    send_signal(p, t->sig);
+                }
+                if (t->at != 0 && t->at < next)
+                    next = t->at;
+            }
+        wait_on_until(&timers_changed, &process_lock, next);
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+}
+
+// process_lock held: ends p's timers; at execve setitimer's stays
+static void drop_timers(struct process *p, bool all)
+{
+    for (struct ptimer **link = &p->timers; *link != NULL;)
+    {
+        struct ptimer *t = *link;
+        if (all || t->id != PTIMER_ITIMER)
+        {
+            *link = t->next;
+            kfree(t);
+        }
+        else
+            link = &t->next;
+    }
+}
+
+static struct ptimer **find_timer(int64_t id)
+{
+    struct ptimer **link = &current()->timers;
+    while (*link != NULL && (*link)->id != id)
+        link = &(*link)->next;
+    return link;
+}
+
+static int64_t add_timer(int64_t id, int sig, bool tag)
+{
+    struct ptimer *t = kmalloc(sizeof(*t));
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    int64_t n = 0, highest = 1;
+    bool there = false;
+    for (struct ptimer *o = current()->timers; o != NULL; o = o->next, n++)
+    {
+        highest = o->id > highest ? o->id : highest;
+        there = there || o->id == id;
+    }
+    if (id < 0)
+        id = ((highest | 1) + 1) | tag;
+    bool ok = !there && n < PTIMERS_MAX;
+    if (ok)
+    {
+        *t = (struct ptimer){ .next = current()->timers, .id = id, .sig = sig };
+        current()->timers = t;
+    }
+    bool start = !timer_thread_runs;
+    timer_thread_runs = true;
+    spin_unlock_irqrestore(&process_lock, flags);
+    if (!ok)
+        kfree(t);
+    if (start)
+        thread_create("timers", timer_thread, NULL, 0);
+    return ok || there ? id : -EAGAIN;
+}
+
+int64_t process_timer_new(int sig, bool tag)
+{
+    return sig < 0 || sig >= NSIG ? -EINVAL : add_timer(-1, sig, tag);
+}
+
+int64_t process_timer_set(int64_t id, uint64_t at, uint64_t interval)
+{
+    if (id == PTIMER_ITIMER && add_timer(id, SIGALRM, false) < 0)
+        return -EAGAIN;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct ptimer *t = *find_timer(id);
+    if (t != NULL)
+    {
+        t->at = at;
+        t->interval = interval != 0 && interval < TIMER_INTERVAL_MIN ? TIMER_INTERVAL_MIN : interval;
+        wake_all(&timers_changed);
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return t != NULL ? 0 : -EINVAL;
+}
+
+int64_t process_timer_get(int64_t id, uint64_t *left, uint64_t *interval)
+{
+    *left = *interval = 0;
+    uint64_t flags = spin_lock_irqsave(&process_lock), now = timer_ns();
+    struct ptimer *t = *find_timer(id);
+    if (t != NULL)
+    {
+        *left = t->at == 0 ? 0 : t->at > now ? t->at - now : 1;
+        *interval = t->interval;
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    return t != NULL || id == PTIMER_ITIMER ? 0 : -EINVAL;
+}
+
+int64_t process_timer_delete(int64_t id)
+{
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct ptimer **link = find_timer(id), *t = id == PTIMER_ITIMER ? NULL : *link;
+    if (t != NULL)
+        *link = t->next;
+    spin_unlock_irqrestore(&process_lock, flags);
+    if (t == NULL)
+        return -EINVAL;
+    kfree(t);
+    return 0;
 }
 
 // may the current process signal p? Linux's rule without capabilities: root, or a real or
@@ -1463,10 +1626,162 @@ bool signal_pending(void)
     return p != NULL && (actionable(p) != 0 || zapped(p) || __atomic_load_n(&me()->trace_interrupt, __ATOMIC_ACQUIRE));
 }
 
+// what push_signal_frame does for either kind of program: the frame's siginfo, and the state the handler runs in
+static struct sys_siginfo frame_info(struct process *p, int sig, uint64_t addr)
+{
+    struct sys_siginfo info = { .signo = sig, .addr = addr };
+    if (sig == SIGCHLD)
+    {
+        uint64_t flags = spin_lock_irqsave(&process_lock);
+        info = p->child_info;
+        spin_unlock_irqrestore(&process_lock, flags);
+        info.signo = sig;
+    }
+    return info;
+}
+
+static void begin_handler(struct interrupt_frame *f, struct sys_sigaction *a, int sig, uint64_t sp)
+{
+    me()->mask_saved = false;
+    f->rip = a->handler;
+    f->rsp = sp;
+    f->ss = GDT_USER_DATA | 3;
+    f->rflags &= ~(1ULL << 10); // the ABI wants the direction flag clear
+    fpu_restore(&fpu_default);
+
+    uint64_t b = me()->blocked | a->mask;
+    if (!(a->flags & SA_NODEFER))
+        b |= 1ULL << sig;
+    __atomic_store_n(&me()->blocked, b, __ATOMIC_RELAXED);
+    if (a->flags & SA_RESETHAND)
+        *a = (struct sys_sigaction){ .handler = SIG_DFL };
+}
+
+// the call a handler with SA_RESTART interrupted is made again after it
+static void restart_call(struct interrupt_frame *f, const struct sys_sigaction *a)
+{
+    int64_t restart = me()->restart_nr;
+    if (restart >= 0 && (a->flags & SA_RESTART))
+    {
+        f->rax = (uint64_t)restart; // the saved context makes the call again: its arguments are still in place
+        f->rip -= 2;                // the length of syscall, and of int 0x80
+    }
+    me()->restart_nr = -1; // only the first handler restarts it
+}
+
+// ---- a 32-bit program's signal frames (M50b), as Linux lays them out ----
+
+struct sigcontext32 {
+    uint32_t gs, fs, es, ds, di, si, bp, sp, bx, dx, cx, ax, trapno, err, ip, cs, flags, sp_at_signal, ss, fpstate, oldmask, cr2;
+};
+// what the handler sees: its return address, its arguments and what they point to. Then what only we read.
+// shortcut: fpstate is 0, so a handler can't look at the x87 and SSE registers; give it Linux's _fpstate if one needs them
+struct frame32 { // a handler without SA_SIGINFO
+    uint32_t restorer, sig;
+    struct sigcontext32 sc;
+    uint64_t mask;
+    struct fpu_state fpu;
+} __attribute__((packed));
+struct rt_frame32 {
+    uint32_t restorer, sig, info_at, uc_at;
+    struct { int32_t signo, err, code; uint32_t fields[29]; } info;
+    struct { uint32_t flags, link, stack_sp; int32_t stack_flags; uint32_t stack_size; struct sigcontext32 sc; uint64_t mask; } __attribute__((packed)) uc;
+    struct fpu_state fpu;
+} __attribute__((packed));
+_Static_assert(sizeof(struct sigcontext32) == 88 && offsetof(struct rt_frame32, uc) == 144, "Linux's frames");
+
+static bool push_signal_frame32(struct process *p, struct interrupt_frame *f, int sig, uint64_t addr)
+{
+    struct sys_sigaction *a = &p->actions[sig];
+    struct thread_user *u = me();
+    bool alt = (a->flags & SA_ONSTACK) && u->alt_size != 0 && f->rsp - u->alt_sp > u->alt_size;
+    bool rt = a->flags & 4; // SA_SIGINFO
+    uint64_t top = alt ? u->alt_sp + u->alt_size : f->rsp, size = rt ? sizeof(struct rt_frame32) : sizeof(struct frame32);
+    if (top > USER_LIMIT32 || top < 2 * PAGE_SIZE)
+        return false;
+    uint64_t sp = ALIGN_DOWN(top - size, 16) - 4; // the arguments, above the return address, are 16-byte aligned
+
+    restart_call(f, a);
+    struct sys_siginfo info = frame_info(p, sig, addr);
+    struct thread_segs segs = thread_get_segs();
+    uint64_t mask = (u->mask_saved ? u->saved_mask : u->blocked) >> 1;
+    struct sigcontext32 sc = {
+        segs.gs, segs.fs, segs.es, segs.ds, (uint32_t)f->rdi, (uint32_t)f->rsi, (uint32_t)f->rbp, (uint32_t)f->rsp, (uint32_t)f->rbx,
+        (uint32_t)f->rdx, (uint32_t)f->rcx, (uint32_t)f->rax, (uint32_t)f->vector, (uint32_t)f->error_code, (uint32_t)f->rip, (uint32_t)f->cs,
+        (uint32_t)(f->rflags & ~(me()->stepping ? RFLAGS_TF : 0)), (uint32_t)f->rsp, (uint32_t)f->ss, 0, (uint32_t)mask,
+        sig == SIGSEGV || sig == SIGBUS ? (uint32_t)addr : 0,
+    };
+    // on the heap: with the 512 bytes of registers it would take much of the kernel stack
+    union { struct frame32 plain; struct rt_frame32 rt; } *frame = kmalloc(sizeof(*frame));
+    memset(frame, 0, sizeof(*frame));
+    if (rt)
+    {
+        frame->rt.restorer = (uint32_t)a->restorer;
+        frame->rt.sig = (uint32_t)sig;
+        frame->rt.info_at = (uint32_t)(sp + offsetof(struct rt_frame32, info));
+        frame->rt.uc_at = (uint32_t)(sp + offsetof(struct rt_frame32, uc));
+        frame->rt.info.signo = sig;
+        frame->rt.info.code = info.code;
+        frame->rt.info.fields[0] = (uint32_t)info.addr; // a fault's address, or a child's pid, uid and status
+        frame->rt.info.fields[1] = (uint32_t)(info.addr >> 32);
+        frame->rt.info.fields[2] = (uint32_t)info.pad[0];
+        frame->rt.uc.stack_sp = (uint32_t)u->alt_sp;
+        frame->rt.uc.stack_size = (uint32_t)u->alt_size;
+        frame->rt.uc.stack_flags = u->alt_size == 0 ? SS_DISABLE : 0;
+        frame->rt.uc.sc = sc;
+        frame->rt.uc.mask = mask;
+    }
+    else
+    {
+        frame->plain.restorer = (uint32_t)a->restorer;
+        frame->plain.sig = (uint32_t)sig;
+        frame->plain.sc = sc;
+        frame->plain.mask = mask;
+    }
+    struct fpu_state fpu;
+    fpu_save(&fpu);
+    memcpy(rt ? (void *)&frame->rt.fpu : (void *)&frame->plain.fpu, &fpu, sizeof(fpu));
+    int64_t err = copy_to_user(sp, frame, size);
+    kfree(frame);
+    if (err < 0)
+        return false;
+
+    f->rax = (uint64_t)sig;
+    f->rdx = rt ? sp + offsetof(struct rt_frame32, info) : 0;
+    f->rcx = rt ? sp + offsetof(struct rt_frame32, uc) : 0;
+    f->cs = GDT_USER_CODE32 | 3;
+    begin_handler(f, a, sig, sp);
+    return true;
+}
+
+void process_sigreturn32(struct interrupt_frame *f, bool rt)
+{
+    // the handler's ret popped the restorer's address; the restorer of a plain frame also the signal's number
+    uint64_t addr = (uint32_t)f->rsp - (rt ? 4 : 8);
+    struct sigcontext32 sc;
+    uint64_t mask;
+    struct fpu_state fpu;
+    if (copy_from_user(&sc, addr + (rt ? offsetof(struct rt_frame32, uc.sc) : offsetof(struct frame32, sc)), sizeof(sc)) < 0
+        || copy_from_user(&mask, addr + (rt ? offsetof(struct rt_frame32, uc.mask) : offsetof(struct frame32, mask)), sizeof(mask)) < 0
+        || copy_from_user(&fpu, addr + (rt ? offsetof(struct rt_frame32, fpu) : offsetof(struct frame32, fpu)), sizeof(fpu)) < 0)
+        process_exit(W_SIGNALED(SIGSEGV));
+    // shortcut: the segment registers stay as the handler leaves them
+    f->rdi = sc.di, f->rsi = sc.si, f->rbp = sc.bp, f->rsp = sc.sp, f->rbx = sc.bx, f->rdx = sc.dx, f->rcx = sc.cx, f->rax = sc.ax;
+    f->rip = sc.ip;
+    f->cs = GDT_USER_CODE32 | 3;
+    f->ss = GDT_USER_DATA | 3;
+    f->rflags = (sc.flags & 0x40DD5) | 0x202;
+    fpu_sanitize(&fpu);
+    fpu_restore(&fpu);
+    __atomic_store_n(&me()->blocked, (mask << 1) & SIG_VALID & ~UNBLOCKABLE, __ATOMIC_RELAXED);
+}
+
 // Points f at the handler for sig, with a signal_frame below the user stack. False if the
 // stack can't take it.
 static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int sig, uint64_t addr)
 {
+    if (p->mem.compat)
+        return push_signal_frame32(p, f, sig, addr);
     struct sys_sigaction *a = &p->actions[sig];
     struct thread_user *u = me();
     bool alt = (a->flags & SA_ONSTACK) && u->alt_size != 0 && f->rsp - u->alt_sp > u->alt_size; // not on it already
@@ -1476,21 +1791,8 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
         return false;
 
     struct signal_frame *frame = (struct signal_frame *)sp;
-    int64_t restart = me()->restart_nr;
-    if (restart >= 0 && (a->flags & SA_RESTART))
-    {
-        f->rax = (uint64_t)restart; // the saved context makes the call again: its arguments are still in place
-        f->rip -= 2;                // the length of syscall
-    }
-    me()->restart_nr = -1; // only the first handler restarts it
-    struct sys_siginfo info = { .signo = sig, .addr = addr };
-    if (sig == SIGCHLD)
-    {
-        uint64_t flags = spin_lock_irqsave(&process_lock);
-        info = p->child_info;
-        spin_unlock_irqrestore(&process_lock, flags);
-        info.signo = sig;
-    }
+    restart_call(f, a);
+    struct sys_siginfo info = frame_info(p, sig, addr);
     struct fpu_state fpu;
     fpu_save(&fpu);
     user_access_begin();
@@ -1508,23 +1810,13 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
     frame->uc.sigmask[0] = (u->mask_saved ? u->saved_mask : u->blocked) >> 1; // sigset_t: bit n - 1 is signal n
     memcpy(frame->uc.fpregs_mem, &fpu, sizeof(fpu));
     user_access_end();
-    u->mask_saved = false;
 
-    f->rip = a->handler;
-    f->rsp = sp;
     f->rdi = sig;
     f->rsi = (uint64_t)&frame->info;
     f->rdx = (uint64_t)&frame->uc;
     f->rax = 0;
-    f->rflags &= ~(1ULL << 10); // the ABI wants the direction flag clear
-    fpu_restore(&fpu_default);
-
-    uint64_t b = me()->blocked | a->mask;
-    if (!(a->flags & SA_NODEFER))
-        b |= 1ULL << sig;
-    __atomic_store_n(&me()->blocked, b, __ATOMIC_RELAXED);
-    if (a->flags & SA_RESETHAND)
-        *a = (struct sys_sigaction){ .handler = SIG_DFL };
+    f->cs = GDT_USER_CODE | 3; // the program may have jumped to 32-bit code by itself
+    begin_handler(f, a, sig, sp);
     return true;
 }
 
@@ -1800,6 +2092,8 @@ static int64_t set_regs(struct thread_user *u, const struct sys_user_regs *r)
     f->r15 = r->r15; f->r14 = r->r14; f->r13 = r->r13; f->r12 = r->r12; f->rbp = r->rbp; f->rbx = r->rbx;
     f->r11 = r->r11; f->r10 = r->r10; f->r9 = r->r9; f->r8 = r->r8; f->rax = r->rax; f->rcx = r->rcx;
     f->rdx = r->rdx; f->rsi = r->rsi; f->rdi = r->rdi; f->rip = r->rip; f->rsp = r->rsp;
+    if (f->cs != (GDT_USER_CODE | 3)) // 32-bit code: iretq would fault on more
+        f->rip = (uint32_t)f->rip, f->rsp = (uint32_t)f->rsp;
     f->rflags = (r->eflags & RFLAGS_USER) | 0x202; // the segments stay the user's
     u->orig_rax = (int64_t)r->orig_rax;
     u->trace_fs_base = r->fs_base;

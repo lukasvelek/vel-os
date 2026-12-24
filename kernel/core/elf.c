@@ -22,8 +22,20 @@ struct elf64_phdr {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 };
 
+struct elf32_ehdr {
+    uint8_t  ident[16];
+    uint16_t type, machine;
+    uint32_t version, entry, phoff, shoff, flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+};
+
+struct elf32_phdr {
+    uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+};
+
 #define ET_EXEC    2
 #define ET_DYN     3
+#define EM_386     3
 #define EM_X86_64  62
 #define PT_LOAD    1
 #define PT_INTERP  3
@@ -32,24 +44,62 @@ struct elf64_phdr {
 #define PF_W       2
 #define PF_R       4
 
+bool elf_is_32bit(const void *head)
+{
+    return ((const uint8_t *)head)[4] == 1;
+}
+
+// the header, a 32-bit program's widened (M50b); false if it isn't one of a program for this processor, whole in head
+static bool read_header(const void *head, size_t head_len, struct elf64_ehdr *eh)
+{
+    if (head_len < sizeof(struct elf32_ehdr) || memcmp(head, "\177ELF", 4) != 0)
+        return false;
+    if (elf_is_32bit(head))
+    {
+        const struct elf32_ehdr *h = head;
+        *eh = (struct elf64_ehdr){ .type = h->type, .machine = h->machine, .entry = h->entry, .phoff = h->phoff,
+                                   .phentsize = h->phentsize, .phnum = h->phnum };
+        memcpy(eh->ident, h->ident, sizeof(eh->ident));
+    }
+    else if (head_len >= sizeof(*eh))
+        memcpy(eh, head, sizeof(*eh));
+    else
+        return false;
+    bool narrow = elf_is_32bit(head);
+    return (narrow || eh->ident[4] == 2) && eh->ident[5] == 1 // little endian
+        && (eh->type == ET_EXEC || eh->type == ET_DYN) && eh->machine == (narrow ? EM_386 : EM_X86_64)
+        && eh->phentsize == (narrow ? sizeof(struct elf32_phdr) : sizeof(struct elf64_phdr))
+        && eh->phoff <= head_len && (uint64_t)eh->phnum * eh->phentsize <= head_len - eh->phoff;
+}
+
+static struct elf64_phdr read_phdr(const void *head, const struct elf64_ehdr *eh, uint16_t i)
+{
+    const uint8_t *at = (const uint8_t *)head + eh->phoff + (size_t)i * eh->phentsize;
+    struct elf64_phdr ph;
+    if (elf_is_32bit(head))
+    {
+        struct elf32_phdr p;
+        memcpy(&p, at, sizeof(p));
+        ph = (struct elf64_phdr){ p.type, p.flags, p.offset, p.vaddr, p.paddr, p.filesz, p.memsz, p.align };
+    }
+    else
+        memcpy(&ph, at, sizeof(ph));
+    return ph;
+}
+
 // The file comes from disk, so every field is checked before it is used.
 int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, const char **interp)
 {
     const uint8_t *file = head;
-    const struct elf64_ehdr *eh = head;
-
-    if (head_len < sizeof(*eh) || memcmp(eh->ident, "\177ELF", 4) != 0
-        || eh->ident[4] != 2 || eh->ident[5] != 1 // 64-bit, little endian
-        || (eh->type != ET_EXEC && eh->type != ET_DYN) || eh->machine != EM_X86_64
-        || eh->phentsize != sizeof(struct elf64_phdr)
-        || eh->phoff > head_len || (uint64_t)eh->phnum * sizeof(struct elf64_phdr) > head_len - eh->phoff)
+    struct elf64_ehdr eh;
+    if (!read_header(head, head_len, &eh))
         return -ENOEXEC;
 
     *span = 0;
     *interp = NULL;
-    for (uint16_t i = 0; i < eh->phnum; i++)
+    for (uint16_t i = 0; i < eh.phnum; i++)
     {
-        const struct elf64_phdr *ph = (const struct elf64_phdr *)(file + eh->phoff) + i;
+        const struct elf64_phdr header = read_phdr(head, &eh, i), *ph = &header;
         if (ph->offset > size || ph->filesz > size - ph->offset)
             return -ENOEXEC;
 
@@ -63,7 +113,7 @@ int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, 
         {
             if (ph->filesz > ph->memsz || ph->vaddr > USER_LIMIT || ph->memsz > USER_LIMIT - ph->vaddr)
                 return -ENOEXEC;
-            if (eh->type == ET_DYN && ALIGN_UP(ph->vaddr + ph->memsz, PAGE_SIZE) > *span)
+            if (eh.type == ET_DYN && ALIGN_UP(ph->vaddr + ph->memsz, PAGE_SIZE) > *span)
                 *span = ALIGN_UP(ph->vaddr + ph->memsz, PAGE_SIZE);
         }
     }
@@ -77,22 +127,22 @@ int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, 
 int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_len, uint64_t base, uint64_t limit,
              struct uspace *us, struct elf_info *info)
 {
-    const struct elf64_ehdr *eh = head;
+    struct elf64_ehdr eh;
     uint64_t span;
     const char *interp;
 
-    if (elf_check(head, head_len, file->size, &span, &interp) < 0)
+    if (elf_check(head, head_len, file->size, &span, &interp) < 0 || !read_header(head, head_len, &eh))
         return -ENOEXEC;
-    uint64_t bias = eh->type == ET_DYN ? base : 0;
-    if (bias % PAGE_SIZE != 0 || bias >= limit || eh->entry >= limit - bias)
+    uint64_t bias = eh.type == ET_DYN ? base : 0;
+    if (bias % PAGE_SIZE != 0 || bias >= limit || eh.entry >= limit - bias)
         return -ENOEXEC;
 
     uint64_t prev_end = PAGE_SIZE; // never map page 0, so null pointers keep faulting
-    *info = (struct elf_info){ .entry = eh->entry + bias, .phnum = eh->phnum };
+    *info = (struct elf_info){ .entry = eh.entry + bias, .phnum = eh.phnum, .phentsize = eh.phentsize };
 
-    for (uint16_t i = 0; i < eh->phnum; i++)
+    for (uint16_t i = 0; i < eh.phnum; i++)
     {
-        const struct elf64_phdr *ph = (const struct elf64_phdr *)((const uint8_t *)head + eh->phoff) + i;
+        const struct elf64_phdr header = read_phdr(head, &eh, i), *ph = &header;
 
         if (ph->type != PT_LOAD || ph->memsz == 0)
             continue;
@@ -102,9 +152,9 @@ int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_le
             return -ENOEXEC;
 
         // the dynamic linker finds the program's headers (and from them its dynamic section) here
-        if (eh->phoff >= ph->offset && eh->phoff - ph->offset < ph->filesz
-            && eh->phnum * sizeof(struct elf64_phdr) <= ph->filesz - (eh->phoff - ph->offset))
-            info->phdr = vaddr + (eh->phoff - ph->offset);
+        if (eh.phoff >= ph->offset && eh.phoff - ph->offset < ph->filesz
+            && (uint64_t)eh.phnum * eh.phentsize <= ph->filesz - (eh.phoff - ph->offset))
+            info->phdr = vaddr + (eh.phoff - ph->offset);
 
         uint64_t start = ALIGN_DOWN(vaddr, PAGE_SIZE);
         uint64_t end = ALIGN_UP(vaddr + ph->memsz, PAGE_SIZE);
@@ -162,6 +212,8 @@ int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_le
 
 bool elf_is_linux(const void *head, size_t head_len, const char *interp)
 {
+    if (elf_is_32bit(head)) // VEL OS has no 32-bit programs of its own
+        return true;
     if (interp != NULL)
         return strncmp(interp, "/lib64/ld-linux", 15) == 0 || strncmp(interp, "/lib/ld-musl", 12) == 0;
     const uint8_t *file = head;

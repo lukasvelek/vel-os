@@ -878,9 +878,9 @@ void Sysdeps<Yield>::operator()() {
 	sc(SYS_NANOSLEEP, 0, 0);
 }
 
-// shortcut: flock grants every lock (fcntl record locks are real, M45a); map it onto them if a program relies on flock
-int Sysdeps<Flock>::operator()(int, int) {
-	return 0;
+int Sysdeps<Flock>::operator()(int fd, int op) {
+	long r = sc(SYS_FLOCK, fd, op, 0);
+	return r < 0 ? -r : 0;
 }
 
 // shortcut: only the kernel's three limits count (descriptors, processes, address space); others are accepted and ignored

@@ -137,7 +137,7 @@ static struct file *wrap(int s, bool nonblock)
     lwip_ioctl(s, FIONBIO, &on);
     struct file *f = file_alloc(&socket_ops, SYS_STAT_SOCKET);
     f->priv = (void *)(intptr_t)s;
-    f->flags = nonblock ? SYS_SOCK_NONBLOCK : 0;
+    f->flags |= nonblock ? SYS_SOCK_NONBLOCK : 0;
     return f;
 }
 
@@ -243,6 +243,9 @@ int64_t socket_option(struct file *f, bool set, int level, int name, void *val, 
             default: lwip_name = -1;
         }
     }
+    // hints, and errors read separately (glibc's DNS lookups insist on IP_RECVERR): IP_TOS, IP_MTU_DISCOVER, IP_RECVERR and IPv6's
+    else if ((level == 0 && (name == 1 || name == 10 || name == 11)) || (level == 41 && (name == 23 || name == 25 || name == 67)))
+        lwip_level = lwip_name = -1;
     else
         return -ENOPROTOOPT;
     if (lwip_name < 0)
@@ -343,6 +346,11 @@ int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags,
         if (e != -EAGAIN || nonblocking(f, flags) || (e = wait_ready(s, POLLIN)) < 0)
             return e;
     }
+}
+
+bool socket_is_stream(struct file *f)
+{
+    return owners[sock(f)].kind == SOCK_STREAM;
 }
 
 int64_t socket_shutdown(struct file *f, int64_t how)

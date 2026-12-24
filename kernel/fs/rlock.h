@@ -12,3 +12,8 @@ int64_t rlock_get(uint32_t dev, uint64_t ino, int64_t pid, int *type, uint64_t *
 int64_t rlock_set(uint32_t dev, uint64_t ino, int64_t pid, int type, uint64_t start, uint64_t end, bool wait);
 // drops pid's locks on the file, or with all every lock of pid (exit)
 void rlock_release(uint32_t dev, uint64_t ino, int64_t pid, bool all);
+
+struct file;
+// flock(2): op is LOCK_SH, LOCK_EX or LOCK_UN, with LOCK_NB -EAGAIN instead of waiting (-EINTR on a signal). The lock
+// belongs to the open file, so dup and fork share it, and goes with its last descriptor (file_unref)
+int64_t flock_file(struct file *f, uint64_t op);

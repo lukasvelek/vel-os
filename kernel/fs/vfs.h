@@ -22,6 +22,11 @@
 #define VFS_SETGID 02000 // the program runs with the file's group
 #define VFS_STICKY 01000 // in a directory: only a file's owner may remove it (/tmp)
 
+// Linux programs (M50a) find their files here before the real /. A link in there with an absolute target means the tree's own
+// file too, whoever follows it
+#define LINUX_ROOT "/compat/linux"
+bool vfs_linux_shared(const char *path); // but these are the system's, whatever the tree has: /proc, /dev, /tmp, /home, ...
+
 struct vnode;
 
 struct vfs_dirent {
@@ -32,6 +37,8 @@ struct vfs_dirent {
 
 // What a filesystem implements. A NULL entry means "not supported": a read-only filesystem
 // leaves the write half NULL and the VFS returns -EROFS. Errors are -errno.
+struct vfs_space { uint64_t block, blocks, free, files, files_free; }; // block: bytes
+
 struct vnode_ops {
     // bytes read, 0 at or past the end
     int64_t (*read)(struct vnode *node, uint64_t offset, void *buf, uint64_t len);
@@ -74,6 +81,8 @@ struct vnode_ops {
                    uint32_t uid, uint32_t gid);
     // the target of the link node into buf (no NUL): its length, at most size
     int64_t (*readlink)(struct vnode *node, char *buf, uint64_t size);
+    // statfs (M50b): the size of the filesystem node is on. NULL: it has none (devfs, /proc)
+    void (*space)(struct vnode *node, struct vfs_space *out);
 };
 
 struct vnode {
@@ -87,6 +96,8 @@ struct vnode {
     uint32_t dev, nlink;
     uint64_t ino;
     int64_t atime, mtime, ctime;
+    uint32_t seals;        // memfd (M50c): what may not be done to it any more, tmpfs_seal
+    uint32_t writers;      // shared mappings that can write to it (atomic)
     const struct vnode_ops *ops;
     struct pcache *cache;  // its pages that are mapped (fs/pcache.c); NULL until the first. The filesystem calls pcache_free when it frees the vnode
 };
@@ -133,5 +144,7 @@ int vfs_utimens(const char *path, int64_t atime, int64_t mtime); // owner or roo
 
 int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len);
 int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t len);
+// at the file's end, wherever other writers move it meanwhile; *at: where that was
+int64_t vfs_append(struct vnode *node, const void *buf, uint64_t len, uint64_t *at);
 int vfs_truncate(struct vnode *node, uint64_t size);
 int vfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out);

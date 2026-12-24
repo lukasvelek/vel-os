@@ -299,7 +299,7 @@ IMG_DEPS := build/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(BU
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/vauth mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
+PERMS := 'sif /tmp mode 041777' 'sif /var/tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/vauth mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms
@@ -313,7 +313,7 @@ define set_perms
 endef
 
 define build_img
-	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user build/root/proc build/root/run
+	mkdir -p build/root/dev build/root/boot build/root/tmp build/root/root build/root/home/user build/root/proc build/root/run build/root/var/tmp
 	cp -r root/. build/root/
 	cp /usr/share/zoneinfo/Europe/Prague build/root/etc/localtime # date's time zone (M26f; tzdata)
 	mkdir -p build/root/usr/lib/locale # C.UTF-8 for setlocale (M39a): glibc's compiled locale, which mlibc reads (libc-bin)

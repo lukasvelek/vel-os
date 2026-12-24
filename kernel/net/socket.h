@@ -20,6 +20,7 @@ struct file *socket_accept(struct file *f, union sys_sockaddr *peer, int64_t *er
 int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t flags, const union sys_sockaddr *to);
 // from may be NULL. Bytes received, 0 at the end of a stream
 int64_t socket_recvfrom(struct file *f, void *buf, uint64_t len, uint64_t flags, union sys_sockaddr *from);
+bool socket_is_stream(struct file *f); // TCP
 int64_t socket_shutdown(struct file *f, int64_t how);
 int64_t socket_name(struct file *f, bool peer, union sys_sockaddr *out); // getpeername or getsockname
 // setsockopt or getsockopt with Linux's level and option numbers, on an int (len bytes at val, 4 or more for a get);

@@ -13,10 +13,13 @@ struct vnode;
 struct elf_info {
     uint64_t entry;       // the entry point, load bias added
     uint64_t end;         // the page after the last segment
+    uint64_t phentsize;
     uint64_t phdr, phnum; // the program headers in user memory (AT_PHDR); phdr 0 if no segment holds them
 };
 
-// Checks that the file (size bytes, starting with head) is an x86_64 executable (ET_EXEC) or
+bool elf_is_32bit(const void *head); // of a file elf_check accepts
+
+// Checks that the file (size bytes, starting with head) is an x86_64 or i386 executable (ET_EXEC) or
 // position-independent one (ET_DYN: PIE or ld.so) we can load. 0 with *span (ET_DYN: bytes from its
 // address 0 to the end of its last segment; ET_EXEC: 0) and *interp (its PT_INTERP path, a string
 // inside head, or NULL), or -ENOEXEC.

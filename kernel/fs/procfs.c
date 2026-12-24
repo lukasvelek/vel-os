@@ -169,8 +169,10 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
     switch (n->kind)
     {
         case MEMINFO:
-            return ksnprintf(buf, size, "MemTotal: %lu kB\nMemFree: %lu kB\nSwapTotal: %lu kB\nSwapFree: %lu kB\n", pmm_usable_pages() * (PAGE_SIZE / 1024),
-                             pmm_free_pages() * (PAGE_SIZE / 1024), swap_total_pages() * (PAGE_SIZE / 1024), swap_free_pages() * (PAGE_SIZE / 1024));
+            // MemAvailable: what programs can still get; the caches that would give memory back are not counted
+            return ksnprintf(buf, size, "MemTotal: %lu kB\nMemFree: %lu kB\nMemAvailable: %lu kB\nSwapTotal: %lu kB\nSwapFree: %lu kB\n",
+                             pmm_usable_pages() * (PAGE_SIZE / 1024), pmm_free_pages() * (PAGE_SIZE / 1024), pmm_free_pages() * (PAGE_SIZE / 1024),
+                             swap_total_pages() * (PAGE_SIZE / 1024), swap_free_pages() * (PAGE_SIZE / 1024));
         case MOUNTS:
             return vfs_format_mounts(buf, size);
         case NETSTATUS:

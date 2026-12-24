@@ -1,9 +1,12 @@
 // POSIX record locks (fcntl F_GETLK, F_SETLK, F_SETLKW), M45a. A lock belongs to a process and a
 // file (dev, ino), not to a descriptor: closing any descriptor of the file drops all the process's
 // locks on it, and exit drops them all, as POSIX says.
+// flock's locks are in the same list, for the whole file and owned by the open file: its address, negative as
+// an int64_t, stands in pid's place. The two kinds don't see each other, as on Linux.
 #include <stdint.h>
 #include <stdbool.h>
 #include "fs/rlock.h"
+#include "fs/file.h"
 #include "core/process.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
@@ -14,7 +17,7 @@ struct rlock {
     struct rlock *next;
     uint32_t dev;
     uint64_t ino;
-    int64_t pid;
+    int64_t pid;         // or the open file (flock)
     int type;            // F_RDLCK or F_WRLCK
     uint64_t start, end; // bytes [start, end); end UINT64_MAX: to the end of the file, however long
 };
@@ -23,18 +26,18 @@ struct rlock {
 // programs that lock a lot (databases) show it
 static spinlock_t lock = SPINLOCK_INIT;
 static struct rlock *locks;
-static struct waitq waiters = WAITQ_INIT; // F_SETLKW sleepers, woken by every unlock
+static struct waitq waiters = WAITQ_INIT; // F_SETLKW and flock sleepers, woken by every unlock
 
 static bool same_file(const struct rlock *l, uint32_t dev, uint64_t ino)
 {
     return l->dev == dev && l->ino == ino;
 }
 
-// another process's lock that keeps pid from taking type on [start, end), or NULL. lock held
+// another owner's lock of the same kind that keeps pid from taking type on [start, end), or NULL. lock held
 static struct rlock *conflict(uint32_t dev, uint64_t ino, int64_t pid, int type, uint64_t start, uint64_t end)
 {
     for (struct rlock *l = locks; l != NULL; l = l->next)
-        if (same_file(l, dev, ino) && l->pid != pid && l->start < end && start < l->end
+        if (same_file(l, dev, ino) && l->pid != pid && (l->pid < 0) == (pid < 0) && l->start < end && start < l->end
             && (type == F_WRLCK || l->type == F_WRLCK))
             return l;
     return NULL;
@@ -154,4 +157,27 @@ void rlock_release(uint32_t dev, uint64_t ino, int64_t pid, bool all)
     if (any)
         wake_all(&waiters);
     spin_unlock_irqrestore(&lock, flags);
+}
+
+int64_t flock_file(struct file *f, uint64_t op)
+{
+    bool wait = !(op & LOCK_NB);
+    op &= ~(uint64_t)LOCK_NB;
+    if (op != LOCK_SH && op != LOCK_EX && op != LOCK_UN)
+        return -EINVAL;
+    if (f->vnode == NULL)
+        return -EBADF; // Linux locks pipes and sockets too; nothing here needs that
+    int64_t owner = (int64_t)f;
+    if (op == LOCK_UN)
+    {
+        rlock_release(0, 0, owner, true);
+        return 0;
+    }
+    __atomic_store_n(&f->flocked, true, __ATOMIC_RELAXED);
+    int type = op == LOCK_EX ? F_WRLCK : F_RDLCK;
+    int64_t err = rlock_set(f->vnode->dev, f->vnode->ino, owner, type, 0, UINT64_MAX, false);
+    if (err != -EAGAIN || !wait)
+        return err;
+    rlock_release(0, 0, owner, true); // as on Linux: two that share it and both want it alone would wait for each other
+    return rlock_set(f->vnode->dev, f->vnode->ino, owner, type, 0, UINT64_MAX, true);
 }

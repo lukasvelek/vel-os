@@ -11,8 +11,9 @@
 
 // epoll and eventfd (M30b). An epoll file keeps a reference to each file it watches and asks the same
 // poll machinery poll(2) uses (socket_poll) what is ready, so lwIP sockets, pipes, ptys and AF_UNIX
-// sockets all work. Level-triggered only: EPOLLET and EPOLLONESHOT are accepted and ignored, which a
+// sockets all work. EPOLLONESHOT works; EPOLLET is accepted and ignored (level-triggered), which a
 // program that drains each fd it is told about does not notice.
+#define ONESHOT (1u << 30) // an entry with no more than this has had its event, until EPOLL_CTL_MOD
 
 struct entry { int fd; struct file *file; uint32_t events; uint64_t data; };
 
@@ -20,7 +21,63 @@ struct epoll {
     spinlock_t lock;
     struct entry *e;
     uint32_t n, cap;
+    uint32_t changes, waiters; // ADDs and MODs so far; threads in epoll_poll, which must hear of the next
 };
+
+// what epoll_poll polls along with the entries: another thread changed them
+struct changed { struct epoll *ep; uint32_t seen; };
+
+static int16_t changed_poll(struct file *f, int16_t events)
+{
+    struct changed *c = f->priv;
+    return __atomic_load_n(&c->ep->changes, __ATOMIC_ACQUIRE) != c->seen ? events : 0;
+}
+
+static const struct file_ops changed_ops = { .poll = changed_poll };
+
+// the entries with a reference to each file, so a concurrent control call cannot free it, and room for one more
+struct snapshot { uint32_t n, changes; struct entry *e; struct sys_pollfd *fds; struct file **files; };
+
+static struct snapshot snapshot_take(struct epoll *ep)
+{
+    struct snapshot s;
+    uint64_t flags = spin_lock_irqsave(&ep->lock);
+    s.n = ep->n;
+    s.changes = __atomic_load_n(&ep->changes, __ATOMIC_ACQUIRE);
+    s.e = kmalloc((s.n + 1) * sizeof(*s.e));
+    for (uint32_t i = 0; i < s.n; i++)
+    {
+        s.e[i] = ep->e[i];
+        file_ref(s.e[i].file);
+    }
+    spin_unlock_irqrestore(&ep->lock, flags);
+    s.fds = kmalloc((s.n + 1) * sizeof(*s.fds));
+    s.files = kmalloc((s.n + 1) * sizeof(*s.files));
+    for (uint32_t i = 0; i < s.n; i++)
+    {
+        s.fds[i] = (struct sys_pollfd){ .fd = s.e[i].events == ONESHOT ? -1 : s.e[i].fd, .events = (int16_t)(s.e[i].events & (SYS_POLLIN | SYS_POLLOUT)) };
+        s.files[i] = s.e[i].file;
+    }
+    return s;
+}
+
+static void snapshot_drop(struct snapshot *s)
+{
+    for (uint32_t i = 0; i < s->n; i++)
+        file_unref(s->e[i].file);
+    kfree(s->e);
+    kfree(s->fds);
+    kfree(s->files);
+}
+
+// poll(2) on the epoll itself: something in it is ready
+static int16_t epoll_file_poll(struct file *f, int16_t events)
+{
+    struct snapshot s = snapshot_take(f->priv);
+    int64_t ready = s.n == 0 ? 0 : socket_poll(s.files, s.fds, s.n, 0);
+    snapshot_drop(&s);
+    return ready > 0 ? events & SYS_POLLIN : 0;
+}
 
 static void epoll_close(struct file *f)
 {
@@ -31,7 +88,7 @@ static void epoll_close(struct file *f)
     kfree(ep);
 }
 
-static const struct file_ops epoll_ops = { .close = epoll_close };
+static const struct file_ops epoll_ops = { .close = epoll_close, .poll = epoll_file_poll };
 
 struct file *epoll_new(void)
 {
@@ -105,7 +162,12 @@ int64_t epoll_control(struct file *epf, int op, int fd, struct file *target, uin
         drop = ep->e[i].file;
         remove_at(ep, i);
     }
+    bool tell = result == 0 && op != SYS_EPOLL_DEL;
+    if (tell)
+        __atomic_add_fetch(&ep->changes, 1, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&ep->lock, flags);
+    if (tell && __atomic_load_n(&ep->waiters, __ATOMIC_ACQUIRE) > 0)
+        poll_notify();
     if (drop != NULL)
         file_unref(drop);
     return result;
@@ -120,66 +182,58 @@ int64_t epoll_poll(struct file *epf, struct sys_epoll_event *out, uint32_t max, 
         return -EINVAL;
     struct epoll *ep = epf->priv;
     uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : timer_ns() + (uint64_t)timeout_ms * 1000000;
+    int64_t result = 0;
 
+    __atomic_add_fetch(&ep->waiters, 1, __ATOMIC_ACQ_REL);
     for (;;)
     {
-        // a snapshot: each file with a reference of ours, so a concurrent control call cannot free it
-        uint64_t flags = spin_lock_irqsave(&ep->lock);
-        uint32_t n = ep->n;
-        struct entry *snap = kmalloc((n ? n : 1) * sizeof(*snap));
-        for (uint32_t i = 0; i < n; i++)
-        {
-            snap[i] = ep->e[i];
-            file_ref(snap[i].file);
-        }
-        spin_unlock_irqrestore(&ep->lock, flags);
-
+        struct snapshot s = snapshot_take(ep);
         // dropped: the fd is closed (or now another file), which Linux does by itself
-        for (uint32_t i = 0; i < n; i++)
+        for (uint32_t i = 0; i < s.n; i++)
         {
-            struct file *now = lookup(snap[i].fd);
-            if (now != snap[i].file)
+            struct file *now = lookup(s.e[i].fd);
+            if (now != s.e[i].file)
             {
-                epoll_control(epf, SYS_EPOLL_DEL, snap[i].fd, snap[i].file, 0, 0);
-                snap[i].fd = -1; // not polled below
+                epoll_control(epf, SYS_EPOLL_DEL, s.e[i].fd, s.e[i].file, 0, 0);
+                s.fds[i].fd = -1; // not polled below
             }
             if (now != NULL)
                 file_unref(now);
         }
 
-        struct sys_pollfd *fds = kmalloc((n ? n : 1) * sizeof(*fds));
-        struct file **files = kmalloc((n ? n : 1) * sizeof(*files));
-        for (uint32_t i = 0; i < n; i++)
-        {
-            fds[i] = (struct sys_pollfd){ .fd = snap[i].fd, .events = (int16_t)(snap[i].events & (SYS_POLLIN | SYS_POLLOUT)) };
-            files[i] = snap[i].file;
-        }
+        struct changed c = { ep, s.changes };
+        struct file watch = { .refs = 1, .ops = &changed_ops, .priv = &c };
+        s.files[s.n] = &watch;
+        s.fds[s.n] = (struct sys_pollfd){ .fd = 0, .events = SYS_POLLIN };
         uint64_t now_ns = timer_ns();
         int64_t left = deadline == UINT64_MAX ? -1 : now_ns >= deadline ? 0 : (int64_t)((deadline - now_ns + 999999) / 1000000);
-        // sleeps in socket_poll; n = 0 only waits out the timeout (a signal cuts it short)
-        int64_t ready = n == 0 ? 0 : socket_poll(files, fds, n, left);
-        if (n == 0 && left != 0)
-        {
-            // shortcut: an epoll with nothing in it sleeps in 50 ms slices
-            timer_sleep_ms(left < 0 || left > 50 ? 50 : (uint32_t)left);
-            ready = 0;
-        }
+        result = socket_poll(s.files, s.fds, s.n + 1, left); // sleeps here
         int64_t count = 0;
-        for (uint32_t i = 0; ready > 0 && i < n && count < (int64_t)max; i++)
-            if (fds[i].revents != 0)
-                out[count++] = (struct sys_epoll_event){ .events = (uint32_t)fds[i].revents, .data = snap[i].data };
-        for (uint32_t i = 0; i < n; i++)
-            file_unref(snap[i].file);
-        kfree(snap);
-        kfree(fds);
-        kfree(files);
-        if (ready < 0)
-            return ready;
-        if (count > 0 || (deadline != UINT64_MAX && timer_ns() >= deadline))
-            return count;
-        if (n == 0 && signal_pending())
-            return -EINTR;
+        for (uint32_t i = 0; result > 0 && i < s.n && count < (int64_t)max; i++)
+        {
+            if (s.fds[i].revents == 0)
+                continue;
+            if (s.e[i].events & ONESHOT) // one thread gets it, once
+            {
+                uint64_t flags = spin_lock_irqsave(&ep->lock);
+                int k = find(ep, s.e[i].fd);
+                bool ours = k >= 0 && ep->e[k].file == s.e[i].file && ep->e[k].events == s.e[i].events && ep->e[k].data == s.e[i].data;
+                if (ours)
+                    ep->e[k].events = ONESHOT;
+                spin_unlock_irqrestore(&ep->lock, flags);
+                if (!ours)
+                    continue;
+            }
+            out[count++] = (struct sys_epoll_event){ .events = (uint32_t)s.fds[i].revents, .data = s.e[i].data };
+        }
+        snapshot_drop(&s);
+        if (result > 0)
+            result = count;
+        if (result != 0 || (deadline != UINT64_MAX && timer_ns() >= deadline))
+            break;
     }
+    __atomic_sub_fetch(&ep->waiters, 1, __ATOMIC_ACQ_REL);
+    return result;
 }
 
 // ---- eventfd ----
@@ -258,6 +312,6 @@ struct file *eventfd_new(uint64_t initial, bool nonblock)
     *e = (struct eventfd){ .lock = SPINLOCK_INIT, .count = initial };
     struct file *f = file_alloc(&eventfd_ops, SYS_STAT_EVENTFD);
     f->priv = e;
-    f->flags = nonblock ? SYS_SOCK_NONBLOCK : 0;
+    f->flags |= nonblock ? SYS_SOCK_NONBLOCK : 0;
     return f;
 }

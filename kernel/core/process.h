@@ -41,6 +41,7 @@ struct process {
     struct waitq threads_left;  // the zapper sleeps here until it is the only thread
     bool zombie;                // exited, waiting for its parent to collect status
     struct sys_siginfo child_info; // the last child that ended, for SIGCHLD handlers
+    struct ptimer *timers;      // that send it signals (process.c); not inherited
     int status;                 // wait status (W_EXITCODE / W_SIGNALED), once a zombie
     struct waitq child_exited;  // the process sleeps here in waitpid (also woken when a child stops or continues)
     bool stopped;               // job control: stopped by SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU until SIGCONT
@@ -75,6 +76,7 @@ struct process {
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
     uint64_t start_fs_base;
+    struct thread_segs start_segs;
     struct vfork *vfork;         // the vfork caller waiting for it (process.c), or NULL
     uint64_t start_set_tid;      // process_fork's set_tid
     // ptrace and /proc/PID/mem (M62), guarded by process_lock:
@@ -105,15 +107,23 @@ struct sysfilter *sysfilter_ref(struct sysfilter *s);
 void sysfilter_put(struct sysfilter *s);
 // clone (M26b): a new thread of the current process, starting in user mode with f's registers but
 // rax 0, rsp stack and fs base tls. Returns its tid or -errno. set_tid (or 0) gets the tid before it runs; clear_tid: thread_user's
-int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid);
+// segs: a 32-bit program's, where its tls is; NULL: the caller's
+int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid, const struct thread_segs *segs);
 __attribute__((noreturn)) void process_thread_exit(int status); // the last thread's exit ends the process with status
 int64_t process_gettid(void);
 int64_t process_tgkill(int64_t pid, int64_t tid, int sig);
+// Timers that send the current process a signal (Linux's setitimer and timer_create, M50c). Times are timer_ns.
+#define PTIMER_ITIMER 0 // setitimer's, always there; the others' ids come from process_timer_new
+int64_t process_timer_new(int sig, bool tag);   // its id, whose bit 0 is tag
+int64_t process_timer_set(int64_t id, uint64_t at, uint64_t interval);               // at 0: off
+int64_t process_timer_get(int64_t id, uint64_t *left, uint64_t *interval); // left 0: off
+int64_t process_timer_delete(int64_t id);
 int64_t process_kill(int64_t pid, int sig); // only processes the caller may signal (same user, or root)
 int64_t process_kill_group(int64_t pgid, int sig); // for the kernel (Ctrl-C): no permission check
 int64_t process_sigaction(int sig, const struct sys_sigaction *act, struct sys_sigaction *old);
 int64_t process_sigprocmask(int how, const uint64_t *set, uint64_t *old);
 void process_sigreturn(struct interrupt_frame *f);
+void process_sigreturn32(struct interrupt_frame *f, bool rt); // a 32-bit program's; rt: from a handler with SA_SIGINFO
 void process_mask_call(uint64_t mask); // blocked signals until the current call ends (ppoll, sigsuspend)
 void process_mask_restore(void);
 int64_t process_getppid(void);

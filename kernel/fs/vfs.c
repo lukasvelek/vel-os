@@ -251,11 +251,23 @@ int vfs_abspath(const char *cwd, const char *path, char out[VFS_PATH_MAX])
     return 0;
 }
 
-#define LINKS_MAX 8 // symlinks followed in one lookup (ELOOP beyond, as missing)
+#define LINKS_MAX 16 // symlinks followed in one lookup (ELOOP beyond, as missing)
 
 // Paths are canonical (vfs_abspath), so ".." never reaches a filesystem. A symlink on the way
 // (and at the end, with follow) makes a new path, the link's directory + its target + what was
 // left, and the walk starts again from the root.
+bool vfs_linux_shared(const char *path)
+{
+    static const char *const real[] = { "/proc", "/dev", "/sys", "/tmp", "/run", "/home", "/root", "/mnt", "/media" };
+    for (size_t i = 0; i < sizeof(real) / sizeof(real[0]); i++)
+    {
+        size_t n = strlen(real[i]);
+        if (strncmp(path, real[i], n) == 0 && (path[n] == '/' || path[n] == '\0'))
+            return true;
+    }
+    return false;
+}
+
 static struct vnode *lookup(const char *path, bool follow)
 {
     if (root == NULL || path[0] != '/')
@@ -263,6 +275,7 @@ static struct vnode *lookup(const char *path, bool follow)
 
     char *buf = NULL; // for following links: the new path, the link's directory, its target + the rest
     int links = 0;
+    bool in_tree = false; // under LINUX_ROOT, or where it leads to
 restart:;
     const char *start = path;
     struct vnode *node = root;
@@ -317,6 +330,19 @@ restart:;
             dir[dlen] = '\0';
             rest[n] = '/';
             memmove(rest + n + 1, path, rlen + 1);
+            const size_t tree = sizeof(LINUX_ROOT) - 1;
+            bool below = strncmp(dir, LINUX_ROOT "/", tree + 1) == 0;
+            bool is_tree = dlen + len == tree && strncmp(start, LINUX_ROOT, tree) == 0; // the tree is elsewhere, on a disk of its own
+            if (rest[0] != '/')
+                in_tree |= below || is_tree;
+            else if ((in_tree || below) && !vfs_linux_shared(rest) && strlen(rest) + tree < VFS_PATH_MAX)
+            {
+                memmove(rest + tree, rest, strlen(rest) + 1);
+                memcpy(rest, LINUX_ROOT, tree);
+                in_tree = false; // the path says it
+            }
+            else
+                in_tree = is_tree;
             if (vfs_abspath(dir, rest, next_path) < 0)
                 break;
             path = next_path;
@@ -400,7 +426,13 @@ int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **ou
         return err;
 
     const struct cred *c = current_cred();
-    if (!vfs_permitted(dir, VFS_W | VFS_X))
+    struct vnode *there = vfs_permitted(dir, VFS_X) && dir->ops->lookup != NULL ? dir->ops->lookup(dir, name, len) : NULL;
+    if (there != NULL) // said before EACCES and EROFS: mkdir -p of a path whose first directories aren't ours relies on it
+    {
+        vfs_put(there);
+        err = -EEXIST;
+    }
+    else if (!vfs_permitted(dir, VFS_W | VFS_X))
         err = -EACCES;
     else if (dir->ops->create == NULL)
         err = -EROFS;
@@ -645,7 +677,17 @@ int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len)
     return n;
 }
 
-int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t len)
+// One change of a file's bytes or size at a time, so an append finds the end where it left it. A file's mutex is
+// picked by its vnode's address; two files that share one only wait for each other.
+#define WRITING 64
+static struct mutex writing[WRITING] = { [0 ... WRITING - 1] = MUTEX_INIT };
+
+static struct mutex *writing_lock(struct vnode *node)
+{
+    return &writing[(uintptr_t)node / 64 % WRITING];
+}
+
+static int64_t write_locked(struct vnode *node, uint64_t offset, const void *buf, uint64_t len)
 {
     if (node->type == VFS_DIR)
         return -EISDIR;
@@ -662,15 +704,37 @@ int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t
     return n;
 }
 
+int64_t vfs_write(struct vnode *node, uint64_t offset, const void *buf, uint64_t len)
+{
+    struct mutex *m = writing_lock(node);
+    mutex_lock(m);
+    int64_t n = write_locked(node, offset, buf, len);
+    mutex_unlock(m);
+    return n;
+}
+
+int64_t vfs_append(struct vnode *node, const void *buf, uint64_t len, uint64_t *at)
+{
+    struct mutex *m = writing_lock(node);
+    mutex_lock(m);
+    *at = node->size;
+    int64_t n = write_locked(node, *at, buf, len);
+    mutex_unlock(m);
+    return n;
+}
+
 int vfs_truncate(struct vnode *node, uint64_t size)
 {
     if (node->type == VFS_DIR)
         return -EISDIR;
     if (node->type != VFS_FILE)
         return -EINVAL;
+    struct mutex *m = writing_lock(node);
+    mutex_lock(m);
     int err = node->ops->truncate != NULL ? node->ops->truncate(node, size) : -EROFS;
     if (err == 0)
         pcache_truncate(node, size);
+    mutex_unlock(m);
     return err;
 }
 

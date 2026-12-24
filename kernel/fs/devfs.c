@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "fs/devfs.h"
+#include "fs/tmpfs.h"
 #include "core/syscall.h"
 #include "lib/string.h"
 #include "drivers/input.h"
@@ -358,7 +359,7 @@ static struct dev_node nodes[] = {
 
 struct disk_node { struct dev_node dev; struct block_dev *disk; };
 static const struct vnode_ops dev_ops;
-static struct vnode dir;
+static struct vnode dir, *shm_dir;
 
 static struct block_dev *disk_of(struct file *f)
 {
@@ -392,6 +393,11 @@ static struct vnode *devfs_lookup(struct vnode *dir, const char *name, size_t le
             return &nodes[i].vn;
     if (len == 3 && memcmp(name, "pts", 3) == 0)
         return pty_dir();
+    if (len == 3 && memcmp(name, "shm", 3) == 0) // Linux's shm_open puts its files here (M50c)
+    {
+        vfs_ref(shm_dir);
+        return shm_dir;
+    }
     char disk[16];
     if (len >= sizeof(disk))
         return NULL;
@@ -404,15 +410,15 @@ static struct vnode *devfs_lookup(struct vnode *dir, const char *name, size_t le
 static int devfs_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
 {
     (void)dir;
-    if (index == NODE_COUNT)
+    if (index == NODE_COUNT || index == NODE_COUNT + 1)
     {
-        memcpy(out->name, "pts", 4);
+        memcpy(out->name, index == NODE_COUNT ? "pts" : "shm", 4);
         out->type = VFS_DIR;
         return 0;
     }
-    if (index > NODE_COUNT)
+    if (index > NODE_COUNT + 1)
     {
-        uint64_t i = index - NODE_COUNT - 1;
+        uint64_t i = index - NODE_COUNT - 2;
         struct block_dev *d = block_devices();
         while (d != NULL && (d->sectors == 0 || i-- > 0))
             d = d->next;
@@ -444,6 +450,7 @@ static struct vnode dir = { // the /dev directory
 
 struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pitch, uint32_t bpp)
 {
+    shm_dir = tmpfs_new(01777);
     uint32_t devno = vfs_new_dev();
     dir.dev = devno;
     fb_bytes = fb;
@@ -481,7 +488,7 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 
     struct file *f = file_alloc(n->ops, n->ops == &disk_ops ? SYS_STAT_BLK : SYS_STAT_CHR);
     f->vnode = dev;
-    f->flags = flags & (n->ops == &disk_ops ? O_ACCMODE : O_NONBLOCK); // only /dev/dsp can block; /dev/input reads give 0 bytes when empty, not EAGAIN
+    f->flags = flags & (O_ACCMODE | (n->ops == &disk_ops ? 0 : O_NONBLOCK)); // only /dev/dsp can block; /dev/input reads give 0 bytes when empty, not EAGAIN
     if (n->ops == &input_ops)
         input_open();
     if (n->ops == &fb_ops)
