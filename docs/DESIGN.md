@@ -127,7 +127,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M34a-2 | Done | Browser: NetSurf libraries | NetSurf's own static libraries from its buildsystem, cross-built with `velos-cc`: libwapcaplet, libparserutils, libhubbub, libdom, libcss, libnsgif, libnsbmp, libnsutils, libnslog, libnspsl, libsvgtiny, plus its `nsgenbind`/`buildsystem` host tools (host `cc`, as ncurses' `tic`). Each a recipe under `ports/`; the sources and hashes come from `download.netsurf-browser.org` *As built:* one recipe (`ports/netsurf`) builds the 13 libraries out of NetSurf's own `netsurf-all` archive, not a port each: nothing else uses them; `libiconv` and `expat` are ports of their own. The test for them is the browser test of M34a-3. | all of them install; a small program that parses HTML with libdom and styles it with libcss runs in the test |
 | M34a-3 | Done | Browser: NetSurf core and a wm surface | NetSurf's `framebuffer` frontend needs a libnsfb surface: write one for wm (a window on `SYS_SHM`, wm events as libnsfb input, clipboard through M28c) rather than a new frontend; fonts from M28d's TrueType code (its framebuffer frontend takes built-in fonts or freetype); no JS beyond Duktape *As built:* see §7, "How M34a works". | `netsurf-fb file:///usr/share/doc/index.html` opens a window and renders |
 | M34a-4 | Done | Browser: usable | downloads through the file dialog (M32b), forms, text copy, a URL bar and tabs, the certificate check on `https://`, a launcher entry in the panel *Left:* the address bar shows no lock, and the certificate page says only that there is an error, not which (NetSurf shows details with OpenSSL only); NetSurf is not run under `SYS_FILTER` (M38a). | `https://en.wikipedia.org` articles render and links, forms and text copy work; pages that need modern JS are known not to |
-| M34b-0 | Partly done | Browser: decision gate and V8 | After M34a-4, test NetSurf against a written list of the sites that matter (web mail, a map, a video page, the user's own). If it covers them, stop here and mark M34b/M34c *Dropped*. If not, cost Chromium against WPE WebKit, Servo (needs M35b's Rust) and Ladybird (a young engine, written for Linux and macOS with a Qt front end) in one page: checkout and build size, the dependencies each pulls in, the release cadence to follow. Then build **V8 alone** (`d8`) with an mlibc sysroot: it needs the hardest kernel pieces of Chromium (a 4 GB-plus `PROT_NONE` reservation, `mprotect` for JIT pages, a `SIGSEGV` handler for WebAssembly traps, many threads, futexes) at a small fraction of the build *Done:* the test against sites and the comparison (§11, "Chromium", "M34b-0"): NetSurf is enough for documents (Wikipedia, Hacker News, a search engine, documentation), not for sites that are JavaScript programs. *Left:* the decision, which needs the user's own list of sites, and `d8`. | `d8 -e "print(1+1)"` runs on VEL OS and a JIT-heavy script (a benchmark) finishes |
+| M34b-0 | Partly done | Browser: decision gate and V8 | After M34a-4, test NetSurf against a written list of the sites that matter (web mail, a map, a video page, the user's own). If it covers them, stop here and mark M34b/M34c *Dropped*. If not, cost Chromium against WPE WebKit, Servo (needs M35b's Rust) and Ladybird (a young engine, written for Linux and macOS with a Qt front end) in one page: checkout and build size, the dependencies each pulls in, the release cadence to follow. Then build **V8 alone** (`d8`) with an mlibc sysroot: it needs the hardest kernel pieces of Chromium (a 4 GB-plus `PROT_NONE` reservation, `mprotect` for JIT pages, a `SIGSEGV` handler for WebAssembly traps, many threads, futexes) at a small fraction of the build *Done:* the test against sites and the comparison (§11, "Chromium", "M34b-0"): NetSurf is enough for documents (Wikipedia, Hacker News, a search engine, documentation), not for sites that are JavaScript programs. *Decided (2026-12-23):* go on, VEL OS's browser is to run modern sites. *Done:* Ubuntu's WebKitGTK run through `linux` as the cheapest test: GitHub, OpenStreetMap, a web mail's sign-in page, seznam.cz and a video work (§11). *Left:* whether that browser is the answer, or a port (then `d8`). | `d8 -e "print(1+1)"` runs on VEL OS and a JIT-heavy script (a benchmark) finishes |
 | M34b-1 | Planned | Browser: headless_shell | Build `//headless:headless_shell`, not `content_shell`: it has no Aura, Views or Ozone, and it is what `--dump-dom`, `--screenshot` and the DevTools protocol are for. Patches live in `chromium/patches/` (applied by a script, never edited in the checkout); the release is pinned to one Extended Stable tag. Flags and the build are in §11, "Chromium" | `headless_shell --no-sandbox --dump-dom http://example.com` prints the page's HTML, and `--screenshot` writes a PNG that the image viewer opens |
 | M34b-2 | Planned | Browser: a sandbox of our own | `--no-sandbox` is not acceptable for a browser that reads the web: a compromised renderer would own the user. Use the user model VEL OS has: a setuid launcher starts each renderer as a dedicated `chrome-renderer` uid (no read access to any home, an empty current directory, no `/etc/shadow`) over the `SCM_RIGHTS` socket Chromium already uses for Mojo. Weaker than seccomp-bpf and namespaces, and it should say so in the doc; a syscall filter is the later step | a renderer cannot read the user's files (a test page that tries `file:///home/...` through a deliberately exploited build, or simply the process's uid and `/proc/<pid>/fd`, shows it) |
 | M34c-1 | Planned | Browser: a window without Ozone | The cheapest usable browser: a libvui app (the URL bar, tabs, back and forward are ours) that starts `headless_shell --remote-debugging-pipe` and drives it over the DevTools protocol: frames from `Page.startScreencast` (JPEG or PNG over the pipe, decoded with the stb code already in libvui) drawn into the window, mouse and keys back with `Input.dispatchMouseEvent` and `Input.dispatchKeyEvent`, the clipboard and file dialog from M28c and M32b, downloads through `Browser.setDownloadBehavior`. No Ozone platform, no Aura, no new graphics code in Chromium. Measure the frame rate first: if scrolling and video are bad, that is what justifies M34c-2 | a modern JS site (a web mail or map) is usable in a wm window; links, tabs and typing work |
@@ -1121,8 +1121,8 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   the fault handler maps the cache's page, copy-on-write for `MAP_PRIVATE` (the first write copies it,
   as after fork) and as is for `MAP_SHARED`. A shared mapping is writable only through an `O_RDWR`
   fd (otherwise `-EACCES`, from `mmap` or a later `mprotect`). Dirty shared pages (the CPU's dirty
-  bit) are written to the file at `munmap`, `exit` and `execve` (`uspace_unmap_all`); there is no
-  `msync` yet. Areas split on partial `munmap` and `mprotect`, keeping their file and offset.
+  bit) are written to the file at `munmap`, `exit` and `execve` (`uspace_unmap_all`), and at
+  Linux programs' `msync` (mlibc's programs have none yet). Areas split on partial `munmap` and `mprotect`, keeping their file and offset.
 - **ld.so maps libraries.** mlibc is built with `MLIBC_MAP_DSO_SEGMENTS`, so `ld.so` maps each
   segment of `libc.so` and the other libraries from the file instead of reading it into anonymous
   memory: every process shares the cache's pages of their text. The kernel's own ELF loader still
@@ -1694,6 +1694,7 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - The clipboard is VEL OS's (`/tmp/clipboard-UID`), offered to Wayland and X programs as text, and filled from theirs.
 - Sound: `/bin/pulsed` speaks PulseAudio's native protocol (version 12) on `$XDG_RUNTIME_DIR/pulse/native` and opens one soundd
   connection a stream. ALSA programs reach it through the tree's `asound.conf`.
+  GStreamer (WebKit) wants PulseAudio protocol 22, so it needs `gstreamer1.0-alsa` and `libasound2-plugins` in the tree.
 - `/bin/bwrap` stands in for bubblewrap, in which GTK's image loaders (glycin) insist on running. It is **not a sandbox**: the
   program inside can read what the user can.
 - GTK 4 is told to draw with cairo: without a GPU it would compile shaders for the CPU, which takes minutes in QEMU.
@@ -1897,7 +1898,7 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-24: 307 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-24: 308 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -2124,7 +2125,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/linux.c:1957` | the screen reader can't read Linux programs (no AT-SPI bus) |
 | `user/xwm.h:411` | X11 text above 64 KiB is not copied |
 | `user/pulsed.c:10` | Linux programs' sound is about 100 ms late |
-| `user/pulsed.c:11` | no recording, no stored samples, no notices of volume changes |
+| `user/pulsed.c:12` | no recording, no stored samples, no notices of volume changes |
 | `user/wm.c:36` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
 | `ports/qt/velos/velos.cpp:5` | M41: Qt windows have no drag and drop, cursor shapes or HiDPI scale, popups open where wm puts them (at the pointer), and global positions are window-local (wm does not tell a window where it is) |
 | `user/ime.c:7` | M39b: the pinyin table is a small hand-written one of common syllables and words, nine candidates with no paging, not clickable; a full open table (libpinyin's, Unihan's readings) when someone types Chinese daily |
@@ -2168,7 +2169,6 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/arch/aarch64/rtc.c:5` | the firmware's clock is taken as UTC, and there is none without UEFI |
 | `kernel/arch/aarch64/smp.c:78` | an ordinary interrupt, so a cpu stuck with them off goes on; the GIC's pseudo-NMIs reach those too |
 | `kernel/arch/aarch64/smp.c:109` | device interrupts stay on the first cpu (irq.c) |
-| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
 | `kernel/arch/x86_64/kvm.c:731` | a page that isn't there loses it |
 | `kernel/arch/x86_64/kvm.c:941` | NMIs aren't held back until its IRET; when a guest gets many |
 | `kernel/arch/x86_64/kvm.c:1011` | pages a fork made copy-on-write part from the guest's; when a VM's program forks |
@@ -2224,7 +2224,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
 | `user/pdf.h:85` | at most 512 pages |
 | `user/png.h:2` | the image data is a zlib stream of stored (uncompressed) blocks, so a file is as big as the raw pixels (3 bytes each); compress it (zlib is a port) when the files matter. |
-| `user/pulsed.c:646` | a chunk half sent to soundd makes this fail; the program asks again or keeps the old rate |
+| `user/pulsed.c:647` | a chunk half sent to soundd makes this fail; the program asks again or keeps the old rate |
 | `user/rdp.h:6` | lossless bitmaps, no RemoteFX or H.264: fine on a local network, slow for moving pictures over a thin line; one monitor; 32-bit colour only |
 | `user/rfb.h:5` | the clipboard is Latin-1, RFB's own; other characters become '?' (the Extended Clipboard encoding has UTF-8) |
 | `user/seat.h:73` | they belong to the user's first session and stop with it, even if another one goes on |
@@ -2262,6 +2262,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:377` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
 | `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |
+| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
+| `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
 
 ## 11. Suggested additions
 
@@ -2335,8 +2337,32 @@ where they are done. The roadmap now has a status column.
   | Servo | some | about 10 GB | a Rust toolchain with a VEL OS target (M35b) first | monthly, no stable series |
   | Ladybird | many | a few GB | its vcpkg dependencies (Skia, ICU, FFmpeg) and a front end; Qt is ported | pre-release, changes daily |
 
-  The sizes and times are estimates, not measured here. If the answer is "go on", WPE WebKit is the smaller
-  step and Chromium the complete one; `d8` first applies to Chromium only.
+  The sizes and times are estimates, not measured here.
+
+  **Decision (2026-12-23): modern sites, so go on.** WPE WebKit is the smaller port and Chromium the complete
+  one; `d8` first applies to Chromium only. Since M50c there is a third way, tried first because it needs no
+  port: Ubuntu's own WebKitGTK (`epiphany-browser`, about 180 MB of packages with what they need) through `linux`. In
+  its small MiniBrowser, in QEMU without KVM and drawn by the CPU:
+
+  | Site | Result |
+  |------|--------|
+  | example.com | complete |
+  | github.com/torvalds/linux | complete but for the last-commit column and the releases, still loading after about 80 s |
+  | openstreetmap.org | complete, map and controls |
+  | seznam.cz | complete, with its scripts |
+  | Proton Mail's sign-in page | complete (nobody signed in) |
+  | a WebM video, an MP3 | play to the end, the MP3 with sound; H.264 would need `gstreamer1.0-libav` (not tried) |
+
+  A page took 30 to 110 s there; how fast it is on a real PC (M19) is not known. Epiphany itself opens its window, but
+  in that VM its "Page Unresponsive" dialog came before any page. What stopped it, now fixed: 4 KiB pipes
+  (GStreamer's scanner and its parent wrote to each other), `IP_RECVERR` (glibc's DNS), `SO_PEERPIDFD`
+  answered with 0 (dbus-daemon then closed another client's connection), no `msync`, no `/var/tmp`.
+
+  *For it:* nothing to port, and security fixes come from Ubuntu by running `linux-apps.sh` again. *Against:*
+  its sandbox is bubblewrap, which needs namespaces (M38b); until then it only runs with
+  `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`, so a hostile page that breaks the renderer has all of the
+  user's files. It must not become the default browser before that (M34b-2's rule). It also looks like a GNOME program, not
+  like VEL OS. *Suggested:* take this way, do M38b's namespaces next, and drop M34b-1 to M34c-2.
 
 - **Updates and trust (M36b to M36g).** M36a's `vupdate` is the base; the rest is what an update
   needs around it.

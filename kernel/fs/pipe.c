@@ -66,6 +66,8 @@ static int64_t pipe_read(struct file *f, void *buf, uint64_t len)
 static void grow(struct pipe *p)
 {
     char *buf = kmalloc(PIPE_MAX);
+    if (buf == NULL)
+        return; // the small one does
     for (uint64_t i = p->tail; i != p->head; i++)
         buf[i % PIPE_MAX] = p->buf[i % p->size];
     kfree(p->buf);

@@ -8,6 +8,7 @@
 // Pace: after each chunk of samples goes a SOUND_GET_MASTER, whose answer comes when soundd has read that far, and soundd
 // stops reading at 16 KiB. So no more than that and one chunk are ever ahead of the card.
 // shortcut: that is about 100 ms; games that want less need a smaller buffer in soundd, per client
+// shortcut: GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do
 // shortcut: no recording (soundd has none for clients yet), no samples kept in the server, no notices of volume changes
 #include <endian.h>
 #include <errno.h>
