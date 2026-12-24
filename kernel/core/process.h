@@ -115,6 +115,7 @@ void sysfilter_put(struct sysfilter *s);
 int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid, const struct thread_segs *segs);
 __attribute__((noreturn)) void process_thread_exit(int status); // the last thread's exit ends the process with status
 int64_t process_gettid(void);
+int64_t process_sigwait(uint64_t set, uint64_t ns); // SYS_SIGWAIT
 int64_t process_tgkill(int64_t pid, int64_t tid, int sig);
 // Timers that send the current process a signal (Linux's setitimer and timer_create, M50c). Times are timer_ns.
 #define PTIMER_ITIMER 0 // setitimer's, always there; the others' ids come from process_timer_new

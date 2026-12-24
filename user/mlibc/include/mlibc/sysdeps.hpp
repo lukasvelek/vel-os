@@ -96,6 +96,8 @@ struct VelosSysdepTags :
 	Msync,
 	GetLoadavg,
 	Sigaltstack,
+	Sigtimedwait,
+	TimerfdCreate, TimerfdSettime, TimerfdGettime,
 	Pause,
 	GetPid,
 	GetPpid,

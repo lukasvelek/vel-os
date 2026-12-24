@@ -62,6 +62,8 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_UTIMENS] = { "utimens", "sdd" }, [SYS_INOTIFY_INIT] = { "inotify_init", "x" }, [SYS_INOTIFY_ADD] = { "inotify_add", "dsx" },
     [SYS_INOTIFY_RM] = { "inotify_rm", "dd" }, [SYS_UNSHARE] = { "unshare", "x" }, [SYS_PIVOT_ROOT] = { "pivot_root", "sx" },
     [SYS_LOGIN] = { "login", "ddd" }, [SYS_PTRACE] = { "ptrace", "ddpp" },
+    [SYS_SIGALTSTACK] = { "sigaltstack", "pp" }, [SYS_SIGWAIT] = { "sigwait", "xd" },
+    [SYS_TIMERFD] = { "timerfd", "dx" }, [SYS_TIMERFD_SET] = { "timerfd_set", "dxpp" }, [SYS_TIMERFD_GET] = { "timerfd_get", "dp" },
     [SYS_FLOCK] = { "flock", "dx" },
     [SYS_MLOCK] = { "mlock", "pxd" },
     [SYS_GETXATTR] = { "getxattr", "sdspxx" }, [SYS_SETXATTR] = { "setxattr", "sdspxx" },

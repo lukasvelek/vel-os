@@ -13,6 +13,7 @@
 #include <sys/epoll.h>
 #include <sys/file.h>
 #include <sys/eventfd.h>
+#include <sys/timerfd.h>
 #include <sys/inotify.h>
 #include <sys/ptrace.h>
 #include <sys/user.h>
@@ -5909,6 +5910,10 @@ static void test_disk_apps(void)
     status = run_capture(inst, out, sizeof(out));
     fputs(out, stdout);
     check(exited_with(status, 0) && strstr(out, "installer-selftest: ok\n") != NULL, "Installer: the ways to install, its answers, no text cut off");
+    char *vms[] = { "/bin/wm", "/bin/vms", "--selftest", NULL };
+    status = run_capture(vms, out, sizeof(out));
+    fputs(out, stdout);
+    check(exited_with(status, 0) && strstr(out, "vms-selftest: ok\n") != NULL, "Virtual machines: makes one, starts QEMU with its settings, deletes it");
     check(works("vpart raw | grep ' / '"), "vpart raw has the root and where it is mounted");
     if (access("/dev/nvme0n1", F_OK) == 0)
         check(works("vpart health /dev/nvme0n1 | grep 'Health: good'; vpart health /dev/sda | grep 'Health: good'"), "an NVMe and a SATA disk report their health");
@@ -6804,6 +6809,84 @@ static void test_usb_net(void)
         dns = read_file("/proc/net/resolv.conf", out, sizeof(out)) > 0 && strcmp(out, "nameserver 10.0.2.3\n") == 0;
     }
     check(dns, "USB Ethernet: and its name server too, the other card's is back");
+}
+
+// M52a: QEMU runs a guest of 512 bytes, which writes to its serial port and ends QEMU with a status of its own
+static void test_qemu(void)
+{
+    static char out[8192];
+    static const unsigned char boot[] = {
+        0x31, 0xC0, 0x8E, 0xD8, 0xBE, 0x19, 0x7C,       // ds = 0, si = message
+        0xBA, 0xF8, 0x03, 0xAC, 0x84, 0xC0, 0x74, 0x03, // dx = COM1; next: lodsb; test; jz done
+        0xEE, 0xEB, 0xF8,                               // out dx, al; jmp next
+        0xB0, 0x10, 0xE6, 0xF4, 0xF4, 0xEB, 0xFD,       // done: out 0xF4, 0x10; hlt
+        'g', 'u', 'e', 's', 't', ' ', 'r', 'a', 'n', '\n', 0 };
+    unsigned char sector[512] = { 0 };
+    memcpy(sector, boot, sizeof(boot));
+    sector[510] = 0x55, sector[511] = 0xAA;
+    int fd = open("/tmp/guest.img", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    check(write(fd, sector, sizeof(sector)) == sizeof(sector), "a disk for a virtual machine");
+    close(fd);
+    char *argv[] = { "/usr/bin/qemu-system-x86_64", "-display", "none", "-m", "64", "-drive", "file=/tmp/guest.img,format=raw", "-serial", "stdio",
+                     "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-netdev", "user,id=n", "-device", "virtio-net-pci,netdev=n", NULL };
+    int status = run_capture(argv, out, sizeof(out));
+    bool ok = exited_with(status, 0x21) && strstr(out, "guest ran");
+    check(ok, "QEMU runs a guest");
+    if (!ok)
+        printf("status %x: %s\n", status, out);
+    check(sh("cd /tmp && qemu-img create -q -f qcow2 g.qcow2 4G && qemu-img convert -O qcow2 -f raw guest.img h.qcow2 && qemu-img convert -O raw h.qcow2 h.img && cmp guest.img h.img") == 0,
+          "qemu-img makes and converts disks");
+    sh("rm -f /tmp/guest.img /tmp/g.qcow2 /tmp/h.qcow2 /tmp/h.img");
+}
+
+static volatile char *on_alt;
+static void alt_handler(int sig)
+{
+    (void)sig;
+    char here;
+    on_alt = &here;
+}
+static void *sigwait_thread(void *set)
+{
+    int sig = 0;
+    return (void *)(long)(sigwait(set, &sig) == 0 ? sig : -1);
+}
+
+// a handler's own stack, and sigwait in a thread for signals everyone blocks (QEMU needs both)
+static void test_sigwait(void)
+{
+    static char stack[32768];
+    stack_t old, ss = { .ss_sp = stack, .ss_size = sizeof(stack) };
+    struct sigaction act = { .sa_handler = alt_handler, .sa_flags = SA_ONSTACK }, before;
+    bool ok = sigaltstack(&ss, &old) == 0 && (old.ss_flags & SS_DISABLE) && sigaction(SIGUSR2, &act, &before) == 0 && raise(SIGUSR2) == 0;
+    check(ok && on_alt >= stack && on_alt < stack + sizeof(stack), "a signal handler runs on its sigaltstack");
+    sigaction(SIGUSR2, &before, NULL);
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
+
+    sigset_t set, was;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &set, &was);
+    pthread_t t;
+    void *got = NULL;
+    pthread_create(&t, NULL, sigwait_thread, &set);
+    usleep(50000);
+    kill(getpid(), SIGUSR1);
+    pthread_join(t, &got);
+    struct timespec soon = { 0, 20000000 };
+    errno = 0;
+    check((long)got == SIGUSR1 && sigtimedwait(&set, NULL, &soon) == -1 && errno == EAGAIN, "sigwait takes a blocked signal, sigtimedwait gives up in time");
+    pthread_sigmask(SIG_SETMASK, &was, NULL);
+    // timerfd, which waits in poll with everything else (libdispatch's timers)
+    int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    struct itimerspec every = { { 0, 20000000 }, { 0, 30000000 } }, left = { 0 };
+    struct pollfd tp = { tfd, POLLIN, 0 };
+    uint64_t times = 0;
+    check(tfd >= 0 && poll(&tp, 1, 0) == 0 && timerfd_settime(tfd, 0, &every, NULL) == 0 && timerfd_gettime(tfd, &left) == 0
+          && left.it_value.tv_nsec > 0 && left.it_interval.tv_nsec == 20000000 && poll(&tp, 1, 2000) == 1
+          && read(tfd, &times, 8) == 8 && times >= 1 && poll(&tp, 1, 2000) == 1, "timerfd runs out, and again after its interval");
+    close(tfd);
 }
 
 // M62: gdb at a threaded program built here, then attached to it while it runs
@@ -7943,6 +8026,8 @@ int main(int argc, char **argv)
     GROUP(test_userland);
     GROUP(test_ptrace);
     GROUP(test_gdb);
+    GROUP(test_sigwait);
+    GROUP(test_qemu);
     GROUP(test_swap);
     GROUP(test_linux);
     GROUP(test_nofollow);

@@ -1,0 +1,13 @@
+# libffi (M52a): calls to functions known only at run time, for glib. /usr/lib/libffi.a (static).
+version=3.5.2-1
+desc="libffi, the foreign function interface library (static)"
+url=https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz
+sha256=f3a3082a23b37c293a4fcd1053147b371f2ff91fa7ea1b2a52e335676bac82dc
+
+build() {
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --with-pic --disable-docs --disable-exec-static-tramp --disable-multi-os-directory"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CFLAGS="-O2 -w" $tree/configure $args > configure.out && echo "$args" > configured; }
+	make -j$JOBS > /dev/null
+	make install DESTDIR=$DESTDIR > /dev/null
+	rm -rf $DESTDIR/usr/share $DESTDIR/usr/lib/*.la
+}

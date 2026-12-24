@@ -8,6 +8,7 @@ sysdep_supported_options = {
 	'linux-reboot': true, # reboot(RB_POWER_OFF) for /bin/shutdown
 	'linux-epoll': true, # M30b
 	'linux-eventfd': true,
+	'linux-timerfd': true,
 }
 
 # ld.so reserves each library's address range with mmap, so libraries land at random places (ASLR),

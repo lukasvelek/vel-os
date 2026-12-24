@@ -1,0 +1,34 @@
+# QEMU (M52a): x86 virtual machines with its own emulator (TCG), a window through the sdl2 port and a network through the
+# libslirp port. /usr/bin/qemu-system-x86_64, qemu-img, and the firmware a PC needs (BIOS and UEFI).
+# Its configure wants pip; it only writes config-host.mak and a cross file, so the recipe does.
+version=10.2.1-1
+desc="QEMU, virtual machines (x86)"
+url=https://download.qemu.org/qemu-10.2.1.tar.xz
+sha256=a3717477d8e2c84d630bfffbc20f6cd3293eb45aa1e6dac6d0cc27689991c9e1
+
+build() {
+	r=$PWD/../..
+	# seen in 10.2.1: an 80-bit store across a page's end wrote to the next physical page (size1 - len wraps around)
+	sed -i 's/if (likely(offset <= ac->size1 - len))/if (likely(offset + len <= ac->size1))/' $tree/target/i386/tcg/access.c
+	grep -q "offset + len <= ac->size1" $tree/target/i386/tcg/access.c
+	grep -q "VEL OS" $tree/block/file-posix.c || sed -i 's|^#include "qemu/osdep.h"$|&\n#include <sys/ioctl.h> /* VEL OS */|' $tree/block/file-posix.c
+	mkdir -p pc
+	printf 'prefix=%s\nName: zlib\nDescription: zlib\nVersion: 1.3.1\nLibs: -L${prefix}/lib -lz\nCflags: -I${prefix}/include\n' $r/zlib/root/usr > pc/zlib.pc
+	printf 'prefix=%s\nName: sdl2\nDescription: SDL\nVersion: 2.32.10\nLibs: -L${prefix}/lib -lSDL2\nCflags: -I${prefix}/include/SDL2 -D_REENTRANT\n' $r/sdl2/root/usr > pc/sdl2.pc
+	sh $VELOS_REPO/tools/meson-cross.sh cross $r glib pixman libslirp libffi pcre2 libiconv zlib sdl2
+	sed -i "s|^pkg_config_libdir = '|&$PWD/pc:|" cross
+	mkdir -p out
+	printf 'SRC_PATH=%s\nTARGET_DIRS=x86_64-softmmu\nGENISOIMAGE=\n' $tree > out/config-host.mak
+	[ -e out/build.ninja ] || meson setup out $tree --cross-file cross --prefix /usr --buildtype release --wrap-mode nodownload --auto-features disabled \
+		-Dcoroutine_backend=sigaltstack -Dtcg=enabled -Dslirp=enabled -Dsdl=enabled -Dpixman=enabled -Dtools=enabled -Ddefault_library=static -Dfdt=disabled \
+		-Dinstall_blobs=false -Dwerror=false -Ddocs=disabled > configure.out || { tail -20 configure.out; exit 1; }
+	ninja -C out qemu-system-x86_64 qemu-img > make.log || { grep -m30 "error: \|undefined" make.log; exit 1; }
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/share/qemu
+	for b in qemu-system-x86_64 qemu-img; do strip -o $DESTDIR/usr/bin/$b out/$b; done
+	(cd $tree/pc-bios && cp -R bios-256k.bin kvmvapic.bin linuxboot_dma.bin multiboot_dma.bin vgabios-stdvga.bin vgabios-virtio.bin efi-virtio.rom \
+		efi-e1000.rom efi-e1000e.rom $DESTDIR/usr/share/qemu/)
+	mkdir -p $DESTDIR/usr/share/qemu/keymaps && cp $tree/pc-bios/keymaps/en-us $DESTDIR/usr/share/qemu/keymaps/
+	python3 -I -c 'import bz2, sys
+for name in ("edk2-x86_64-code.fd", "edk2-i386-vars.fd"): open(sys.argv[2] + "/" + name, "wb").write(bz2.open(sys.argv[1] + "/" + name + ".bz2").read())' \
+		$tree/pc-bios $DESTDIR/usr/share/qemu
+}

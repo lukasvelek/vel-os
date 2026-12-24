@@ -366,7 +366,7 @@ static int64_t linux_sigprocmask(int how, uint64_t user_set, uint64_t user_old, 
     return err < 0 || user_old == 0 ? err : copy_to_user(user_old, &old, 8);
 }
 
-static int64_t linux_sigaltstack(uint64_t user_new, uint64_t user_old, uint64_t rsp)
+int64_t sys_sigaltstack(uint64_t user_new, uint64_t user_old, uint64_t rsp)
 {
     struct { uint64_t sp; int32_t flags, pad; uint64_t size; } s;
     struct thread_user *u = thread_user(thread_current());
@@ -698,7 +698,7 @@ static int64_t write_timer(uint64_t user, int64_t unit, uint64_t left, uint64_t 
     return err < 0 ? err : write_time(user + sizeof(struct timespec64), (int64_t)left, unit);
 }
 
-static int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old)
+int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old)
 {
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL || !is_timerfd(f))
@@ -761,7 +761,7 @@ static int64_t linux_timer_create(uint64_t clock, uint64_t user_event, uint64_t 
     return -EFAULT;
 }
 
-static int64_t linux_timerfd_get(int64_t fd, uint64_t out)
+int64_t linux_timerfd_get(int64_t fd, uint64_t out)
 {
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL || !is_timerfd(f))
@@ -771,7 +771,7 @@ static int64_t linux_timerfd_get(int64_t fd, uint64_t out)
     return write_timer(out, 1, left, every);
 }
 
-static int64_t linux_timerfd(uint64_t clock, uint64_t flags)
+int64_t linux_timerfd(uint64_t clock, uint64_t flags)
 {
     if (clock_now(clock) < 0 || (flags & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)))
         return -EINVAL;
@@ -983,7 +983,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 124: return NATIVE(SYS_GETSID, (int32_t)a1);
         case 125: return linux_capget(a1, a2);
         case 130: return (err = call_mask(a1, a2)) < 0 ? err : NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0); // rt_sigsuspend
-        case 131: return linux_sigaltstack(a1, a2, f->FRAME_SP);
+        case 131: return sys_sigaltstack(a1, a2, f->FRAME_SP);
         case 137: return a1 == 0 ? -EFAULT : linux_statfs(a1, 0, a2);
         case 138: return linux_statfs(0, fd, a2);
         case 149: case 325: return NATIVE(SYS_MLOCK, a1, a2, 1); // mlock, mlock2

@@ -92,7 +92,7 @@ $(VCRYPT_BINS:%=$(B)/root/bin/%): $(B)/user/vcrypt_header.o
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := $(B)/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate disks installer
+VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate disks installer vms
 VUI_STB := $(B)/user/vui/stb.o
 # M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
 TEXT_PORTS := freetype harfbuzz fribidi
@@ -265,6 +265,9 @@ $(B)/ports/ffmpeg/installed: $(B)/ports/sdl2/installed $(B)/ports/zlib/installed
 $(B)/ports/postgresql/installed: $(B)/ports/zlib/installed
 $(B)/ports/mupdf/installed: $(B)/ports/llvm/installed # libc++ headers
 $(B)/ports/mpfr/installed: $(B)/ports/gmp/installed
+$(B)/ports/glib/installed: $(B)/ports/libffi/installed $(B)/ports/pcre2/installed $(B)/ports/libiconv/installed $(B)/ports/zlib/installed # M52a
+$(B)/ports/libslirp/installed: $(B)/ports/glib/installed
+$(B)/ports/qemu/installed: $(foreach p,glib libslirp pixman sdl2 zlib,$(B)/ports/$(p)/installed)
 $(B)/ports/gdb/installed: $(B)/ports/libiconv/installed $(foreach p,llvm gmp mpfr expat ncurses zlib,$(B)/ports/$(p)/installed) # M62
 $(B)/ports/doom/installed: $(B)/ports/sdl2/installed $(B)/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 $(B)/ports/ninja/installed $(B)/ports/cmake/installed: $(B)/ports/llvm/installed # C++: the llvm port's libc++

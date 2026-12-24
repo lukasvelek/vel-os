@@ -865,17 +865,20 @@ int Sysdeps<Sigpending>::operator()(sigset_t *set) {
 	return 0;
 }
 
-// shortcut: the alternate signal stack is remembered and reported, but the kernel runs every handler on the
-// normal stack (clang and others only set one up for a stack overflow); M30c makes the kernel switch to it
 int Sysdeps<Sigaltstack>::operator()(const stack_t *ss, stack_t *oss) {
-	static stack_t current = { nullptr, SS_DISABLE, 0 };
-	if (oss != nullptr)
-		*oss = current;
-	if (ss != nullptr) {
-		if (!(ss->ss_flags & SS_DISABLE) && ss->ss_size < MINSIGSTKSZ)
-			return ENOMEM;
-		current = *ss;
+	return err(sc(SYS_SIGALTSTACK, (long)ss, (long)oss));
+}
+
+// shortcut: of the siginfo only si_signo is filled in; the kernel keeps one bit a signal
+int Sysdeps<Sigtimedwait>::operator()(const sigset_t *__restrict set, siginfo_t *__restrict info, const struct timespec *__restrict timeout, int *out) {
+	long r = sc(SYS_SIGWAIT, to_kernel_mask(set), timeout ? timeout->tv_sec * 1000000000L + timeout->tv_nsec : -1L);
+	if (r < 0)
+		return (int)-r;
+	if (info != nullptr) {
+		memset(info, 0, sizeof(*info));
+		info->si_signo = (int)r;
 	}
+	*out = (int)r;
 	return 0;
 }
 
@@ -1024,6 +1027,22 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
 		return (int)-r;
 	*raised = (int)r;
 	return 0;
+}
+
+int Sysdeps<TimerfdCreate>::operator()(int clockid, int flags, int *fd) {
+	long r = sc(SYS_TIMERFD, clockid, flags);
+	if (r < 0)
+		return (int)-r;
+	*fd = (int)r;
+	return 0;
+}
+
+int Sysdeps<TimerfdSettime>::operator()(int fd, int flags, const struct itimerspec *value, struct itimerspec *old) {
+	return err(sc(SYS_TIMERFD_SET, fd, flags, (long)value, (long)old));
+}
+
+int Sysdeps<TimerfdGettime>::operator()(int fd, struct itimerspec *left) {
+	return err(sc(SYS_TIMERFD_GET, fd, (long)left));
 }
 
 int Sysdeps<EventfdCreate>::operator()(unsigned int initval, int flags, int *fd) {

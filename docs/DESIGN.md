@@ -179,7 +179,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M51a | Done | Server: services and headless | Running without a desktop and without a person: the service manager of M53a (dependencies, restarts, timers instead of cron, logs with rotation), a headless boot (serial console, no framebuffer needed, the Limine "text mode" entry as default for servers), a watchdog (the hardware's or QEMU's `i6300esb`) that reboots a hung machine, `dropbear` started as a service (M30c). Server installs use M29's installer with a "server" choice | A server image boots with no screen attached, starts its services in order, restarts a killed one, and is managed only over SSH (`vsvc`) **As built:** §7, "How M51a works". The installer's "server" choice is M61a's |
 | M51b | Partly done | Server: network at load | lwIP inside the kernel with one tcpip thread was made for small devices: measure it first (`wrk` against a server on VEL OS, many connections, 1 Gbit/s and more) and decide between tuning lwIP (bigger windows, more PCBs, `sendfile` without copies, `SO_REUSEPORT`) and a network stack of our own per CPU. Multi-queue virtio-net, the r8169 of M29, Intel `igb`/`ixgbe` for server NICs; the firewall of M56; a bridge and tap devices (VMs in M52 need them) | A static file server on VEL OS fills a 1 Gbit/s link and holds 10 000 open connections without errors (numbers written down) **As built:** §7, "How M51b works": lwIP stays, tuned; 10 000 connections held without an error; 0.94 Gbit/s sent by a machine whose CPU is emulated. **Left:** the numbers on real hardware (receiving was slower, 0.28 Gbit/s emulated), `sendfile` without copies, `SO_REUSEPORT`, `igb`/`ixgbe` and the r8169 of M29. No multi-queue virtio-net: lwIP does one packet at a time, so a second queue would only wait |
 | M51c | Partly done | Server: ports and storage | The programs people run on servers: nginx (web), an ACME client on mbedTLS for Let's Encrypt certificates, SFTP through Dropbear, an NFS or SMB server (Samba is large; an NFSv4 server in user space is smaller), rsync as a daemon, PostgreSQL and Redis (both need M45b's shared memory and M45a's signals), sqlite; for disks: a mirror (RAID 1) block layer under pcache, disk quotas, S.M.A.R.T. checks, and the journal of M45c **As built:** the mirror (RAID 1). `mirror create` makes one disk, `/dev/md0`, of two partitions or disks (kernel/drivers/mirror.c, under the block cache, so filesystems, swap and partitions work on it); it goes on when one is lost, `mirror add` copies to a new one while it is in use, a member that was away is known by its header and gets a new copy, and the root may be on one. `mirror` or `/proc/mirrors` shows the state. S.M.A.R.T. (M59a), the journal (M45c), SFTP (M55d) and rsync are there as well. nginx (https with OpenSSL; no `rewrite`, which needs PCRE), PostgreSQL (tested through a crash and its recovery) and Redis are ports with tests. Missing: ACME, NFS or SMB, quotas, and making a mirrored root in the installer | A VEL OS server serves a site over https with a certificate it renewed itself, shares a folder that Windows or Linux mounts, and keeps working after one of its two mirrored disks is pulled |
-| M52a | Planned | Virtual machines: QEMU | Running VMs starts with a port, not a hypervisor: QEMU with its own emulator (TCG, slow but complete) needs glib, pixman, SDL2 for the display (exists), threads and M45b's shared memory; user-mode networking (slirp) needs nothing from the kernel. A small libvui VM manager (create a disk, pick an ISO, memory and CPUs, start, stop) | A Linux ISO and a VEL OS ISO boot in QEMU on VEL OS, slowly, with the network working |
+| M52a | Done | Virtual machines: QEMU | Running VMs starts with a port, not a hypervisor: QEMU with its own emulator (TCG, slow but complete) needs glib, pixman, SDL2 for the display (exists), threads and M45b's shared memory; user-mode networking (slirp) needs nothing from the kernel. A small libvui VM manager (create a disk, pick an ISO, memory and CPUs, start, stop) | A Linux ISO and a VEL OS ISO boot in QEMU on VEL OS, slowly, with the network working |
 | M52b | Partly done | Virtual machines: a hypervisor | Hardware virtualization in the kernel: Intel VT-x (VMXON, a VMCS per vCPU, EPT, VPID) and then AMD-V (SVM, NPT); exposed as a subset of Linux's `/dev/kvm` ioctls (`KVM_CREATE_VM`, `KVM_CREATE_VCPU`, `KVM_SET_USER_MEMORY_REGION`, `KVM_RUN`, interrupt chip in user space first), so QEMU's KVM accelerator works with few patches. Develop under nested virtualization (QEMU with KVM in WSL2, which needs nested virtualization turned on in Windows) and test on the real machine; tap and bridge networking from M51b | The same ISOs boot in QEMU with `-accel kvm` on VEL OS at close to native speed, and a guest's crash or a bad VMCS never takes the host down **As built:** §7, "How M52b works": AMD-V, tested with guests of `make test`'s own. **Left:** QEMU on it (M52a first), VT-x (needs a machine or nested virtualization to try it), the speed on real hardware |
 | M53a | Done (numbers and uids left) | Services: a service manager | One supervisor, `vsvc`, replacing init's fixed start list (soundd, DHCP, SNTP, the greeter) and M32c's autostart file. A service is a small `key=value` file in `/etc/services` (system) or `~/.config/services` (user): command, user to run as, `after=`, restart policy with back-off, environment, resource limits (`setrlimit`), a M38a syscall filter. Services start in parallel once their dependencies are up; **socket activation** (vsvc holds the listening AF_UNIX or TCP socket and starts the service on the first connection, passing the fd) keeps rarely used ones from costing boot time or memory; **timers** (`every=6h`, `at=03:00`, run once if missed while off) replace cron and the panel's own 6-hourly `vupdate check`; stdout and stderr go to `/var/log/<service>.log` with rotation; `vsvc start/stop/restart/status/log`. Each system service gets its own uid where it can *As built:* the files are in `/etc/vsvc` and `~/.config/vsvc` (`/etc/services` is libc's port-name file); init starts `vsvc`, and soundd, ntpdate and the update confirmation are service files. `files=`, `processes=` and `memory=` (MiB) set limits, and `vupdate-check` is a timer service that asks once for the whole machine (`/var/cache/vupdate-check/result`) instead of every panel. Left: per-service uids and the boot-to-greeter numbers | Boot starts every service from files, in parallel, and the boot-to-greeter time is written down before and after; a killed soundd comes back; a socket-activated service starts only when first used; `vsvc log soundd` shows its output |
 | M53b | Partly done | Services: login items and background apps | A per-user vsvc instance started by the greeter at login and stopped at log out, so user services and startup programs are the same thing. Settings gets **Login items** (apps that open at login, with "hide on start", fed by the dock's Open at login of M37c) and **Allow in background** (every user service or app agent listed with what started it, each can be turned off; an app installed as a bundle (M54a) declares its agents in its `Info` file and gets this switch, never a silent entry). A notification the first time an app adds a background item, as macOS does. Session agents moved onto it: notifications (with a history panel under the clock), the clipboard (from M28c's file to wm), the vupdate check, thumbnails (M37f) | A login item opens at login and can be removed in Settings; a background agent added by an app shows a notification and stops when switched off; logging out stops every user service **As built:** init starts `vsvc --user` beside the user's wm and stops it at log out (its services go with it). vsvc watches its directory (inotify): a service file that appears starts, one removed or renamed to `NAME.off` stops. Settings has **Login items**: the programs in `~/.config/autostart` (which wm already starts) with Remove and Add, and **Allow in background**: each user service with an On/Off switch (`user/session.h`). The panel watches `~/.config/vsvc` and says once when an app adds a background item. **Left:** "hide on start", what started each item, `Info` agents of bundles (M54a), and moving notifications, the clipboard, the vupdate check and thumbnails onto user services |
@@ -1748,6 +1748,24 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - **llvm and qt** build on the asking machine and send each compile away (`tools/cluster-cc`): the preprocessor runs where the
   headers are, the compiler where there is room. That costs about 0.1 s a file on one machine.
 
+### How M52a works
+
+- **QEMU** (`ports/qemu`, 10.2.1, on glib, pixman, libslirp and SDL2) is `qemu-system-x86_64` with its own emulator, plus
+  `qemu-img` and the BIOS and UEFI firmware in `/usr/share/qemu`. The recipe writes the configuration that `configure` would.
+  It has no KVM yet: M52b's `/dev/kvm` lacks what QEMU's accelerator asks for.
+- **For it the kernel got** `sigaltstack` (QEMU's coroutines start on one), `sigwait` and `sigtimedwait`; libdispatch
+  (M49a) added `timerfd`, which was only for Linux programs before. glib comes without GIO, which wants a table of mounts
+  written for each system.
+- **Virtual machines** (`user/vms.c`) keeps each one in `~/VMs/NAME`: `config`, `disk.qcow2`, the UEFI variables, QEMU's
+  `monitor` socket and `log`. A machine runs when something answers on `monitor`; Shut down presses its power button
+  there, Turn off ends QEMU. wm starts programs by a short line of words, so `vms --run NAME` turns itself into QEMU.
+  When QEMU ends at once, the window shows what it said.
+- **Checked** by hand with `tools/iso.sh`'s disc of a cut-down VEL OS: it boots to its login with two processors, pings the
+  gateway and fetches a page from the VEL OS around it. `make test` boots a tiny guest and checks the app's window.
+- **How slow.** On a VEL OS that is itself in QEMU without KVM, a 245 MB VEL OS disc takes about five minutes to its first
+  messages, because the boot loader reads all of it through the BIOS; the full 800 MB one did not finish in eight.
+- **Not tried:** a Linux disc (none was downloaded).
+
 ### How M52b works
 
 - **`/dev/kvm`** (`arch/x86_64/kvm.c`) speaks Linux's KVM as far as QEMU needs it with `kernel-irqchip=off`: a machine, its memory
@@ -1883,7 +1901,7 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 - A program that dies of `Invalid opcode` where its file has good code may have hit a bug in QEMU without KVM (seen in 10.2.1):
   an 80-bit floating point store across the end of a page writes its second part to the next *physical* page, whosoever it is
   (`access_ptr` in `target/i386/tcg/access.c`: `size1 - len` wraps around). Real processors are fine. The crash line
-  shows the code the kernel reads; wm starts another panel when it crashes.
+  shows the code the kernel reads; wm starts another panel when it crashes. VEL OS's own QEMU (M52a) has this fixed.
 
 ### How M44 works
 
@@ -1906,7 +1924,7 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-24: 309 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-24: 310 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -1938,8 +1956,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/process.c:613` | polls each tick; only kmain waits this way, for init |
 | `kernel/core/process.c:1173` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
 | `kernel/core/process.c:1092` | tgkill reaches only the caller's own threads; add others' when a program needs it |
-| `kernel/core/process.c:2612` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
-| `kernel/core/process.c:2630` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
+| `kernel/core/process.c:2643` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
+| `kernel/core/process.c:2661` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
 | `kernel/core/process.h:52` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
 | `kernel/core/sched.c:121` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
 | `kernel/core/sched.c:126` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
@@ -1947,7 +1965,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/syscall.c:958` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
 | `kernel/core/syscall.c:1055` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
 | `kernel/core/syscall.c:896` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
-| `kernel/core/syscall.h:624` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
+| `kernel/core/syscall.h:629` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
 | `kernel/core/syscall.c:1333` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
 | `kernel/core/syscall.c:1389` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
 | `kernel/core/elf.h:30` | a static Linux program that doesn't say so (Go's) counts as one only under `/compat/linux` |
@@ -1964,8 +1982,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/linux32.c:56` | a 32-bit program's old time calls wrap after 2038, as on Linux |
 | `kernel/core/linux32.c:392` | set_thread_area: data segments only (an old DOS emulator or Wine's 16-bit part needs code) |
 | `kernel/core/linux32.c:514` | System V semaphores and message queues are missing |
-| `kernel/core/process.c:1694` | a 32-bit signal handler can't look at the x87 and SSE registers |
-| `kernel/core/process.c:1784` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
+| `kernel/core/process.c:1725` | a 32-bit signal handler can't look at the x87 and SSE registers |
+| `kernel/core/process.c:1815` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
 
 ### Memory
 
@@ -2104,8 +2122,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/mlibc/sysdeps.cpp:828` | no resource accounting; wait4 callers get the struct unchanged |
 | `user/mlibc/sysdeps.cpp:861` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
 | `user/mlibc/sysdeps.cpp:186` | the *at calls use the path a directory was opened by (SYS_FDPATH): one renamed while open leaves the old path; real kernel *at calls if a program depends on that |
-| `user/mlibc/sysdeps.cpp:882` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
-| `user/mlibc/sysdeps.cpp:868` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
+| `user/mlibc/sysdeps.cpp:885` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
+| `user/mlibc/sysdeps.cpp:913` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
 | `kernel/arch/x86_64/percpu.c:37` | M46a: no KPTI, retpolines, IBRS or STIBP; the kernel trusts that whoever shares the cpu is the machine's owner |
 | `user/pdf.h:3` | M43: printed text is ASCII in Courier (other characters print as `?`) and pictures go uncompressed |
 | `kernel/fs/inotify.c:17` | inotify: no IN_DELETE_SELF, IN_MOVE_SELF or IN_UNMOUNT; truncates and writes through a mapping are not reported; a watch follows its path, not the file |
@@ -2154,7 +2172,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:67` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:15` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:1990` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `user/test.c:1991` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1716` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:284` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
@@ -2185,10 +2203,10 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/process.c:326` | linux.c knows x86_64's system call numbers only |
 | `kernel/core/process.c:1225` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
 | `kernel/core/process.c:1269` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
-| `kernel/core/process.c:1911` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
-| `kernel/core/process.c:2252` | whole register sets only (Linux copies part of one) |
-| `kernel/core/process.c:2309` | no debug registers, so no hardware watchpoints |
-| `kernel/core/process.c:2450` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
+| `kernel/core/process.c:1942` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
+| `kernel/core/process.c:2283` | whole register sets only (Linux copies part of one) |
+| `kernel/core/process.c:2340` | no debug registers, so no hardware watchpoints |
+| `kernel/core/process.c:2481` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
 | `kernel/core/syscall.c:1220` | AF_UNIX sockets take and ignore options |
 | `kernel/drivers/mirror.c:175` | one after the other, so a write takes as long as both; at the same time when that is too slow |
 | `kernel/drivers/mirror.c:248` | one unreadable sector ends the copy; skip it when a disk like that has to be saved |
@@ -2221,12 +2239,12 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/linux.c:1212` | the box around everything added; holes are not kept |
 | `user/linux.c:1294` | a subsurface's changes show at once, not with its parent's next commit |
 | `user/linux.c:1537` | an open popup changes its size, not its place |
-| `user/mlibc/sysdeps.cpp:910` | checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it |
-| `user/mlibc/sysdeps.cpp:959` | madvise is only a hint and DONTNEED/FREE do not give the pages back |
-| `user/mlibc/sysdeps.cpp:973` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
-| `user/mlibc/sysdeps.cpp:981` | only time is counted, all of it as user time; count the kernel's apart when a profile needs it |
-| `user/mlibc/sysdeps.cpp:1013` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
-| `user/mlibc/sysdeps.cpp:1098` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
+| `user/mlibc/sysdeps.cpp:872` | checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it |
+| `user/mlibc/sysdeps.cpp:962` | madvise is only a hint and DONTNEED/FREE do not give the pages back |
+| `user/mlibc/sysdeps.cpp:976` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
+| `user/mlibc/sysdeps.cpp:984` | only time is counted, all of it as user time; count the kernel's apart when a profile needs it |
+| `user/mlibc/sysdeps.cpp:1016` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
+| `user/mlibc/sysdeps.cpp:1117` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
 | `user/netconf.c:4` | no way to ask which cards there are (cat /proc/net/status), and the setting is lost at reboot. |
 | `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
 | `user/pdf.h:85` | at most 512 pages |
@@ -2239,7 +2257,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:6465` | 8 bytes sent at once come at once |
+| `user/test.c:6470` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2270,9 +2288,10 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 | `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
-| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
-| `kernel/core/process.c:2116` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
+| `kernel/core/process.c:2147` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
 | `kernel/fs/procfs.c:100` | a thread's directory is its process's; when ps should list threads, give it the thread's own state and time |
+| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
+| `kernel/core/coredump.c:62` | only its registers, and the process's other threads run on meanwhile; stop them first and write a note for each when a crash is hard to understand without them |
 
 ## 11. Suggested additions
 

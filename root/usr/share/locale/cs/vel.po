@@ -1535,3 +1535,87 @@ msgstr "Strana %d z %d"
 
 msgid "This document can't be read."
 msgstr "Tento dokument nelze přečíst."
+
+msgid "Virtual machines"
+msgstr "Virtuální počítače"
+
+msgid "New makes a virtual machine: a computer in a window, with a disk of its own."
+msgstr "Tlačítko Nový vytvoří virtuální počítač: počítač v okně, s vlastním diskem."
+
+msgid "Its configuration is gone."
+msgstr "Jeho nastavení zmizelo."
+
+msgid "%d MB of memory, processors: %d, %s"
+msgstr "Paměť %d MB, procesory: %d, %s"
+
+msgid "Running"
+msgstr "Běží"
+
+msgid "Turned off"
+msgstr "Vypnutý"
+
+msgid "Disc: "
+msgstr "Disk: "
+
+msgid "It is running already."
+msgstr "Už běží."
+
+msgid "Turn off"
+msgstr "Vypnout"
+
+msgid "Turn it off as if the plug was pulled? What it has not saved is lost."
+msgstr "Vypnout jako vytažením ze zásuvky? Co není uložené, se ztratí."
+
+msgid "Turn it off first."
+msgstr "Nejdřív ho vypněte."
+
+msgid "Delete %s and everything on its disk?"
+msgstr "Smazat %s a vše na jeho disku?"
+
+msgid "Choose a disc image"
+msgstr "Vyberte obraz disku"
+
+msgid "New virtual machine"
+msgstr "Nový virtuální počítač"
+
+msgid "A name has letters, digits, dots and dashes, and no spaces."
+msgstr "Název má písmena bez diakritiky, číslice, tečky a pomlčky, bez mezer."
+
+msgid "It could not be made: is there one with this name, or is the disk full?"
+msgstr "Nešlo ho vytvořit: neexistuje už stejný název, nebo není plný disk?"
+
+msgid "Processors"
+msgstr "Procesory"
+
+msgid "Disk, at most"
+msgstr "Disk, nejvýše"
+
+msgid "UEFI instead of BIOS"
+msgstr "UEFI místo BIOSu"
+
+msgid "Disc to install from"
+msgstr "Instalační disk"
+
+msgid "Choose…"
+msgstr "Vybrat…"
+
+msgid "Create"
+msgstr "Vytvořit"
+
+msgid "New…"
+msgstr "Nový…"
+
+msgid "Start"
+msgstr "Spustit"
+
+msgid "Turn off…"
+msgstr "Vypnout…"
+
+msgid "Disc…"
+msgstr "Disk…"
+
+msgid "Puts a disc image in, or takes it out; it counts from the next start"
+msgstr "Vloží obraz disku, nebo ho vyjme; platí od příštího spuštění"
+
+msgid "It did not start"
+msgstr "Nespustil se"

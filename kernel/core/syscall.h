@@ -162,6 +162,11 @@
 #define SYS_CPU_TIME    124 // cpu_time(who): nanoseconds on a cpu; who 0: this process, -1: the children it waited for
 #define SYS_PPOLL       125 // ppoll(fds, n, timeout ms, mask): poll with these signals blocked (bit n: signal n) while it waits
 #define SYS_MSYNC       126 // msync(addr, len): what was written to a file shared in memory is in the file when this returns
+#define SYS_SIGALTSTACK 127 // sigaltstack(const stack_t *new or NULL, stack_t *old or NULL): Linux's struct, one a thread
+#define SYS_SIGWAIT     128 // sigwait(set, ns): takes a pending signal of set (bit n: signal n), blocked or not; waits ns at most, -1: for ever
+#define SYS_TIMERFD     129 // timerfd(clock, flags: SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC) -> fd that polls readable when it ran out; 129 to 131 as Linux's
+#define SYS_TIMERFD_SET 130 // timerfd_set(fd, flags (1: a point in time), const struct itimerspec *new, struct itimerspec *old or NULL)
+#define SYS_TIMERFD_GET 131 // timerfd_get(fd, struct itimerspec *left)
 #define SYS_STATFS      122 // statfs(path or NULL, fd, int64_t out[16]): Linux's struct statfs, how full the file system is
 #define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data

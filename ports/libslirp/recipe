@@ -1,0 +1,12 @@
+# libslirp (M52a): a TCP/IP network inside a program, on the glib port: a virtual machine's network without any rights.
+version=4.9.1-1
+desc="libslirp, user-mode networking (static)"
+url=https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.1/libslirp-v4.9.1.tar.gz
+sha256=7c7928eacaad5e5436bc5b1ac799eb0f5dd93b996c7773852a77ebacf800fdef
+
+build() {
+	sh $VELOS_REPO/tools/meson-cross.sh cross $PWD/../.. glib libffi pcre2 libiconv
+	[ -e out/build.ninja ] || meson setup out $tree --cross-file cross --prefix /usr --libdir lib --buildtype release -Ddefault_library=static > configure.out || { tail -20 configure.out; exit 1; }
+	ninja -C out > make.log || { grep -m30 "error" make.log; exit 1; }
+	meson install -C out --quiet
+}

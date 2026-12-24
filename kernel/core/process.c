@@ -1066,7 +1066,7 @@ static void send_signal(struct process *p, int sig)
     // out of a blocking call, so it can act on it: the first thread that doesn't block it
     for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
     {
-        if (!((__atomic_load_n(&thread_user(t)->blocked, __ATOMIC_RELAXED) >> sig) & 1) || sig == SIGKILL)
+        if (!(((__atomic_load_n(&thread_user(t)->blocked, __ATOMIC_RELAXED) & ~thread_user(t)->sigwait) >> sig) & 1) || sig == SIGKILL)
         {
             thread_wake(t);
             break;
@@ -1645,6 +1645,37 @@ bool signal_pending(void)
 {
     struct process *p = current();
     return p != NULL && (actionable(p) != 0 || zapped(p) || __atomic_load_n(&me()->trace_interrupt, __ATOMIC_ACQUIRE));
+}
+
+int64_t process_sigwait(uint64_t set, uint64_t ns)
+{
+    struct process *p = current();
+    struct thread_user *u = me();
+    struct waitq wq = { 0 };
+    uint64_t now = timer_ns(), deadline = ns > UINT64_MAX - now ? UINT64_MAX : now + ns;
+    int64_t result = 0;
+    set &= SIG_VALID & ~UNBLOCKABLE;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    u->sigwait = set;
+    while (result == 0)
+    {
+        uint64_t mine = __atomic_load_n(&u->pending, __ATOMIC_ACQUIRE) & set, all = __atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & set;
+        if (mine != 0 || all != 0)
+        {
+            uint64_t bit = 1ULL << __builtin_ctzll(mine != 0 ? mine : all);
+            if (__atomic_fetch_and(mine != 0 ? &u->pending : &p->pending, ~bit, __ATOMIC_ACQ_REL) & bit) // else a thread took it just now
+                result = __builtin_ctzll(bit);
+        }
+        else if (signal_pending())
+            result = -EINTR;
+        else if (timer_ns() >= deadline)
+            result = -EAGAIN;
+        else
+            wait_on_until(&wq, &process_lock, deadline);
+    }
+    u->sigwait = 0;
+    spin_unlock_irqrestore(&process_lock, flags);
+    return result;
 }
 
 // what push_signal_frame does for either kind of program: the frame's siginfo, and the state the handler runs in

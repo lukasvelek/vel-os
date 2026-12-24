@@ -1533,3 +1533,87 @@ msgstr "עמוד %d מתוך %d"
 
 msgid "This document can't be read."
 msgstr "לא ניתן לקרוא את המסמך."
+
+msgid "Virtual machines"
+msgstr "מכונות וירטואליות"
+
+msgid "New makes a virtual machine: a computer in a window, with a disk of its own."
+msgstr "הכפתור חדש יוצר מכונה וירטואלית: מחשב בתוך חלון, עם דיסק משלו."
+
+msgid "Its configuration is gone."
+msgstr "ההגדרות שלה נעלמו."
+
+msgid "%d MB of memory, processors: %d, %s"
+msgstr "זיכרון %d MB, מעבדים: %d, %s"
+
+msgid "Running"
+msgstr "פועלת"
+
+msgid "Turned off"
+msgstr "כבויה"
+
+msgid "Disc: "
+msgstr "תקליטור: "
+
+msgid "It is running already."
+msgstr "היא כבר פועלת."
+
+msgid "Turn off"
+msgstr "כיבוי"
+
+msgid "Turn it off as if the plug was pulled? What it has not saved is lost."
+msgstr "לכבות כאילו נותק החשמל? מה שלא נשמר יאבד."
+
+msgid "Turn it off first."
+msgstr "יש לכבות אותה קודם."
+
+msgid "Delete %s and everything on its disk?"
+msgstr "למחוק את %s ואת כל מה שבדיסק שלה?"
+
+msgid "Choose a disc image"
+msgstr "בחירת תמונת תקליטור"
+
+msgid "New virtual machine"
+msgstr "מכונה וירטואלית חדשה"
+
+msgid "A name has letters, digits, dots and dashes, and no spaces."
+msgstr "שם מכיל אותיות לטיניות, ספרות, נקודות ומקפים, בלי רווחים."
+
+msgid "It could not be made: is there one with this name, or is the disk full?"
+msgstr "לא ניתן ליצור: האם כבר יש אחת בשם זה, או שהדיסק מלא?"
+
+msgid "Processors"
+msgstr "מעבדים"
+
+msgid "Disk, at most"
+msgstr "דיסק, לכל היותר"
+
+msgid "UEFI instead of BIOS"
+msgstr "UEFI במקום BIOS"
+
+msgid "Disc to install from"
+msgstr "תקליטור להתקנה"
+
+msgid "Choose…"
+msgstr "בחירה…"
+
+msgid "Create"
+msgstr "יצירה"
+
+msgid "New…"
+msgstr "חדש…"
+
+msgid "Start"
+msgstr "הפעלה"
+
+msgid "Turn off…"
+msgstr "כיבוי…"
+
+msgid "Disc…"
+msgstr "תקליטור…"
+
+msgid "Puts a disc image in, or takes it out; it counts from the next start"
+msgstr "מכניס תמונת תקליטור או מוציא אותה; תקף מההפעלה הבאה"
+
+msgid "It did not start"
+msgstr "היא לא הופעלה"
