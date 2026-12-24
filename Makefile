@@ -234,18 +234,22 @@ PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings a
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
 PORTS := $(or $(PORTS_$(ARCH)),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe)))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
+# built only when asked for (make test-rust, make repo RUST=1): it takes hours, and is too big for the image
+EXTRA_PORTS := rust
+REPO_EXTRA := $(if $(RUST),rust)
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 
 .SECONDEXPANSION: # $$* below: a port is rebuilt when anything in its directory changes
 # mlibc only has to exist (order-only): ports link libc.so, so a libc change reaches them at run time,
 # and rebuilding every port (LLVM: an hour) for each change of syscall.h is too slow. Deleting a
 # port's installed stamp rebuilds it against the new libc anyway.
-$(PORT_STAMPS): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
+$(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) $(PORT_ENV) \
 		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root)
 	touch $@
 
+$(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
 $(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed
@@ -290,7 +294,7 @@ VUPDATE_SIGN_KEY ?= $(B)/vupdate.key
 VPKG_REPO ?= http://10.0.2.100/repo
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
-$(PACKAGES): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh
+$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh
 	sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
 
 $(VPKG_KEY) $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY):
@@ -308,8 +312,8 @@ $(B)/vpkg.pub: $(VPKG_KEY)
 	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
 
 .PHONY: repo
-repo: $(PACKAGES) $(VPKG_KEY) $(B)/vpkg-keys/keys $(B)/kernel.elf
-	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(PORTS:%=$(B)/ports/%/pkg)
+repo: $(PACKAGES) $(REPO_EXTRA:%=$(B)/ports/%/pkg/.PKGINFO) $(VPKG_KEY) $(B)/vpkg-keys/keys $(B)/kernel.elf
+	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(patsubst %,$(B)/ports/%/pkg,$(PORTS) $(REPO_EXTRA))
 	sh tools/update.sh $(VUPDATE_SIGN_KEY) $(B)/repo/update $(B)/kernel.elf $$(git rev-list --count HEAD) $(B)/vpkg-keys
 
 .SECONDARY: # keep the user .o files make sees as intermediate
@@ -557,7 +561,10 @@ test-headless: $(B)/vel-os.img
 test-mirror: $(B)/vel-os.img
 	@sh tools/mirror-test.sh $(B)/vel-os.img $(OVMF)
 
-.PHONY: test-vnc test-seat test-rdp
+.PHONY: test-vnc test-seat test-rdp test-rust
+test-rust: $(B)/vel-os.img $(B)/ports/rust/installed # M35b: rustc and cargo at work on VEL OS
+	sh tools/rust-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/rust/root
+
 test-rdp: $(B)/vel-os.img
 	sh tools/rdp-test.sh $(B)/vel-os.img $(OVMF)
 

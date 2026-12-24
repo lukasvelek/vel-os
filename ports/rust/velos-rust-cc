@@ -1,0 +1,6 @@
+#!/bin/dash
+# rustc's linker on VEL OS: cc, without the libraries that Linux has apart from libc and with libvelos_rust (ports/rust/shim.c)
+for a; do shift
+	case $a in -lgcc_s|-lgcc|-lutil|-lrt|-lpthread|-ldl) ;; -lstdc++) set -- "$@" -lc++ -lc++abi ;; *) set -- "$@" "$a" ;; esac
+done
+exec cc "$@" -lvelos_rust

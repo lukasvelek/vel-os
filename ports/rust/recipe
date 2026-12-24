@@ -1,0 +1,106 @@
+# Rust (M35b): rustc with its std, and cargo, for VEL OS. Built with the prebuilt Rust for Linux: it makes a compiler that
+# knows the target x86_64-unknown-velos (velos.rs), and that one builds the compiler which runs on VEL OS, with rustc's own
+# LLVM. An hour or more. Not in the image,
+# only a package (make repo RUST=1, then vpkg install rust); make test-rust tries it.
+version=1.90.0-1
+desc="rustc and cargo, the Rust compiler and package manager"
+url=https://static.rust-lang.org/dist/rustc-1.90.0-src.tar.xz
+sha256=6bfeaddd90ffda2f063492b092bfed925c4b8c701579baf4b1316e021470daac
+host=https://static.rust-lang.org/dist/rust-1.90.0-x86_64-unknown-linux-gnu.tar.xz
+host_sha256=bff8974f2d3ee6c0e6ac926b533f65bbdd3697d2c2b925bdae5f45b9eed10a67
+
+build() {
+	b=$PWD llvm=$PWD/../../llvm ssl=$PWD/../../openssl/root/usr
+	if [ ! -x tc/bin/cargo ]; then
+		[ -f host.tar.xz ] || curl -fL -o host.tar.xz $host
+		echo "$host_sha256  host.tar.xz" | sha256sum -c --quiet
+		mkdir -p host && tar -xf host.tar.xz -C host --strip-components=1
+		sh host/install.sh --prefix=$b/tc --disable-ldconfig --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu
+	fi
+
+	# libc++ from the llvm port, but with the exceptions' thread storage built for shared libraries too: librustc_driver.so is one
+	mkdir -p cxx/lib && ln -sfn $llvm/build/cxx/include cxx/include && cp $llvm/build/cxx/lib/*.a cxx/lib/
+	storage=$(ninja -C $llvm/build/runtimes -t targets all | grep -o '^[^:]*cxa_exception_storage.cpp.o' | head -1)
+	cmd=$(ninja -C $llvm/build/runtimes -t commands $storage | grep cxa_exception_storage.cpp | tail -1)
+	(cd $llvm/build/runtimes && sh -c "$(echo "$cmd" | sed "s| -o [^ ]*| -fPIC -o $b/cxa_exception_storage.cpp.o|")")
+	ar r cxx/lib/libc++abi.a cxa_exception_storage.cpp.o
+
+	# what std expects of libc and mlibc lacks (shim.c), and the commands rustc's build calls
+	mkdir -p bin lib
+	velos-cc -O2 -isystem $VELOS_REPO/kernel -c $ports/shim.c -o shim.o
+	rm -f lib/libvelos_rust.a && ar rcs lib/libvelos_rust.a shim.o
+	cc=$(command -v velos-cc)
+	for t in cc c++; do
+		printf '#!/bin/sh\nexport VELOS_SYSROOT=%s VELOS_CXX_ROOT=%s%s\nexec sh %s -I%s "$@"\n' \
+			$VELOS_SYSROOT $b/cxx "$([ $t = cc ] || echo ' VELOS_CXX=1')" $cc $llvm/recipe/include > bin/velos-$t
+	done
+	sed "s|^exec .*|exec $b/bin/velos-cc \"\$@\" -L$b/cxx/lib -L$b/lib -lvelos_rust|; s|^#!.*|#!/bin/sh|" $ports/velos-rust-cc > bin/velos-rust-cc
+	chmod +x bin/*
+
+	cd $tree
+	targets=compiler/rustc_target/src/spec
+	cp $ports/x86_64_unknown_velos.rs $targets/targets/
+	grep -q x86_64_unknown_velos $targets/mod.rs || sed -i 's|^    ("x86_64-unknown-linux-musl", x86_64_unknown_linux_musl),|&\n    ("x86_64-unknown-velos", x86_64_unknown_velos),|' $targets/mod.rs
+	[ -f $b/patched ] || { sh $ports/patch.sh $PWD/vendor/libc-0.2.174 && touch $b/patched; }
+	cat > bootstrap.toml <<C
+change-id = "ignore"
+[llvm]
+download-ci-llvm = false
+targets = "X86"
+experimental-targets = ""
+ninja = true
+link-shared = false
+libzstd = false
+[llvm.build-config]
+CMAKE_SYSTEM_NAME = "Linux"
+[build]
+build = "x86_64-unknown-linux-gnu"
+host = ["x86_64-unknown-velos"]
+target = ["x86_64-unknown-velos"]
+rustc = "$b/tc/bin/rustc"
+cargo = "$b/tc/bin/cargo"
+vendor = true
+docs = false
+extended = true
+tools = ["cargo"]
+submodules = false
+[install]
+prefix = "/usr"
+sysconfdir = "/etc"
+[rust]
+channel = "stable"
+lto = "off"
+debug = false
+codegen-units = 16
+rpath = false
+llvm-tools = false
+lld = false
+[target.x86_64-unknown-velos]
+cc = "$b/bin/velos-cc"
+cxx = "$b/bin/velos-c++"
+ar = "/usr/bin/ar"
+ranlib = "/usr/bin/ranlib"
+linker = "$b/bin/velos-rust-cc"
+llvm-libunwind = "system"
+crt-static = false
+C
+	export BOOTSTRAP_SKIP_TARGET_SANITY=1 PATH=$b/bin:$PATH
+	export X86_64_UNKNOWN_VELOS_OPENSSL_DIR=$ssl X86_64_UNKNOWN_VELOS_OPENSSL_STATIC=1
+	# rustix would make Linux's system calls itself; mlibc's functions make VEL OS's
+	export CARGO_TARGET_X86_64_UNKNOWN_VELOS_RUSTFLAGS="--cfg rustix_use_libc" RUSTFLAGS_NOT_BOOTSTRAP="--cfg rustix_use_libc"
+	out=$DESTDIR
+	unset DESTDIR # x.py's own LLVM install would follow it
+	python3 x.py build --stage 2 -j $JOBS compiler library cargo
+	DESTDIR=$out python3 x.py install --stage 2 -j $JOBS compiler library cargo
+
+	# macros that only the compiler's own build used, and scripts for debuggers VEL OS has not got
+	find $out/usr/lib -maxdepth 1 -name '*.so' ! -name 'librustc_driver-*' -delete
+	find $out/usr/bin -name 'rust-*' -delete
+	find $out/usr -name '*.so' -exec strip --strip-debug {} +
+	strip --strip-debug $out/usr/bin/cargo
+
+	# for linking on VEL OS: what bin/velos-rust-cc does here
+	mkdir -p $out/usr/lib
+	cp $ports/velos-rust-cc $out/usr/bin/velos-rust-cc && chmod +x $out/usr/bin/velos-rust-cc
+	cp $b/lib/libvelos_rust.a $b/cxx/lib/libunwind.a $out/usr/lib/
+}
