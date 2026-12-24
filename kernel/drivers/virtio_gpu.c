@@ -3,6 +3,7 @@
 #include "arch/cpu.h"
 #include "drivers/pci.h"
 #include "drivers/virtio.h"
+#include "drivers/virtio_gpu.h"
 #include "drivers/console.h"
 #include "drivers/timer.h"
 #include "core/kprintf.h"
@@ -12,11 +13,11 @@
 #include "core/syscall.h"
 #include "lib/string.h"
 
-// virtio-gpu (1af4:1050; QEMU: virtio-vga or virtio-gpu-pci), 2D only. The firmware's mode
+// virtio-gpu (1af4:1050; QEMU: virtio-vga or virtio-gpu-pci): the screen, in 2D; programs' 3D is virtio_gpu3d.c's. The firmware's mode
 // stays: one resource whose backing is the boot framebuffer's own memory, shown on scanout 0,
 // so the console and /dev/fb0 draw as before. A thread sends the rows screen_changed reported
 // to the host every 16 ms. One command at a time, on the control queue, all from that thread (the
-// others ask it: a new mode, the cursor's image). The cursor queue carries the hardware pointer (M28e).
+// others ask it: a new mode, the cursor's image) and /dev/gpu's programs, in turns (queue_lock). The cursor queue carries the hardware pointer (M28e).
 // shortcut: only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory)
 
 #define QSIZE          16
@@ -28,7 +29,6 @@
 #define CMD_RESOURCE_FLUSH          0x0104
 #define CMD_TRANSFER_TO_HOST_2D     0x0105
 #define CMD_RESOURCE_ATTACH_BACKING 0x0106
-#define RESP_OK_NODATA              0x1100
 #define FORMAT_B8G8R8X8             2   // the framebuffer's 32-bit xRGB, little endian
 #define RESOURCE                    1
 #define CURSOR_RESOURCE             2
@@ -36,7 +36,6 @@
 #define CMD_UPDATE_CURSOR           0x0300
 #define CMD_MOVE_CURSOR             0x0301
 
-struct hdr  { uint32_t type, flags; uint64_t fence; uint32_t ctx; uint8_t ring, pad[3]; };
 struct rect { uint32_t x, y, w, h; };
 
 static struct {
@@ -70,6 +69,7 @@ static bool cursor_have;                   // an image has been sent
 static bool cursor_shown;
 static int32_t cursor_x, cursor_y;
 static bool cursor_moved;                  // the device has not seen cursor_x, cursor_y yet
+static struct mutex queue_lock = MUTEX_INIT; // the control queue and its page: a command and its answer
 static bool panicking; // panic(): interrupts are off and the other cpus stopped, so poll, and take no lock
 
 void screen_changed(uint32_t y0, uint32_t y1)
@@ -96,14 +96,16 @@ static void gpu_irq(void)
     spin_unlock(&gpu.lock);
 }
 
-// sends the len-byte command at OFF_CMD and waits for its answer; true if the device said OK
-static bool command(uint32_t len)
+// Sends the len-byte command at OFF_CMD, and data_len bytes at data_phys if there are any, and waits for the answer (at most
+// resp_len bytes, at OFF_RESP): its type. queue_lock held, but not in a panic
+static uint32_t send(uint32_t len, uint64_t data_phys, uint32_t data_len, uint32_t resp_len)
 {
-    struct hdr *resp = (struct hdr *)(gpu.ring + OFF_RESP);
+    struct gpu_hdr *resp = (struct gpu_hdr *)(gpu.ring + OFF_RESP);
     resp->type = 0;
     volatile struct virtq_desc *desc = (volatile struct virtq_desc *)gpu.ring;
-    desc[0] = (struct virtq_desc){ gpu.ring_phys + OFF_CMD, len, VIRTQ_DESC_NEXT, 1 };
-    desc[1] = (struct virtq_desc){ gpu.ring_phys + OFF_RESP, sizeof(struct hdr), VIRTQ_DESC_WRITE, 0 };
+    desc[0] = (struct virtq_desc){ gpu.ring_phys + OFF_CMD, len, VIRTQ_DESC_NEXT, data_len > 0 ? 2 : 1 };
+    desc[1] = (struct virtq_desc){ gpu.ring_phys + OFF_RESP, resp_len, VIRTQ_DESC_WRITE, 0 };
+    desc[2] = (struct virtq_desc){ data_phys, data_len, VIRTQ_DESC_NEXT, 1 };
 
     uint64_t flags = panicking ? 0 : spin_lock_irqsave(&gpu.lock); // a stopped cpu may hold it
     gpu.done = false;
@@ -116,24 +118,39 @@ static bool command(uint32_t len)
     {
         for (uint64_t spin = 0; spin < 100000000 && *virtq_used_idx(gpu.ring) != gpu.avail_idx; spin++)
             cpu_relax();
-        return resp->type == RESP_OK_NODATA;
+        return resp->type;
     }
     while (!gpu.done)
         wait_on(&gpu.wq, &gpu.lock);
     spin_unlock_irqrestore(&gpu.lock, flags);
-    return resp->type == RESP_OK_NODATA;
+    return resp->type;
 }
 
-#define CMD(type, ...) ({ __typeof__(type) *c_ = (void *)(gpu.ring + OFF_CMD); *c_ = (type){ __VA_ARGS__ }; command(sizeof(*c_)); })
+static bool command(uint32_t len) { return send(len, 0, 0, sizeof(struct gpu_hdr)) == GPU_OK_NODATA; }
 
-struct create   { struct hdr h; uint32_t resource, format, width, height; };
-struct attach   { struct hdr h; uint32_t resource, entries; uint64_t addr; uint32_t len, pad; };
-struct scanout  { struct hdr h; struct rect r; uint32_t scanout, resource; };
-struct transfer { struct hdr h; struct rect r; uint64_t offset; uint32_t resource, pad; };
-struct flush    { struct hdr h; struct rect r; uint32_t resource, pad; };
+uint32_t gpu_command(const void *cmd, uint32_t len, uint64_t data_phys, uint32_t data_len, void *resp, uint32_t resp_len)
+{
+    kassert(len <= OFF_RESP - OFF_CMD && resp_len <= GPU_RESP_MAX);
+    mutex_lock(&queue_lock);
+    memcpy(gpu.ring + OFF_CMD, cmd, len);
+    uint32_t type = send(len, data_phys, data_len, resp_len > sizeof(struct gpu_hdr) ? resp_len : sizeof(struct gpu_hdr));
+    if (resp != NULL)
+        memcpy(resp, gpu.ring + OFF_RESP, resp_len);
+    mutex_unlock(&queue_lock);
+    return type;
+}
 
-struct attach4  { struct hdr h; uint32_t resource, entries; struct { uint64_t addr; uint32_t len, pad; } e[4]; };
-struct cursor_cmd { struct hdr h; struct { uint32_t scanout, x, y, pad; } pos; uint32_t resource, hot_x, hot_y, pad; };
+#define CMD(type, ...) ({ if (!panicking) mutex_lock(&queue_lock); __typeof__(type) *c_ = (void *)(gpu.ring + OFF_CMD); *c_ = (type){ __VA_ARGS__ }; \
+                          bool ok_ = command(sizeof(*c_)); if (!panicking) mutex_unlock(&queue_lock); ok_; })
+
+struct create   { struct gpu_hdr h; uint32_t resource, format, width, height; };
+struct attach   { struct gpu_hdr h; uint32_t resource, entries; uint64_t addr; uint32_t len, pad; };
+struct scanout  { struct gpu_hdr h; struct rect r; uint32_t scanout, resource; };
+struct transfer { struct gpu_hdr h; struct rect r; uint64_t offset; uint32_t resource, pad; };
+struct flush    { struct gpu_hdr h; struct rect r; uint32_t resource, pad; };
+
+struct attach4  { struct gpu_hdr h; uint32_t resource, entries; struct { uint64_t addr; uint32_t len, pad; } e[4]; };
+struct cursor_cmd { struct gpu_hdr h; struct { uint32_t scanout, x, y, pad; } pos; uint32_t resource, hot_x, hot_y, pad; };
 
 // sends a cursor command if the device has taken the last; false if it is still busy (the caller
 // tries again later: cursor_moved stays set). The queue's answer is nothing, so there is nothing to wait for.
@@ -311,7 +328,10 @@ static int gpu_probe(struct pci_device *pd)
         make_framebuffer();
     struct limine_framebuffer *fb = console_framebuffer();
     struct virtio vio;
-    if (fb == NULL || fb->bpp != 32 || running || virtio_start(pd, &vio, 0) < 0 || pci_enable_irq(pd, gpu_irq) < 0)
+    if (fb == NULL || fb->bpp != 32 || running)
+        return -1;
+    bool has_3d = virtio_start(pd, &vio, 1) == 0; // VIRTIO_GPU_F_VIRGL (QEMU: virtio-vga-gl or virtio-gpu-gl-pci)
+    if ((!has_3d && virtio_start(pd, &vio, 0) < 0) || pci_enable_irq(pd, gpu_irq) < 0)
         return -1;
 
     gpu.ring_phys = pmm_alloc();
@@ -355,6 +375,8 @@ static int gpu_probe(struct pci_device *pd)
     screen_changed(0, gpu.height);
     thread_create("gpu-flush", flush_thread, NULL, 0);
     kprintf("virtio-gpu: showing the %ux%u framebuffer%s\n", gpu.width, gpu.height, gpu.cnotify ? ", hardware cursor" : "");
+    if (has_3d)
+        gpu3d_init(*(volatile uint32_t *)(vio.device + 12)); // num_capsets
     return 0;
 }
 

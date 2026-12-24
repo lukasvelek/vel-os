@@ -35,7 +35,9 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-powercut` | M45c: boots `build/vel-os.img` with `powercut` (`/bin/test --powercut` writes, renames and removes files in `/root/powercut`), kills QEMU after 5 s of it, boots again with `powercheck`: the root must mount with its journal (replayed if a transaction was cut) and no complaint, the files must read back, and Linux's `e2fsck -fn` must find the root clean (tools/powercut-test.sh) |
 | `make test-aarch64`, `make run-aarch64` | builds everything for 64-bit ARM under `build/aarch64` and tests it, or opens it in a window, on QEMU's `virt` machine (needs `qemu-system-arm` and `qemu-efi-aarch64`; the llvm port's sources must be there). `make ARCH=aarch64 <target>` builds any one file |
 | `make test-rust` | M35b: builds the rust port (hours the first time) and has rustc and cargo compile programs on VEL OS, on a copy of the image with a larger root |
-| `make test-swift` | M49a: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test`, and runs that on VEL OS |
+| `make test-gpu` | M40a: builds the mesa port (about 10 minutes the first time; needs `python3-mako` and `python3-yaml`) and runs OpenGL programs on VEL OS, on the host's OpenGL and on llvmpipe |
+| `make run GL=1` | `make run` with 3D for VEL OS's programs, on the host's OpenGL |
+| `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the Swift calculator, and runs them on VEL OS |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
 | `make test-vnc` | M55b: logs in to the desktop over VNC through an SSH tunnel, types, resizes, reconnects, logs out (tools/vnc-test.sh). Pictures in `build/vnc.d`. Two minutes without KVM; needs OpenSSH's clients and Python |
@@ -483,6 +485,18 @@ Name.app SEED` (on VEL OS) packs and signs it. In `Name.app/`:
   updates are), `permissions=`: `network` (sockets) and `files` (the user's files; without it the app gets only those chosen in
   the file dialog or opened with it). Its own files belong in `~/.config/<id>` and `~/.cache/<id>`.
 - `share/background.png` (480 x 200): behind the icon in the installer's window. `share/locale/LANG/vel.po`: its texts.
+
+### Write a program in Swift
+
+`make test-swift` builds the Swift SDK (`ports/swift`). With it, on the build host, a Swift package becomes a VEL OS program:
+
+```sh
+S=$PWD/build/ports/swift/build
+$S/tool/usr/bin/swift build --package-path user/swift/Calculator --swift-sdks-path $S/sdk --swift-sdk velos -c release
+```
+
+A program with windows depends on the package `user/swift/VelUI` (the calculator's `Package.swift` shows how). For the dock and
+the launcher, make a bundle of it as above, from a folder with the program in `bin/`, and copy that to `/Applications`.
 
 ## 7. Workflow
 

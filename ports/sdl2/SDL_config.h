@@ -1,5 +1,5 @@
 // SDL's configuration for VEL OS (replaces include/SDL_config.h in the build's copy of the headers):
-// SDL_config_minimal.h's set (no joysticks or shared objects) plus the C library, the unix
+// SDL_config_minimal.h's set (no joysticks) plus the C library, the unix
 // timer, SDL_velosvideo.c as the video driver and SDL_velosaudio.c as the audio one.
 #ifndef SDL_config_h_
 #define SDL_config_h_
@@ -42,7 +42,10 @@
 #define SDL_HAPTIC_DISABLED 1
 #define SDL_HIDAPI_DISABLED 1
 #define SDL_SENSOR_DISABLED 1
-#define SDL_LOADSO_DISABLED 1
+#define SDL_LOADSO_DLOPEN 1     // libEGL.so.1 (M40a)
+#define SDL_VIDEO_OPENGL 1      // through EGL, if the mesa port is there: found when a program asks for it
+#define SDL_VIDEO_OPENGL_ES2 1
+#define SDL_VIDEO_OPENGL_EGL 1
 #define SDL_THREAD_PTHREAD 1    // threads since M26b (mlibc's pthreads)
 #define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1
 #define SDL_TIMER_UNIX 1

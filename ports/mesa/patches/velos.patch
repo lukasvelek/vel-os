@@ -1,0 +1,345 @@
+diff --git a/include/EGL/eglvelos.h b/include/EGL/eglvelos.h
+new file mode 100644
+index 0000000..e69de29
+diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
+index 4e4f7c2..50e5a52 100644
+--- a/include/drm-uapi/drm.h
++++ b/include/drm-uapi/drm.h
+@@ -44,7 +44,7 @@ typedef unsigned int drm_handle_t;
+ #else /* One of the BSDs */
+ 
+ #include <stdint.h>
+-#include <sys/ioccom.h>
++#include <sys/ioctl.h>
+ #include <sys/types.h>
+ typedef int8_t   __s8;
+ typedef uint8_t  __u8;
+diff --git a/meson.build b/meson.build
+index 502283f..c6177e8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -311,7 +311,7 @@ with_vdrm = [
+ ].contains(true)
+ 
+ with_dri = false
+-if with_gallium and system_has_kms_drm
++if with_gallium
+   _glx = get_option('glx')
+   _egl = get_option('egl')
+   if _glx == 'dri' or _egl.enabled() or (_glx == 'disabled' and _egl.allowed())
+@@ -585,7 +585,7 @@ if with_vulkan_icd_dir == ''
+   with_vulkan_icd_dir = join_paths(get_option('datadir'), 'vulkan/icd.d')
+ endif
+ 
+-with_dri2 = (with_dri or with_any_vk) and (with_dri_platform == 'drm' or with_dri_platform == 'apple')
++with_dri2 = (with_dri or with_any_vk) and (with_dri_platform == 'drm' or with_dri_platform == 'apple' or host_machine.system() == 'velos')
+ 
+ if with_dri
+   if with_glx == 'disabled' and not with_egl and not with_gbm
+@@ -1015,7 +1015,7 @@ if cc.has_function('fmemopen')
+ endif
+ 
+ # TODO: this is very incomplete
+-if ['linux', 'cygwin', 'gnu', 'freebsd', 'gnu/kfreebsd', 'haiku', 'android', 'managarm'].contains(host_machine.system())
++if ['linux', 'cygwin', 'gnu', 'freebsd', 'gnu/kfreebsd', 'haiku', 'android', 'managarm', 'velos'].contains(host_machine.system())
+   pre_args += '-D_GNU_SOURCE'
+ elif host_machine.system() == 'sunos'
+   pre_args += '-D__EXTENSIONS__'
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index 4e277eb..d841762 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -490,7 +490,9 @@ dri2_add_pbuffer_configs_for_visuals(_EGLDisplay *disp)
+          continue;
+ 
+       dri2_conf = dri2_add_config(disp, dri2_dpy->driver_configs[i],
+-                                  EGL_PBUFFER_BIT, NULL);
++                                  /* VEL OS: windows are 32-bit */
++                                  gl_config->color_format == PIPE_FORMAT_BGRA8888_UNORM || gl_config->color_format == PIPE_FORMAT_BGRX8888_UNORM
++                                     ? EGL_PBUFFER_BIT | EGL_WINDOW_BIT : EGL_PBUFFER_BIT, NULL);
+       if (dri2_conf)
+          format_count[idx]++;
+    }
+diff --git a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+index 8fbb9a6..97badd1 100644
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -41,6 +41,7 @@
+ #include "loader_dri_helper.h"
+ #include "dri_util.h"
+ #include "dri_screen.h"
++#include <velos/egl_window.h>
+ 
+ static struct dri_image *
+ surfaceless_alloc_image(struct dri2_egl_display *dri2_dpy,
+@@ -108,7 +109,8 @@ surfaceless_image_get_buffers(struct dri_drawable *driDrawable, unsigned int for
+ 
+ static _EGLSurface *
+ dri2_surfaceless_create_surface(_EGLDisplay *disp, EGLint type,
+-                                _EGLConfig *conf, const EGLint *attrib_list)
++                                _EGLConfig *conf, const EGLint *attrib_list,
++                                struct velos_egl_window *window)
+ {
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
+    struct dri2_egl_config *dri2_conf = dri2_egl_config(conf);
+@@ -126,9 +128,14 @@ dri2_surfaceless_create_surface(_EGLDisplay *disp, EGLint type,
+    }
+ 
+    if (!dri2_init_surface(&dri2_surf->base, disp, type, conf, attrib_list,
+-                          false, NULL))
++                          false, window))
+       goto cleanup_surface;
+ 
++   if (window) {
++      dri2_surf->base.Width = window->width;
++      dri2_surf->base.Height = window->height;
++   }
++
+    config = dri2_get_dri_config(dri2_conf, type, dri2_surf->base.GLColorspace);
+ 
+    if (!config) {
+@@ -170,11 +177,92 @@ dri2_surfaceless_create_pbuffer_surface(_EGLDisplay *disp, _EGLConfig *conf,
+                                         const EGLint *attrib_list)
+ {
+    return dri2_surfaceless_create_surface(disp, EGL_PBUFFER_BIT, conf,
+-                                          attrib_list);
++                                          attrib_list, NULL);
++}
++
++/* VEL OS: a window is a struct velos_egl_window, whose swap() gets each picture (always the software loader's way: virgl reads
++ * its pictures back too) */
++static _EGLSurface *
++velos_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
++                            void *native_window, const EGLint *attrib_list)
++{
++   return dri2_surfaceless_create_surface(disp, EGL_WINDOW_BIT, conf,
++                                          attrib_list, native_window);
++}
++
++static void
++velos_get_drawable_info(struct dri_drawable *draw, int *x, int *y, int *w,
++                        int *h, void *loaderPrivate)
++{
++   _EGLSurface *surf = loaderPrivate;
++   struct velos_egl_window *window = surf->NativeSurface;
++
++   if (window) {
++      surf->Width = window->width;
++      surf->Height = window->height;
++   }
++   *x = *y = 0;
++   *w = surf->Width;
++   *h = surf->Height;
++}
++
++static void
++velos_put_image2(struct dri_drawable *draw, int op, int x, int y, int w, int h,
++                 int stride, char *data, void *loaderPrivate)
++{
++   _EGLSurface *surf = loaderPrivate;
++   struct velos_egl_window *window = surf->NativeSurface;
++
++   if (window && op == __DRI_SWRAST_IMAGE_OP_SWAP)
++      window->swap(window, data, stride, x, y, MIN2(w, window->width - x), MIN2(h, window->height - y));
++   else if (!window && x == 0 && y == 0)
++      swrast_pbuffer_loader_extension.putImage(draw, op, 0, 0, stride / 4, h, data, loaderPrivate);
++}
++
++static void
++velos_put_image(struct dri_drawable *draw, int op, int x, int y, int w, int h,
++                char *data, void *loaderPrivate)
++{
++   _EGLSurface *surf = loaderPrivate;
++
++   if (surf->NativeSurface)
++      velos_put_image2(draw, op, x, y, w, h, w * 4, data, loaderPrivate);
++   else
++      swrast_pbuffer_loader_extension.putImage(draw, op, x, y, w, h, data, loaderPrivate);
++}
++
++static void
++velos_get_image(struct dri_drawable *read, int x, int y, int w, int h,
++                char *data, void *loaderPrivate)
++{
++   _EGLSurface *surf = loaderPrivate;
++
++   if (surf->NativeSurface)
++      memset(data, 0, (size_t)w * h * 4); /* a window's front picture is wm's: it can't be read */
++   else
++      swrast_pbuffer_loader_extension.getImage(read, x, y, w, h, data, loaderPrivate);
++}
++
++static const __DRIswrastLoaderExtension velos_loader_extension = {
++   .base = {__DRI_SWRAST_LOADER, 2},
++   .getDrawableInfo = velos_get_drawable_info,
++   .putImage = velos_put_image,
++   .getImage = velos_get_image,
++   .putImage2 = velos_put_image2,
++};
++
++static EGLBoolean
++velos_swap_buffers(_EGLDisplay *disp, _EGLSurface *surf)
++{
++   if (surf->NativeSurface)
++      driSwapBuffers(dri2_egl_surface(surf)->dri_drawable);
++   return EGL_TRUE;
+ }
+ 
+ static const struct dri2_egl_display_vtbl dri2_surfaceless_display_vtbl = {
++   .create_window_surface = velos_create_window_surface,
+    .create_pbuffer_surface = dri2_surfaceless_create_pbuffer_surface,
++   .swap_buffers = velos_swap_buffers,
+    .destroy_surface = surfaceless_destroy_surface,
+    .create_image = dri2_create_image_khr,
+    .get_dri_drawable = dri2_surface_get_dri_drawable,
+@@ -211,7 +299,7 @@ static const __DRIextension *image_loader_extensions[] = {
+ };
+ 
+ static const __DRIextension *swrast_loader_extensions[] = {
+-   &swrast_pbuffer_loader_extension.base, &image_loader_extension.base,
++   &velos_loader_extension.base,
+    &image_lookup_extension.base, NULL,
+ };
+ 
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index 76f6e4c..ce33d18 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -1042,8 +1042,7 @@ _eglCreateWindowSurfaceCommon(_EGLDisplay *disp, EGLConfig config,
+    if (native_window == NULL)
+       RETURN_EGL_ERROR(disp, EGL_BAD_NATIVE_WINDOW, EGL_NO_SURFACE);
+ 
+-   if (disp && (disp->Platform == _EGL_PLATFORM_SURFACELESS ||
+-                disp->Platform == _EGL_PLATFORM_DEVICE)) {
++   if (disp && disp->Platform == _EGL_PLATFORM_DEVICE) { /* VEL OS: the surfaceless platform has windows */
+       /* From the EGL_MESA_platform_surfaceless spec (v1):
+        *
+        *    eglCreatePlatformWindowSurface fails when called with a <display>
+diff --git a/src/gallium/auxiliary/target-helpers/sw_helper.h b/src/gallium/auxiliary/target-helpers/sw_helper.h
+index 030f615..2f15984 100644
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -38,19 +38,19 @@ sw_screen_create_named(struct sw_winsys *winsys, const struct pipe_screen_config
+ {
+    struct pipe_screen *screen = NULL;
+ 
++#if defined(GALLIUM_VIRGL)
++   /* VEL OS: the host's GPU through /dev/gpu, if there is one; before llvmpipe unless software is asked for */
++   if (strcmp(driver, "virpipe") == 0 || (!driver[0] && !debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))) {
++      struct virgl_winsys *vws = virgl_vtest_winsys_wrap(winsys);
++      screen = vws ? virgl_create_screen(vws, NULL) : NULL;
++   }
++#endif
++
+ #if defined(GALLIUM_LLVMPIPE)
+    if (screen == NULL && (strcmp(driver, "llvmpipe") == 0 || !driver[0]))
+       screen = llvmpipe_create_screen(winsys);
+ #endif
+ 
+-#if defined(GALLIUM_VIRGL)
+-   if (screen == NULL && strcmp(driver, "virpipe") == 0) {
+-      struct virgl_winsys *vws;
+-      vws = virgl_vtest_winsys_wrap(winsys);
+-      screen = virgl_create_screen(vws, NULL);
+-   }
+-#endif
+-
+ #if defined(GALLIUM_SOFTPIPE)
+    if (screen == NULL && strcmp(driver, "softpipe") == 0)
+       screen = softpipe_create_screen(winsys);
+diff --git a/src/gallium/drivers/virgl/meson.build b/src/gallium/drivers/virgl/meson.build
+index 62a7ac2..82ded45 100644
+--- a/src/gallium/drivers/virgl/meson.build
++++ b/src/gallium/drivers/virgl/meson.build
+@@ -26,7 +26,6 @@ libvirgl = static_library(
+ 
+ virgl_deps = [libvirgl]
+ if not with_platform_windows
+-  virgl_deps += libvirgldrm
+   virgl_deps += libvirglvtest
+ endif
+ 
+diff --git a/src/gallium/drivers/virgl/virgl_context.c b/src/gallium/drivers/virgl/virgl_context.c
+index 5759d6c..7e5267f 100644
+--- a/src/gallium/drivers/virgl/virgl_context.c
++++ b/src/gallium/drivers/virgl/virgl_context.c
+@@ -23,7 +23,6 @@
+ 
+ #include <string.h>
+ #ifndef _WIN32
+-#include <libsync.h>
+ #endif
+ 
+ #include "pipe/p_shader_tokens.h"
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index c26e98e..ec779d3 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -172,7 +172,6 @@ endif
+ if with_gallium_virgl
+   subdir('winsys/virgl/common')
+   if not with_platform_windows
+-    subdir('winsys/virgl/drm')
+     subdir('winsys/virgl/vtest')
+   endif
+   subdir('drivers/virgl')
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+index 5c4bd39..7e91b1e 100644
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -720,6 +720,7 @@ virgl_vtest_winsys_destroy(struct virgl_winsys *vws)
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+ 
+    virgl_resource_cache_flush(&vtws->cache);
++   close(vtws->sock_fd);
+ 
+    mtx_destroy(&vtws->mutex);
+    FREE(vtws);
+@@ -755,7 +756,10 @@ virgl_vtest_winsys_wrap(struct sw_winsys *sws)
+    if (!vtws)
+       return NULL;
+ 
+-   virgl_vtest_connect(vtws);
++   if (virgl_vtest_connect(vtws) < 0) {
++      FREE(vtws);
++      return NULL;
++   }
+    vtws->sws = sws;
+ 
+    virgl_resource_cache_init(&vtws->cache, CACHE_TIMEOUT_USEC,
+@@ -787,7 +791,7 @@ virgl_vtest_winsys_wrap(struct sw_winsys *sws)
+    vtws->base.fence_reference = virgl_fence_reference;
+    vtws->base.supports_fences =  0;
+    vtws->base.supports_encoded_transfers = (vtws->protocol_version >= 2);
+-   vtws->base.supports_coherent = 1;
++   vtws->base.supports_coherent = 0; /* VEL OS: no memory shared with the host */
+ 
+    vtws->base.flush_frontbuffer = virgl_vtest_flush_frontbuffer;
+ 
+diff --git a/src/util/detect_os.h b/src/util/detect_os.h
+index 86286df..55f5354 100644
+--- a/src/util/detect_os.h
++++ b/src/util/detect_os.h
+@@ -86,7 +86,7 @@
+ #define DETECT_OS_POSIX 1
+ #endif
+ 
+-#if defined(__managarm__)
++#if defined(__managarm__) || defined(__velos__) /* both have mlibc */
+ #define DETECT_OS_MANAGARM 1
+ #define DETECT_OS_POSIX 1
+ #endif
+diff --git a/src/util/libsync.h b/src/util/libsync.h
+index 0acf778..aa688b6 100644
+--- a/src/util/libsync.h
++++ b/src/util/libsync.h
+@@ -35,6 +35,9 @@
+ #include <stdint.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
++#ifndef _IOWR
++#define _IOWR(type, nr, size) (3u << 30 | sizeof(size) << 16 | (type) << 8 | (nr))
++#endif
+ #include <unistd.h>
+ #include <stdlib.h>
+ #include <time.h>

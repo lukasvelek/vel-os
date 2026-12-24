@@ -1,0 +1,35 @@
+# Mesa (M40a): OpenGL ES 2 and 3, OpenGL and EGL as shared libraries, on virtio-gpu's 3D (gallium's virgl, through /dev/gpu: gpu.c
+# here takes the place of its vtest socket) or on the cpu (llvmpipe, with the llvm port's libraries). Windows: platform_velos.c.
+# The build host needs python3-mako, python3-yaml, bison and flex.
+version=25.2.5-1
+desc="Mesa, OpenGL ES and EGL"
+url=https://archive.mesa3d.org/mesa-25.2.5.tar.xz
+sha256=bb6243e7a6f525febfa1e6ab50827ca4d4bfdad73812377b0ca9b6c50998b03e
+
+build() {
+	llvm=$PWD/../../llvm/build
+	export VELOS_CXX_ROOT=$llvm/cxx
+	ninja -C $llvm/llvm LLVMMCJIT LLVMExecutionEngine LLVMX86Disassembler LLVMMCDisassembler LLVMCoroutines > llvm.log || { tail -20 llvm.log; exit 1; }
+	mkdir -p tools
+	# the one file of our libc++abi that a shared library can't take as it was built (its thread's variable is a program's)
+	velos-c++ -O2 -w -fPIC -std=c++23 -D_LIBCPP_ENABLE_CXX17_REMOVED_UNEXPECTED_FUNCTIONS -DLIBCXX_BUILDING_LIBCXXABI -D_LIBCXXABI_BUILDING_LIBRARY -I$llvm/../tree/libcxxabi/include -I$llvm/../tree/libcxxabi/src \
+		-I$llvm/../tree/libcxx/src -c $llvm/../tree/libcxxabi/src/cxa_exception_storage.cpp -o tools/cxa.o
+	sed "s|@LLVM@|$llvm/llvm|g; s|@SRC@|$(cd $llvm/../tree && pwd)|g" $ports/llvm-config > tools/llvm-config
+	chmod +x tools/llvm-config
+	[ -e $tree/.velos ] || { patch -s -d $tree -p1 < $ports/patches/velos.patch && touch $tree/.velos; } || exit 1
+	cmp -s $ports/gpu.c $tree/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c || cp $ports/gpu.c $tree/src/gallium/winsys/virgl/vtest/virgl_vtest_socket.c
+	sh $VELOS_REPO/tools/meson-cross.sh cross.in $PWD/../.. zlib expat
+	sed "s|^\[binaries\]|&\nllvm-config = '$PWD/tools/llvm-config'|; s/^c\(pp\)*_args = \['-w', /&'-D__velos__', /; s|^cpp_args = \[|&'-I$llvm/../recipe/include', |; s|^cpp_link_args = \[|&'$PWD/tools/cxa.o', |" cross.in > cross.new
+	cmp -s cross.new cross || { cp cross.new cross; [ ! -e out ] || mv out out.old.$$; } # meson keeps a build's first flags
+	[ -e out/build.ninja ] || meson setup out $tree --cross-file cross --prefix /usr --libdir lib --buildtype release --wrap-mode nodownload \
+		-Dplatforms= -Dgallium-drivers=virgl,llvmpipe,softpipe -Dvulkan-drivers= -Dglx=disabled -Dgbm=disabled -Degl=enabled -Dgles1=disabled \
+		-Dgles2=enabled -Dopengl=true -Dglvnd=disabled -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dlmsensors=disabled \
+		-Dlibunwind=disabled -Dvalgrind=disabled -Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dbuild-tests=false \
+		-Dandroid-libbacktrace=disabled -Dtools= -Dvideo-codecs= > configure.out 2>&1 || { tail -20 configure.out; exit 1; }
+	ninja -C out > make.log || { grep -m30 "error" make.log; exit 1; }
+	meson install -C out --quiet
+	strip $DESTDIR/usr/lib/*.so.?.*.? $DESTDIR/usr/lib/libgallium-*.so
+	ln -sf libGLESv2.so.2 $DESTDIR/usr/lib/libGL.so.1 # SDL opens it for desktop OpenGL, and then asks eglGetProcAddress for the functions
+	velos-cc -O2 -I../../sdl2/root/usr/include/SDL2 -I$tree/include $ports/gears.c ../../sdl2/root/usr/lib/libSDL2.a -o gears
+	mkdir -p $DESTDIR/usr/bin && strip -o $DESTDIR/usr/bin/gears gears
+}

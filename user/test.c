@@ -4537,7 +4537,7 @@ static void use_repo(const char *name)
 
 static void test_vpkg(void)
 {
-    char out[1024], conf[256], motd[512], motd_after[512];
+    char out[4096], conf[256], motd[512], motd_after[512];
     struct stat st;
     read_file("/etc/vpkg.conf", conf, sizeof(conf));
 

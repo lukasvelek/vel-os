@@ -1,6 +1,6 @@
 #!/bin/sh
 # make test-swift (M49a): builds the package tools/swift-test here with the Swift SDK of the swift port, and runs it on VEL OS.
-# So the Swift calculator (user/swift, M49b), which checks its arithmetic. Its window: docs/DEVELOPMENT.md, "Swift".
+# So the Swift calculator (user/swift, M49b), which checks its arithmetic.
 # usage: swift-test.sh <disk image> <OVMF.fd> <the swift port's build directory>
 set -eu
 img=$1 ovmf=$2 port=7964

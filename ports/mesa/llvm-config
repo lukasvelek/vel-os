@@ -1,0 +1,17 @@
+#!/bin/sh
+# What meson asks llvm-config, about the llvm port's build tree (@LLVM@) and sources (@SRC@): it has no llvm-config for the build host.
+for a; do
+	case $a in
+	--version) echo 21.1.8 ;;
+	--cppflags | --cflags | --cxxflags) echo "-I@SRC@/llvm/include -I@LLVM@/include -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS" ;;
+	--includedir) echo @SRC@/llvm/include ;;
+	--ldflags) echo "-L@LLVM@/lib" ;;
+	--libdir) echo @LLVM@/lib ;;
+	--libs) echo $(cd @LLVM@/lib && ls libLLVM*.a | sed 's/^lib/-l/; s/\.a$//') ;;
+	--system-libs) echo ;;
+	--shared-mode) echo static ;;
+	--has-rtti) echo NO ;;
+	--components) echo bitwriter engine mcdisassembler mcjit core executionengine scalaropts transformutils instcombine native coroutines lto ;;
+	--link-static | --link-shared) ;;
+	esac
+done

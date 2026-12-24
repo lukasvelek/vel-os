@@ -112,6 +112,11 @@ $(VUI_LIB): $(VUI_OBJ)
 	ar rcs $@ $(filter %.o,$^)
 $(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
 	cp $< $@
+$(SYSROOT)/include/velos/gpu.h: kernel/drivers/gpu.h $(MLIBC)
+	cp $< $@
+$(SYSROOT)/include/velos/egl_window.h: user/egl_window.h $(MLIBC)
+	cp $< $@
+
 # M37a: the desktop's colours and sizes (user/vui/theme.h) for wm, the panel and other programs, as <velos/theme.h>
 $(SYSROOT)/include/velos/theme.h: user/vui/theme.h $(MLIBC)
 	cp $< $@
@@ -232,9 +237,9 @@ $(B)/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c t
 # Ports are PIE programs linked against libc.so.
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
-# built only when asked for (make test-rust, make repo RUST=1): it takes hours, and is too big for the image
-EXTRA_PORTS := rust swift
-REPO_EXTRA := $(if $(RUST),rust)
+# built only when asked for (make test-rust, test-swift, test-gpu; make repo RUST=1 MESA=1): they take long, or are too big for the image
+EXTRA_PORTS := rust swift mesa
+REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa)
 PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
@@ -251,6 +256,7 @@ $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: 
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
 $(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed $(B)/ports/mandoc/installed $(B)/ports/harfbuzz/installed $(B)/ports/fribidi/installed # libc++; URLSession; its fts; VelUI
+$(B)/ports/mesa/installed: $(SYSROOT)/include/velos/gpu.h $(SYSROOT)/include/velos/egl_window.h $(foreach p,llvm zlib expat sdl2,$(B)/ports/$(p)/installed) # M40a
 $(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed
@@ -283,7 +289,7 @@ $(B)/ports/libtool/installed $(B)/ports/automake/installed: $(B)/ports/autoconf/
 # on SDL get the protocol from its library
 $(SYSROOT)/include/velos/wm.h: user/wm.h | $(MLIBC)
 	cp $< $@
-$(B)/ports/sdl2/installed: $(SYSROOT)/include/velos/wm.h
+$(B)/ports/sdl2/installed: $(SYSROOT)/include/velos/wm.h $(SYSROOT)/include/velos/egl_window.h
 $(PORT_STAMPS): | $(SYSROOT)/include/velos/wm.h
 
 # M25: each port packed (tools/pack.sh) into build/ports/<name>/pkg: its .vpkg, and its .PKGINFO
@@ -436,10 +442,12 @@ $(B)/%.img:
 # one without MSI) sit on one hub with QEMU's user network
 # (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test, and
 # 10.0.2.101:631 is an IPP printer (M43: tools/ipp-printer.py, its jobs in build/printer).
+# make run GL=1: the screen with 3D for programs (M40a), on the build host's OpenGL.
 # SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
+comma := ,
 QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand,+svm,+npt
 
-QEMU_DEVICES = -device edu -vga none -device virtio-vga \
+QEMU_DEVICES = -device edu -vga none -device virtio-vga$(if $(GL),-gl -display sdl$(comma)gl=on) \
 	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh,guestfwd=tcp:10.0.2.100:443-cmd:python3 tools/https-test.py,guestfwd=tcp:10.0.2.101:631-cmd:python3 tools/ipp-printer.py $(B)/printer$(SLIRP_FWD)' \
 	-netdev hubport,id=hub-slirp,hubid=0,netdev=slirp \
 	-netdev hubport,id=hub-vnet,hubid=0 -device virtio-net-pci,netdev=hub-vnet,disable-legacy=on \
@@ -571,7 +579,12 @@ test-headless: $(B)/vel-os.img
 test-mirror: $(B)/vel-os.img
 	@sh tools/mirror-test.sh $(B)/vel-os.img $(OVMF)
 
-.PHONY: test-vnc test-seat test-rdp test-rust test-swift
+.PHONY: test-vnc test-seat test-rdp test-rust test-swift test-gpu
+test-gpu: $(B)/vel-os.img $(B)/ports/mesa/installed tools/gpu-test.c # M40a: OpenGL on the host's GPU and on llvmpipe
+	$(CC) $(PORT_CFLAGS) -c tools/gpu-test.c -o $(B)/gpu-test.o
+	$(LD) $(PORT_LDFLAGS) $(SYSROOT)/lib/crt1.o $(B)/gpu-test.o -lc $(BUILTINS) -o $(B)/gpu-test
+	sh tools/gpu-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/mesa/root/usr $(B)/gpu-test
+
 test-rust: $(B)/vel-os.img $(B)/ports/rust/installed # M35b: rustc and cargo at work on VEL OS
 	sh tools/rust-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/rust/root
 test-swift: $(B)/vel-os.img $(B)/ports/swift/installed # M49a: a Swift package built here, run on VEL OS

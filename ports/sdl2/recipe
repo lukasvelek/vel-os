@@ -3,7 +3,7 @@
 # the C library, the unix timer, SDL_velosvideo.c as its video driver (windows through wm) and
 # SDL_velosaudio.c as its audio driver (/dev/dsp). SDL_config.h here replaces SDL's in a copy of
 # its headers.
-version=2.32.10-2
+version=2.32.10-3
 desc="SDL 2, a static library for games, with sdltest"
 url=https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
 sha256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
@@ -16,7 +16,7 @@ build() {
 
 	# Makefile.minimal's sources, with timer/unix and our drivers for timer/dummy, video/dummy and audio/dummy
 	for d in . atomic audio cpuinfo events file haptic haptic/dummy hidapi joystick joystick/dummy \
-		loadso/dummy power filesystem/dummy locale locale/dummy misc misc/dummy render render/software \
+		loadso/dlopen power filesystem/dummy locale locale/dummy misc misc/dummy render render/software \
 		sensor sensor/dummy stdlib libm thread thread/pthread timer timer/unix video video/yuv2rgb; do
 		ls $tree/src/$d/*.c
 	done > sources
@@ -24,7 +24,7 @@ build() {
 	echo $ports/SDL_velosaudio.c >> sources
 	# our drivers include SDL's internals as if they sat in src/video/dummy and src/audio/dummy; no
 	# dynamic API (it needs dlopen)
-	flags="-O2 -w -fPIE -Iinclude -I$tree/src/video/dummy -I$tree/src/audio/dummy -DDYNAPI_NEEDS_DLOPEN"
+	flags="-O2 -w -fPIE -Iinclude -I$tree/src/video/dummy -I$tree/src/audio/dummy -DDYNAPI_NEEDS_DLOPEN -DSDL_USE_BUILTIN_OPENGL_DEFINITIONS"
 	xargs -P$JOBS -n1 sh -c 'velos-cc $0 -c "$1" -o obj/$(echo "$1" | tr / _).o' "$flags" < sources
 
 	rm -f $DESTDIR/usr/lib/libSDL2.a # ar adds to an archive: a stale one would keep removed files
