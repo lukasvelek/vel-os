@@ -28,7 +28,7 @@ jobs:
             path: |
               build/ports/*
               !build/ports/llvm
-    runs-on: self-hosted
+    runs-on: [self-hosted, linux] # container jobs do not run on Windows
     container: ubuntu:26.04
     timeout-minutes: 350
     continue-on-error: true
@@ -45,7 +45,7 @@ jobs:
   ports:
     needs: ports-part
     if: ${{ !cancelled() && github.event_name != 'push' }}
-    runs-on: self-hosted
+    runs-on: [self-hosted, linux] # container jobs do not run on Windows
     container: ubuntu:26.04
     timeout-minutes: 350
     steps:
@@ -75,7 +75,7 @@ jobs:
         with: { path: build/ports, key: 'ports-${{ github.run_id }}-${{ github.run_attempt }}' }
   test:
     if: github.event_name == 'push'
-    runs-on: self-hosted
+    runs-on: [self-hosted, linux] # container jobs do not run on Windows
     container: ubuntu:26.04
     timeout-minutes: 150
     steps:
