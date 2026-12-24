@@ -200,6 +200,11 @@ static void forget(struct block_dev *disk, uint64_t first, uint64_t count)
     }
 }
 
+void block_forget(struct block_dev *d)
+{
+    forget(d->parent != NULL ? d->parent : d, d->start, d->sectors);
+}
+
 bool block_crypt_range(struct block_dev *disk, uint64_t first, uint64_t count, const uint8_t key[64])
 {
     struct crypt_range *r = NULL;
@@ -448,7 +453,7 @@ void block_end(struct block_dev *d)
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
-static uint32_t crc32(const uint8_t *p, size_t n)
+uint32_t block_crc32(const uint8_t *p, size_t n)
 {
     uint32_t c = 0xFFFFFFFF;
     while (n--)
@@ -524,7 +529,7 @@ static struct part *read_gpt(struct block_dev *d, uint32_t *found, const char **
     uint64_t entries_lba = rd64(hdr + 72);
     uint32_t count = rd32(hdr + 80), esize = rd32(hdr + 84), ecrc = rd32(hdr + 88);
     memset(hdr + 16, 0, 4); // the CRC covers the header with its own CRC field zeroed
-    if (hsize < 92 || hsize > ss || crc32(hdr, hsize) != hcrc)
+    if (hsize < 92 || hsize > ss || block_crc32(hdr, hsize) != hcrc)
     {
         *why = "bad GPT header";
         goto out;
@@ -537,7 +542,7 @@ static struct part *read_gpt(struct block_dev *d, uint32_t *found, const char **
 
     uint32_t bytes = count * esize, secs = (bytes + ss - 1) / ss;
     entries = kmalloc((uint64_t)secs * ss);
-    if (block_read(d, entries_lba, secs, entries) < 0 || crc32(entries, bytes) != ecrc)
+    if (block_read(d, entries_lba, secs, entries) < 0 || block_crc32(entries, bytes) != ecrc)
     {
         *why = "bad GPT entry table";
         goto out;

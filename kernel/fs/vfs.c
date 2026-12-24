@@ -11,6 +11,7 @@
 #include "core/syscall.h"
 #include "lib/string.h"
 #include "drivers/block.h"
+#include "drivers/mirror.h"
 #include "drivers/rtc.h"
 
 // The root is set once at boot, before other cpus look up paths, so it needs no lock.
@@ -147,6 +148,7 @@ void vfs_unmount_all(void)
     if (root != NULL && root->ops->unmount != NULL)
         root->ops->unmount(root);
     block_sync(); // the block cache writes back (M26c): what the unmounts wrote, and all before
+    mirror_settle();
 }
 
 void vfs_ref(struct vnode *node)

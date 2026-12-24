@@ -196,6 +196,7 @@
 #define SYS_BLKGETSIZE64 0x80081272 // uint64_t *: bytes
 #define SYS_CRYPT_OPEN   0x40405600 // const uint8_t [64], the volume key, on an encrypted partition: /dev/NAMEc is its plain text (M36g; root)
 #define SYS_CRYPT_CLOSE  0x5601     // it is gone again; -EBUSY while mounted
+#define SYS_MIRROR       0x40145603 // const struct sys_mirror *, on a disk or partition: RAID 1 (M51c; root)
 #define SYS_DISK_HEALTH  0x80805602 // struct sys_disk_health * on a disk: what it says of itself (S.M.A.R.T.); root, -ENOTTY if it says nothing
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
@@ -446,6 +447,16 @@
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
+
+enum { SYS_MIRROR_CREATE = 1, // this disk and `name` become a mirror, their contents are lost; returns N of /dev/mdN
+       SYS_MIRROR_START,      // on any disk: starts what is stopped and complete
+       SYS_MIRROR_ADD,        // on mdN: `name` gets a copy in the place of the lost one
+       SYS_MIRROR_REMOVE,     // on mdN: goes on without `name`
+       SYS_MIRROR_STOP };     // on mdN: -EBUSY while mounted
+struct sys_mirror {
+    uint32_t op;
+    char name[16]; // "vdb1"
+};
 
 struct sys_disk_health { // SYS_DISK_HEALTH, 128 bytes. All ones (-1): the disk doesn't say
     char model[41], serial[21];

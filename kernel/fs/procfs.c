@@ -7,6 +7,7 @@
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/profile.h"
+#include "drivers/mirror.h"
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "lib/string.h"
@@ -19,7 +20,7 @@
 
 #define TEXT_MAX (16 * 1024) // the socket list with all 128 of them
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, PID_DIR, PID_STATUS, PID_MAPS, PID_MEM };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, PID_DIR, PID_STATUS, PID_MAPS, PID_MEM };
 
 struct proc_node {
     struct vnode vn;
@@ -29,7 +30,7 @@ struct proc_node {
 
 static const struct vnode_ops dir_ops, file_ops;
 static uint32_t devno;
-static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus, netconfig, firewall, sockets, profile;
+static struct proc_node root, net, meminfo, mounts, resolv, cmdline, netstatus, netconfig, firewall, sockets, profile, mirrors;
 
 static struct proc_node *node_of(struct vnode *v)
 {
@@ -110,6 +111,8 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
         return &mounts.vn;
     if (name_is(name, len, "profile"))
         return &profile.vn;
+    if (name_is(name, len, "mirrors"))
+        return &mirrors.vn;
     if (name_is(name, len, "cmdline"))
         return &cmdline.vn;
     if (name_is(name, len, "net"))
@@ -131,14 +134,14 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
 static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
 {
     struct proc_node *d = node_of(dir);
-    static const char *const fixed[] = { "meminfo", "mounts", "net", "cmdline", "profile" };
+    static const char *const fixed[] = { "meminfo", "mounts", "net", "cmdline", "profile", "mirrors" };
     const char *name = NULL;
     uint32_t type = VFS_FILE;
     if (d->kind == NET)
         name = index == 0 ? "resolv.conf" : index == 1 ? "status" : index == 2 ? "config" : index == 3 ? "firewall" : index == 4 ? "sockets" : NULL;
     else if (d->kind == PID_DIR)
         name = index == 0 ? "status" : index == 1 ? "maps" : index == 2 ? "mem" : NULL;
-    else if (index < 5)
+    else if (index < 6)
     {
         name = fixed[index];
         type = index == 2 ? VFS_DIR : VFS_FILE;
@@ -149,10 +152,10 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
         // by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds
         struct process_info *all;
         int n = snapshot(&all);
-        if (index - 5 < (uint64_t)n)
-            ksnprintf(out->name, sizeof(out->name), "%ld", all[index - 5].pid);
+        if (index - 6 < (uint64_t)n)
+            ksnprintf(out->name, sizeof(out->name), "%ld", all[index - 6].pid);
         kfree(all);
-        if (index - 5 >= (uint64_t)n)
+        if (index - 6 >= (uint64_t)n)
             return -1;
         out->type = VFS_DIR;
         return 0;
@@ -187,6 +190,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
             return net_format_resolv(buf, size);
         case PROFILE:
             return profile_format(buf, size);
+        case MIRRORS:
+            return mirror_format(buf, size);
         case CMDLINE:
             return ksnprintf(buf, size, "%s\n", kernel_cmdline());
         case PID_STATUS: {
@@ -302,6 +307,7 @@ struct vnode *procfs_init(void)
     node_init(&netstatus, NETSTATUS, 0, 7);
     node_init(&netconfig, NETCONFIG, 0, 8);
     node_init(&profile, PROFILE, 0, 9);
+    node_init(&mirrors, MIRRORS, 0, 10);
     node_init(&firewall, FIREWALL, 0, 10);
     node_init(&sockets, SOCKETS, 0, 11);
     return &root.vn;

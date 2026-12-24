@@ -20,6 +20,7 @@
 #include "drivers/pci.h"
 #include "drivers/block.h"
 #include "drivers/crypt.h"
+#include "drivers/mirror.h"
 #include "drivers/tty.h"
 #include "drivers/usb.h"
 #include "drivers/audio.h"
@@ -226,6 +227,16 @@ static void smp_stress_test(uint32_t cpu_count)
 
 // The disk Limine loaded the kernel from holds the filesystems: the kernel's own partition is
 // the ESP (FAT32, mounted on /boot), and the first ext2 partition on that disk is the root.
+// a root on a mirror (M51c), of which the partition on this disk is one half
+static struct vnode *ext2_mount_mirrored(struct block_dev *d, struct block_dev **dev)
+{
+    struct block_dev *md = mirror_of(d);
+    struct vnode *root = md != NULL ? ext2_mount(md) : NULL;
+    if (root != NULL)
+        *dev = md;
+    return root;
+}
+
 // a root on an encrypted partition (M36g): unlock it, mount what is inside
 static struct vnode *ext2_mount_unlocked(struct block_dev *d, struct block_dev **dev)
 {
@@ -275,7 +286,7 @@ static void mount_filesystems(struct limine_framebuffer *fb)
         else if (root == NULL && d->sectors != 0 && d->sealed == NULL && (!named || strcmp(d->label, want) == 0))
         {
             root_dev = d;
-            if ((root = ext2_mount(d)) != NULL || (root = ext2_mount_unlocked(d, &root_dev)) != NULL)
+            if ((root = ext2_mount(d)) != NULL || (root = ext2_mount_mirrored(d, &root_dev)) != NULL || (root = ext2_mount_unlocked(d, &root_dev)) != NULL)
                 kprintf("%s mounted as /\n", root_dev->name);
         }
     }
@@ -734,6 +745,7 @@ __attribute__((no_stack_protector)) void kmain(void)
     bool aml = acpi_aml_init(); // after pci_init: AML may touch PCI config space
     pci_route_intx();           // the _PRT says where the devices without MSI raise their interrupts
     net_init();                 // after pci_init: the network card drivers registered their cards
+    mirror_scan();              // after pci_init: every disk is known
     mount_filesystems(fb);      // after pci_init: needs the disk drivers
     vfs_selftest();
 

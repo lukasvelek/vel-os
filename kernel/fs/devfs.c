@@ -15,6 +15,7 @@
 #include "net/net.h"
 #include "core/kcov.h"
 #include "drivers/block.h"
+#include "drivers/mirror.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "drivers/tty.h"
@@ -359,6 +360,13 @@ static int64_t disk_ioctl(struct file *f, uint64_t request, uint64_t arg)
         h.model[0] = h.serial[0] = '\0';
         int err = d->health(d, &h);
         return err < 0 ? err : copy_to_user(arg, &h, sizeof(h));
+    }
+    if (request == SYS_MIRROR)
+    {
+        struct sys_mirror what;
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        return copy_from_user(&what, arg, sizeof(what)) < 0 ? -EFAULT : mirror_control(d, &what);
     }
     if (request == SYS_BLKFLSBUF)
     {

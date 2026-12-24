@@ -544,6 +544,10 @@ iso: build/vel-os.img
 test-headless: build/vel-os.img
 	sh tools/headless-test.sh build/vel-os.img $(OVMF)
 
+.PHONY: test-mirror # M51c: one of two mirrored disks is pulled
+test-mirror: build/vel-os.img
+	@sh tools/mirror-test.sh build/vel-os.img $(OVMF)
+
 .PHONY: test-vnc test-seat test-rdp
 test-rdp: build/vel-os.img
 	sh tools/rdp-test.sh build/vel-os.img $(OVMF)

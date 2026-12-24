@@ -5811,6 +5811,19 @@ static void test_partitions(void)
     check(works("set -e; mkfs.ext2 -q -F ${D}1; mount ${D}1 /tmp/m1; cp /bin/vsvc /tmp/m1/; umount /tmp/m1; printf '\\0\\0' | dd of=${D}1 bs=1 seek=1082 conv=notrunc 2>/dev/null;"
                 " printf '\\1' | dd of=${D}1 bs=1 seek=1036 conv=notrunc 2>/dev/null; mount ${D}1 /tmp/m1; /usr/libexec/disk-check; cmp /bin/vsvc /tmp/m1/vsvc; umount /tmp/m1; e2fsck -f -n ${D}1"),
           "a damaged filesystem is repaired at boot and mounted again");
+    // M51c: a mirror of two partitions, each of which is lost in turn
+    setenv("W", "i=0; while mirror | grep -q copying; do i=$((i+1)); test $i -lt 300; sleep 0.2; done", 1);
+    check(works("set -e; vpart new $D --yes; vpart add $D 40M linux one; vpart add $D 44M linux two; mkfs.ext2 -q ${D}1; M=$(mirror create ${D}1 ${D}2 --yes); test -b $M; mount ${D}1 /tmp/m1 2>/dev/null && exit 1;"
+                " mkfs.ext4 -q $M; mount $M /tmp/m1; cp -r /usr/include /tmp/m1/; sync; eval \"$W\"; mirror | grep 'md. 39 MiB .*1: good, .*2: good'"),
+          "mirror makes one disk of two partitions and copies while it is written to");
+    check(works("mirror stop md0 2>/dev/null && exit 1; mirror create ${D}1 ${D}2 --yes 2>/dev/null && exit 1; vpart delete $D 1 --yes && exit 1; dd if=/dev/zero of=${D}1 bs=4096 count=1 2>/dev/null && exit 1; mirror"),
+          "while it is in use nobody stops it or writes to one of the two");
+    check(works("set -e; mirror remove md0 ${D}1; mirror remove md0 ${D}2 2>/dev/null && exit 1; mirror > /dev/null && exit 1; echo later > /tmp/m1/later; mirror add md0 ${D}1 --yes; echo more >> /tmp/m1/later; eval \"$W\"; mirror;"
+                " mirror remove md0 ${D}2; sync; umount /tmp/m1; mirror stop md0; test ! -e /dev/md0; mirror start $D; mount /dev/md0 /tmp/m1;"
+                " diff -r /usr/include /tmp/m1/include; test \"$(cat /tmp/m1/later)\" = \"later\nmore\"; umount /tmp/m1; e2fsck -f -n /dev/md0"),
+          "it goes on without either half, and the new copy has everything");
+    check(works("set -e; mirror stop md0; mirror start ${D}2; mirror | grep good; eval \"$W\"; mirror; mirror stop md0; A=$(dd if=${D}1 bs=65536 skip=1 count=639 2>/dev/null | sha256sum); B=$(dd if=${D}2 bs=65536 skip=1 count=639 2>/dev/null | sha256sum); test \"$A\" = \"$B\"; vpart new $D --yes; vpart add $D 200M linux files; mkfs.ext4 -q ${D}1"),
+          "started again, the half that was away gets a new copy: both are equal");
     // M36g: an encrypted partition, beside whatever else is unlocked
     check(works("set -e; vpart add $D 60M linux secret; dd if=/dev/zero of=${D}2 bs=4096 count=1 2>/dev/null; vcrypt check ${D}2 && exit 1; printf 'one two\\none two\\n' | vcrypt format ${D}2 --yes; vcrypt check ${D}2;"
                 " echo wrong | vcrypt open ${D}2 && exit 1; echo 'one two' | vcrypt open ${D}2; mkfs.ext4 -q ${D}2c; mount ${D}2c /tmp/m2; echo VEL-CRYPT-SECRET > /tmp/m2/note"),
