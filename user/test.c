@@ -786,7 +786,8 @@ static void test_devices(void)
         count += d->d_type == DT_CHR;
         disks += d->d_type == DT_BLK;
     }
-    check(count == 15 && disks > 0, "readdir /dev lists 15 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg; M52b: kvm)
+    check(count == 16 && disks > 0, "readdir /dev lists 16 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg; M52b: kvm; M40a: gpu)
+    check(open("/dev/gpu", O_RDWR) == -1 && errno == ENODEV, "/dev/gpu without a 3D device is ENODEV"); // with one: make test-gpu
     if (dir)
         closedir(dir);
     dir = NULL;
@@ -5951,10 +5952,12 @@ static void test_disk_apps(void)
     status = run_capture(inst, out, sizeof(out));
     fputs(out, stdout);
     check(exited_with(status, 0) && strstr(out, "installer-selftest: ok\n") != NULL, "Installer: the ways to install, its answers, no text cut off");
+#ifdef __x86_64__ // the qemu port isn't in the ARM image
     char *vms[] = { "/bin/wm", "/bin/vms", "--selftest", NULL };
     status = run_capture(vms, out, sizeof(out));
     fputs(out, stdout);
     check(exited_with(status, 0) && strstr(out, "vms-selftest: ok\n") != NULL, "Virtual machines: makes one, starts QEMU with its settings, deletes it");
+#endif
     check(works("vpart raw | grep ' / '"), "vpart raw has the root and where it is mounted");
     if (access("/dev/nvme0n1", F_OK) == 0)
         check(works("vpart health /dev/nvme0n1 | grep 'Health: good'; vpart health /dev/sda | grep 'Health: good'"), "an NVMe and a SATA disk report their health");
