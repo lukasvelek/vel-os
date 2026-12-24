@@ -970,9 +970,9 @@ int Sysdeps<Flock>::operator()(int fd, int op) {
 	return r < 0 ? -r : 0;
 }
 
-// shortcut: only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored
+// shortcut: only the kernel's five limits count (descriptors, processes, address space, locked memory, core dumps); others are accepted and ignored
 int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
-	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS && resource != RLIMIT_MEMLOCK)
+	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS && resource != RLIMIT_MEMLOCK && resource != RLIMIT_CORE)
 		return 0;
 	long r = sc(SYS_RLIMIT, resource, (long)limit, 0);
 	return r < 0 ? -r : 0;

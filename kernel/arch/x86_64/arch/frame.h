@@ -132,10 +132,11 @@ static inline void frame_enter_handler(struct interrupt_frame *f, uint64_t handl
 
 // ---- ptrace ----
 
+// the segments as Linux numbers them: gdb tells 64-bit code by cs 0x33
 static inline void frame_get_regs(const struct interrupt_frame *f, uint64_t nr, uint64_t tls, struct sys_user_regs *r)
 {
     *r = (struct sys_user_regs){ f->r15, f->r14, f->r13, f->r12, f->rbp, f->rbx, f->r11, f->r10, f->r9, f->r8, f->rax, f->rcx,
-        f->rdx, f->rsi, f->rdi, nr, f->rip, f->cs, f->rflags, f->rsp, f->ss, .fs_base = tls };
+        f->rdx, f->rsi, f->rdi, nr, f->rip, frame_is_32bit(f) ? 0x23 : 0x33, f->rflags, f->rsp, 0x2b, .fs_base = tls };
 }
 
 // false: registers no program may have

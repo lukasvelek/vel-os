@@ -85,7 +85,7 @@ static void user_fault(struct interrupt_frame *f, uint64_t far)
     if (abort)
         kprintf(", address %p", (void *)far);
     kprintf(", esr %lx]\n", f->esr);
-    process_exit(W_SIGNALED(sig));
+    process_exit(W_SIGNALED(sig) | (process_core_dump(f, sig) ? 0x80 : 0)); // WCOREDUMP
 }
 
 // a system call touched user memory that isn't there (any more): as on x86 (idt.c). false: the kernel's own mistake

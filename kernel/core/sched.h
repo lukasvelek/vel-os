@@ -29,6 +29,7 @@ struct thread_user {
     int64_t tid;            // the main thread's is the pid
     uint64_t blocked;       // bit n: signal n waits; only the thread itself touches it
     uint64_t pending;       // bit n: signal n sent to this thread (tgkill); changed with __atomic
+    int64_t trace_nr;       // any call that just returned to signal_deliver, or -1: made again if only a tracer's stop cut it short
     int64_t restart_nr;     // a restartable call that just failed with EINTR (SA_RESTART runs it again), or -1
     struct thread *next;    // in its process's list of threads
     int64_t orig_rax;       // the system call it is in, or -1 (ptrace's orig_rax: a tracer may change it at entry)

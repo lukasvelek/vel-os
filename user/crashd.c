@@ -141,6 +141,8 @@ int main(void)
 {
     mkdir("/var", 0755);
     mkdir("/var/crash", 0755);
+    mkdir("/var/crash/core", 0700); // the kernel puts core dumps there, with the rights of the program's user
+    chmod("/var/crash/core", 01777);
     int fd = open("/dev/kmsg", O_RDONLY);
     if (fd < 0)
     {

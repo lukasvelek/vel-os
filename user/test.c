@@ -6806,6 +6806,70 @@ static void test_usb_net(void)
     check(dns, "USB Ethernet: and its name server too, the other card's is back");
 }
 
+// M62: gdb at a threaded program built here, then attached to it while it runs
+static void test_gdb(void)
+{
+    static char out[16384];
+    write_file("/tmp/dbg.c", "#include <pthread.h>\n#include <unistd.h>\nint total;\n"
+        "int add(int a, int b)\n{\n    int sum = a + b;\n    total += sum;\n    return sum;\n}\n"
+        "void *work(void *x) { pause(); return x; }\n"
+        "int main(int argc, char **argv)\n{\n    pthread_t t;\n    pthread_create(&t, NULL, work, NULL);\n    usleep(100000);\n"
+        "    add(40, 2);\n    if (argc > 1)\n        for (;;) usleep(10000);\n    return 7;\n}\n");
+    check(sh("cc -g -O0 -o /tmp/dbg /tmp/dbg.c -lpthread") == 0, "gdb: the program to debug compiles");
+    char *argv[] = { "/usr/bin/gdb", "-nx", "-batch", "-ex", "break add", "-ex", "run", "-ex", "bt", "-ex", "info threads", "-ex", "next", "-ex", "next",
+                     "-ex", "print sum * 2", "-ex", "print total", "-ex", "continue", "/tmp/dbg", NULL };
+    run_capture(argv, out, sizeof(out));
+    bool ok = strstr(out, "add (a=40, b=2) at /tmp/dbg.c:6") && strstr(out, "in main (argc=1") && strstr(out, "= 84") && strstr(out, "$2 = 42") && strstr(out, "exited with code 07");
+    check(ok, "gdb: a breakpoint, a backtrace, steps, variables, and the program's end");
+    check(strstr(out, "work (x=0x0)") || strstr(out, "LWP"), "gdb: the program's threads");
+    if (!ok)
+        printf("%s\n", out);
+    int pid = fork();
+    if (pid == 0)
+    {
+        execl("/tmp/dbg", "dbg", "stay", (char *)NULL);
+        _exit(127);
+    }
+    usleep(500000);
+    char number[16];
+    snprintf(number, sizeof(number), "%d", pid);
+    char *attach[] = { "/usr/bin/gdb", "-nx", "-batch", "-ex", "print total", "-ex", "set var total = 5", "-ex", "thread apply all bt", "-ex", "detach", "/tmp/dbg", number, NULL };
+    run_capture(attach, out, sizeof(out));
+    int status;
+    ok = strstr(out, "$1 = 42") && strstr(out, "main (argc=2") && strstr(out, "work (x=0x0)") && waitpid(pid, &status, WNOHANG) == 0;
+    check(ok, "gdb: attached to a running program, all its threads, and it goes on afterwards");
+    if (!ok)
+        printf("%s\n", out);
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+
+    // a core dump, only when asked for
+    sh("mkdir -p /var/crash/core && chmod 1777 /var/crash/core");
+    write_file("/tmp/dbg.c", "#include <stdlib.h>\nstatic char *kept;\nvoid fall(int *p)\n{\n    *p = 1;\n}\n"
+        "int main(void)\n{\n    kept = malloc(100);\n    __builtin_strcpy(kept, \"on the heap\");\n    fall(NULL);\n}\n");
+    sh("cc -g -O0 -o /tmp/dbg /tmp/dbg.c && chmod 755 /tmp/dbg");
+    capture_uid = 1000;
+    char *plain[] = { "/bin/dash", "-c", "/tmp/dbg; ulimit -c unlimited; /tmp/dbg; ls -l /var/crash/core", NULL };
+    run_capture(plain, out, sizeof(out));
+    char *core = strstr(out, "dbg-"), *mode = strstr(out, "-rw-------");
+    ok = core != NULL && mode != NULL && strstr(core + 1, "dbg-") == NULL;
+    check(ok, "a core dump, its user's alone, and none without ulimit -c");
+    if (ok)
+    {
+        char file[300];
+        core[strcspn(core, "\n")] = '\0';
+        snprintf(file, sizeof(file), "/var/crash/core/%s", core);
+        char *look[] = { "/usr/bin/gdb", "-nx", "-batch", "-ex", "bt", "-ex", "print kept", "/tmp/dbg", file, NULL };
+        run_capture(look, out, sizeof(out));
+        ok = strstr(out, "fall (p=0x0) at /tmp/dbg.c:5") && strstr(out, "main () at /tmp/dbg.c:11") && strstr(out, "\"on the heap\"");
+        check(ok, "gdb reads the core dump: where it fell and what the heap held");
+    }
+    capture_uid = -1;
+    if (!ok)
+        printf("%s\n", out);
+    sh("rm -f /tmp/dbg /tmp/dbg.c /var/crash/core/dbg-*");
+}
+
 static void test_ptrace(void)
 {
     struct user_regs_struct r;
@@ -7878,6 +7942,7 @@ int main(int argc, char **argv)
     GROUP(test_memory_pressure);
     GROUP(test_userland);
     GROUP(test_ptrace);
+    GROUP(test_gdb);
     GROUP(test_swap);
     GROUP(test_linux);
     GROUP(test_nofollow);

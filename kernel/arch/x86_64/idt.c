@@ -161,7 +161,7 @@ void isr_handler(struct interrupt_frame *f)
         if (f->vector == 6 && copy_from_user(code, f->rip, sizeof(code)) == 0) // a program's own trap is 0f 0b
             kprintf(", code %02x %02x %02x %02x %02x %02x %02x %02x", code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
         kprintf("]\n");
-        process_exit(W_SIGNALED(sig));
+        process_exit(W_SIGNALED(sig) | (process_core_dump(f, sig) ? 0x80 : 0)); // WCOREDUMP
     }
 
     // a system call touching user memory (AC set: user_access_begin, or user_copy) that another thread

@@ -61,7 +61,7 @@ struct process {
     int64_t fd_cap, fd_free;    // no fd below fd_free is free
 #define CLOEXEC_GET(p, fd) (((p)->cloexec[(fd) / 64] >> ((fd) % 64)) & 1)
 #define CLOEXEC_SET(p, fd, on) ((p)->cloexec[(fd) / 64] = ((p)->cloexec[(fd) / 64] & ~(1ULL << ((fd) % 64))) | ((uint64_t)(on) << ((fd) % 64)))
-    uint64_t nofile[2], nproc[2], memlock[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
+    uint64_t nofile[2], nproc[2], memlock[2], core[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
     char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;
@@ -87,6 +87,7 @@ struct process {
     uint32_t visitors;           // others using its memory: it neither exits nor replaces its program meanwhile
     uint32_t execs;              // threads in execve: nobody new may trace it or visit its memory
     bool secure;                 // runs or ran with other ids than its user's (setuid): only root may trace it
+    struct trace_exit *trace_exits; // threads it traced that ended, for its waitpid
     struct process *exit_tracer; // a zombie whose tracer (not its parent) must see its status first
     int64_t start_tracer;        // pid of the process that traces its first thread from the start, or 0
     uint32_t start_trace_opts;
@@ -141,6 +142,8 @@ struct process_info {
 };
 
 int64_t process_cpu_time(int64_t who); // SYS_CPU_TIME
+struct interrupt_frame;
+bool process_core_dump(const struct interrupt_frame *f, int sig); // coredump.c: the caller is dying of sig; true: written
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
 int64_t process_rlimit(int resource, const uint64_t set[2], uint64_t old[2]); // SYS_RLIMIT
 int process_unshare(uint64_t flags); // SYS_UNSHARE
@@ -153,6 +156,10 @@ struct vmm_pin;
 int process_pins(struct process *p, struct vmm_pin *out, int max); // its threads' pins; -1: too many, leave it alone
 int64_t process_login(uint64_t op, uint64_t id, uint64_t sig); // SYS_LOGIN
 int process_snapshot(struct process_info *out, int max); // how many it filled
+int64_t process_auxv(int64_t pid, void *buf, uint64_t len); // the auxiliary vector it was started with: bytes
+int64_t process_exe(int64_t pid, char *buf, uint64_t size); // its program's path, not ended by a 0: the length
+int64_t process_thread_owner(int64_t tid); // the pid of the process thread tid is of, or -1
+int64_t process_thread_at(int64_t pid, uint64_t index); // the tid of its index-th thread, or -1
 int64_t process_getsid(int64_t pid);
 // controlling terminals (M26d), for tty.c: the caller's
 struct tty;

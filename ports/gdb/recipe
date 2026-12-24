@@ -1,0 +1,29 @@
+# gdb (M62), on the gmp, mpfr, expat, libiconv and ncurses ports: VEL OS's ptrace and /proc are Linux's as far as gdb's own Linux
+# code needs them, so it is configured as for Linux with musl. No Python or Guile, no gdbserver.
+version=16.3-1
+desc="gdb, the GNU debugger"
+url=https://ftp.gnu.org/gnu/gdb/gdb-16.3.tar.xz
+sha256=bcfcd095528a987917acf9fff3f1672181694926cc18d609c99d0042c00224c5
+
+build() {
+	export VELOS_CXX_ROOT=$(cd ../../llvm/build/cxx && pwd)
+	r=$DESTDIR/../..
+	# it counts one program start for its shell, and VEL OS's /bin/sh runs /bin/dash for commands
+	sed -i 's|^  const char \*ret = getenv ("SHELL");|  const char *ret = "/bin/dash";|' $tree/gdbsupport/pathstuff.cc
+	cmp -s $ports/linux-osdata.c $tree/gdb/nat/linux-osdata.c || cp $ports/linux-osdata.c $tree/gdb/nat/
+	inc="-I$r/libiconv/root/usr/include -DNT_X86_XSTATE=0x202 -I$ports/include -I$PWD/../../llvm/recipe/include -I$r/ncurses/root/usr/include"
+	args="--build=x86_64-pc-linux-gnu --host=x86_64-unknown-linux-musl --target=x86_64-unknown-linux-musl --prefix=/usr
+		--with-gmp-include=$r/gmp/root/usr/include --with-gmp-lib=$r/gmp/root/usr/lib
+		--with-mpfr-include=$r/mpfr/root/usr/include --with-mpfr-lib=$r/mpfr/root/usr/lib
+		--with-libiconv-prefix=$r/libiconv/root/usr --with-libiconv-type=static --with-expat --with-libexpat-prefix=$r/expat/root/usr --with-libexpat-type=static
+		--without-python --without-guile --without-debuginfod --without-babeltrace --without-lzma --without-zstd --without-xxhash
+		--without-intel-pt --without-libunwind-ia64 --disable-nls --disable-gdbserver --disable-inprocess-agent --disable-sim --disable-gprofng
+		--disable-binutils --disable-gas --disable-ld --disable-gold --disable-gprof --disable-source-highlight --disable-shared --enable-static
+		--disable-werror --disable-unit-tests --enable-tui --with-curses --with-system-gdbinit=/etc/gdb/gdbinit"
+	[ "$(cat configured 2>/dev/null)" = "$args $inc" ] || {
+		CC=velos-cc CXX=velos-c++ AR=ar RANLIB=ranlib STRIP=strip CC_FOR_BUILD=cc CFLAGS="-O2 -w $inc" CXXFLAGS="-O2 -w $inc" \
+			LDFLAGS="-L$r/ncurses/root/usr/lib" $tree/configure $args > configure.out && echo "$args $inc" > configured; }
+	make -j$JOBS all-gdb MAKEINFO=true > make.log 2>&1 || { grep -m30 "error: \|undefined" make.log; exit 1; }
+	mkdir -p $DESTDIR/usr/bin
+	strip -o $DESTDIR/usr/bin/gdb gdb/gdb
+}

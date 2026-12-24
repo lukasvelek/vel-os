@@ -416,7 +416,7 @@ static int64_t linux_rlimit(struct interrupt_frame *f, uint64_t resource, uint64
 {
     if (resource > 15)
         return -EINVAL;
-    if (resource == SYS_RLIMIT_NPROC || resource == SYS_RLIMIT_NOFILE || resource == SYS_RLIMIT_MEMLOCK || resource == SYS_RLIMIT_AS)
+    if (resource == SYS_RLIMIT_NPROC || resource == SYS_RLIMIT_NOFILE || resource == SYS_RLIMIT_MEMLOCK || resource == SYS_RLIMIT_CORE || resource == SYS_RLIMIT_AS)
         return NATIVE(SYS_RLIMIT, resource, user_new, user_old);
     uint64_t l[2] = { resource == 3 ? 8 << 20 : UINT64_MAX, UINT64_MAX }; // RLIMIT_STACK; the others are accepted and ignored
     return user_old == 0 ? 0 : copy_to_user(user_old, l, sizeof(l));

@@ -264,6 +264,8 @@ $(B)/ports/nginx/installed: $(B)/ports/openssl/installed $(B)/ports/zlib/install
 $(B)/ports/ffmpeg/installed: $(B)/ports/sdl2/installed $(B)/ports/zlib/installed
 $(B)/ports/postgresql/installed: $(B)/ports/zlib/installed
 $(B)/ports/mupdf/installed: $(B)/ports/llvm/installed # libc++ headers
+$(B)/ports/mpfr/installed: $(B)/ports/gmp/installed
+$(B)/ports/gdb/installed: $(B)/ports/libiconv/installed $(foreach p,llvm gmp mpfr expat ncurses zlib,$(B)/ports/$(p)/installed) # M62
 $(B)/ports/doom/installed: $(B)/ports/sdl2/installed $(B)/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 $(B)/ports/ninja/installed $(B)/ports/cmake/installed: $(B)/ports/llvm/installed # C++: the llvm port's libc++
 $(B)/ports/harfbuzz/installed: $(B)/ports/llvm/installed $(B)/ports/freetype/installed # M39a: libc++ headers, FreeType

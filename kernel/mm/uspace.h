@@ -30,6 +30,7 @@ struct uspace {
     bool linux_abi;          // its program makes Linux's system calls (M50a)
     bool compat;             // and is a 32-bit one (M50b): everything lies below 4 GiB
     char exe[256];           // the program's path (VFS_PATH_MAX)
+    uint64_t start_sp;       // where its stack began: argc, argv, envp, auxv; 0: not told (process_auxv)
     uint64_t resident;       // pages mapped, about (faulted in, less unmapped): picks the OOM victim
 };
 

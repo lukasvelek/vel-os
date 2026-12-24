@@ -20,7 +20,7 @@
 
 #define TEXT_MAX (16 * 1024) // the socket list with all 128 of them
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, STAT, PID_DIR, PID_STATUS, PID_MAPS, PID_MEM };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, STAT, PID_DIR, PID_STATUS, PID_TASK, PID_EXE, PID_MAPS, PID_MEM, PID_AUXV };
 
 struct proc_node {
     struct vnode vn;
@@ -39,7 +39,7 @@ static struct proc_node *node_of(struct vnode *v)
 
 static void node_init(struct proc_node *n, enum kind kind, int64_t pid, uint64_t ino)
 {
-    bool dir = kind == ROOT || kind == NET || kind == PID_DIR;
+    bool dir = kind == ROOT || kind == NET || kind == PID_DIR || kind == PID_TASK;
     *n = (struct proc_node){ .kind = kind, .pid = pid };
     n->vn = (struct vnode){ .type = dir ? VFS_DIR : VFS_FILE, .mode = dir ? 0555 : 0444, .dev = devno,
                             .ino = ino, .nlink = dir ? 2 : 1, .refs = 1, .ops = dir ? &dir_ops : &file_ops };
@@ -48,7 +48,12 @@ static void node_init(struct proc_node *n, enum kind kind, int64_t pid, uint64_t
 static struct vnode *pid_node(enum kind kind, int64_t pid, uint32_t uid)
 {
     struct proc_node *n = kmalloc(sizeof(*n));
-    node_init(n, kind, pid, 1000 + (uint64_t)pid * 4 + (kind - PID_DIR));
+    node_init(n, kind, pid, 1000 + (uint64_t)pid * 8 + (kind - PID_DIR));
+    if (kind == PID_EXE)
+    {
+        n->vn.type = VFS_LINK;
+        n->vn.mode = 0777;
+    }
     if (kind >= PID_MAPS) // the user's own; reading and writing ask process.c too (may the caller trace it)
     {
         n->vn.mode = kind == PID_MEM ? 0600 : 0400;
@@ -91,6 +96,24 @@ static bool name_is(const char *name, size_t len, const char *want)
     return strlen(want) == len && memcmp(name, want, len) == 0;
 }
 
+// The directory of the process or thread called name; of: only a thread of this process (/proc/PID/task), or 0
+// shortcut: a thread's directory is its process's; when ps should list threads, give it the thread's own state and time
+static struct vnode *number_lookup(const char *name, size_t len, int64_t of)
+{
+    int64_t id = 0;
+    for (size_t i = 0; i < len; i++)
+    {
+        if (name[i] < '0' || name[i] > '9' || id > INT64_MAX / 10 - 9)
+            return NULL;
+        id = id * 10 + (name[i] - '0');
+    }
+    struct process_info info;
+    int64_t owner = process_thread_owner(id);
+    if (owner < 0)
+        owner = id; // a zombie has no threads
+    return id > 0 && (of == 0 || of == owner) && find(owner, &info) ? pid_node(PID_DIR, owner, 0) : NULL;
+}
+
 static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len)
 {
     struct proc_node *d = node_of(dir);
@@ -102,9 +125,14 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
         struct process_info info;
         if (name_is(name, len, "status"))
             return pid_node(PID_STATUS, d->pid, 0);
-        enum kind kind = name_is(name, len, "maps") ? PID_MAPS : name_is(name, len, "mem") ? PID_MEM : ROOT;
+        if (name_is(name, len, "task"))
+            return pid_node(PID_TASK, d->pid, 0);
+        enum kind kind = name_is(name, len, "maps") ? PID_MAPS : name_is(name, len, "mem") ? PID_MEM : name_is(name, len, "auxv") ? PID_AUXV
+                       : name_is(name, len, "exe") ? PID_EXE : ROOT;
         return kind != ROOT && find(d->pid, &info) ? pid_node(kind, d->pid, info.uid) : NULL;
     }
+    if (d->kind == PID_TASK)
+        return number_lookup(name, len, d->pid);
     if (name_is(name, len, "meminfo"))
         return &meminfo.vn;
     if (name_is(name, len, "mounts"))
@@ -122,15 +150,7 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
     if (name_is(name, len, "self")) // the caller's own directory (not listed, as on Linux it is a link)
         return pid_node(PID_DIR, thread_current_process()->pid, 0);
 
-    int64_t pid = 0;
-    for (size_t i = 0; i < len; i++)
-    {
-        if (name[i] < '0' || name[i] > '9' || pid > INT64_MAX / 10 - 9)
-            return NULL;
-        pid = pid * 10 + (name[i] - '0');
-    }
-    struct process_info info;
-    return len > 0 && find(pid, &info) ? pid_node(PID_DIR, pid, 0) : NULL;
+    return number_lookup(name, len, 0);
 }
 
 static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *out)
@@ -142,7 +162,20 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
     if (d->kind == NET)
         name = index == 0 ? "resolv.conf" : index == 1 ? "status" : index == 2 ? "config" : index == 3 ? "firewall" : index == 4 ? "sockets" : NULL;
     else if (d->kind == PID_DIR)
-        name = index == 0 ? "status" : index == 1 ? "maps" : index == 2 ? "mem" : NULL;
+    {
+        static const char *const files[] = { "status", "maps", "mem", "auxv", "exe", "task" };
+        name = index < 6 ? files[index] : NULL;
+        type = index == 5 ? VFS_DIR : index == 4 ? VFS_LINK : VFS_FILE;
+    }
+    else if (d->kind == PID_TASK)
+    {
+        int64_t tid = process_thread_at(d->pid, index);
+        if (tid < 0)
+            return -1;
+        ksnprintf(out->name, sizeof(out->name), "%ld", tid);
+        out->type = VFS_DIR;
+        return 0;
+    }
     else if (index < 7)
     {
         name = fixed[index];
@@ -204,8 +237,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
                 return 0; // gone since it was looked up
             const char *base = strrchr(p.name, '/'); // Linux shows the program's file name, not its path
             // Path (not Linux's): the program's path, its first 63 characters (M54c: is a bundle's app open)
-            return ksnprintf(buf, size, "Name:\t%s\nState:\t%s\nPid:\t%ld\nPPid:\t%ld\nPgid:\t%ld\nSid:\t%ld\nUid:\t%u\nThreads:\t%u\nPath:\t%s\nLogin:\t%u\nConfined:\t%u\nVmRSS:\t%lu kB\nCpuTime:\t%lu ms\n",
-                             base != NULL ? base + 1 : p.name, p.state == 'Z' ? "Z (zombie)" : p.state == 'T' ? "T (stopped)" : "R (running)", p.pid, p.ppid, p.pgid, p.sid,
+            return ksnprintf(buf, size, "Name:\t%s\nState:\t%s\nTgid:\t%ld\nPid:\t%ld\nPPid:\t%ld\nPgid:\t%ld\nSid:\t%ld\nUid:\t%u\nThreads:\t%u\nPath:\t%s\nLogin:\t%u\nConfined:\t%u\nVmRSS:\t%lu kB\nCpuTime:\t%lu ms\n",
+                             base != NULL ? base + 1 : p.name, p.state == 'Z' ? "Z (zombie)" : p.state == 'T' ? "T (stopped)" : "R (running)", p.pid, p.pid, p.ppid, p.pgid, p.sid,
                              p.uid, p.nthreads, p.name, p.login, p.confined, p.resident * (PAGE_SIZE / 1024), p.cpu_ns / 1000000);
         }
         default:
@@ -251,10 +284,28 @@ static int64_t maps_read(int64_t pid, uint64_t offset, void *buf, uint64_t len)
     return got;
 }
 
+static int64_t proc_readlink(struct vnode *v, char *buf, uint64_t size)
+{
+    return node_of(v)->kind == PID_EXE ? process_exe(node_of(v)->pid, buf, size) : -EINVAL;
+}
+
+static int64_t auxv_read(int64_t pid, uint64_t offset, void *buf, uint64_t len)
+{
+    uint8_t aux[512];
+    int64_t n = process_auxv(pid, aux, sizeof(aux));
+    if (n < 0 || offset >= (uint64_t)n)
+        return n == -ESRCH || n >= 0 ? 0 : n;
+    uint64_t got = (uint64_t)n - offset < len ? (uint64_t)n - offset : len;
+    memcpy(buf, aux + offset, got);
+    return (int64_t)got;
+}
+
 static int64_t proc_read(struct vnode *v, uint64_t offset, void *buf, uint64_t len)
 {
     if (node_of(v)->kind == PID_MEM)
         return mem_io(node_of(v)->pid, offset, buf, len, false);
+    if (node_of(v)->kind == PID_AUXV)
+        return auxv_read(node_of(v)->pid, offset, buf, len);
     if (node_of(v)->kind == PID_MAPS)
         return maps_read(node_of(v)->pid, offset, buf, len);
     char *text = kmalloc(TEXT_MAX);
@@ -297,7 +348,7 @@ static int proc_truncate(struct vnode *v, uint64_t size)
     return size == 0 ? 0 : -EINVAL;
 }
 
-static const struct vnode_ops file_ops = { .read = proc_read, .write = proc_write, .truncate = proc_truncate, .put = proc_put };
+static const struct vnode_ops file_ops = { .read = proc_read, .write = proc_write, .truncate = proc_truncate, .readlink = proc_readlink, .put = proc_put };
 
 struct vnode *procfs_init(void)
 {

@@ -185,7 +185,7 @@ void uspace_free(struct uspace *us)
 void uspace_copy(struct uspace *dst, struct uspace *src)
 {
     mutex_lock(&src->lock);
-    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_bottom = src->mmap_bottom, .mmap_top = src->mmap_top, .compat = src->compat,
+    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_bottom = src->mmap_bottom, .mmap_top = src->mmap_top, .compat = src->compat, .start_sp = src->start_sp,
                             .count = src->count, .resident = src->resident, .linux_abi = src->linux_abi, .max = { src->max[0], src->max[1] } };
     memcpy(dst->exe, src->exe, sizeof(dst->exe));
     struct vm_area **link = &dst->areas;

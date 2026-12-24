@@ -79,7 +79,7 @@
 #define SYS_THREAD_EXIT 67 // thread_exit(): ends the calling thread; the last one's ends the process with status 0
 #define SYS_FUTEX       68 // futex(uint32_t *addr, op, val, timeout ns or UINT64_MAX): see SYS_FUTEX_*
 #define SYS_GETTID      69 // gettid() -> the calling thread's id; the first thread's is the pid
-#define SYS_TGKILL      70 // tgkill(pid, tid, sig): sig to one thread of the caller's own process
+#define SYS_TGKILL      70 // tgkill(pid, tid, sig): sig to one thread; pid -1: of whichever process it is
 #define SYS_FUTEX_WAIT  0  // sleeps while *addr == val, until a wake, the timeout (-ETIMEDOUT) or a signal (-EINTR); -EAGAIN if *addr != val. May return 0 early
 #define SYS_FUTEX_WAKE  1  // wakes the threads sleeping on addr (any process: shared memory works), up to val -> 0
 // Links (M26c). Every lookup follows symlinks (8 at most in one path), except lstat's, readlink's
@@ -138,6 +138,7 @@
 #define SYS_UMOUNT      111 // umount(directory): -EBUSY while anything in it is in use
 #define SYS_SWAP        112 // swap(device or NULL): on it, or with NULL off (everything comes back first); root only (M65)
 #define SYS_RLIMIT      113 // rlimit(resource, const uint64_t new[2] or NULL, uint64_t old[2] or NULL): the soft and the hard limit
+#define SYS_RLIMIT_CORE   4 // bytes of core dump: 0, none, unless the user says otherwise (coredump.c)
 #define SYS_RLIMIT_NPROC  6 // processes of the user; root has no such limit (Linux's numbers)
 #define SYS_RLIMIT_NOFILE 7 // file descriptors: 1024 unless root says otherwise, at most 65536
 #define SYS_RLIMIT_MEMLOCK 8 // bytes a process may lock; root has no such limit

@@ -2125,8 +2125,9 @@ void syscall_dispatch(struct interrupt_frame *f)
     if (linux_abi)
         restartable = compat ? linux32_restartable(nr) : linux_restartable(nr);
     thread_user(thread_current())->restart_nr = restartable ? (int64_t)nr : -1;
+    thread_user(thread_current())->trace_nr = (int64_t)nr;
     signal_deliver(f); // a signal that arrived during the call: its handler runs (or the process ends) now
-    thread_user(thread_current())->restart_nr = -1;
+    thread_user(thread_current())->restart_nr = thread_user(thread_current())->trace_nr = -1;
     process_mask_restore(); // no handler took the call's own signal mask (ppoll, sigsuspend) with it
     thread->orig_rax = -1;
 }
