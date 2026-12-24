@@ -1684,7 +1684,8 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 
 ### How M48 works
 
-- `.github/workflows/ci.yml` runs `make test` and `make test-headless` on every push, and builds the ports daily.
+- `.github/workflows/ci.yml` runs `make test` and `make test-headless` on every push, and builds the ports daily:
+  LLVM and the ports that do not need it in two parallel jobs (with two runners), then the rest in a third.
   `tools/ci-ports.sh` keeps `build/ports` in a cache and knows a port by a hash of its recipe, since a checkout resets all
   file times; a run that hits GitHub's limit of 6 hours leaves its half-done LLVM for the next.
 - `.github/workflows/release.yml` turns a tag `v*` into a release with `tools/release.sh`: ISO, USB image, changelog
