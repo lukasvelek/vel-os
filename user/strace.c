@@ -40,6 +40,8 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_UMASK] = { "umask", "o" }, [SYS_TTY_ECHO] = { "tty_echo", "d" }, [SYS_MPROTECT] = { "mprotect", "pxx" },
     [SYS_CHDIR] = { "chdir", "s" }, [SYS_GETCWD] = { "getcwd", "rd" }, [SYS_RENAME] = { "rename", "ss" },
     [SYS_ACCESS] = { "access", "sx" }, [SYS_FCNTL] = { "fcntl", "ddx" }, [SYS_PREAD] = { "pread", "drdd" },
+    [SYS_PATHS] = { "paths", "p" },
+    [SYS_PATHS_ADD] = { "paths_add", "d" },
     [SYS_STATFS] = { "statfs", "sdp" },
     [SYS_MOUNT] = { "mount", "ss" }, [SYS_UMOUNT] = { "umount", "s" },
     [SYS_PWRITE] = { "pwrite", "dbdd" }, [SYS_GETRANDOM] = { "getrandom", "pd" }, [SYS_SHM] = { "shm", "d" },

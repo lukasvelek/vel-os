@@ -860,7 +860,7 @@ static int64_t sys_xattr(uint64_t user_path, int64_t fd, uint64_t user_name, uin
     if (err == 0 && at == NULL)
         err = -ENOENT;
     else if (err == 0 && set)
-        err = vfs_setxattr(at, f == NULL ? path : NULL, name, remove ? NULL : value, size, flags & 3);
+        err = vfs_setxattr(at, f == NULL ? path : f->path, name, remove ? NULL : value, size, flags & 3);
     else if (err == 0)
     {
         err = vfs_getxattr(at, user_name != 0 ? name : NULL, value, size);
@@ -1877,6 +1877,51 @@ static int64_t sys_filter(uint64_t user)
     return 0;
 }
 
+static int64_t sys_paths(uint64_t user)
+{
+    struct process *p = thread_current_process();
+    struct sys_paths s;
+    char path[PATH_MAX];
+    if (!p->no_new_privs && p->cred.euid != 0)
+        return -EACCES;
+    if (p->paths != NULL)
+        return -EPERM; // a second list could open what the first closed
+    if (copy_from_user(&s, user, sizeof(s)) < 0)
+        return -EFAULT;
+    if (s.nclosed > 32 || s.nread > 32 || s.nopen > 32 || s.nclosed + s.nread + s.nopen > 32)
+        return -EINVAL;
+    struct pathrules *r = kmalloc(sizeof(*r));
+    r->nclosed = r->nread = r->nopen = 0;
+    for (uint32_t i = 0; i < s.nclosed + s.nread + s.nopen; i++)
+    {
+        int64_t err = copy_path_from_user(path, (uint64_t)s.path[i]);
+        if (err < 0)
+        {
+            pathrules_free(r);
+            return err;
+        }
+        struct vnode *v = vfs_lookup(path);
+        if (v == NULL)
+            continue;
+        if (i < s.nclosed)
+            r->closed[r->nclosed++] = v;
+        else
+        {
+            r->open[r->nopen++] = v;
+            r->nread += i < s.nclosed + s.nread;
+        }
+    }
+    __atomic_store_n(&p->paths, r, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int64_t sys_paths_add(int64_t fd)
+{
+    struct process *p = thread_current_process();
+    AUTO_FILE struct file *f = fd_get(fd);
+    return f == NULL ? -EBADF : p->paths == NULL || f->vnode == NULL ? -EINVAL : pathrules_add(p->paths, f->vnode);
+}
+
 // whether every filter in the chain allows call nr with these arguments; if not, *action is the refusing one's
 static bool filter_allows(const struct sysfilter *s, uint64_t nr, uint64_t a2, uint32_t *action)
 {
@@ -2023,6 +2068,8 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
         case SYS_STATFS:      result = linux_statfs(a1, (int32_t)a2, a3); break;
         case SYS_SWAP:        result = sys_swap(a1); break;
+        case SYS_PATHS:       result = sys_paths(a1); break;
+        case SYS_PATHS_ADD:   result = sys_paths_add((int32_t)a1); break;
         case SYS_EFIVAR:      result = sys_efivar(a1, a2); break;
         case SYS_GETXATTR:    result = sys_xattr(a1, (int32_t)a2, a3, a4, a5, a6, false); break;
         case SYS_SETXATTR:    result = sys_xattr(a1, (int32_t)a2, a3, a4, a5, a6, true); break;

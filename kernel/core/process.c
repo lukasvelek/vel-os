@@ -599,6 +599,7 @@ int process_wait(int64_t pid)
                 init_process = NULL;
             spin_unlock_irqrestore(&process_lock, flags);
             sysfilter_put(p->filter);
+            pathrules_free(p->paths);
             kfree(p->fds);
             kfree(p->cloexec);
             kfree(p);
@@ -730,6 +731,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     child->root_rdonly = parent->root_rdonly;
     memcpy(child->root, parent->root, sizeof(child->root));
     child->filter = sysfilter_ref(parent->filter);
+    child->paths = pathrules_copy(parent->paths);
 
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     memcpy(child->actions, parent->actions, sizeof(child->actions));
@@ -2628,7 +2630,7 @@ int process_snapshot(struct process_info *out, int max)
             continue;
         struct process_info *i = &out[n++];
         *i = (struct process_info){ .pid = p->pid, .ppid = p->parent != NULL ? p->parent->pid : 0, .pgid = p->pgid,
-                                    .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads, .login = p->login,
+                                    .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads, .login = p->login, .confined = p->paths != NULL,
                                     .state = p->zombie ? 'Z' : p->stopped ? 'T' : 'R' };
         memcpy(i->name, p->name, sizeof(i->name));
         i->name[sizeof(i->name) - 1] = '\0';

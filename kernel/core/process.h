@@ -73,6 +73,7 @@ struct process {
     bool no_net;                // SYS_CLONE_NEWNET: no AF_INET sockets
     bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
     bool root_rdonly;           // nothing under root may be changed
+    struct pathrules *paths;    // M54c: the directories closed to it, or NULL
     char root[VFS_PATH_MAX];    // "" or the canonical directory that is "/" for it; cwd is inside it, written without it
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
@@ -132,7 +133,7 @@ int64_t process_setsid(void);
 // /proc (M26f): what ps shows of a process, copied out from under the process lock
 struct process_info {
     int64_t pid, ppid, pgid, sid;
-    uint32_t uid, nthreads, login;
+    uint32_t uid, nthreads, login, confined; // confined: SYS_PATHS closed something to it (M54c)
     char state;   // 'R' alive (running or sleeping: not told apart), 'T' stopped, 'Z' a zombie
     char name[64];
 };

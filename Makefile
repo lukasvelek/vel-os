@@ -115,6 +115,9 @@ $(SYSROOT)/include/velos/theme.h: user/vui/theme.h $(MLIBC)
 # M37d: the settings file's reader (user/vui/settings.h) as <velos/settings.h>
 $(SYSROOT)/include/velos/settings.h: user/vui/settings.h $(MLIBC)
 	cp $< $@
+# M64: what the reader is told (user/vui/reader.h) as <velos/reader.h>, for Qt
+$(SYSROOT)/include/velos/reader.h: user/vui/reader.h $(MLIBC)
+	cp $< $@
 $(addprefix build/user/,vinstall.o passwd.o welcome.o): user/account.h
 build/user/reader.o: user/vui/reader.h user/sound.h
 build/user/edit.o build/user/settings.o: user/vui/round.h
@@ -135,6 +138,9 @@ build/user/view.o: USER_CFLAGS += -Iuser/vui
 build/root/bin/wm: LINK_EXTRA += build/user/vui/stbi.o $(VUI_STB) # the desktop picture (M32c), the titles' font (M37a)
 build/root/bin/wm: build/user/vui/stbi.o $(VUI_STB)
 build/user/wm.o: USER_CFLAGS += -Iuser/vui
+build/root/bin/doctext: LINK_EXTRA += build/user/vui/stbi.o # its inflate (M53d)
+build/root/bin/doctext: build/user/vui/stbi.o
+build/user/doctext.o: USER_CFLAGS += -Iuser/vui
 build/root/bin/thumb: LINK_EXTRA += build/user/vui/stbi.o # the sandboxed thumbnailer (M38a)
 build/root/bin/thumb: build/user/vui/stbi.o
 build/user/thumb.o: USER_CFLAGS += -Iuser/vui
@@ -246,7 +252,7 @@ build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/installed # C++: the llvm port's libc++
 build/ports/harfbuzz/installed: build/ports/llvm/installed build/ports/freetype/installed # M39a: libc++ headers, FreeType
-build/ports/qt/installed: build/ports/llvm/installed build/ports/freetype/installed build/ports/harfbuzz/installed # M41: libc++, fonts
+build/ports/qt/installed: $(addprefix $(SYSROOT)/include/velos/,reader.h settings.h theme.h) $(wildcard ports/qt/velos/*) build/ports/llvm/installed build/ports/freetype/installed build/ports/harfbuzz/installed # M41: libc++, fonts
 build/ports/autoconf/installed: build/ports/m4/installed # builds its own m4 from the m4 port's sources
 build/ports/netsurf/installed: $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(foreach p,curl mbedtls zlib libpng libjpeg-turbo libwebp libiconv expat,build/ports/$(p)/installed) # M34a
 build/ports/libtool/installed build/ports/automake/installed: build/ports/autoconf/installed

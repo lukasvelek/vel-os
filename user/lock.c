@@ -24,7 +24,7 @@ static void try_password(vui_widget *w, void *ctx)
         return;
     }
     sleep(1); // slows down guessing, as login does
-    vui_label_set_text(message, "Wrong password");
+    vui_label_set_text(message, _("Wrong password"));
     vui_focus(password_box);
 }
 
@@ -34,7 +34,7 @@ int main(void)
     if (pw == NULL)
         return 1;
     user = pw->pw_name;
-    win = vui_window_new("Locked", 0, 0);
+    win = vui_window_new(_("Locked"), 0, 0);
     if (win == NULL)
     {
         fprintf(stderr, "lock: run me from wm\n");
@@ -42,12 +42,14 @@ int main(void)
     }
     vui_widget *root = vui_root(win);
     char who[80];
-    snprintf(who, sizeof(who), "%s is locked", user);
+    snprintf(who, sizeof(who), _("%s is locked"), user);
     vui_label(root, who);
     password_box = vui_textbox(root, 24);
     vui_textbox_set_password(password_box, true);
     vui_textbox_on_enter(password_box, try_password, NULL);
-    message = vui_label(root, "Password:                ");
+    char ask[64];
+    snprintf(ask, sizeof(ask), "%-32s", _("Password:")); // room for the messages
+    message = vui_label(root, ask);
     vui_focus(password_box);
     return vui_run(win) < 0;
 }

@@ -30,6 +30,7 @@ static void human(unsigned long long n, char *out, size_t size)
 {
     double gb = (double)n / (1ull << 30);
     snprintf(out, size, gb < 10 ? "%.1f GB" : "%.0f GB", gb);
+    vui_decimal(out);
 }
 
 // "disk DEVICE BYTES FREE flags" from vinstall --list: each disk's ways to install

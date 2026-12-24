@@ -149,6 +149,11 @@
 #define SYS_MACHINE     114 // machine(what) -> 0: processors, 1: pages of memory, 2: free ones
 // the firmware's (UEFI's) variables, for its boot menu (M61a); root only, -ENODEV when it did not start this machine
 #define SYS_EFIVAR      119 // efivar(op, struct sys_efivar *) -> get: the length
+// file permissions (M54c), once per process, inherited and never taken back: what is in the first nclosed directories does not exist
+// for it and its children, but for the paths in them (and all below) that follow: nread to look at and run, nopen to change as well.
+// Paths that are not there are left out
+#define SYS_PATHS       120 // paths(const struct sys_paths *): after no_new_privs, or root
+#define SYS_PATHS_ADD   121 // paths_add(fd): what fd has open (somebody outside sent it) may be opened by its path too
 #define SYS_EFIVAR_GET    0
 #define SYS_EFIVAR_SET    1 // size 0 deletes it
 #define SYS_EFIVAR_NEXT   2 // name and guid become the next variable's; name "" starts, -ENOENT ends
@@ -452,6 +457,7 @@ struct sys_disk_health { // SYS_DISK_HEALTH, 128 bytes. All ones (-1): the disk 
     uint64_t written_mib;
     uint64_t reserved[4];
 };
+struct sys_paths { uint32_t nclosed, nread, nopen, pad; const char *path[32]; }; // SYS_PATHS
 struct sys_efivar { char name[64]; uint8_t guid[16]; uint32_t attrs, size; uint64_t data; }; // SYS_EFIVAR
 // SYS_FILTER's allow-list. exit, thread_exit and sigreturn are always allowed
 struct sys_filter {

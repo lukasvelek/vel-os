@@ -268,7 +268,70 @@ bool vfs_linux_shared(const char *path)
     return false;
 }
 
-static struct vnode *lookup(const char *path, bool follow)
+// ---- directories closed to a process (M54c) ----
+
+static struct mutex rules_lock = MUTEX_INIT; // adding; lookups read the counts, which only grow
+
+struct pathrules *pathrules_copy(const struct pathrules *r)
+{
+    if (r == NULL)
+        return NULL;
+    struct pathrules *n = kmalloc(sizeof(*n));
+    mutex_lock(&rules_lock);
+    *n = *r;
+    mutex_unlock(&rules_lock);
+    for (uint32_t i = 0; i < n->nclosed; i++)
+        vfs_ref(n->closed[i]);
+    for (uint32_t i = 0; i < n->nopen; i++)
+        vfs_ref(n->open[i]);
+    return n;
+}
+
+void pathrules_free(struct pathrules *r)
+{
+    for (uint32_t i = 0; r != NULL && i < r->nclosed; i++)
+        vfs_put(r->closed[i]);
+    for (uint32_t i = 0; r != NULL && i < r->nopen; i++)
+        vfs_put(r->open[i]);
+    kfree(r);
+}
+
+static bool in_rules(struct vnode *const *list, uint32_t n, const struct vnode *v)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if (list[i] == v || (list[i]->ino == v->ino && list[i]->dev == v->dev && v->ino != 0))
+            return true;
+    return false;
+}
+
+int pathrules_add(struct pathrules *r, struct vnode *v)
+{
+    int err = 0;
+    mutex_lock(&rules_lock);
+    if (!in_rules(r->open, r->nopen, v))
+    {
+        if (r->nopen == PATHS_OPEN)
+            err = -ENOSPC;
+        else
+        {
+            vfs_ref(v);
+            r->open[r->nopen] = v;
+            __atomic_store_n(&r->nopen, r->nopen + 1, __ATOMIC_RELEASE);
+        }
+    }
+    mutex_unlock(&rules_lock);
+    return err;
+}
+
+// whether what is at v and below is closed, if what is above it is (shut); to a change, what may only be looked at is closed too,
+// also where nothing above it is
+static bool closed_at(const struct pathrules *r, const struct vnode *v, bool shut, bool change)
+{
+    uint32_t from = change ? r->nread : 0, n = __atomic_load_n(&r->nopen, __ATOMIC_ACQUIRE);
+    return shut ? !in_rules(r->open + from, n - from, v) : in_rules(r->closed, r->nclosed, v) || (change && in_rules(r->open, from, v));
+}
+
+static struct vnode *lookup(const char *path, bool follow, bool change)
 {
     if (root == NULL || path[0] != '/')
         return NULL;
@@ -276,7 +339,10 @@ static struct vnode *lookup(const char *path, bool follow)
     char *buf = NULL; // for following links: the new path, the link's directory, its target + the rest
     int links = 0;
     bool in_tree = false; // under LINUX_ROOT, or where it leads to
+    const struct pathrules *rules = thread_current_process() != NULL ? thread_current_process()->paths : NULL;
+    bool shut;
 restart:;
+    shut = false;
     const char *start = path;
     struct vnode *node = root;
     vfs_ref(node);
@@ -309,6 +375,8 @@ restart:;
         if (next == NULL)
             break;
         node = covering(next);
+        if (rules != NULL)
+            shut = closed_at(rules, node, shut, change);
         const char *name = path;
         path += len;
 
@@ -353,17 +421,32 @@ restart:;
     if (*path != '\0')
         node = NULL; // the walk broke off: nothing found
     kfree(buf);
+    if (shut && node != NULL) // on the way to something open it may be passed, but not found itself
+    {
+        vfs_put(node);
+        node = NULL;
+    }
     return node;
 }
 
 struct vnode *vfs_lookup(const char *path)
 {
-    return lookup(path, true);
+    return lookup(path, true, false);
 }
 
 struct vnode *vfs_lookup_link(const char *path)
 {
-    return lookup(path, false);
+    return lookup(path, false, false);
+}
+
+bool vfs_changeable(const char *path)
+{
+    if (thread_current_process() == NULL || thread_current_process()->paths == NULL)
+        return true;
+    struct vnode *v = lookup(path, true, true);
+    if (v != NULL)
+        vfs_put(v);
+    return v != NULL;
 }
 
 // The directory that holds path's last component, with a reference, and that component in
@@ -391,7 +474,7 @@ static int lookup_parent(const char *path, struct vnode **dir, const char **name
     memcpy(parent, path, start);
     parent[start] = '\0';
 
-    *dir = vfs_lookup(parent);
+    *dir = lookup(parent, true, true);
     if (*dir == NULL)
         return -ENOENT;
     if ((*dir)->type != VFS_DIR)
@@ -497,6 +580,8 @@ int vfs_link(const char *old_path, const char *new_path)
         err = -EEXIST;
         vfs_put(there);
     }
+    else if (!vfs_changeable(old_path))
+        err = -EROFS; // it could be changed under the new name
     else if (node->type == VFS_DIR)
         err = -EPERM; // a directory has one name (and its "..")
     else if (!vfs_permitted(dir, VFS_W | VFS_X))
@@ -620,7 +705,7 @@ int64_t vfs_getxattr(struct vnode *v, const char *name, void *buf, uint64_t size
 
 int64_t vfs_setxattr(struct vnode *v, const char *path, const char *name, const void *buf, uint64_t size, uint32_t flags)
 {
-    if (thread_current_process() != NULL && thread_current_process()->root_rdonly)
+    if ((thread_current_process() != NULL && thread_current_process()->root_rdonly) || (path != NULL && !vfs_changeable(path)))
         return -EROFS;
     if (v->ops->setxattr == NULL)
         return -EOPNOTSUPP;
@@ -642,6 +727,11 @@ int vfs_chmod(const char *path, uint32_t mode)
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
+    if (!vfs_changeable(path))
+    {
+        vfs_put(v);
+        return -EROFS;
+    }
 
     uint32_t euid = current_cred()->euid;
     int err = (euid != 0 && euid != v->uid) || v->ops->setattr == NULL ? -EPERM
@@ -659,6 +749,11 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
+    if (!vfs_changeable(path))
+    {
+        vfs_put(v);
+        return -EROFS;
+    }
 
     // as on Linux, a new owner drops setuid and setgid: they were granted by the old one
     uint32_t mode = v->type == VFS_DIR ? v->mode : v->mode & ~(uint32_t)(VFS_SETUID | VFS_SETGID);
@@ -677,6 +772,11 @@ int vfs_utimens(const char *path, int64_t atime, int64_t mtime)
     struct vnode *v = vfs_lookup(path);
     if (v == NULL)
         return -ENOENT;
+    if (!vfs_changeable(path))
+    {
+        vfs_put(v);
+        return -EROFS;
+    }
     uint32_t euid = current_cred()->euid;
     int64_t t = (int64_t)(rtc_realtime_ns() / 1000000000);
     atime = atime == SYS_UTIME_OMIT ? v->atime : atime == SYS_UTIME_NOW ? t : atime;

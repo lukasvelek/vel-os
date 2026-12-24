@@ -55,9 +55,9 @@ static void refresh(vui_window *win, void *ctx)
     }
     if (f)
         fclose(f);
-    int len = snprintf(text, sizeof(text), "Memory %ld of %ld MiB", (total - avail) / 1024, total / 1024);
+    int len = snprintf(text, sizeof(text), _("Memory %ld of %ld MiB"), (total - avail) / 1024, total / 1024);
     if (stotal > 0) // M65
-        snprintf(text + len, sizeof(text) - (size_t)len, ", swap %ld of %ld MiB", (stotal - sfree) / 1024, stotal / 1024);
+        snprintf(text + len, sizeof(text) - (size_t)len, _(", swap %ld of %ld MiB"), (stotal - sfree) / 1024, stotal / 1024);
     vui_label_set_text(memory, text);
 }
 
@@ -71,14 +71,14 @@ static void on_end(vui_widget *w, void *ctx)
 
 int main(void)
 {
-    vui_window *win = vui_window_new("Tasks", 360, 0);
+    vui_window *win = vui_window_new(_("Tasks"), 360, 0);
     if (win == NULL)
         return 1;
     vui_widget *root = vui_root(win);
     list = vui_list(root, 14, NULL, NULL);
     memory = vui_label(root, "");
     vui_widget *bar = vui_hbox(root);
-    vui_button(bar, "End task", on_end, NULL);
+    vui_button(bar, _("End task"), on_end, NULL);
     refresh(win, NULL);
     vui_timer(win, 1000, true, refresh, NULL);
     return vui_run(win);

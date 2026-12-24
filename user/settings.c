@@ -761,34 +761,39 @@ static void row_background(vui_widget *r)
         vui_label(list, _("None"));
 }
 
-// M54c: the installed apps that declare the network permission; without it velrun refuses them sockets from their next start
+// M54c: the installed apps that declare a permission; velrun starts them without it from their next start on
 static struct vui_bundle apps[32];
+static const char *const permissions[] = { "network", "files" };
 
-static void on_app_network(vui_widget *w, void *ctx)
+static void on_app_permission(vui_widget *w, void *ctx) // ctx: the app * 2 + the permission
 {
-    const char *id = apps[(long)ctx].id;
-    app_network(id, !app_network(id, -1));
+    const char *id = apps[(long)ctx / 2].id, *what = permissions[(long)ctx % 2];
+    app_allowed(what, id, !app_allowed(what, id, -1));
     vui_timer(w->win, 1, false, reshow, NULL);
 }
 
-static void row_app_network(vui_widget *r)
+static void app_permission(vui_widget *r, long what)
 {
     vui_widget *list = vui_vbox(r);
     int n = vui_bundles(apps, 32), shown = 0;
     for (long i = 0; i < n; i++)
     {
-        char words[132];
+        char words[132], word[16];
         snprintf(words, sizeof(words), " %s ", apps[i].permissions);
-        if (strstr(words, " network ") == NULL)
+        snprintf(word, sizeof(word), " %s ", permissions[what]);
+        if (strstr(words, word) == NULL)
             continue;
         vui_widget *item = vui_hbox(list);
         vui_expand(vui_label(item, apps[i].name));
-        vui_name(vui_checkbox(item, "", app_network(apps[i].id, -1), on_app_network, (void *)i), apps[i].name);
+        vui_name(vui_checkbox(item, "", app_allowed(permissions[what], apps[i].id, -1), on_app_permission, (void *)(i * 2 + what)), apps[i].name);
         shown++;
     }
     if (shown == 0)
         vui_label(list, _("None"));
 }
+
+static void row_app_network(vui_widget *r) { app_permission(r, 0); }
+static void row_app_files(vui_widget *r)   { app_permission(r, 1); }
 
 static const struct row {
     int section;
@@ -813,6 +818,7 @@ static const struct row {
     { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
     { LOGIN, N_("Open at login"), row_login_items }, { LOGIN, N_("Add a program"), row_login_add },
     { LOGIN, N_("Allow in background"), row_background }, { LOGIN, N_("Apps that may use the network"), row_app_network },
+    { LOGIN, N_("Apps that may use your files"), row_app_files },
     { ABOUT, N_("System"), row_system }, { ABOUT, N_("Kernel"), row_kernel }, { ABOUT, N_("Processor"), row_cpu },
     { ABOUT, N_("Memory"), row_memory }, { ABOUT, N_("Disk"), row_disk },
     { ABOUT, N_("Time zone"), row_zone },

@@ -101,13 +101,16 @@
 // WM_REQ_IME_KEY: (input method only) a key it does not use goes on: WM_KEY a = `width`, pressed, `text`
 // WM_REQ_IME_TOGGLE: `width` 0 off, 1 on, 2 the other way (the panel's indicator); the panel and the input method get WM_IME
 // WM_REQ_CARET: the window's text caret is at (`width`, `height`), `y0` pixels high: the candidates go under it
+// WM_REQ_CONFINE: (M54c) from velrun, before it starts an app without the permission for the user's files: from here on this
+//   window may only ask for what concerns itself, not start programs or change the desktop. There is no way back; the
+//   program's further windows are found out by /proc/PID/status, Confined
 // WM_REQ_QUIT asks every window to close first (WM_CLOSE) and ends wm when they are gone; if one is still open
 //   after 30 s (its program asked about unsaved work and the user kept it), the log out is cancelled.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
        WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY,
        WM_REQ_KILL, WM_REQ_LOCK, WM_REQ_MENU, WM_REQ_MENU_PICK, WM_REQ_DOCK, WM_REQ_APP, WM_REQ_CLOSE, WM_REQ_RELOAD,
        WM_REQ_IME, WM_REQ_IME_PREEDIT, WM_REQ_IME_COMMIT, WM_REQ_IME_KEY, WM_REQ_IME_TOGGLE, WM_REQ_CARET,
-       WM_REQ_POPUP_AT, WM_REQ_SWITCH };
+       WM_REQ_POPUP_AT, WM_REQ_SWITCH, WM_REQ_CONFINE };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {

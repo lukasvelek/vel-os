@@ -910,3 +910,611 @@ msgstr "האישור של שולחן העבודה המרוחק"
 
 msgid "made when remote desktop is first turned on"
 msgstr "נוצר כששולחן העבודה המרוחק מופעל לראשונה"
+
+msgid "Everyone's apps"
+msgstr "היישומים של כולם"
+
+msgid "Installed. It is in the dock's apps."
+msgstr "הותקן. הוא נמצא ביישומים שבמעגן."
+
+msgid "It takes a few minutes. Don't turn the computer off meanwhile."
+msgstr "זה ייקח כמה דקות. אין לכבות את המחשב בינתיים."
+
+msgid "The disk's passphrase"
+msgstr "סיסמת הכונן"
+
+msgid "The disks can't be read"
+msgstr "אי אפשר לקרוא את הכוננים"
+
+msgid "The image can't be written there"
+msgstr "אי אפשר לכתוב לשם את התמונה"
+
+msgid "cannot write the app's Signer"
+msgstr "אי אפשר לרשום מי חתם על היישום"
+
+msgid "%s (in the text)"
+msgstr "%s (בטקסט)"
+
+msgid "%s is back."
+msgstr "%s שוחזר."
+
+msgid "%s was downloaded from %s. Open it?"
+msgstr "היישום %s הורד מ-%s. לפתוח אותו?"
+
+msgid "%s was not put back."
+msgstr "%s לא שוחזר."
+
+msgid ", encrypted"
+msgstr ", מוצפן"
+
+msgid ", in use at "
+msgstr ", בשימוש ב-"
+
+msgid ": no partition table. Erase the disk to use it"
+msgstr ": אין טבלת מחיצות. יש למחוק את הכונן כדי להשתמש בו"
+
+msgid "A recovery system, to repair this one with"
+msgstr "מערכת שחזור, לתיקון המערכת הזאת"
+
+msgid "Administrator password"
+msgstr "סיסמת מנהל"
+
+msgid "All of %s (%s): everything on it is erased"
+msgstr "כל %s (%s): כל מה שעליו יימחק"
+
+msgid "App update"
+msgstr "עדכון יישום"
+
+msgid "Apps that may use your files"
+msgstr "יישומים שרשאים להשתמש בקבצים שלך"
+
+msgid "Archive"
+msgstr "ארכיון"
+
+msgid "Backups"
+msgstr "גיבויים"
+
+msgid "Change the passphrase"
+msgstr "שינוי הסיסמה"
+
+msgid "Changing the passphrase…"
+msgstr "הסיסמה משתנה…"
+
+msgid "Check"
+msgstr "בדיקה"
+
+msgid "Checked: it is in order"
+msgstr "נבדק: הכול תקין"
+
+msgid "Checking what was copied…"
+msgstr "מה שהועתק נבדק…"
+
+msgid "Checking…"
+msgstr "בבדיקה…"
+
+msgid "Choose a partition first"
+msgstr "יש לבחור קודם מחיצה"
+
+msgid "Choose free space first"
+msgstr "יש לבחור קודם שטח פנוי"
+
+msgid "Choose one of them"
+msgstr "יש לבחור אחת מהן"
+
+msgid "Clear"
+msgstr "ניקוי"
+
+msgid "Close %s to update it"
+msgstr "יש לסגור את %s כדי לעדכן אותו"
+
+msgid "Copying the system…"
+msgstr "המערכת מועתקת…"
+
+msgid "Delete"
+msgstr "מחיקה"
+
+msgid "Deleted"
+msgstr "נמחק"
+
+msgid "Delete…"
+msgstr "מחיקה…"
+
+msgid "Deleting…"
+msgstr "במחיקה…"
+
+msgid "Disk utility"
+msgstr "כלי כוננים"
+
+msgid "Disk utility, in the menu, can delete partitions to make room."
+msgstr "כלי הכוננים, שבתפריט, יכול למחוק מחיצות כדי לפנות מקום."
+
+msgid "Disks"
+msgstr "כוננים"
+
+msgid "Downloaded from %s"
+msgstr "הורד מ-%s"
+
+msgid "Eject"
+msgstr "הוצאה"
+
+msgid "Ejecting…"
+msgstr "בהוצאה…"
+
+msgid "Encrypted, locked"
+msgstr "מוצפן, נעול"
+
+msgid "Encryption and recovery"
+msgstr "הצפנה ושחזור"
+
+msgid "End task"
+msgstr "סיום משימה"
+
+msgid "Erase and format"
+msgstr "מחיקה ואתחול"
+
+msgid "Erase the disk"
+msgstr "מחיקת הכונן"
+
+msgid "Erase the disk…"
+msgstr "מחיקת הכונן…"
+
+msgid "Erasing…"
+msgstr "במחיקה…"
+
+msgid "Error"
+msgstr "שגיאה"
+
+msgid "Every partition on %s and everything on them will be lost."
+msgstr "כל המחיצות ב-%s וכל מה שעליהן יאבדו."
+
+msgid "Everything on %s (%s) will be erased."
+msgstr "כל מה שעל %s (%s) יימחק."
+
+msgid "Everything on %s (%s) will be lost."
+msgstr "כל מה שעל %s (%s) יאבד."
+
+msgid "Everything on %s will be replaced by the image."
+msgstr "כל מה שעל %s יוחלף בתמונה."
+
+msgid "Extract"
+msgstr "חילוץ"
+
+msgid "FAT32: for every computer"
+msgstr "FAT32: לכל מחשב"
+
+msgid "Filter:"
+msgstr "מסנן:"
+
+msgid "First start"
+msgstr "הפעלה ראשונה"
+
+msgid "For somebody else: they make their account on the first start"
+msgstr "בשביל מישהו אחר: החשבון ייווצר בהפעלה הראשונה"
+
+msgid "Format"
+msgstr "אתחול"
+
+msgid "Formatted"
+msgstr "אותחל"
+
+msgid "Formatting…"
+msgstr "באתחול…"
+
+msgid "Format…"
+msgstr "אתחול…"
+
+msgid "Free space"
+msgstr "שטח פנוי"
+
+msgid "Health"
+msgstr "תקינות"
+
+msgid "Install VEL OS"
+msgstr "התקנת VEL OS"
+
+msgid "Install app"
+msgstr "התקנת יישום"
+
+msgid "Install for everyone"
+msgstr "התקנה לכולם"
+
+msgid "Install for me"
+msgstr "התקנה בשבילי"
+
+msgid "Install it only if you trust where it came from."
+msgstr "יש להתקין רק אם המקור אמין."
+
+msgid "Install"
+msgstr "התקנה"
+
+msgid "Installing for everyone once the password is given."
+msgstr "יותקן לכולם אחרי הזנת הסיסמה."
+
+msgid "Installing the boot loader…"
+msgstr "מנהל האתחול מותקן…"
+
+msgid "Installing"
+msgstr "בהתקנה"
+
+msgid "Installing…"
+msgstr "בהתקנה…"
+
+msgid "It can be taken out"
+msgstr "אפשר להוציא אותו"
+
+msgid "It is as large as it can be"
+msgstr "הוא כבר בגודל המרבי"
+
+msgid "It is asked for at every start. Without it nobody can read the disk, and\nnobody can help you if you forget it."
+msgstr "היא נדרשת בכל הפעלה. בלעדיה איש לא יוכל לקרוא את הכונן,\nואיש לא יוכל לעזור אם תישכח."
+
+msgid "It is in use: eject it first"
+msgstr "הוא בשימוש: יש להוציא אותו קודם"
+
+msgid "It is needed to open the disk"
+msgstr "היא נחוצה כדי לפתוח את הכונן"
+
+msgid "It is not encrypted"
+msgstr "הוא לא מוצפן"
+
+msgid "It was not installed."
+msgstr "הוא לא הותקן."
+
+msgid "Its files are in /media"
+msgstr "הקבצים שלו ב-/media"
+
+msgid "Lock it first"
+msgstr "יש לנעול אותו קודם"
+
+msgid "Lock"
+msgstr "נעילה"
+
+msgid "Locked"
+msgstr "נעול"
+
+msgid "Locking…"
+msgstr "בנעילה…"
+
+msgid "Looking at the disks…"
+msgstr "הכוננים נבדקים…"
+
+msgid "Looking…"
+msgstr "בחיפוש…"
+
+msgid "Make it"
+msgstr "יצירה"
+
+msgid "Make larger"
+msgstr "הגדלה"
+
+msgid "Making it larger…"
+msgstr "בהגדלה…"
+
+msgid "Making the partition…"
+msgstr "המחיצה נוצרת…"
+
+msgid "Memory %ld of %ld MiB"
+msgstr "זיכרון %ld מתוך %ld MiB"
+
+msgid "Mount"
+msgstr "חיבור"
+
+msgid "Mounting…"
+msgstr "בחיבור…"
+
+msgid "Move the image to the trash"
+msgstr "העברת התמונה לאשפה"
+
+msgid "My apps"
+msgstr "היישומים שלי"
+
+msgid "Name"
+msgstr "שם"
+
+msgid "New partition"
+msgstr "מחיצה חדשה"
+
+msgid "New partition…"
+msgstr "מחיצה חדשה…"
+
+msgid "New passphrase"
+msgstr "סיסמה חדשה"
+
+msgid "Next to the other system on %s: %s are free"
+msgstr "לצד המערכת האחרת ב-%s: %s פנויים"
+
+msgid "No backup has this folder yet."
+msgstr "אין עדיין גיבוי של התיקייה הזאת."
+
+msgid "No backups are set up (backup, in the manual)."
+msgstr "לא הוגדרו גיבויים (backup, במדריך)."
+
+msgid "No printer was found; type its address"
+msgstr "לא נמצאה מדפסת; יש להקליד את הכתובת שלה"
+
+msgid "Not formatted"
+msgstr "לא מאותחל"
+
+msgid "Not signed: nobody vouches for this app"
+msgstr "לא חתום: איש אינו ערב ליישום הזה"
+
+msgid "Only an administrator can look at the disks"
+msgstr "רק מנהל יכול לראות את הכוננים"
+
+msgid "Open the backups and select what should come back."
+msgstr "יש לפתוח את הגיבויים ולבחור מה לשחזר."
+
+msgid "Partitions"
+msgstr "מחיצות"
+
+msgid "Passphrase now"
+msgstr "הסיסמה הנוכחית"
+
+msgid "Passphrase to encrypt it"
+msgstr "סיסמה להצפנה"
+
+msgid "Passphrase to encrypt the disk"
+msgstr "סיסמה להצפנת הכונן"
+
+msgid "Passphrase"
+msgstr "סיסמה"
+
+msgid "Passphrase…"
+msgstr "סיסמה…"
+
+msgid "Password for %.40s:"
+msgstr "הסיסמה של %.40s:"
+
+msgid "Preparing the disk…"
+msgstr "הכונן בהכנה…"
+
+msgid "Printers on this network:"
+msgstr "מדפסות ברשת הזאת:"
+
+msgid "Programs and system settings are replaced."
+msgstr "התוכנות והגדרות המערכת יוחלפו."
+
+msgid "Ready to install"
+msgstr "מוכן להתקנה"
+
+msgid "Reload"
+msgstr "טעינה מחדש"
+
+msgid "Repair VEL OS on %s (%s): users and their files stay"
+msgstr "תיקון VEL OS ב-%s (%s): המשתמשים והקבצים שלהם נשארים"
+
+msgid "Replace the file that is there now by the one from the backup?"
+msgstr "להחליף את הקובץ הנוכחי בזה שבגיבוי?"
+
+msgid "Restore an image"
+msgstr "שחזור מתמונה"
+
+msgid "Restore an image…"
+msgstr "שחזור מתמונה…"
+
+msgid "Restore from the backup"
+msgstr "שחזור מהגיבוי"
+
+msgid "Save an image"
+msgstr "שמירת תמונה"
+
+msgid "Save an image…"
+msgstr "שמירת תמונה…"
+
+msgid "Saving the image…"
+msgstr "התמונה נשמרת…"
+
+msgid "Show the backups"
+msgstr "הצגת הגיבויים"
+
+msgid "Signed by %s"
+msgstr "נחתם על ידי %s"
+
+msgid "Signed by an unknown developer (key %.16s...)"
+msgstr "נחתם על ידי מפתח לא מוכר (מפתח %.16s...)"
+
+msgid "Size in MB"
+msgstr "גודל ב-MB"
+
+msgid "Starting…"
+msgstr "מתחיל…"
+
+msgid "Starts the computer (EFI)"
+msgstr "מפעיל את המחשב (EFI)"
+
+msgid "Stopped: that needs an administrator"
+msgstr "נעצר: נדרש מנהל"
+
+msgid "Swap"
+msgstr "זיכרון חילוף"
+
+msgid "System Update"
+msgstr "עדכון המערכת"
+
+msgid "Tab %d"
+msgstr "כרטיסייה %d"
+
+msgid "That did not work"
+msgstr "זה לא הצליח"
+
+msgid "That folder is there; move it away first."
+msgstr "התיקייה כבר שם; יש להזיז אותה קודם."
+
+msgid "The account is %s, an administrator."
+msgstr "החשבון הוא %s, מנהל."
+
+msgid "The disk is empty"
+msgstr "הכונן ריק"
+
+msgid "The disk is encrypted."
+msgstr "הכונן מוצפן."
+
+msgid "The image is on the partition"
+msgstr "התמונה נמצאת על המחיצה"
+
+msgid "The image is saved"
+msgstr "התמונה נשמרה"
+
+msgid "The installation is still going on."
+msgstr "ההתקנה עדיין נמשכת."
+
+msgid "The partition is ready"
+msgstr "המחיצה מוכנה"
+
+msgid "The passphrase again"
+msgstr "הסיסמה שוב"
+
+msgid "The passphrase is changed"
+msgstr "הסיסמה שונתה"
+
+msgid "The passphrase is too long"
+msgstr "הסיסמה ארוכה מדי"
+
+msgid "The passphrases differ"
+msgstr "הסיסמאות שונות"
+
+msgid "The signature is bad: the image was changed"
+msgstr "החתימה שגויה: התמונה שונתה"
+
+msgid "The size is not between 8 and the free space"
+msgstr "הגודל אינו בין 8 לשטח הפנוי"
+
+msgid "There is no disk of 2 GB or more to install on."
+msgstr "אין כונן של 2 GB או יותר להתקנה."
+
+msgid "Today"
+msgstr "היום"
+
+msgid "Unlock"
+msgstr "פתיחת נעילה"
+
+msgid "Unlocked"
+msgstr "הנעילה נפתחה"
+
+msgid "Unlocking…"
+msgstr "הנעילה נפתחת…"
+
+msgid "Unlock…"
+msgstr "פתיחת נעילה…"
+
+msgid "Update Index"
+msgstr "עדכון הרשימה"
+
+msgid "VEL OS is installed. Take the installation disk out and restart."
+msgstr "VEL OS הותקן. יש להוציא את כונן ההתקנה ולהפעיל מחדש."
+
+msgid "VEL OS was not installed."
+msgstr "VEL OS לא הותקן."
+
+msgid "Wait until this is done"
+msgstr "יש להמתין לסיום"
+
+msgid "Where to install"
+msgstr "היכן להתקין"
+
+msgid "Whoever starts it first makes the account."
+msgstr "מי שיפעיל אותו ראשון ייצור את החשבון."
+
+msgid "Writing the image…"
+msgstr "התמונה נכתבת…"
+
+msgid "Wrong password"
+msgstr "סיסמה שגויה"
+
+msgid "You can also close this window and try VEL OS first: nothing is changed\nuntil the last page. The Installer is in the menu."
+msgstr "אפשר גם לסגור את החלון ולנסות קודם את VEL OS: דבר לא ישתנה\nעד העמוד האחרון. ההתקנה נמצאת בתפריט."
+
+msgid "a file in the image is outside its app"
+msgstr "קובץ בתמונה נמצא מחוץ ליישום"
+
+msgid "a link in the image leads outside its folder"
+msgstr "קישור בתמונה מוביל אל מחוץ לתיקייה"
+
+msgid "an app of that name is there already"
+msgstr "יישום בשם הזה כבר נמצא שם"
+
+msgid "cannot make a folder"
+msgstr "אי אפשר ליצור תיקייה"
+
+msgid "cannot move the old app away"
+msgstr "אי אפשר להזיז את היישום הישן"
+
+msgid "cannot put the app in place"
+msgstr "אי אפשר להציב את היישום במקומו"
+
+msgid "cannot write a file"
+msgstr "אי אפשר לכתוב קובץ"
+
+msgid "cannot write a temporary file"
+msgstr "אי אפשר לכתוב קובץ זמני"
+
+msgid "cannot write into the folder"
+msgstr "אי אפשר לכתוב לתיקייה"
+
+msgid "ext4: for VEL OS and Linux"
+msgstr "ext4: ל-VEL OS ול-Linux"
+
+msgid "not encrypted"
+msgstr "לא מוצפן"
+
+msgid "the image holds another app"
+msgstr "בתמונה יש יישום אחר"
+
+msgid "the image holds no USTAR tar"
+msgstr "אין בתמונה ארכיון USTAR"
+
+msgid "the image holds something that is neither a file, a folder nor a link"
+msgstr "יש בתמונה משהו שאינו קובץ, תיקייה או קישור"
+
+msgid "the image is damaged"
+msgstr "התמונה פגומה"
+
+msgid "the image is empty"
+msgstr "התמונה ריקה"
+
+msgid "Not an archive tar can read"
+msgstr "לא ארכיון ש-tar יכול לקרוא"
+
+msgid "Extracted into %s"
+msgstr "חולץ אל %s"
+
+msgid "Could not extract into %s"
+msgstr "החילוץ אל %s נכשל"
+
+msgid "System: not checked yet"
+msgstr "מערכת: עדיין לא נבדקה"
+
+msgid "System: version %d is available"
+msgstr "מערכת: גרסה %d זמינה"
+
+msgid "System: up to date"
+msgstr "מערכת: מעודכנת"
+
+msgid "[x] installed"
+msgstr "[x] מותקן"
+
+msgid "No index yet: Update Index fetches it."
+msgstr "אין עדיין רשימה: \"עדכון הרשימה\" יביא אותה."
+
+msgid ", swap %ld of %ld MiB"
+msgstr ", חילוף %ld מתוך %ld MiB"
+
+msgid "%.40s needs an administrator to go on."
+msgstr "%.40s צריך מנהל כדי להמשיך."
+
+msgid "Not an image this viewer can read."
+msgstr "לא תמונה שהמציג יכול לקרוא."
+
+msgid "%d found, the last: %s"
+msgstr "נמצאו %d, האחרון: %s"
+
+msgid "Not found"
+msgstr "לא נמצא"
+
+msgid "%s is locked"
+msgstr "%s נעול"
+
+msgid "%d entry"
+msgid_plural "%d entries"
+msgstr[0] "פריט %d"
+msgstr[1] "%d פריטים"

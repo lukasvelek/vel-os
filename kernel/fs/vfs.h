@@ -29,6 +29,15 @@ bool vfs_linux_shared(const char *path); // but these are the system's, whatever
 
 struct vnode;
 
+// M54c: what a process may not find (SYS_PATHS). The vnodes keep a reference, so none of their inode numbers is used again
+#define PATHS_CLOSED 32
+#define PATHS_OPEN   256 // the first nread of them can't be changed
+struct pathrules { uint32_t nclosed, nread, nopen; struct vnode *closed[PATHS_CLOSED], *open[PATHS_OPEN]; };
+struct pathrules *pathrules_copy(const struct pathrules *r); // NULL for NULL
+void pathrules_free(struct pathrules *r);
+bool vfs_changeable(const char *path); // false: the running process may only look at what is there (or not even that)
+int pathrules_add(struct pathrules *r, struct vnode *v); // to open; takes a reference of its own. -ENOSPC
+
 struct vfs_dirent {
     char name[VFS_NAME_MAX + 1];
     uint32_t type;

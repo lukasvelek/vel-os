@@ -1,5 +1,5 @@
 // thumb FILE SIZE (M38a): a thumbnail of an image, at most SIZE pixels on a side, as a binary PPM
-// on stdout. The decoder is where a crafted image would take over a program, so it runs under a
+// on stdout, or with "rgba" as "RGBA W H\n" and four bytes a pixel, with its transparency. The decoder is where a crafted image would take over a program, so it runs under a
 // system call filter: the file is read into memory first, then all that is left is writing to
 // stdout and getting memory. A decoder that goes wrong can't open, connect or run anything.
 // THUMB_TEST_OPEN=path (for make test) tries to open path after the filter is in, as a taken-over
@@ -29,10 +29,10 @@ static int sandbox(void)
 
 int main(int argc, char **argv)
 {
-    int size = argc > 2 ? atoi(argv[2]) : 0;
-    if (argc != 3 || size < 1 || size > 4096)
+    int size = argc > 2 ? atoi(argv[2]) : 0, each = argc == 4 && strcmp(argv[3], "rgba") == 0 ? 4 : 3;
+    if (argc < 3 || argc != each || size < 1 || size > 4096)
     {
-        fprintf(stderr, "usage: thumb FILE SIZE\n");
+        fprintf(stderr, "usage: thumb FILE SIZE [rgba]\n");
         return 2;
     }
     FILE *in = fopen(argv[1], "rb");
@@ -58,7 +58,7 @@ int main(int argc, char **argv)
     if (probe != NULL && open(probe, O_RDONLY) >= 0)
         write(2, "thumb: opened a file from the sandbox\n", 38); // never reached: the open kills it
     int w, h, n;
-    unsigned char *img = stbi_load_from_memory(data, (int)len, &w, &h, &n, 3);
+    unsigned char *img = stbi_load_from_memory(data, (int)len, &w, &h, &n, each);
     if (img == NULL)
     {
         write(2, "thumb: not an image\n", 20);
@@ -68,13 +68,13 @@ int main(int argc, char **argv)
     int tw = w >= h ? size : (w * size + h - 1) / h, th = h >= w ? size : (h * size + w - 1) / w;
     if (w <= size && h <= size)
         tw = w, th = h;
-    unsigned char *out = malloc(32 + (size_t)tw * th * 3);
+    unsigned char *out = malloc(32 + (size_t)tw * th * each);
     if (out == NULL)
         return 1;
-    size_t at = (size_t)snprintf((char *)out, 32, "P6\n%d %d\n255\n", tw, th);
+    size_t at = (size_t)snprintf((char *)out, 32, each == 4 ? "RGBA %d %d\n" : "P6\n%d %d\n255\n", tw, th);
     for (int y = 0; y < th; y++)
-        for (int x = 0; x < tw; x++, at += 3)
-            memcpy(out + at, img + ((size_t)(y * h / th) * w + (size_t)(x * w / tw)) * 3, 3);
+        for (int x = 0; x < tw; x++, at += each)
+            memcpy(out + at, img + ((size_t)((long)y * h / th) * w + (size_t)((long)x * w / tw)) * each, each);
     for (size_t done = 0; done < at;)
     {
         ssize_t k = write(1, out + done, at - done);

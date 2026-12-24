@@ -49,6 +49,8 @@
 #include "raw_syscall.h"
 #include "png.h"
 #include "session.h"
+#include "vui/files.h"
+static int sh(const char *command);
 #include "sound.h"
 #include "trash.h"
 #include "wm.h"
@@ -2324,16 +2326,45 @@ static void test_graphics(void)
         run_capture(cpimg, out, sizeof(out));
         write_file("/tmp/thumbs/bad.png", "this is not a png at all");
         write_file("/tmp/thumbs/\u65e5\u672c\u8a9e.txt", "M39a\n");
+        sh("mkdir -p /tmp/thumbs/.config/vsvc /tmp/thumbs-backup/2027-01-15-080000 && echo back > /tmp/thumbs-backup/2027-01-15-080000/lost.txt");
+        write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup");
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
         printf("%s", out);
     }
     char *qtwm[] = { "/bin/wm", "/bin/test", "--qt-panel", "+", "qttest", "--selftest", NULL };
+    mkdir("/tmp/qtsay", 0700); // M64: what the screen reader hears of Qt
+    const char *run_dir = getenv("XDG_RUNTIME_DIR");
+    char kept_dir[128];
+    snprintf(kept_dir, sizeof(kept_dir), "%s", run_dir ? run_dir : "");
+    setenv("XDG_RUNTIME_DIR", "/tmp/qtsay", 1);
+    pid_t hears = fork();
+    if (hears == 0)
+    {
+        dup2(open("/tmp/qtsay/said", O_WRONLY | O_CREAT | O_TRUNC, 0600), STDOUT_FILENO);
+        execl("/bin/reader", "reader", "--print", (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 50 && access("/tmp/qtsay/reader", F_OK) < 0; i++)
+        usleep(100000);
     status = run_capture(qtwm, out, sizeof(out));
+    kill(hears, SIGTERM);
+    waitpid(hears, NULL, 0);
+    if (run_dir)
+        setenv("XDG_RUNTIME_DIR", kept_dir, 1);
+    else
+        unsetenv("XDG_RUNTIME_DIR");
+    static char said[4096];
+    said[0] = '\0';
+    read_file("/tmp/qtsay/said", said, sizeof(said));
+    check(strstr(said, "Qt test\n") && strstr(said, "text field, from qt\n"), "screen reader: a Qt window's title, and the field with the keys");
+    if (strstr(said, "text field, from qt\n") == NULL)
+        printf("test: the reader heard: %s\n", said);
+    sh("rm -rf /tmp/qtsay");
     check(exited_with(status, 0) && strstr(out, "qttest: themed\n") && strstr(out, "qttest: pasted from vel\n")
           && strstr(out, "qt-panel: ok\n"), "Qt: a Widgets window in the theme's colours, its menus in the panel, text copied both ways with libvui's clipboard");
     printf("%s", out);
@@ -4491,6 +4522,40 @@ static void test_key_revocation(void)
     write_file("/etc/vpkg.conf", conf);
 }
 
+// a network with two printers, on the socket s: "Office 2.OG" (its address only when asked for) and "Old", which takes no PDF
+static void mdns_printers(int s)
+{
+    static const uint8_t list[] =
+        "\0\0\x84\0\0\0\0\2\0\0\0\2"
+        "\4_ipp\4_tcp\5local\0" "\0\x0c\0\1\0\0\0\x78\0\x0e" "\x0bOffice 2.OG\xc0\x0c"          // at 12: PTR; its name at 39
+        "\xc0\x0c" "\0\x0c\0\1\0\0\0\x78\0\6" "\3Old\xc0\x0c"                                       // PTR; its name at 65
+        "\xc0\x27" "\0\x21\0\1\0\0\0\x78\0\x10" "\0\0\0\0\2\x77" "\7printer\xc0\x16"               // SRV: port 631, printer.local
+        "\xc0\x27" "\0\x10\0\1\0\0\0\x78\0\x30" "\x0crp=ipp/print" "\x22pdl=image/urf,application/pdf,x/yy";
+    static const uint8_t old[] =
+        "\0\0\x84\0\0\0\0\3\0\0\0\0"
+        "\3Old\4_ipp\4_tcp\5local\0" "\0\x21\0\1\0\0\0\x78\0\x0b" "\0\0\0\0\2\x77" "\2o1\xc0\x1a"  // SRV: o1.local
+        "\xc0\x0c" "\0\x10\0\1\0\0\0\x78\0\x0e" "\x0dpdl=image/urf"
+        "\2o1\xc0\x1a" "\0\1\0\1\0\0\0\x78\0\4" "\x0a\1\1\1";
+    static const uint8_t address[] = "\0\0\x84\0\0\0\0\1\0\0\0\0" "\7printer\5local\0" "\0\1\0\1\0\0\0\x78\0\4" "\xc0\xa8\7\x09";
+    for (uint8_t q[512];;)
+    {
+        struct sockaddr_in from;
+        socklen_t len = sizeof(from);
+        ssize_t n = recvfrom(s, q, sizeof(q), 0, (struct sockaddr *)&from, &len);
+        if (n < 13)
+            continue;
+#define SAY(m) sendto(s, m, sizeof(m) - 1, 0, (struct sockaddr *)&from, len)
+        sendto(s, "\0\0\x84\0\0\0\xff\xff\0\0\0\0\xc0\x0c", 14, 0, (struct sockaddr *)&from, len); // a name that is itself
+        if (q[12] == 4)
+            SAY(list);
+        else if (q[12] == 3)
+            SAY(old);
+        else if (q[12] == 7)
+            SAY(address);
+#undef SAY
+    }
+}
+
 // M43: printing to make test's IPP printer (tools/ipp-printer.py at 10.0.2.101:631): lp and lpstat, and Edit and the image
 // viewer printing as their Print commands do. The printer keeps a job "processing" for 3 s; make test checks the PDFs after
 static void test_print(void)
@@ -4514,6 +4579,23 @@ static void test_print(void)
     char *view[] = { "/bin/view", "--print", (char *)printer, "/usr/share/images/gradient.png", NULL };
     status = run_capture(view, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "view: printed job ") != NULL, "view: Ctrl+P sends the picture");
+    // printers found: two answer, as real ones do (compressed names, the address asked for apart), one of them can't take a PDF; and rubbish
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(5354), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    bool bound = bind(s, (struct sockaddr *)&me, sizeof(me)) == 0;
+    pid_t responder = fork();
+    if (responder == 0)
+        mdns_printers(s);
+    close(s);
+    setenv("MDNS_SERVER", "127.0.0.1:5354", 1);
+    char *lpfind[] = { "/bin/lpfind", NULL };
+    status = run_capture(lpfind, out, sizeof(out));
+    unsetenv("MDNS_SERVER");
+    kill(responder, SIGKILL);
+    waitpid(responder, NULL, 0);
+    check(bound && exited_with(status, 0) && strcmp(out, "ipp://192.168.7.9:631/ipp/print\tOffice 2.OG\n") == 0, "lpfind: finds the network's printer that takes PDF");
+    if (!exited_with(status, 0) || strncmp(out, "ipp://192.168.7.9:631/", 22) != 0)
+        printf("test: lpfind said: %s\n", out);
     char *nowhere[] = { "/bin/lp", "-d", "ipp://10.0.2.2:9/ipp/print", "/etc/motd", NULL };
     check(exited_with(run_capture(nowhere, out, sizeof(out)), 1), "lp: a printer that does not answer is an error");
 }
@@ -4886,7 +4968,7 @@ static bool search_until(const char *text, bool want)
     char *argv[] = { "/bin/search", (char *)text, NULL };
     bool found = false;
     for (int i = 0; i < 50; i++, usleep(100000))
-        if ((found = exited_with(run_capture(argv, out, sizeof(out)), 0) && strstr(out, text) != NULL) == want)
+        if ((found = exited_with(run_capture(argv, out, sizeof(out)), 0)) == want)
             break;
     return found;
 }
@@ -4914,6 +4996,16 @@ static void test_search_backup(void)
     check(search_until("fresh-note", true), "search: a file saved a moment ago is found");
     sh("mkdir /tmp/sb-home/Documents/Trip && echo x > /tmp/sb-home/Documents/Trip/map.txt");
     check(search_until("map.txt", true), "search: a file in a new folder is found");
+    // the text in documents: any case, all the words, an OpenDocument file (a zip), markup; and what is gone from the text
+    write_file("/tmp/sb-home/Documents/plan.txt", "Meeting about the ZEBRA crossing.\nP\u0158\u00cdLI\u0160 \u017dlu\u0165ou\u010dk\u00fd k\u016f\u0148\n");
+    write_file("/tmp/sb-home/Documents/page.html", "<p class=\"okapi\">An aard<b>vark</b> &amp; friends</p>");
+    sh("mkdir /tmp/odt && echo '<text:p>Quagga<text:span>s</text:span> graze</text:p><text:p>here</text:p>' > /tmp/odt/content.xml"
+       " && cd /tmp/odt && python3 -c 'import zipfile; zipfile.ZipFile(\"/tmp/sb-home/Documents/letter.odt\", \"w\", zipfile.ZIP_DEFLATED).write(\"content.xml\")'; rm -rf /tmp/odt");
+    check(search_until("zebra meet", true) && search_until("\u017elu\u0165ou\u010dk\u00dd p\u0159\u00cdli", true) && search_until("aardvark", true) && !search_until("okapi", false)
+              && !search_until("zebra quagga", false), "search: words in documents, in any case and with accents, not a tag's");
+    check(search_until("quaggas graze", true), "search: words in an OpenDocument file");
+    write_file("/tmp/sb-home/Documents/plan.txt", "Cancelled.\n");
+    check(!search_until("zebra", false) && search_until("cancelled", true), "search: a changed document is read again");
     unlink("/tmp/sb-home/Documents/fresh-note.txt");
     check(!search_until("fresh-note", false), "search: a deleted file is gone from the results");
     kill(vsvc, SIGTERM);
@@ -5075,6 +5167,24 @@ static void test_velimg(void)
               && exited_with(velimg("install /tmp/vi/plain.velimg /tmp/vi/other --accept", out, sizeof(out)), 0)
               && stat("/tmp/vi/other/Hello.app/bin/hello", &st) == 0,
           "velimg: an unsigned image installs only when the user accepts it");
+    // the window: the icon out of the image, dragged onto the folder; where a downloaded image is from goes with the app (ext2: /tmp has no attributes)
+    sh("rm -rf /root/vih; mkdir -p /root/vih/Applications; cp -r /Applications/Hello.app /tmp/vi/Hello.app; mkdir -p /tmp/vi/Hello.app/share;"
+       " cp /usr/share/images/gradient.png /tmp/vi/Hello.app/share/icon.png; cp /usr/share/images/gradient.png /tmp/vi/Hello.app/share/background.png");
+    bool made = exited_with(velimg("make /root/vih/Hello.velimg /tmp/vi/Hello.app /tmp/vi/seed", out, sizeof(out)), 0)
+                && setxattr("/root/vih/Hello.velimg", "user.xdg.origin.url", "http://example.org/Hello.velimg", 31, 0) == 0;
+    setenv("HOME", "/root/vih", 1);
+    char *drag[] = { "/bin/wm", "/bin/velimg", "--selftest", "/root/vih/Hello.velimg", NULL }, from[64] = "";
+    int status = run_capture(drag, out, sizeof(out));
+    check(made && exited_with(status, 0) && getxattr("/root/vih/Applications/Hello.app", "user.xdg.origin.url", from, sizeof(from)) == 31
+              && memcmp(from, "http://example.org/", 19) == 0, "velimg: the icon dragged onto the folder installs the app, marked as downloaded");
+    if (!exited_with(status, 0))
+        printf("test: velimg said: %s\n", out);
+    int iw, ih;
+    uint32_t *icon = vui_thumbnail("/usr/share/images/gradient.png", 32, &iw, &ih);
+    check(icon != NULL && (iw == 32 || ih == 32) && icon[0] >> 24 == 255 && vui_thumbnail("/etc/passwd", 32, &iw, &ih) == NULL, "an app's icon is decoded in the sandbox");
+    free(icon);
+    setenv("HOME", "/tmp/vi/home", 1);
+    sh("rm -rf /root/vih");
     // a tar whose file reaches out of its app
     static unsigned char tar[2048];
     memset(tar, 0, sizeof(tar));
@@ -5175,10 +5285,25 @@ static void test_app_updates(void)
               && stat("/tmp/au/home/.config/org.velos.probe", &st) == 0,
           "app permissions: a bundle without the network permission cannot open a socket");
     mkdir("/tmp/au/home/.config/vel", 0755);
-    app_network("org.velos.netprobe", 0);
+    app_allowed("network", "org.velos.netprobe", 0);
     int refused = exited_with(run_capture(netprobe, out, sizeof(out)), 1);
-    app_network("org.velos.netprobe", 1);
+    app_allowed("network", "org.velos.netprobe", 1);
     check(refused && exited_with(run_capture(netprobe, out, sizeof(out)), 0), "app permissions: the network permission can be taken back and given again");
+    // files: only its own folders, what it was started with, and what the person picks (/bin/test --files-probe, below)
+    write_file("/tmp/au/secret", "secret"), write_file("/tmp/au/given", "given"), write_file("/tmp/au/picked", "picked");
+    setenv("VELRUN_PICK", "/tmp/au/picked", 1);
+    char *filesprobe[] = { "/bin/velrun", "/tmp/au/home/Applications/Probe.app", "--files-probe", "/tmp/au/given", NULL };
+    status = run_capture(filesprobe, out, sizeof(out));
+    unsetenv("VELRUN_PICK");
+    check(exited_with(status, 0), "app permissions: without the files permission only its own files, the given and the picked one are there");
+    if (!exited_with(status, 0))
+        printf("test: the probe said: %s\n", out);
+    write_file("/tmp/au/home/Applications/NetProbe.app/Info", "id=org.velos.netprobe\nexec=bin/probe\npermissions=network files\n");
+    filesprobe[1] = "/tmp/au/home/Applications/NetProbe.app", filesprobe[2] = "--files-seen", filesprobe[3] = "/tmp/au/secret";
+    bool seen = exited_with(run_capture(filesprobe, out, sizeof(out)), 0);
+    app_allowed("files", "org.velos.netprobe", 0);
+    filesprobe[3] = "/tmp/au/home";
+    check(seen && exited_with(run_capture(filesprobe, out, sizeof(out)), 1), "app permissions: with it they are, until it is taken back");
     char *outside[] = { "/bin/velrun", "/tmp/au/src/Hello.app", NULL };
     check(exited_with(run_capture(outside, out, sizeof(out)), 127), "app permissions: velrun runs only installed bundles");
     if (old_home != NULL)
@@ -5186,6 +5311,49 @@ static void test_app_updates(void)
     else
         unsetenv("HOME");
     sh("rm -rf /tmp/au");
+}
+
+// inside Probe.app, which has no files permission: 0, or says what it could do
+static int files_probe(const char *self, const char *given)
+{
+    char own[PATH_MAX], info[PATH_MAX], bundle[PATH_MAX], link_[PATH_MAX], text[64];
+    int bad = 0, fd;
+#define MUST(cond) do { if (!(cond)) { printf("%s (errno %d); ", #cond, errno); bad = 1; } } while (0)
+    snprintf(own, sizeof(own), "%s/.config/org.velos.probe/mine", getenv("HOME"));
+    snprintf(link_, sizeof(link_), "%s/.config/org.velos.probe/link", getenv("HOME"));
+    snprintf(bundle, sizeof(bundle), "%s", self);
+    *strstr(bundle, "/bin/probe") = '\0';
+    snprintf(info, sizeof(info), "%s/Info", bundle);
+    MUST(open("/tmp/au/secret", O_RDONLY) < 0 && errno == ENOENT);
+    MUST(open("/tmp/au/new", O_WRONLY | O_CREAT, 0600) < 0);
+    MUST(opendir("/tmp") == NULL && opendir(getenv("HOME")) == NULL && opendir("/run") == NULL);
+    MUST(rename(given, "/tmp/au/moved") < 0 && unlink(given) < 0);
+    MUST((fd = open(own, O_RDWR | O_CREAT, 0600)) >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+    MUST(symlink("/tmp/au/secret", link_) == 0 && open(link_, O_RDONLY) < 0 && unlink(link_) == 0);
+    // the bundle can be read, and not changed: it says what the app may do
+    MUST((fd = open(info, O_RDONLY)) >= 0 && close(fd) == 0);
+    MUST(open(info, O_WRONLY) < 0 && open(info, O_RDONLY | O_TRUNC) < 0 && unlink(info) < 0 && chmod(info, 0666) < 0);
+    MUST(link(info, link_) < 0 && rename(info, link_) < 0 && rename(own, info) < 0 && setxattr(info, "user.x", "1", 1, 0) < 0);
+    MUST(symlink(info, link_) == 0 && open(link_, O_WRONLY) < 0 && unlink(link_) == 0);
+    MUST(kill(getppid(), 0) < 0);
+    MUST((fd = open(given, O_RDWR)) >= 0 && read(fd, text, 5) == 5 && close(fd) == 0);
+    // the file dialog outside
+    struct files_ask ask = { .title = "Open" };
+    struct files_answer a = { 0 };
+    struct iovec iov = { &a, sizeof(a) };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+    int out = getenv("VEL_FILES") ? atoi(getenv("VEL_FILES")) : -1;
+    MUST(open("/tmp/au/picked", O_RDONLY) < 0);
+    MUST(write(out, &ask, sizeof(ask)) == sizeof(ask) && recvmsg(out, &msg, 0) == sizeof(a) && a.ok && strcmp(a.path, "/tmp/au/picked") == 0);
+    fd = -1;
+    if (a.ok && CMSG_FIRSTHDR(&msg) != NULL)
+        memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&msg)), sizeof(fd));
+    MUST(RAW1(SYS_PATHS_ADD, fd) == 0 && (fd = open(a.path, O_RDWR)) >= 0 && read(fd, text, 6) == 6 && memcmp(text, "picked", 6) == 0);
+    struct sys_paths again = { .nopen = 1, .path = { "/tmp" } };
+    MUST(RAW1(SYS_PATHS, &again) < 0);
+#undef MUST
+    return bad;
 }
 
 // M55a: login sessions (SYS_LOGIN) end every process of a login, and /proc shows a user only their own processes
@@ -7221,8 +7389,18 @@ static uint64_t open_fds(void)
     return set;
 }
 
-static void check_fds(const char *group, uint64_t before)
+static long mem_available(void) // kB
 {
+    char text[512];
+    const char *at = read_file("/proc/meminfo", text, sizeof(text)) > 0 ? strstr(text, "MemAvailable:") : NULL;
+    return at ? atol(at + 13) : 0;
+}
+
+static void check_fds(const char *group, uint64_t before, long memory)
+{
+    usleep(20000); // threads that ended are freed at the next switch
+    if (memory - mem_available() > 4096) // not a failure by itself: the kernel's heap grows; make test's second run tells
+        printf("test: %s kept %ld kB\n", group, memory - mem_available());
     uint64_t extra = open_fds() & ~before;
     char what[96];
     snprintf(what, sizeof(what), "%s leaves no file descriptor open", group);
@@ -7242,7 +7420,7 @@ static bool wanted(const char *group)
     return only == NULL;
 }
 
-#define GROUP(fn) do { if (!wanted(#fn)) break; uint64_t fds_ = open_fds(); fn(); check_fds(#fn, fds_); } while (0)
+#define GROUP(fn) do { if (!wanted(#fn)) break; uint64_t fds_ = open_fds(); long mem_ = mem_available(); fn(); check_fds(#fn, fds_, mem_); } while (0)
 
 int main(int argc, char **argv)
 {
@@ -7269,6 +7447,10 @@ int main(int argc, char **argv)
         close(c);
         return 0;
     }
+    if (argc == 3 && strcmp(argv[1], "--files-seen") == 0) // test_app_updates: is this there for the program
+        return access(argv[2], F_OK) == 0 ? 0 : 1;
+    if (argc == 3 && strcmp(argv[1], "--files-probe") == 0)
+        return files_probe(argv[0], argv[2]);
     if (argc == 2 && strcmp(argv[1], "--socket") == 0) // test_app_updates: may this program open a socket
         return socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 0 : 1;
     if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes

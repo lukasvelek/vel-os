@@ -911,3 +911,612 @@ msgstr "Certifikát vzdálené plochy"
 
 msgid "made when remote desktop is first turned on"
 msgstr "vytvoří se při prvním zapnutí vzdálené plochy"
+
+msgid "Everyone's apps"
+msgstr "Aplikace pro všechny"
+
+msgid "Installed. It is in the dock's apps."
+msgstr "Nainstalováno. Najdete ji v aplikacích v doku."
+
+msgid "It takes a few minutes. Don't turn the computer off meanwhile."
+msgstr "Potrvá to několik minut. Počítač mezitím nevypínejte."
+
+msgid "The disk's passphrase"
+msgstr "Heslo disku"
+
+msgid "The disks can't be read"
+msgstr "Disky nelze přečíst"
+
+msgid "The image can't be written there"
+msgstr "Obraz tam nelze zapsat"
+
+msgid "cannot write the app's Signer"
+msgstr "nelze zapsat, kdo aplikaci podepsal"
+
+msgid "%s (in the text)"
+msgstr "%s (v textu)"
+
+msgid "%s is back."
+msgstr "%s je zpět."
+
+msgid "%s was downloaded from %s. Open it?"
+msgstr "Aplikace %s byla stažena z %s. Otevřít ji?"
+
+msgid "%s was not put back."
+msgstr "%s se nepodařilo obnovit."
+
+msgid ", encrypted"
+msgstr ", šifrovaný"
+
+msgid ", in use at "
+msgstr ", používá se v "
+
+msgid ": no partition table. Erase the disk to use it"
+msgstr ": bez tabulky oddílů. Chcete-li disk používat, vymažte ho"
+
+msgid "A recovery system, to repair this one with"
+msgstr "Systém pro obnovu, kterým lze tento opravit"
+
+msgid "Administrator password"
+msgstr "Heslo správce"
+
+msgid "All of %s (%s): everything on it is erased"
+msgstr "Celý %s (%s): vše na něm se smaže"
+
+msgid "App update"
+msgstr "Aktualizace aplikace"
+
+msgid "Apps that may use your files"
+msgstr "Aplikace, které smějí k vašim souborům"
+
+msgid "Archive"
+msgstr "Archiv"
+
+msgid "Backups"
+msgstr "Zálohy"
+
+msgid "Change the passphrase"
+msgstr "Změnit heslo"
+
+msgid "Changing the passphrase…"
+msgstr "Mění se heslo…"
+
+msgid "Check"
+msgstr "Zkontrolovat"
+
+msgid "Checked: it is in order"
+msgstr "Zkontrolováno: je v pořádku"
+
+msgid "Checking what was copied…"
+msgstr "Kontroluje se, co se zkopírovalo…"
+
+msgid "Checking…"
+msgstr "Kontroluje se…"
+
+msgid "Choose a partition first"
+msgstr "Nejdřív vyberte oddíl"
+
+msgid "Choose free space first"
+msgstr "Nejdřív vyberte volné místo"
+
+msgid "Choose one of them"
+msgstr "Vyberte jednu z možností"
+
+msgid "Clear"
+msgstr "Vymazat"
+
+msgid "Close %s to update it"
+msgstr "Aplikaci %s zavřete, aby se aktualizovala"
+
+msgid "Copying the system…"
+msgstr "Kopíruje se systém…"
+
+msgid "Delete"
+msgstr "Smazat"
+
+msgid "Deleted"
+msgstr "Smazáno"
+
+msgid "Delete…"
+msgstr "Smazat…"
+
+msgid "Deleting…"
+msgstr "Maže se…"
+
+msgid "Disk utility"
+msgstr "Správa disků"
+
+msgid "Disk utility, in the menu, can delete partitions to make room."
+msgstr "Místo lze uvolnit smazáním oddílů ve Správě disků v nabídce."
+
+msgid "Disks"
+msgstr "Disky"
+
+msgid "Downloaded from %s"
+msgstr "Staženo z %s"
+
+msgid "Eject"
+msgstr "Vysunout"
+
+msgid "Ejecting…"
+msgstr "Vysouvá se…"
+
+msgid "Encrypted, locked"
+msgstr "Šifrovaný, zamčený"
+
+msgid "Encryption and recovery"
+msgstr "Šifrování a obnova"
+
+msgid "End task"
+msgstr "Ukončit úlohu"
+
+msgid "Erase and format"
+msgstr "Vymazat a naformátovat"
+
+msgid "Erase the disk"
+msgstr "Vymazat disk"
+
+msgid "Erase the disk…"
+msgstr "Vymazat disk…"
+
+msgid "Erasing…"
+msgstr "Maže se…"
+
+msgid "Error"
+msgstr "Chyba"
+
+msgid "Every partition on %s and everything on them will be lost."
+msgstr "Přijdete o všechny oddíly na %s i o vše, co na nich je."
+
+msgid "Everything on %s (%s) will be erased."
+msgstr "Vše na %s (%s) se smaže."
+
+msgid "Everything on %s (%s) will be lost."
+msgstr "Přijdete o vše na %s (%s)."
+
+msgid "Everything on %s will be replaced by the image."
+msgstr "Vše na %s nahradí obraz."
+
+msgid "Extract"
+msgstr "Rozbalit"
+
+msgid "FAT32: for every computer"
+msgstr "FAT32: pro každý počítač"
+
+msgid "Filter:"
+msgstr "Filtr:"
+
+msgid "First start"
+msgstr "První spuštění"
+
+msgid "For somebody else: they make their account on the first start"
+msgstr "Pro někoho jiného: účet si vytvoří při prvním spuštění"
+
+msgid "Format"
+msgstr "Naformátovat"
+
+msgid "Formatted"
+msgstr "Naformátováno"
+
+msgid "Formatting…"
+msgstr "Formátuje se…"
+
+msgid "Format…"
+msgstr "Naformátovat…"
+
+msgid "Free space"
+msgstr "Volné místo"
+
+msgid "Health"
+msgstr "Stav disku"
+
+msgid "Install VEL OS"
+msgstr "Instalace VEL OS"
+
+msgid "Install app"
+msgstr "Instalace aplikace"
+
+msgid "Install for everyone"
+msgstr "Nainstalovat pro všechny"
+
+msgid "Install for me"
+msgstr "Nainstalovat pro mě"
+
+msgid "Install it only if you trust where it came from."
+msgstr "Instalujte ji, jen když věříte tomu, odkud je."
+
+msgid "Install"
+msgstr "Nainstalovat"
+
+msgid "Installing for everyone once the password is given."
+msgstr "Po zadání hesla se nainstaluje pro všechny."
+
+msgid "Installing the boot loader…"
+msgstr "Instaluje se zavaděč…"
+
+msgid "Installing"
+msgstr "Instaluje se"
+
+msgid "Installing…"
+msgstr "Instaluje se…"
+
+msgid "It can be taken out"
+msgstr "Lze ho vyjmout"
+
+msgid "It is as large as it can be"
+msgstr "Větší už být nemůže"
+
+msgid "It is asked for at every start. Without it nobody can read the disk, and\nnobody can help you if you forget it."
+msgstr "Zadává se při každém spuštění. Bez něj disk nikdo nepřečte, a když ho\nzapomenete, nikdo vám nepomůže."
+
+msgid "It is in use: eject it first"
+msgstr "Používá se: nejdřív ho vysuňte"
+
+msgid "It is needed to open the disk"
+msgstr "Bez něj disk nelze otevřít"
+
+msgid "It is not encrypted"
+msgstr "Není šifrovaný"
+
+msgid "It was not installed."
+msgstr "Nenainstalovala se."
+
+msgid "Its files are in /media"
+msgstr "Jeho soubory jsou v /media"
+
+msgid "Lock it first"
+msgstr "Nejdřív ho zamkněte"
+
+msgid "Lock"
+msgstr "Zamknout"
+
+msgid "Locked"
+msgstr "Zamčeno"
+
+msgid "Locking…"
+msgstr "Zamyká se…"
+
+msgid "Looking at the disks…"
+msgstr "Prohlížejí se disky…"
+
+msgid "Looking…"
+msgstr "Hledá se…"
+
+msgid "Make it"
+msgstr "Vytvořit"
+
+msgid "Make larger"
+msgstr "Zvětšit"
+
+msgid "Making it larger…"
+msgstr "Zvětšuje se…"
+
+msgid "Making the partition…"
+msgstr "Vytváří se oddíl…"
+
+msgid "Memory %ld of %ld MiB"
+msgstr "Paměť %ld z %ld MiB"
+
+msgid "Mount"
+msgstr "Připojit"
+
+msgid "Mounting…"
+msgstr "Připojuje se…"
+
+msgid "Move the image to the trash"
+msgstr "Přesunout obraz do koše"
+
+msgid "My apps"
+msgstr "Moje aplikace"
+
+msgid "Name"
+msgstr "Název"
+
+msgid "New partition"
+msgstr "Nový oddíl"
+
+msgid "New partition…"
+msgstr "Nový oddíl…"
+
+msgid "New passphrase"
+msgstr "Nové heslo"
+
+msgid "Next to the other system on %s: %s are free"
+msgstr "Vedle druhého systému na %s: volných je %s"
+
+msgid "No backup has this folder yet."
+msgstr "Tuto složku zatím žádná záloha nemá."
+
+msgid "No backups are set up (backup, in the manual)."
+msgstr "Zálohování není nastavené (backup v příručce)."
+
+msgid "No printer was found; type its address"
+msgstr "Žádná tiskárna se nenašla; napište její adresu"
+
+msgid "Not formatted"
+msgstr "Nenaformátovaný"
+
+msgid "Not signed: nobody vouches for this app"
+msgstr "Bez podpisu: za tuto aplikaci se nikdo nezaručuje"
+
+msgid "Only an administrator can look at the disks"
+msgstr "Disky si může prohlížet jen správce"
+
+msgid "Open the backups and select what should come back."
+msgstr "Otevřete zálohy a vyberte, co se má vrátit."
+
+msgid "Partitions"
+msgstr "Oddíly"
+
+msgid "Passphrase now"
+msgstr "Nynější heslo"
+
+msgid "Passphrase to encrypt it"
+msgstr "Heslo pro zašifrování"
+
+msgid "Passphrase to encrypt the disk"
+msgstr "Heslo pro zašifrování disku"
+
+msgid "Passphrase"
+msgstr "Heslo"
+
+msgid "Passphrase…"
+msgstr "Heslo…"
+
+msgid "Password for %.40s:"
+msgstr "Heslo pro %.40s:"
+
+msgid "Preparing the disk…"
+msgstr "Připravuje se disk…"
+
+msgid "Printers on this network:"
+msgstr "Tiskárny v této síti:"
+
+msgid "Programs and system settings are replaced."
+msgstr "Programy a nastavení systému se nahradí."
+
+msgid "Ready to install"
+msgstr "Připraveno k instalaci"
+
+msgid "Reload"
+msgstr "Načíst znovu"
+
+msgid "Repair VEL OS on %s (%s): users and their files stay"
+msgstr "Opravit VEL OS na %s (%s): uživatelé a jejich soubory zůstanou"
+
+msgid "Replace the file that is there now by the one from the backup?"
+msgstr "Nahradit nynější soubor tím ze zálohy?"
+
+msgid "Restore an image"
+msgstr "Obnovit z obrazu"
+
+msgid "Restore an image…"
+msgstr "Obnovit z obrazu…"
+
+msgid "Restore from the backup"
+msgstr "Obnovit ze zálohy"
+
+msgid "Save an image"
+msgstr "Uložit obraz"
+
+msgid "Save an image…"
+msgstr "Uložit obraz…"
+
+msgid "Saving the image…"
+msgstr "Ukládá se obraz…"
+
+msgid "Show the backups"
+msgstr "Zobrazit zálohy"
+
+msgid "Signed by %s"
+msgstr "Podepsal: %s"
+
+msgid "Signed by an unknown developer (key %.16s...)"
+msgstr "Podepsal neznámý vývojář (klíč %.16s...)"
+
+msgid "Size in MB"
+msgstr "Velikost v MB"
+
+msgid "Starting…"
+msgstr "Spouští se…"
+
+msgid "Starts the computer (EFI)"
+msgstr "Spouští počítač (EFI)"
+
+msgid "Stopped: that needs an administrator"
+msgstr "Zastaveno: to smí jen správce"
+
+msgid "Swap"
+msgstr "Odkládací oddíl"
+
+msgid "System Update"
+msgstr "Aktualizace systému"
+
+msgid "Tab %d"
+msgstr "Karta %d"
+
+msgid "That did not work"
+msgstr "To se nepovedlo"
+
+msgid "That folder is there; move it away first."
+msgstr "Ta složka tam už je; nejdřív ji přesuňte."
+
+msgid "The account is %s, an administrator."
+msgstr "Účet je %s, správce."
+
+msgid "The disk is empty"
+msgstr "Disk je prázdný"
+
+msgid "The disk is encrypted."
+msgstr "Disk je šifrovaný."
+
+msgid "The image is on the partition"
+msgstr "Obraz je na oddílu"
+
+msgid "The image is saved"
+msgstr "Obraz je uložený"
+
+msgid "The installation is still going on."
+msgstr "Instalace ještě probíhá."
+
+msgid "The partition is ready"
+msgstr "Oddíl je připravený"
+
+msgid "The passphrase again"
+msgstr "Heslo ještě jednou"
+
+msgid "The passphrase is changed"
+msgstr "Heslo je změněné"
+
+msgid "The passphrase is too long"
+msgstr "Heslo je příliš dlouhé"
+
+msgid "The passphrases differ"
+msgstr "Hesla se liší"
+
+msgid "The signature is bad: the image was changed"
+msgstr "Podpis nesouhlasí: obraz někdo změnil"
+
+msgid "The size is not between 8 and the free space"
+msgstr "Velikost není mezi 8 a volným místem"
+
+msgid "There is no disk of 2 GB or more to install on."
+msgstr "Není tu disk o velikosti aspoň 2 GB, na který by šlo instalovat."
+
+msgid "Today"
+msgstr "Dnes"
+
+msgid "Unlock"
+msgstr "Odemknout"
+
+msgid "Unlocked"
+msgstr "Odemčeno"
+
+msgid "Unlocking…"
+msgstr "Odemyká se…"
+
+msgid "Unlock…"
+msgstr "Odemknout…"
+
+msgid "Update Index"
+msgstr "Aktualizovat seznam"
+
+msgid "VEL OS is installed. Take the installation disk out and restart."
+msgstr "VEL OS je nainstalovaný. Vyjměte instalační disk a restartujte."
+
+msgid "VEL OS was not installed."
+msgstr "VEL OS se nenainstaloval."
+
+msgid "Wait until this is done"
+msgstr "Počkejte, až to skončí"
+
+msgid "Where to install"
+msgstr "Kam instalovat"
+
+msgid "Whoever starts it first makes the account."
+msgstr "Účet vytvoří ten, kdo počítač poprvé spustí."
+
+msgid "Writing the image…"
+msgstr "Zapisuje se obraz…"
+
+msgid "Wrong password"
+msgstr "Špatné heslo"
+
+msgid "You can also close this window and try VEL OS first: nothing is changed\nuntil the last page. The Installer is in the menu."
+msgstr "Okno můžete také zavřít a VEL OS nejdřív vyzkoušet: do poslední stránky\nse nic nezmění. Instalace je v nabídce."
+
+msgid "a file in the image is outside its app"
+msgstr "soubor v obrazu leží mimo aplikaci"
+
+msgid "a link in the image leads outside its folder"
+msgstr "odkaz v obrazu vede mimo složku"
+
+msgid "an app of that name is there already"
+msgstr "aplikace toho jména tam už je"
+
+msgid "cannot make a folder"
+msgstr "nelze vytvořit složku"
+
+msgid "cannot move the old app away"
+msgstr "starou aplikaci nelze odsunout"
+
+msgid "cannot put the app in place"
+msgstr "aplikaci nelze dát na místo"
+
+msgid "cannot write a file"
+msgstr "nelze zapsat soubor"
+
+msgid "cannot write a temporary file"
+msgstr "nelze zapsat dočasný soubor"
+
+msgid "cannot write into the folder"
+msgstr "do složky nelze zapisovat"
+
+msgid "ext4: for VEL OS and Linux"
+msgstr "ext4: pro VEL OS a Linux"
+
+msgid "not encrypted"
+msgstr "nešifrovat"
+
+msgid "the image holds another app"
+msgstr "v obrazu je jiná aplikace"
+
+msgid "the image holds no USTAR tar"
+msgstr "v obrazu není archiv USTAR"
+
+msgid "the image holds something that is neither a file, a folder nor a link"
+msgstr "v obrazu je něco, co není soubor, složka ani odkaz"
+
+msgid "the image is damaged"
+msgstr "obraz je poškozený"
+
+msgid "the image is empty"
+msgstr "obraz je prázdný"
+
+msgid "Not an archive tar can read"
+msgstr "Tenhle archiv tar nepřečte"
+
+msgid "Extracted into %s"
+msgstr "Rozbaleno do %s"
+
+msgid "Could not extract into %s"
+msgstr "Do %s se nepodařilo rozbalit"
+
+msgid "System: not checked yet"
+msgstr "Systém: zatím nezkontrolováno"
+
+msgid "System: version %d is available"
+msgstr "Systém: je k dispozici verze %d"
+
+msgid "System: up to date"
+msgstr "Systém: je aktuální"
+
+msgid "[x] installed"
+msgstr "[x] nainstalováno"
+
+msgid "No index yet: Update Index fetches it."
+msgstr "Seznam tu ještě není: stáhne ho Aktualizovat seznam."
+
+msgid ", swap %ld of %ld MiB"
+msgstr ", odloženo %ld z %ld MiB"
+
+msgid "%.40s needs an administrator to go on."
+msgstr "%.40s potřebuje k pokračování správce."
+
+msgid "Not an image this viewer can read."
+msgstr "Tenhle obrázek prohlížeč nepřečte."
+
+msgid "%d found, the last: %s"
+msgstr "Nalezeno %d, poslední: %s"
+
+msgid "Not found"
+msgstr "Nenalezeno"
+
+msgid "%s is locked"
+msgstr "Uživatel %s má zamčeno"
+
+msgid "%d entry"
+msgid_plural "%d entries"
+msgstr[0] "%d položka"
+msgstr[1] "%d položky"
+msgstr[2] "%d položek"

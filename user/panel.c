@@ -447,6 +447,32 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
 static char noticed[16];
 static int warned_stale; // M46b: said once per session that the server's newest update is old
 
+// M54c: an app's update waits until it is closed (appupdate, once a day): said once, and in the vel menu while it lasts
+static void check_app_updates(void)
+{
+    static time_t seen;
+    static bool ours; // the badge is
+    char path[256], name[40] = "";
+    struct stat st;
+    if (session_path(path, sizeof(path), ".config/vel/updates-waiting") == NULL || stat(path, &st) < 0 || st.st_mtime == seen)
+        return;
+    seen = st.st_mtime;
+    FILE *f = fopen(path, "r");
+    if (f != NULL && fgets(name, sizeof(name), f) != NULL)
+        name[strcspn(name, "\n")] = '\0';
+    if (f != NULL)
+        fclose(f);
+    if (name[0])
+    {
+        char text[100];
+        snprintf(text, sizeof(text), _("Close %s to update it"), name);
+        wm_notify(text);
+    }
+    if (name[0] ? !updates_badge[0] : ours)
+        snprintf(updates_badge, sizeof(updates_badge), "%s", name[0] ? _("App update") : "");
+    ours = name[0] && strcmp(updates_badge, _("App update")) == 0;
+}
+
 static void check_updates(void)
 {
     static time_t seen;
@@ -495,6 +521,7 @@ static void tick(vui_window *w, void *ctx)
     {
         refresh();
         check_updates();
+        check_app_updates();
     }
     dock_tick();
     show_items();
@@ -546,8 +573,11 @@ static void calendar_draw(vui_widget *w)
     vui_text(w->win, w->x + (w->w - vui_text_width(text)) / 2, w->y + 2, text, vui_theme.strong);
     static const char *const names[] = { N_("Mo"), N_("Tu"), N_("We"), N_("Th"), N_("Fr"), N_("Sa"), N_("Su") };
     for (int d = 0; d < 7; d++)
-        vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(_(names[d]))) / 2, w->y + 22, _(names[d]), vui_theme.disabled);
-    int col = (tm.tm_wday + 6 + 35 - (tm.tm_mday - 1)) % 7; // the 1st's, Monday first (mlibc's mktime gives no weekday)
+    {
+        const char *name = _(names[(d + 7 - vui_week_sunday()) % 7]);
+        vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(name)) / 2, w->y + 22, name, vui_theme.disabled);
+    }
+    int col = (tm.tm_wday + 6 + vui_week_sunday() + 35 - (tm.tm_mday - 1)) % 7; // the 1st's (mlibc's mktime gives no weekday)
     for (int day = 1, row = 0; day <= days; day++)
     {
         int x = w->x + col * 28, y = w->y + 42 + row * 20;

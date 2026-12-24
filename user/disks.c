@@ -36,6 +36,7 @@ static void human(unsigned long long n, char *out, size_t size)
     if (v >= 1024)
         v /= 1024, unit = "TB";
     snprintf(out, size, v < 10 && unit[0] != 'M' ? "%.1f %s" : "%.0f %s", v, unit);
+    vui_decimal(out);
 }
 
 static struct part *chosen(void)

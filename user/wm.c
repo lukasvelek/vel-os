@@ -75,6 +75,7 @@ struct client {
     uint32_t w, h;      // 0: no window yet
     bool panel;         // the panel: no bar, at (0, 0), on top of everything (and the dock)
     bool dock;          // M37c: the dock: like the panel, centred at the bottom
+    bool confined;      // M54c: an app without the permission for the user's files (WM_REQ_CONFINE)
     char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
     bool minimized, maximized;
     bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
@@ -1059,6 +1060,25 @@ static int send_fd(int s, int fd)
     return sendmsg(s, &msg, 0) == 1 ? 0 : -1;
 }
 
+// M54c: whether the program at the other end of a connection is one whose files are closed. If it can't be told, it is
+static bool confined_peer(int conn)
+{
+    struct ucred who;
+    socklen_t len = sizeof(who);
+    char path[40], line[160];
+    if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &who, &len) < 0)
+        return true;
+    snprintf(path, sizeof(path), "/proc/%d/status", (int)who.pid);
+    FILE *f = fopen(path, "re");
+    bool confined = true;
+    while (f != NULL && fgets(line, sizeof(line), f) != NULL)
+        if (strncmp(line, "Confined:\t", 10) == 0)
+            confined = line[10] != '0';
+    if (f != NULL)
+        fclose(f);
+    return confined;
+}
+
 // a program connected: it gets the four descriptors of a new window (wm_open_window), or nothing if
 // there are too many
 static void accept_window(void)
@@ -1075,6 +1095,7 @@ static void accept_window(void)
             int fds[4];
             if (open_channel(idx, fds) < 0)
                 break;
+            clients[idx].confined = confined_peer(conn);
             bool ok = true;
             for (int i = 0; i < 4; i++)
                 ok = ok && send_fd(conn, fds[i]) == 0;
@@ -1085,6 +1106,13 @@ static void accept_window(void)
             break;
         }
     close(conn);
+}
+
+// M54c: what a confined app may ask for: nothing that reaches beyond its own windows
+static bool for_confined(uint32_t type)
+{
+    return type == WM_REQ_PRESENT || type == WM_REQ_TITLE || type == WM_REQ_CURSOR || type == WM_REQ_MAXIMIZE || type == WM_REQ_POPUP || type == WM_REQ_POPUP_AT
+        || type == WM_REQ_DRAG || type == WM_REQ_NOTIFY || type == WM_REQ_MENU || type == WM_REQ_APP || type == WM_REQ_CARET || type == WM_REQ_CONFINE;
 }
 
 // WM_REQ_SPAWN: a program named by a line of words
@@ -1319,8 +1347,13 @@ static void read_requests(int idx)
             struct wm_request r;
             memcpy(&r, buf + done, sizeof(r));
             r.text[sizeof(r.text) - 1] = '\0'; // a client's string may lack the NUL
+            if (c->confined && !for_confined(r.type))
+                continue;
             switch (r.type)
             {
+            case WM_REQ_CONFINE:
+                c->confined = true;
+                break;
             case WM_REQ_PRESENT:
                 present(idx, &r);
                 break;

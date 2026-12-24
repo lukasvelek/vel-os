@@ -319,6 +319,8 @@ struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t 
         *err = -EINVAL;
     else if (*err == 0 && v->type == VFS_LINK) // only with O_NOFOLLOW
         *err = -ELOOP;
+    else if (*err == 0 && !created && ((want & VFS_W) || (flags & O_TRUNC)) && !vfs_changeable(path))
+        *err = -EROFS;
     else if (*err == 0 && !created && !vfs_permitted(v, want))
         *err = -EACCES; // a file this call made opens as asked, whatever its mode (POSIX)
     else if (*err == 0 && v->type == VFS_DIR && mode != O_RDONLY)

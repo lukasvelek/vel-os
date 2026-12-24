@@ -465,6 +465,16 @@ Configure scripts take `--host=x86_64-elf`, which they don't know but accept as 
 `PORTS_DIR=/some/linux/dir make` keeps sources and builds outside `build/` (on WSL, off `/mnt/c`:
 big ports build many times faster there).
 
+### Make an app bundle
+
+`tools/velapp STAGING OUT.app ID NAME VERSION EXEC [TYPES]` makes one from what a build installed; `velimg make OUT.velimg
+Name.app SEED` (on VEL OS) packs and signs it. In `Name.app/`:
+
+- `Info`: `id=`, `name=`, `version=`, `exec=`, `types=` (extensions it opens), `icon=` (default `share/icon.png`), `feed=` (where
+  updates are), `permissions=`: `network` (sockets) and `files` (the user's files; without it the app gets only those chosen in
+  the file dialog or opened with it). Its own files belong in `~/.config/<id>` and `~/.cache/<id>`.
+- `share/background.png` (480 x 200): behind the icon in the installer's window. `share/locale/LANG/vel.po`: its texts.
+
 ## 7. Workflow
 
 - Work milestone by milestone (DESIGN §5); a commit is one working step and

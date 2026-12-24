@@ -71,14 +71,14 @@ static void on_key(vui_window *win, const struct vui_event *e, void *ctx)
 
 int main(void)
 {
-    vui_window *win = vui_window_new("Paint", 0, 0);
+    vui_window *win = vui_window_new(_("Paint"), 0, 0);
     if (win == NULL)
     {
         fprintf(stderr, "paint: run me from wm\n");
         return 1;
     }
     vui_widget *canvas = canvas_widget = vui_canvas(vui_root(win), W, H, on_canvas, NULL);
-    vui_button(vui_root(win), "Clear", on_clear, canvas);
+    vui_button(vui_root(win), _("Clear"), on_clear, canvas);
     vui_on_key(win, on_key, NULL);
     return vui_run(win) < 0;
 }

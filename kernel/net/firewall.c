@@ -172,6 +172,13 @@ static bool ask(const struct packet *p) // lock held
     uint8_t a[16];
     widen(a, p->ipv6, p->src);
     struct flow *f = flow_of(a, from, to);
+    if (f->until > now && f->remote == from && f->local == to && memcmp(f->addr, a, 16) == 0)
+        return true;
+    if (p->ipv6 || from != 5353)
+        return false;
+    static const uint8_t everybody[4] = { 224, 0, 0, 251 }; // M43: a question to all (multicast DNS) is answered by whoever knows
+    widen(a, false, everybody);
+    f = flow_of(a, from, to);
     return f->until > now && f->remote == from && f->local == to && memcmp(f->addr, a, 16) == 0;
 }
 

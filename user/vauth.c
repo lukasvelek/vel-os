@@ -30,11 +30,11 @@ static void try_password(vui_widget *w, void *ctx)
     }
     char text[64];
     if (ok < 0)
-        snprintf(text, sizeof(text), "Too many tries: wait %ld s", wait);
+        snprintf(text, sizeof(text), _("Too many tries: wait %ld s"), wait);
     else
     {
         sleep(1); // slows down guessing, as sudo does
-        snprintf(text, sizeof(text), "Wrong password");
+        snprintf(text, sizeof(text), _("Wrong password"));
     }
     vui_label_set_text(message, text);
     vui_focus(password_box);
@@ -69,7 +69,7 @@ int main(int argc, char **argv)
     }
     if (uid != 0 && !granted)
     {
-        win = vui_window_new("Administrator password", 0, 0);
+        win = vui_window_new(_("Administrator password"), 0, 0);
         if (win == NULL)
         {
             fprintf(stderr, "vauth: run me from wm\n");
@@ -78,16 +78,16 @@ int main(int argc, char **argv)
         vui_widget *root = vui_root(win);
         const char *name = strrchr(argv[1], '/') + 1;
         char text[160];
-        snprintf(text, sizeof(text), "%.40s needs an administrator to go on.", name);
+        snprintf(text, sizeof(text), _("%.40s needs an administrator to go on."), name);
         vui_label(root, text);
-        snprintf(text, sizeof(text), "Password for %.40s:", pw->pw_name);
+        snprintf(text, sizeof(text), _("Password for %.40s:"), pw->pw_name);
         message = vui_label(root, text);
         password_box = vui_textbox(root, 24);
         vui_textbox_set_password(password_box, true);
         vui_textbox_on_enter(password_box, try_password, NULL);
         vui_widget *buttons = vui_hbox(root);
-        vui_button(buttons, "Cancel", cancel, NULL);
-        vui_button_set_default(vui_button(buttons, "OK", try_password, NULL));
+        vui_button(buttons, _("Cancel"), cancel, NULL);
+        vui_button_set_default(vui_button(buttons, _("OK"), try_password, NULL));
         vui_focus(password_box);
         vui_run(win);
         if (!granted)

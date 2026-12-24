@@ -70,7 +70,7 @@ static void evaluate(const char *text, char *out, size_t n)
     double v = expr();
     skip();
     if (bad || *at || !isfinite(v))
-        snprintf(out, n, "Error");
+        snprintf(out, n, _("Error"));
     else
         snprintf(out, n, "%.12g", v);
 }
@@ -96,7 +96,7 @@ static void press(const char *key)
         snprintf(text, sizeof(text), "%s", strcmp(result, "Error") == 0 ? "" : result);
         if (strcmp(result, "Error") == 0)
         {
-            vui_label_set_text(display, "Error");
+            vui_label_set_text(display, _("Error"));
             return;
         }
     }
@@ -147,7 +147,7 @@ int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
         return selftest();
-    vui_window *win = vui_window_new("Calculator", 0, 0);
+    vui_window *win = vui_window_new(_("Calculator"), 0, 0);
     if (win == NULL)
         return 1;
     vui_widget *root = vui_root(win);

@@ -90,7 +90,7 @@ static void on_reload(vui_widget *w, void *ctx) { (void)w, (void)ctx; pick(vui_l
 int main(int argc, char **argv)
 {
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
-    vui_window *win = vui_window_new("Logs", 720, 440);
+    vui_window *win = vui_window_new(_("Logs"), 720, 440);
     if (win == NULL)
         return 1;
     vui_widget *row = vui_hbox(vui_root(win));
@@ -101,10 +101,10 @@ int main(int argc, char **argv)
     vui_expand(right);
     vui_widget *bar = vui_hbox(right);
     vui_box_set(bar, 0, 6);
-    vui_label(bar, "Filter:");
+    vui_label(bar, _("Filter:"));
     filter = vui_textbox(bar, 24);
     vui_textbox_on_change(filter, on_filter, NULL);
-    vui_button(bar, "Reload", on_reload, NULL);
+    vui_button(bar, _("Reload"), on_reload, NULL);
     view = vui_list(right, 18, NULL, NULL);
     vui_expand(view);
     find_logs();

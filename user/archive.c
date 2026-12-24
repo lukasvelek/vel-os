@@ -56,7 +56,7 @@ static void list_entries(void)
     char *args[] = { "tar", "-tf", path, NULL };
     int rc = run_tar(args, add_entry);
     char text[64];
-    snprintf(text, sizeof(text), rc == 0 ? "%d entries" : "Not an archive tar can read", entries);
+    snprintf(text, sizeof(text), rc == 0 ? vui_trn("%d entry", "%d entries", entries) : _("Not an archive tar can read"), entries);
     vui_label_set_text(status, text);
 }
 
@@ -74,7 +74,7 @@ static void on_extract(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
     char text[PATH_MAX + 32];
-    snprintf(text, sizeof(text), extract(false) == 0 ? "Extracted into %s" : "Could not extract into %s", dest);
+    snprintf(text, sizeof(text), extract(false) == 0 ? _("Extracted into %s") : _("Could not extract into %s"), dest);
     vui_label_set_text(status, text);
 }
 
@@ -97,14 +97,14 @@ int main(int argc, char **argv)
     else
         strncat(dest, ".d", sizeof(dest) - strlen(dest) - 1);
 
-    vui_window *win = vui_window_new("Archive", 520, 0);
+    vui_window *win = vui_window_new(_("Archive"), 520, 0);
     if (win == NULL)
         return 1;
     char title[PATH_MAX + 16];
-    snprintf(title, sizeof(title), "%s - Archive", base);
+    snprintf(title, sizeof(title), "%s - %s", base, _("Archive"));
     vui_window_set_title(win, title);
     vui_widget *bar = vui_hbox(vui_root(win));
-    vui_button_set_default(vui_button(bar, "Extract", on_extract, NULL));
+    vui_button_set_default(vui_button(bar, _("Extract"), on_extract, NULL));
     status = vui_label(bar, "");
     list = vui_list(vui_root(win), 16, NULL, NULL);
     vui_expand(list);

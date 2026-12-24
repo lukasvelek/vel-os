@@ -33,41 +33,18 @@ static bool is_image(const char *name)
     return strcmp(vui_association(name), "view") == 0;
 }
 
-// /bin/thumb's PPM for the file, as pixels; false if it failed (or crashed: its own problem)
+// the picture made small, on the grid's background; false if it failed (or crashed: its own problem)
 static bool make_thumb(const char *file, struct tile *t)
 {
-    int fds[2];
-    if (pipe(fds) < 0)
-        return false;
-    pid_t pid = fork();
-    if (pid == 0)
+    t->px = vui_thumbnail(file, THUMB, &t->w, &t->h);
+    for (int i = 0; t->px && i < t->w * t->h; i++)
     {
-        dup2(fds[1], 1);
-        close(fds[0]);
-        close(fds[1]);
-        execl("/bin/thumb", "thumb", file, "64", (char *)NULL);
-        _exit(127);
+        uint32_t s = t->px[i], a = s >> 24, out = 0;
+        for (int k = 0; k < 24; k += 8)
+            out |= (((s >> k & 255) * a + (vui_theme.field >> k & 255) * (255 - a) + 127) / 255) << k;
+        t->px[i] = out;
     }
-    close(fds[1]);
-    size_t cap = 32 + THUMB * THUMB * 3, len = 0;
-    unsigned char *data = malloc(cap);
-    for (ssize_t n; data && len < cap && (n = read(fds[0], data + len, cap - len)) > 0;)
-        len += (size_t)n;
-    close(fds[0]);
-    int st, w = 0, h = 0, at = 0;
-    bool ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && data
-              && sscanf((char *)data, "P6 %d %d 255%n", &w, &h, &at) == 2 && w > 0 && h > 0 && w <= THUMB && h <= THUMB
-              && (size_t)at + 1 + (size_t)w * h * 3 <= len;
-    if (ok)
-    {
-        t->px = malloc((size_t)w * h * 4);
-        const unsigned char *p = data + at + 1;
-        for (int i = 0; i < w * h; i++, p += 3)
-            t->px[i] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
-        t->w = w, t->h = h;
-    }
-    free(data);
-    return ok;
+    return t->px != NULL;
 }
 
 static void tiles_clear(void)
@@ -263,12 +240,112 @@ static void empty_trash(void *ctx)
     show();
 }
 
-// the Actions menu (M32b): trash the selected entry, empty the trash, look at it, or restore an entry from it
+// ---- backups (M53d): the snapshots /bin/backup makes, looked at as folders ----
+
+static char backup_dest[PATH_MAX]; // where they go, from the user's backup service; "" if there is none
+static char back_snap[32], back_rel[PATH_MAX]; // what is being put back
+
+static void find_backups(void)
+{
+    char path[PATH_MAX], line[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/.config/vsvc/backup", getenv("HOME") ? getenv("HOME") : "");
+    FILE *f = fopen(path, "r");
+    backup_dest[0] = '\0';
+    while (f && fgets(line, sizeof(line), f))
+        if (sscanf(line, "command=/bin/backup %s", backup_dest) == 1)
+            while (strlen(backup_dest) > 1 && backup_dest[strlen(backup_dest) - 1] == '/')
+                backup_dest[strlen(backup_dest) - 1] = '\0';
+    if (f)
+        fclose(f);
+}
+
+// this folder, inside a snapshot: its name into snap and the folder's path under home into rel ("" for home)
+static bool in_backup(char snap[32], char *rel, size_t size)
+{
+    size_t n = strlen(backup_dest);
+    if (n == 0 || strncmp(cwd, backup_dest, n) != 0 || cwd[n] != '/')
+        return false;
+    const char *p = cwd + n + 1, *slash = strchrnul(p, '/');
+    snprintf(snap, 32, "%.*s", (int)(slash - p), p);
+    snprintf(rel, size, "%s", *slash ? slash + 1 : "");
+    return true;
+}
+
+// this folder as it was: the newest snapshot that has it ("../" from its top leads to the older ones)
+static void show_backups(void)
+{
+    const char *home = getenv("HOME");
+    char best[32] = "", path[PATH_MAX * 2];
+    size_t hl = home ? strlen(home) : 0;
+    const char *rel = home && strncmp(cwd, home, hl) == 0 && cwd[hl] == '/' ? cwd + hl : "";
+    find_backups();
+    DIR *d = backup_dest[0] ? opendir(backup_dest) : NULL;
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;)
+    {
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s%s", backup_dest, e->d_name, rel);
+        if (e->d_name[0] >= '0' && e->d_name[0] <= '9' && strlen(e->d_name) < sizeof(best) && strcmp(e->d_name, best) > 0 && stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            strcpy(best, e->d_name);
+    }
+    if (d)
+        closedir(d);
+    snprintf(path, sizeof(path), "%s/%s%s", backup_dest, best, rel);
+    if (best[0] == '\0' || chdir(path) != 0)
+        vui_message_box(_("Backups"), backup_dest[0] ? _("No backup has this folder yet.") : _("No backups are set up (backup, in the manual)."));
+    else
+        show();
+}
+
+static void put_back(void *ctx)
+{
+    (void)ctx;
+    int st = 1;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execl("/bin/backup", "backup", "restore", backup_dest, back_rel, back_snap, (char *)NULL);
+        _exit(127);
+    }
+    waitpid(pid, &st, 0);
+    char text[PATH_MAX + 80];
+    bool ok = pid > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    snprintf(text, sizeof(text), ok ? _("%s is back.") : _("%s was not put back."), back_rel);
+    vui_message_box(_("Backups"), text);
+}
+
+static void restore_selected(void)
+{
+    char rel[PATH_MAX], path[PATH_MAX * 2];
+    int i = vui_list_selected(list);
+    struct stat st;
+    find_backups();
+    if (i < 0 || strcmp(vui_list_item(list, i), "../") == 0 || !in_backup(back_snap, rel, sizeof(rel)))
+    {
+        vui_message_box(_("Backups"), _("Open the backups and select what should come back."));
+        return;
+    }
+    snprintf(back_rel, sizeof(back_rel), "%s%s%s", rel, rel[0] ? "/" : "", vui_list_item(list, i));
+    if (back_rel[strlen(back_rel) - 1] == '/')
+        back_rel[strlen(back_rel) - 1] = '\0';
+    snprintf(path, sizeof(path), "%s/%s", getenv("HOME") ? getenv("HOME") : "", back_rel);
+    if (lstat(path, &st) != 0)
+        put_back(NULL);
+    else if (S_ISDIR(st.st_mode))
+        vui_message_box(_("Backups"), _("That folder is there; move it away first."));
+    else
+        vui_confirm(_("Backups"), _("Replace the file that is there now by the one from the backup?"), put_back, NULL);
+}
+
+// the Actions menu (M32b): trash the selected entry, empty the trash, look at it, or restore an entry from it; and backups
 static void on_action(int item, void *ctx)
 {
     (void)ctx;
     char dir[PATH_MAX];
-    if (item == 0)
+    if (item == 4)
+        show_backups();
+    else if (item == 5)
+        restore_selected();
+    else if (item == 0)
     {
         int i = vui_list_selected(list);
         if (i < 0 || strcmp(vui_list_item(list, i), "../") == 0)
@@ -314,8 +391,9 @@ static void on_drag_row(vui_widget *w, int i, void *ctx)
 static void on_actions(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    static const char *const items[] = { N_("Move to the trash"), N_("Empty the trash"), N_("Show the trash"), N_("Restore from the trash") };
-    vui_menu(_("Actions"), items, 4, on_action, NULL);
+    static const char *const items[] = { N_("Move to the trash"), N_("Empty the trash"), N_("Show the trash"), N_("Restore from the trash"),
+                                         ("-" N_("Show the backups")), N_("Restore from the backup") };
+    vui_menu(_("Actions"), items, 6, on_action, NULL);
 }
 
 int main(int argc, char **argv)
@@ -380,6 +458,17 @@ int main(int argc, char **argv)
         for (int i = 0; i < ntiles; i++)
             japanese |= strcmp(tiles[i].name, "\u65e5\u672c\u8a9e.txt") == 0 && vui_text_covered(tiles[i].name);
         ok = ok && japanese;
+        // M53d: this folder in its backup, and a file from there back (DIR/.config/vsvc/backup says where they are)
+        char want[PATH_MAX];
+        setenv("HOME", home, 1);
+        show_backups();
+        snprintf(want, sizeof(want), "%s/2027-01-15-080000", backup_dest);
+        ok = ok && backup_dest[0] && strcmp(cwd, want) == 0;
+        for (int i = 0; ok && i < vui_list_count(list); i++)
+            if (strcmp(vui_list_item(list, i), "lost.txt") == 0)
+                vui_list_select(list, i), restore_selected();
+        snprintf(want, sizeof(want), "%s/lost.txt", home);
+        ok = ok && access(want, F_OK) == 0;
         printf(ok ? "files-selftest: ok\n" : "files-selftest: good %d bad %d places %d\n", good, bad, nplaces);
         return !ok;
     }

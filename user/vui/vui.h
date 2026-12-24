@@ -60,6 +60,8 @@ enum { VUI_KEY_ESC = 1, VUI_KEY_BACKSPACE = 14, VUI_KEY_TAB = 15, VUI_KEY_ENTER 
 // one catalogue for all of VEL OS. A text it lacks comes back as it is, in English. The result stays valid.
 const char *vui_tr(const char *text);
 const char *vui_trn(const char *one, const char *many, long n); // the plural form for n; both hold the same %d
+bool vui_week_sunday(void);     // $LANG's region starts the week on Sunday, not Monday
+char *vui_decimal(char *text);  // text with its decimal point as the language has it (a comma in Czech)
 bool vui_rtl(void);             // the language runs right to left: the layout is mirrored
 int vui_cut_off(vui_widget *w); // how many labels, buttons and checkboxes under w are narrower than their text (tests)
 #define _(text) vui_tr(text)
@@ -71,6 +73,7 @@ int vui_cut_off(vui_widget *w); // how many labels, buttons and checkboxes under
 void vui_name(vui_widget *w, const char *name);
 void vui_describe(vui_widget *w, char *out, size_t n); // "Volume, slider, 40"; "" for what has nothing to say (a box)
 void vui_say(const char *text, int n); // n bytes, now, in place of what is being said: a line or character of a text
+void vui_say_more(vui_widget *w, const char *text); // after what is being said, while w has the keys (the terminal's output)
                                        // the user moved to. Not a password.
 
 // ---- widgets ----
@@ -177,13 +180,16 @@ const char *vui_association(const char *path);
 int vui_open_file(const char *path);
 // M54a: app bundles, NAME.app folders in /Applications (everyone's) and ~/Applications with an Info file of key=value
 // lines: id (org.example.name), name, version, exec (the program's path in the bundle), types (extensions it opens,
-// space separated), feed (where updates are announced, M54c) and permissions (M54c: network). A bundle's types count
+// space separated), feed (where updates are announced, M54c), icon (a picture's path in the bundle, share/icon.png if it says
+// nothing; vui_icon draws it by the bundle's path) and permissions (M54c: network, files). A bundle's types count
 // where /usr/share/associations names none; bundles start through /bin/velrun, which applies the permissions.
 struct vui_bundle
 {
     char path[256], id[64], name[64], version[32], exec[320], types[128], feed[256], permissions[128]; // exec: absolute
 };
 int vui_bundles(struct vui_bundle *out, int max); // how many were found
+// An image file made small, at most size on a side: malloc'd 0xAARRGGBB rows, or NULL. /bin/thumb decodes it in a sandbox (M38a)
+uint32_t *vui_thumbnail(const char *file, int size, int *w, int *h);
 // For a program that draws its first window itself (over <velos/wm.h>) and wants only libvui's dialogs, before the first
 // (M34a: the browser). Run one with vui_run(dialog), then vui_window_close(dialog).
 void vui_first_window_taken(void);

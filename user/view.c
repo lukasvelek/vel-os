@@ -35,10 +35,10 @@ static void printed(const char *uri, void *ctx)
     char text[80];
     int job = print_image(uri);
     if (job < 0)
-        snprintf(text, sizeof(text), "The printer did not take it.");
+        snprintf(text, sizeof(text), _("The printer did not take it."));
     else
-        snprintf(text, sizeof(text), "Sent to the printer (job %d).", job);
-    vui_message_box("Print", text);
+        snprintf(text, sizeof(text), _("Sent to the printer (job %d)."), job);
+    vui_message_box(_("Print"), text);
 }
 
 static void on_close_key(vui_window *win, const struct vui_event *e, void *ctx)
@@ -47,7 +47,7 @@ static void on_close_key(vui_window *win, const struct vui_event *e, void *ctx)
     if ((e->mods & VUI_CTRL) && e->ch == 'c' && shown) // copy the image (M32b)
         vui_clipboard_set_image(shown, shown_w, shown_h);
     else if ((e->mods & VUI_CTRL) && e->ch == 'p' && img)
-        vui_print_dialog("Print", printed, NULL);
+        vui_print_dialog(_("Print"), printed, NULL);
     else if (e->key == VUI_KEY_ESC)
         vui_quit(win);
 }
@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     vui_widget *root = vui_root(win);
     if (img == NULL)
     {
-        vui_label(root, argc > 1 ? "Not an image this viewer can read." : "Usage: view FILE");
+        vui_label(root, argc > 1 ? _("Not an image this viewer can read.") : "view FILE");
         vui_on_key(win, on_close_key, NULL);
         return vui_run(win);
     }

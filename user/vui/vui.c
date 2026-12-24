@@ -28,6 +28,13 @@
 #include <fribidi.h>
 #include "font8x16.h"
 #include <velos/wm.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include "files.h"
+#ifndef VELOS_LIBC
+#define VELOS_LIBC
+#endif
+#include <velos/syscall.h>
 
 // shortcut: fixed tables of timers and watched descriptors (vui_timer and vui_watch_fd fail when full)
 #define MAX_TIMERS 16
@@ -70,21 +77,30 @@ static const char *language(void) // "cs" of cs_CZ.UTF-8
     return lang;
 }
 
-static void texts_load(void)
+bool vui_week_sunday(void)
 {
-    static bool done;
-    if (done)
-        return;
-    done = true;
-    char path[64];
+    const char *env = getenv("LANG"), *region = env ? strchr(env, '_') : NULL;
+    return region && (strncmp(region, "_IL", 3) == 0 || strncmp(region, "_US", 3) == 0);
+}
+
+char *vui_decimal(char *text)
+{
+    const char *env = getenv("LANG");
+    char *point = env && strncmp(env, "cs", 2) == 0 ? strchr(text, '.') : NULL;
+    if (point)
+        *point = ',';
+    return text;
+}
+
+static void catalogue_load(const char *path)
+{
     struct stat st;
-    snprintf(path, sizeof(path), "/usr/share/locale/%s/vel.po", language());
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     char *po = fd >= 0 && fstat(fd, &st) == 0 ? calloc(1, st.st_size + 1) : NULL; // kept: the texts are in it
     bool ok = po && read(fd, po, st.st_size) == st.st_size;
     if (fd >= 0)
         close(fd);
-    int room = 0;
+    static int room;
     struct text *t = NULL;
     for (char *p = po; ok && *p;)
     {
@@ -113,6 +129,20 @@ static void texts_load(void)
             p += *p == '\n';
         }
     }
+}
+
+static void texts_load(void)
+{
+    static bool done;
+    if (done)
+        return;
+    done = true;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "/usr/share/locale/%s/vel.po", language());
+    catalogue_load(path);
+    const char *app = getenv("VELAPP"); // M54a: the bundle this program runs from has texts of its own
+    if (app && snprintf(path, sizeof(path), "%s/share/locale/%s/vel.po", app, language()) < (int)sizeof(path))
+        catalogue_load(path);
     if (ntexts)
         qsort(texts, ntexts, sizeof(*texts), text_cmp);
 }
@@ -1257,8 +1287,85 @@ static float icon_dist(const char *path, float x, float y)
     return best;
 }
 
+uint32_t *vui_thumbnail(const char *file, int size, int *w, int *h)
+{
+    int fds[2];
+    if (size < 1 || size > 4096 || pipe2(fds, O_CLOEXEC) < 0)
+        return NULL;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        char text[16];
+        snprintf(text, sizeof(text), "%d", size);
+        dup2(fds[1], 1);
+        execl("/bin/thumb", "thumb", file, text, "rgba", (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    size_t cap = 32 + (size_t)size * size * 4, len = 0;
+    unsigned char *data = malloc(cap);
+    for (ssize_t n; data && len < cap && (n = read(fds[0], data + len, cap - len)) > 0;)
+        len += (size_t)n;
+    close(fds[0]);
+    int st, at = 0;
+    bool ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && data && sscanf((char *)data, "RGBA %d %d%n", w, h, &at) == 2
+              && *w > 0 && *h > 0 && *w <= size && *h <= size && (size_t)at + 1 + (size_t)*w * *h * 4 <= len;
+    uint32_t *px = ok ? malloc((size_t)*w * *h * 4) : NULL;
+    for (int i = 0; px && i < *w * *h; i++)
+    {
+        const unsigned char *p = data + at + 1 + i * 4;
+        px[i] = (uint32_t)p[3] << 24 | (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
+    }
+    free(data);
+    return px;
+}
+
+// a bundle's icon (M54a): the image its Info names (icon=, a path in the bundle), kept until the bundle changes
+static bool bundle_icon(vui_window *win, const char *bundle, int x, int y, int px)
+{
+    static struct { char path[256]; int px, w, h; time_t changed; uint32_t *pixels; } kept[32];
+    static unsigned next;
+    char file[600], line[256], icon[128] = "share/icon.png";
+    struct stat st;
+    int i = 0;
+    snprintf(file, sizeof(file), "%s/Info", bundle);
+    if (stat(file, &st) < 0)
+        return false;
+    while (i < 32 && !(kept[i].px == px && kept[i].changed == st.st_mtime && strcmp(kept[i].path, bundle) == 0))
+        i++;
+    if (i == 32)
+    {
+        i = next++ % 32;
+        free(kept[i].pixels);
+        snprintf(kept[i].path, sizeof(kept[i].path), "%s", bundle);
+        kept[i].px = px, kept[i].changed = st.st_mtime;
+        FILE *f = fopen(file, "re");
+        while (f && fgets(line, sizeof(line), f))
+            if (strncmp(line, "icon=", 5) == 0)
+                snprintf(icon, sizeof(icon), "%.*s", (int)strcspn(line + 5, "\r\n"), line + 5);
+        if (f)
+            fclose(f);
+        snprintf(file, sizeof(file), "%s/%s", bundle, icon);
+        kept[i].pixels = strstr(icon, "..") || stat(file, &st) < 0 ? NULL : vui_thumbnail(file, px, &kept[i].w, &kept[i].h);
+    }
+    if (kept[i].pixels == NULL)
+        return false;
+    x = P(win, x) + (px - kept[i].w) / 2, y = P(win, y) + (px - kept[i].h) / 2;
+    for (int yy = imax(0, P(win, win->cy0) - y); yy < imin(kept[i].h, P(win, imin(win->cy1, win->h)) - y); yy++)
+        for (int xx = imax(0, P(win, win->cx0) - x); xx < imin(kept[i].w, P(win, imin(win->cx1, win->w)) - x); xx++)
+        {
+            uint32_t s = kept[i].pixels[yy * kept[i].w + xx], *d = &win->px[(y + yy) * PW(win) + x + xx], a = s >> 24, out = 0;
+            for (int k = 0; k < 24; k += 8)
+                out |= (((s >> k & 255) * a + (*d >> k & 255) * (255 - a) + 127) / 255) << k;
+            *d = out;
+        }
+    return true;
+}
+
 bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_t colour)
 {
+    if (name[0] == '/')
+        return bundle_icon(win, name, x, y, P(win, size));
     static struct glyph drawn[48]; // id: the icon + 1, size: in pixels
     static unsigned next;
     int id = 0, px = P(win, size);
@@ -2868,6 +2975,12 @@ static void say_widget(char how, vui_widget *w)
         reader_send(how, text);
 }
 
+void vui_say_more(vui_widget *w, const char *text)
+{
+    if (w->win->active && w->win->focus == w)
+        reader_send(READER_THEN, text);
+}
+
 void vui_say(const char *text, int n)
 {
     char say[READER_LINE];
@@ -3528,7 +3641,11 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
 struct print_dialog
 {
     vui_window *win;
-    vui_widget *uri;
+    vui_widget *uri, *found;  // found: the network's printers (lpfind)
+    char uris[16][160], lines[4096];
+    int nuris;
+    size_t have;
+    pid_t finder;
     vui_path_cb cb;
     void *ctx;
 };
@@ -3542,6 +3659,58 @@ static void print_go(vui_widget *w, void *ctx)
     vui_quit(p->win);
     if (uri[0])
         p->cb(uri, p->ctx);
+}
+
+static void print_choose(vui_widget *w, void *ctx)
+{
+    struct print_dialog *p = ctx;
+    int i = vui_list_selected(w);
+    if (i >= 0 && i < p->nuris)
+        vui_textbox_set_text(p->uri, p->uris[i]);
+}
+
+static void print_found(vui_window *win, int fd, void *ctx) // lpfind's lines, all of them at its end
+{
+    struct print_dialog *p = ctx;
+    ssize_t n = read(fd, p->lines + p->have, sizeof(p->lines) - 1 - p->have);
+    if (n > 0)
+    {
+        p->have += (size_t)n;
+        return;
+    }
+    vui_unwatch_fd(win, fd);
+    close(fd);
+    waitpid(p->finder, NULL, 0);
+    vui_list_clear(p->found);
+    char *rest = p->lines;
+    for (char *line; p->nuris < 16 && (line = strsep(&rest, "\n")) != NULL;)
+    {
+        char *tab = strchr(line, '\t');
+        if (tab == NULL)
+            continue;
+        *tab = '\0';
+        snprintf(p->uris[p->nuris++], sizeof(p->uris[0]), "%s", line);
+        vui_list_add(p->found, tab + 1);
+    }
+    if (p->nuris == 0)
+        vui_list_add(p->found, _("No printer was found; type its address"));
+    else if (vui_textbox_text(p->uri)[0] == '\0')
+        vui_list_select(p->found, 0), vui_textbox_set_text(p->uri, p->uris[0]);
+}
+
+static void print_find(struct print_dialog *p)
+{
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) < 0)
+        return;
+    if ((p->finder = fork()) == 0)
+    {
+        dup2(fds[1], 1);
+        execl("/bin/lpfind", "lpfind", (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    vui_watch_fd(p->win, fds[0], print_found, p);
 }
 
 static void print_cancel(vui_widget *w, void *ctx)
@@ -3566,6 +3735,9 @@ vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx)
         uri[strcspn(uri, "\r\n")] = '\0';
     if (f)
         fclose(f);
+    vui_label(vui_root(win), _("Printers on this network:"));
+    p->found = vui_list(vui_root(win), 4, print_choose, p);
+    vui_list_add(p->found, _("Looking\u2026"));
     vui_label(vui_root(win), _("Printer (ipp://host/path):"));
     p->uri = vui_textbox(vui_root(win), 36);
     vui_textbox_set_text(p->uri, uri);
@@ -3575,6 +3747,7 @@ vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx)
     vui_button(row, _("Cancel"), print_cancel, p);
     vui_focus(p->uri);
     modal_win = win;
+    print_find(p);
     return win;
 }
 
@@ -3722,10 +3895,72 @@ static void dialog_activate(vui_widget *w, void *ctx)
     }
 }
 
+// ---- the same dialog, shown from outside a confined app (M54c, files.h) ----
+
+static vui_window outside; // what vui_file_dialog returns then: there is no window here
+static struct outside_ask { struct files_ask ask; vui_path_cb cb; void *ctx; bool sent; struct outside_ask *next; } *asks;
+
+static void outside_answer(vui_window *win, int fd, void *ctx)
+{
+    (void)ctx;
+    struct files_answer a = { 0 };
+    struct iovec iov = { .iov_base = &a, .iov_len = sizeof(a) };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+    ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+    struct outside_ask *q = asks;
+    if (n != sizeof(a) || q == NULL)
+    {
+        vui_unwatch_fd(win, fd);
+        return;
+    }
+    asks = q->next;
+    struct cmsghdr *h = CMSG_FIRSTHDR(&msg);
+    if (a.ok && h != NULL && h->cmsg_type == SCM_RIGHTS)
+    {
+        int file;
+        long r;
+        memcpy(&file, CMSG_DATA(h), sizeof(file));
+        __asm__ volatile ("syscall" : "=a"(r) : "a"(SYS_PATHS_ADD), "D"(file) : "rcx", "r11", "memory"); // from here on the path works
+        close(file);
+        a.path[sizeof(a.path) - 1] = '\0';
+        q->cb(a.path, q->ctx);
+    }
+    free(q);
+}
+
+static void outside_send(vui_window *win, void *ctx) // a moment later: the name (vui_file_dialog_name) has come by now
+{
+    static bool watched;
+    int fd = atoi((const char *)ctx);
+    if (!watched)
+        watched = vui_watch_fd(win, fd, outside_answer, NULL) == 0;
+    for (struct outside_ask *q = asks; q != NULL; q = q->next)
+        if (!q->sent)
+            q->sent = write(fd, &q->ask, sizeof(q->ask)) == sizeof(q->ask);
+}
+
+static vui_window *outside_dialog(const char *fd, const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx)
+{
+    struct outside_ask *q = xcalloc(sizeof(*q)), **p = &asks;
+    *q = (struct outside_ask){ .ask = { .save = save }, .cb = cb, .ctx = ctx };
+    snprintf(q->ask.title, sizeof(q->ask.title), "%s", title);
+    snprintf(q->ask.dir, sizeof(q->ask.dir), "%s", dir ? dir : "");
+    snprintf(q->ask.filter, sizeof(q->ask.filter), "%s", filter ? filter : "");
+    while (*p)
+        p = &(*p)->next;
+    *p = q;
+    vui_timer(windows[0], 1, false, outside_send, (void *)fd);
+    return &outside;
+}
+
 // shortcut: the state is not freed when the dialog closes (a few hundred bytes), and it is not modal:
 // the window it was opened from still takes input
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx)
 {
+    const char *files = getenv("VEL_FILES");
+    if (files != NULL && nwindows > 0)
+        return outside_dialog(files, title, save, dir, filter, cb, ctx);
     struct dialog *d = xcalloc(sizeof(*d));
     d->win = vui_window_new(title, 0, 0);
     if (d->win == NULL)
@@ -3757,6 +3992,15 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
 
 void vui_file_dialog_name(vui_window *dialog, const char *name)
 {
+    struct outside_ask *q = asks;
+    while (dialog == &outside && q != NULL && q->next != NULL)
+        q = q->next;
+    if (dialog == &outside)
+    {
+        if (q != NULL)
+            snprintf(q->ask.name, sizeof(q->ask.name), "%s", name);
+        return;
+    }
     vui_textbox_set_text(dialog->focus, name); // the name's box has the focus when the dialog opens
 }
 

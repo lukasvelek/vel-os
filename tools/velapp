@@ -5,7 +5,8 @@
 # the bundle (bin/name); TYPES the extensions it opens, space separated. A bundle carries its own libraries in lib/
 # and uses only the system's stable ones (docs/DESIGN.md, M54a), so a program that links one of lib/ must find it
 # through RUNPATH $ORIGIN/../lib (-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'): checked here.
-# shortcut: no ports/ template and no icon, and the store does not install bundles; when a port ships as a bundle
+# The icon is share/icon.png; permissions= (network, files) and feed= are added to Info by hand (docs/DEVELOPMENT.md).
+# shortcut: no ports/ template, and the store does not install bundles; when a port ships as a bundle
 set -eu
 [ $# -ge 6 ] || { echo "usage: velapp STAGING OUT.app ID NAME VERSION EXEC [TYPES]" >&2; exit 2; }
 staging=$1 out=$2 id=$3 name=$4 version=$5 exec=$6 types=${7:-}
