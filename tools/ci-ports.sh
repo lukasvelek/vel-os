@@ -18,6 +18,11 @@ for p in $ports; do
 		rm -f "$d/installed"
 	fi
 done
+# a cache from before the cleanup below kept cxx and host-m4: build them again once a port that reads them has to be built
+for p in cmake harfbuzz ninja qt; do
+	[ -e "build/ports/$p/installed" ] || [ -d build/ports/llvm/build/cxx ] || rm -f build/ports/llvm/installed
+done
+[ -e build/ports/libtool/installed ] || [ -d build/ports/autoconf/build/host-m4 ] || rm -f build/ports/autoconf/installed
 for f in build/ports/*/pkg/.PKGINFO; do [ ! -e "$f" ] || touch -d "$now" "$f"; done
 stamps=$(for p in $ports; do echo "build/ports/$p/installed"; done)
 for p in $ports; do [ -d "build/ports/$p" ] || mkdir -p "build/ports/$p"; hash_of "$p" > "build/ports/$p/ci-hash"; done
@@ -25,7 +30,9 @@ for p in $ports; do [ -d "build/ports/$p" ] || mkdir -p "build/ports/$p"; hash_o
 timeout "$limit" make -k -j"$(nproc)" $stamps
 missing=
 for p in $ports; do
-	if [ -e "build/ports/$p/installed" ]; then rm -rf "build/ports/$p/build" # only an unfinished one is worth its space
+	if [ -e "build/ports/$p/installed" ]; then # only an unfinished build is worth its space, and what other ports read:
+		# llvm's libc++ (cxx) and autoconf's m4 (host-m4)
+		find "build/ports/$p/build" -mindepth 1 -maxdepth 1 ! -name cxx ! -name host-m4 -exec rm -rf {} + 2> /dev/null
 	else missing="$missing $p"; fi
 done
 [ -z "$missing" ] && echo "ci-ports: all built" && exit 0

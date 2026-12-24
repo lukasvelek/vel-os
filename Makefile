@@ -222,7 +222,7 @@ build/ports/git/installed: build/ports/zlib/installed # git links the zlib port'
 build/ports/nano/installed build/ports/less/installed: build/ports/ncurses/installed # built against the ncurses port
 build/ports/tmux/installed: build/ports/ncurses/installed build/ports/libevent/installed
 build/ports/vim/installed: build/ports/ncurses/installed
-build/ports/mandoc/installed build/ports/python/installed: build/ports/zlib/installed
+build/ports/libpng/installed build/ports/mandoc/installed build/ports/python/installed: build/ports/zlib/installed
 build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
 build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
