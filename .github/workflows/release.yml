@@ -15,6 +15,7 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: release # holds the signing secrets; a reviewer approves each run
     container: ubuntu:26.04
     timeout-minutes: 300
     steps:
