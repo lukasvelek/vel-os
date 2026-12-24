@@ -232,11 +232,11 @@ $(B)/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c t
 # Ports are PIE programs linked against libc.so.
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
-PORTS := $(or $(PORTS_$(ARCH)),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe)))
-export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 # built only when asked for (make test-rust, make repo RUST=1): it takes hours, and is too big for the image
 EXTRA_PORTS := rust
 REPO_EXTRA := $(if $(RUST),rust)
+PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
+export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 
 .SECONDEXPANSION: # $$* below: a port is rebuilt when anything in its directory changes
