@@ -137,6 +137,13 @@ static void map_range_big(uint64_t virt, uint64_t phys, uint64_t size, uint64_t 
     map_range(virt + off, phys + off, size - off, flags);
 }
 
+static uint64_t image_offset;
+
+uint64_t vmm_symbol_phys(const void *symbol)
+{
+    return (uint64_t)symbol + image_offset;
+}
+
 void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_address_response *exec)
 {
     kernel_pml4 = pmm_alloc();
@@ -144,6 +151,7 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
     // kernel image, each part with only the permissions it needs
     uint64_t vbase = exec->virtual_base;
     uint64_t pbase = exec->physical_base;
+    image_offset = pbase - vbase;
 
     uint64_t text = (uint64_t)__text_start, rodata = (uint64_t)__rodata_start;
     uint64_t data = (uint64_t)__data_start, end = ALIGN_UP((uint64_t)__kernel_end, PAGE_SIZE);

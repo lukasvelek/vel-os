@@ -4,6 +4,7 @@
 #include "core/process.h"
 #include "core/sched.h"
 #include "arch/x86_64/efi.h"
+#include "arch/x86_64/kvm.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
@@ -933,10 +934,12 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
-    if (f->type == SYS_STAT_SHM)
+    uint64_t vcpu_pages;
+    const uint64_t *vcpu = kvm_run_pages(f, &vcpu_pages); // a virtual cpu's (M52b)
+    if (f->type == SYS_STAT_SHM || vcpu != NULL)
     {
         uint64_t npages;
-        const uint64_t *pages = shm_pages(f, &npages);
+        const uint64_t *pages = vcpu != NULL ? (npages = vcpu_pages, vcpu) : shm_pages(f, &npages);
         // PROT_NONE would need the pages mapped without PTE_USER: not worth it
         if (offset < 0 || offset % PAGE_SIZE != 0 || !(prot & PROT_READ) || len == 0
             || (uint64_t)offset / PAGE_SIZE > npages || len > (npages - offset / PAGE_SIZE) * PAGE_SIZE)

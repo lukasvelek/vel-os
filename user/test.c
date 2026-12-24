@@ -7543,6 +7543,8 @@ static void check_fds(const char *group, uint64_t before, long memory)
         printf("test: %s left fd %d open\n", group, __builtin_ctzll(extra));
 }
 
+#include "kvmtest.h"
+
 static const char *only; // the groups to run, comma separated and without test_, or NULL for all
 
 static bool wanted(const char *group)
@@ -7707,6 +7709,7 @@ int main(int argc, char **argv)
     GROUP(test_disk_apps);
     GROUP(test_firewall);
     GROUP(test_nat);
+    GROUP(test_kvm);
     GROUP(test_xattr);
     GROUP(test_net_load);
     GROUP(test_cluster);

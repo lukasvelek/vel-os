@@ -102,7 +102,7 @@ struct prog {
     struct { uint8_t nr, kind[6]; uint64_t arg[6]; } call[PROG_CALLS];
     uint8_t data[PROG_DATA];
 };
-static const char *const paths[] = { "a", "b", "a/b", ".", "..", "", "/tmp/fuzz/a", "/dev/null", "/dev/zero", "/dev/tty", "/dev/ptmx", "/dev/tap",
+static const char *const paths[] = { "a", "b", "a/b", ".", "..", "", "/tmp/fuzz/a", "/dev/null", "/dev/zero", "/dev/tty", "/dev/ptmx", "/dev/tap", "/dev/kvm",
                                      "/proc/self/maps", "/proc/self/mem", "/proc/self/fd/3", "/proc/meminfo", "/proc/net/status", "/etc/passwd", "/bin", "/dev/kmsg" };
 #define PATHS (sizeof(paths) / sizeof(paths[0]))
 #define KEPT 4096

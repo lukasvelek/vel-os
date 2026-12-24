@@ -24,7 +24,7 @@ boot() # number, groups
 	mcopy -o -i "$work"@@1048576 "build/test-late$1.conf" ::/boot/limine/limine.conf
 	rm -f "build/test-late$1-blank.img" && truncate -s 320M "build/test-late$1-blank.img" # M59a: a disk to partition
 	rm -f "build/test-late$1.qmp"; python3 tools/test-host.py "$log" "build/test-late$1.qmp" > "build/test-late$1-host.log" 2>&1 &
-	timeout 1200 qemu-system-x86_64 -M q35 -cpu qemu64,+smep,+smap,+rdrand -m 2G -bios "$ovmf" -display none -vga none -device virtio-vga \
+	timeout 1200 qemu-system-x86_64 -M q35 -cpu qemu64,+smep,+smap,+rdrand,+svm,+npt -m 2G -bios "$ovmf" -display none -vga none -device virtio-vga \
 		-serial file:"$log" -no-reboot -smp 4 -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$((7700 + $1))-:7000,hostfwd=tcp:127.0.0.1:$((7800 + $1))-:22,hostfwd=udp:127.0.0.1:$((7700 + $1))-:7000" -device virtio-net-pci,netdev=n0,disable-legacy=on \
 		-drive file="$work",if=none,id=boot,format=raw -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0 \
 		-drive file="build/test-late$1-blank.img",if=none,id=blank,format=raw -device virtio-blk-pci,drive=blank,disable-legacy=on \

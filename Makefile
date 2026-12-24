@@ -416,7 +416,7 @@ build/%.img:
 # (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test, and
 # 10.0.2.101:631 is an IPP printer (M43: tools/ipp-printer.py, its jobs in build/printer).
 # SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
-QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand
+QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand,+svm,+npt
 
 QEMU_DEVICES = -device edu -vga none -device virtio-vga \
 	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh,guestfwd=tcp:10.0.2.100:443-cmd:python3 tools/https-test.py,guestfwd=tcp:10.0.2.101:631-cmd:python3 tools/ipp-printer.py build/printer$(SLIRP_FWD)' \

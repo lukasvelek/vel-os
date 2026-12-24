@@ -10,6 +10,7 @@
 #include "drivers/audio.h"
 #include "core/kprintf.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/kvm.h"
 #include "drivers/pty.h"
 #include "net/net.h"
 #include "core/kcov.h"
@@ -384,7 +385,7 @@ static void disk_close(struct file *f)
 static const struct file_ops disk_ops = { .read = disk_read, .write = disk_write, .ioctl = disk_ioctl, .close = disk_close };
 
 static const struct file_ops ptmx_ops; // a marker: /dev/ptmx makes a pty (pty.h)
-static const struct file_ops tap_marker;
+static const struct file_ops tap_marker, kvm_marker;
 
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
@@ -395,6 +396,7 @@ static struct dev_node nodes[] = {
     { .name = "kcov", .ops = &kcov_ops, .mode = 0600 },     // the fuzzer's
 #endif
     { .name = "tap", .ops = &tap_marker, .mode = 0666 },    // a network of its own behind NAT (net/tap.c)
+    { .name = "kvm", .ops = &kvm_marker, .mode = 0666 },    // virtual machines (arch/x86_64/kvm.c)
     { .name = "fb0",  .ops = &fb_ops, .mode = 0600, .seat = true },       // the screen: only its owner reads it
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
     { .name = "input", .ops = &input_ops, .mode = 0600, .seat = true },   // every key typed: no keyloggers
@@ -537,6 +539,8 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
         return pty_open_master(err);
     if (n->ops == &tap_marker)
         return tap_open(err);
+    if (n->ops == &kvm_marker)
+        return kvm_open(err);
     if ((n->ops == &dsp_ops && audio_devices() == NULL) || (n->ops == &fb_ops && fb_bytes == NULL))
     {
         *err = -ENXIO; // no sound card, or no screen
