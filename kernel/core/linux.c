@@ -728,6 +728,11 @@ static int64_t linux_timer_get(int64_t id, int64_t unit, uint64_t out)
     return err < 0 ? err : write_timer(out, unit, left, every);
 }
 
+int64_t linux_itimer(uint64_t user_new, uint64_t user_old)
+{
+    return user_new != 0 ? linux_timer_set(PTIMER_ITIMER, 1000, false, user_new, user_old) : linux_timer_get(PTIMER_ITIMER, 1000, user_old);
+}
+
 static int64_t linux_alarm(uint32_t seconds)
 {
     uint64_t left, every;

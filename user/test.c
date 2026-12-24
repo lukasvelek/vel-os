@@ -3038,8 +3038,33 @@ static int handler_interrupts_nanosleep(void)
     return r == -1 && errno == EINTR && got_signal == SIGINT && left.tv_sec == 1 ? 0 : 1;
 }
 
+static volatile sig_atomic_t alarms;
+static void count_alarm(int sig) { alarms += sig == SIGALRM; }
+
+static void test_timers(void)
+{
+    struct sigaction old, act = { .sa_handler = count_alarm };
+    struct itimerval every = { { 0, 20000 }, { 0, 20000 } }, left;
+    sigaction(SIGALRM, &act, &old);
+    alarms = 0;
+    check(setitimer(ITIMER_REAL, &every, NULL) == 0 && getitimer(ITIMER_REAL, &left) == 0 && left.it_interval.tv_usec == 20000
+          && left.it_value.tv_sec == 0 && left.it_value.tv_usec <= 20000, "setitimer and getitimer");
+    for (int i = 0; i < 100 && alarms < 3; i++)
+        usleep(20000);
+    memset(&every, 0, sizeof(every));
+    check(alarms >= 3 && setitimer(ITIMER_REAL, &every, NULL) == 0, "the timer's signal comes again and again");
+    check(alarm(100) == 0 && alarm(0) >= 99, "alarm says how long was left");
+    check(setitimer(ITIMER_VIRTUAL, &every, NULL) == -1 && errno == EINVAL, "no timer counts processor time");
+    sigaction(SIGALRM, &old, NULL);
+    write_file("/tmp/shorter", "hello");
+    char text[16];
+    check(truncate("/tmp/shorter", 2) == 0 && read_file("/tmp/shorter", text, sizeof(text)) == 2 && truncate("/tmp/none", 2) == -1 && errno == ENOENT, "truncate");
+    unlink("/tmp/shorter");
+}
+
 static void test_time(void)
 {
+    test_timers();
     struct timespec real, a, b;
     check(clock_gettime(CLOCK_REALTIME, &real) == 0 && real.tv_sec > 1735689600, // 2025-01-01
           "CLOCK_REALTIME comes from the RTC");
@@ -6104,6 +6129,115 @@ static void test_swap(void)
     close(in[0]), close(back[0]), close(back[1]);
 }
 
+// M57a: tools/cluster-test.sh starts five of these machines on one network, "cluster=N" on the command line. 1 gives out work, 2 to 4
+// joined it and it them; 5 did not let it in. The lines machines join with go over plain TCP here, instead of by hand
+static void test_cluster(void)
+{
+    static char out[8192], line[1300], theirs[1300], cmdline[512];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    const char *at = strstr(cmdline, "cluster=");
+    if (at == NULL)
+        return;
+    int me = atoi(at + 8), nodes = 5;
+    snprintf(line, sizeof(line), "en1 10.7.0.%d/24 10.7.0.1", me);
+    check(write_file("/proc/net/config", line) == 0 && fw_rule("allow tcp/7000") == 0 && fw_rule("allow tcp/22") == 0, "cluster: an address, and the ports open");
+    snprintf(line, sizeof(line), "vcluster init node%d 10.7.0.%d 2>/tmp/init.err > /tmp/invite; echo node%d > /tmp/node; chmod 644 /tmp/node", me, me, me);
+    bool made = sh(line) == 0 && read_file("/tmp/invite", line, sizeof(line)) > 100;
+    check(made, "vcluster init makes this machine a node");
+    if (!made)
+    {
+        read_file("/tmp/init.err", out, sizeof(out));
+        printf("test: cluster: %s\n", out);
+        return;
+    }
+    pid_t ssh = fork();
+    if (ssh == 0)
+    {
+        execl("/usr/libexec/ssh-server", "ssh-server", (char *)NULL);
+        _exit(127);
+    }
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7000), .sin_addr.s_addr = htonl(0x0A070001) };
+    int peers[5] = { 0 }, one = 1;
+    char *join[] = { "/bin/vcluster", "join", theirs, NULL };
+    if (me != 1)
+    {
+        int s = -1;
+        for (int i = 0; i < 300 && (s < 0 || connect(s, (struct sockaddr *)&a, sizeof(a)) < 0); i++)
+            close(s), usleep(500000), s = socket(AF_INET, SOCK_STREAM, 0);
+        write(s, line, strlen(line));
+        ssize_t n = read(s, theirs, sizeof(theirs) - 1);
+        theirs[n > 0 ? n : 0] = '\0';
+        check(me == 5 || exited_with(run_capture(join, out, sizeof(out)), 0), "vcluster join lets the first machine in");
+        write(s, "!", 1);
+        while (read(s, out, sizeof(out)) > 0) // until it has no more work
+            ;
+        close(s);
+        kill(ssh, SIGTERM);
+        waitpid(ssh, NULL, 0);
+        return;
+    }
+    int l = socket(AF_INET, SOCK_STREAM, 0), joined = 0;
+    a.sin_addr.s_addr = 0;
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    bind(l, (struct sockaddr *)&a, sizeof(a)), listen(l, 8);
+    for (int i = 1; i < nodes; i++)
+    {
+        struct pollfd p = { .fd = l, .events = POLLIN };
+        if (poll(&p, 1, 200000) <= 0)
+            break;
+        peers[i] = accept4(l, NULL, NULL, SOCK_CLOEXEC);
+        ssize_t n = read(peers[i], theirs, sizeof(theirs) - 1);
+        theirs[n > 0 ? n : 0] = '\0';
+        write(peers[i], line, strlen(line));
+        joined += exited_with(run_capture(join, out, sizeof(out)), 0) && read(peers[i], out, 1) == 1;
+    }
+    check(joined == 4, "vcluster join adds the other machines");
+    int status = sh("vcluster nodes > /tmp/nodes");
+    read_file("/tmp/nodes", out, sizeof(out));
+    int up = 0;
+    for (const char *p = out; (p = strstr(p, "x86_64")) != NULL; p++)
+        up++;
+    check(exited_with(status, 0) && up == 4 && strstr(out, "node5            10.7.0.5             does not answer") != NULL,
+          "vcluster nodes: four with their processors and memory; the one that did not let this machine in refuses it");
+    printf("%s", out);
+    mkdir("/tmp/cl", 0755);
+    status = sh("cd /tmp/cl; i=0; v=; while [ $i -lt 100 ]; do i=$((i + 1)); echo $i > in$i; v=\"$v $i\"; done;"
+                "vcluster run -i 'in{}' -o 'o{}' dash -c 'read n < /tmp/node; read x < in{}; sleep 1; echo $((x * x)) $n > o{}' -- $v > said 2>&1");
+    int right = 0, by[6] = { 0 };
+    for (int i = 1; i <= 100; i++)
+    {
+        int square = 0, node = 0;
+        snprintf(line, sizeof(line), "/tmp/cl/o%d", i);
+        read_file(line, out, sizeof(out));
+        right += sscanf(out, "%d node%d", &square, &node) == 2 && square == i * i && node >= 1 && node <= 5;
+        by[node >= 1 && node <= 5 ? node : 0]++;
+    }
+    check(exited_with(status, 0) && right == 100 && by[1] > 9 && by[2] > 9 && by[3] > 9 && by[4] > 9 && by[5] == 0, "vcluster run: 100 jobs, spread over four machines, each with its result");
+    printf("test: cluster: %d right; %d %d %d %d jobs on the nodes\n", right, by[1], by[2], by[3], by[4]);
+    if (right != 100)
+        read_file("/tmp/cl/said", out, sizeof(out)), printf("%s", out);
+    printf("test: cluster: pull node3\n"); // cluster-test.sh ends that machine a moment later
+    status = sh("cd /tmp/cl; vcluster run -o 'p{}' dash -c 'sleep 4; echo {} > p{}' -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 > said 2>&1");
+    read_file("/tmp/cl/said", out, sizeof(out));
+    right = 0;
+    for (int i = 1; i <= 20; i++)
+    {
+        snprintf(line, sizeof(line), "/tmp/cl/p%d", i);
+        read_file(line, theirs, sizeof(theirs));
+        right += atoi(theirs) == i;
+    }
+    check(exited_with(status, 0) && right == 20 && strstr(out, "node3 went away") != NULL, "a machine that disappears in the middle: its jobs are done by the others");
+    printf("test: cluster: %d right; %s", right, out);
+    check(sh("vcluster remove node2 && ! grep -q node2 /var/lib/vcluster/nodes /var/lib/vcluster/agent/.ssh/authorized_keys") == 0,
+          "vcluster remove: neither gives nor takes work any more");
+    for (int i = 1; i < nodes; i++)
+        close(peers[i]);
+    close(l);
+    kill(ssh, SIGTERM);
+    waitpid(ssh, NULL, 0);
+    sh("rm -rf /tmp/cl /tmp/nodes /tmp/node /tmp/invite /tmp/init.err /var/lib/vcluster");
+}
+
 // M51b: the server of make test-net-load (tools/net-load.py is the other end, over a tap). A connection starts with 8 bytes:
 // G and a number of MiB to send it, P to take what comes and answer how much it was, H to echo each byte until it closes, Q to end
 static void test_net_load(void)
@@ -7575,6 +7709,7 @@ int main(int argc, char **argv)
     GROUP(test_nat);
     GROUP(test_xattr);
     GROUP(test_net_load);
+    GROUP(test_cluster);
     GROUP(test_remote_login);
     GROUP(test_settings);
     GROUP(test_sandbox);

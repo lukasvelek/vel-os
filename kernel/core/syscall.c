@@ -2066,6 +2066,7 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_FDPATH:      result = sys_fdpath(a1, a2, a3); break;
         case SYS_MOUNT:       result = sys_mount(a1, a2, true); break;
         case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
+        case SYS_ITIMER:      result = linux_itimer(a1, a2); break;
         case SYS_STATFS:      result = linux_statfs(a1, (int32_t)a2, a3); break;
         case SYS_SWAP:        result = sys_swap(a1); break;
         case SYS_PATHS:       result = sys_paths(a1); break;

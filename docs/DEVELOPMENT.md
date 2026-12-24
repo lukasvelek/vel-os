@@ -47,6 +47,8 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-install` | M61a: installs from such ISOs in two machines at once, onto an empty disk (then breaks and repairs that system) and encrypted beside another system; checks the disks with Linux's tools and boots them (tools/install-test.sh). About ten minutes without KVM |
 | `sh tools/bootset.sh OUT VERSION KERNEL VBOOT LIMINE` | M36f: a signed set for Secure Boot (`SBSIGN=`, `KEY=`, `CERT=`); `SET=OUT sh tools/update.sh ...` puts it into an update, `SET=OUT sh tools/iso.sh ...` on an installation disk |
 | `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make repo CLUSTER=1` | M57b: the ports are built by the machines of a cluster (`vcluster nodes`) and kept in `~/.cache/velos-ports` (`CLUSTER_CACHE=`). `CLUSTER_LOCAL=1` too: on this machine alone, with the same cache |
+| `make test-cluster`, `make test-cluster-local` | M57: five virtual machines share 100 jobs and one is pulled; the scheduler and the ports' builds on this machine |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is

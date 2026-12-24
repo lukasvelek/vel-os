@@ -1520,3 +1520,12 @@ msgid_plural "%d entries"
 msgstr[0] "%d položka"
 msgstr[1] "%d položky"
 msgstr[2] "%d položek"
+
+msgid "Cluster"
+msgstr "Cluster"
+
+msgid "%s: %d of %d processors busy, %ld MiB free"
+msgstr "%s: %d z %d procesorů pracuje, volno %ld MiB"
+
+msgid "%s: does not answer"
+msgstr "%s: neodpovídá"

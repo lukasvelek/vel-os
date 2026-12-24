@@ -73,7 +73,7 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
+CRYPT_BINS := vcluster login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -230,6 +230,7 @@ build/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c 
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m elf_x86_64 -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
 PORTS := $(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))
+export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=build/ports/%/installed)
 
 .SECONDEXPANSION: # $$* below: a port is rebuilt when anything in its directory changes
@@ -238,14 +239,15 @@ PORT_STAMPS := $(PORTS:%=build/ports/%/installed)
 # port's installed stamp rebuilds it against the new libc anyway.
 $(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
-		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) sh tools/port.sh $* build/ports/$*/root
+		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) \
+		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst build/ports/%/installed,%,$(filter build/ports/%/installed,$^)),sh tools/port.sh $* build/ports/$*/root)
 	touch $@
 
 build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
 build/ports/nano/installed build/ports/less/installed: build/ports/ncurses/installed # built against the ncurses port
 build/ports/tmux/installed: build/ports/ncurses/installed build/ports/libevent/installed
 build/ports/vim/installed: build/ports/ncurses/installed
-build/ports/mandoc/installed build/ports/python/installed: build/ports/zlib/installed
+build/ports/mandoc/installed build/ports/python/installed build/ports/libpng/installed: build/ports/zlib/installed
 build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
 build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
@@ -562,6 +564,14 @@ test-late: build/vel-os.img
 # M51b: speed and 10 000 connections over a tap
 test-net-load: build/vel-os.img
 	sh tools/net-load-test.sh build/vel-os.img $(OVMF)
+
+# M57a: five machines on a network of their own; -local tries the scheduler on this machine in seconds
+.PHONY: test-cluster test-cluster-local
+test-cluster: build/vel-os.img
+	sh tools/cluster-test.sh build/vel-os.img $(OVMF)
+test-cluster-local: # and that ports built as jobs come out the same (M57b)
+	sh tools/cluster-local-test.sh
+	sh tools/cluster-build-test.sh
 
 test-powercut: build/vel-os.img
 	sh tools/powercut-test.sh build/vel-os.img $(OVMF) $$((1 + $(ESP_MB))) $(ROOT_MB)

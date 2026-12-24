@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/uio.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <termios.h>
 #include <bits/ensure.h>
@@ -290,6 +291,23 @@ int Sysdeps<Fsync>::operator()(int fd) {
 	struct sys_stat st;
 	long r = sc(SYS_FSTAT, fd, &st);
 	return err(r < 0 ? r : sc(SYS_SYNC));
+}
+
+int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
+	long fd = sc(SYS_OPEN, path, O_WRONLY, 0);
+	if (fd < 0)
+		return (int)-fd;
+	int e = err(sc(SYS_FTRUNCATE, fd, length));
+	sc(SYS_CLOSE, fd);
+	return e;
+}
+
+int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *value, struct itimerval *old) {
+	return which != ITIMER_REAL ? EINVAL : err(sc(SYS_ITIMER, value, old)); // the others count processor time
+}
+
+int Sysdeps<GetItimer>::operator()(int which, struct itimerval *value) {
+	return which != ITIMER_REAL ? EINVAL : err(sc(SYS_ITIMER, nullptr, value));
 }
 
 void Sysdeps<Sync>::operator()() {

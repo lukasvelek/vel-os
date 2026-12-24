@@ -1518,3 +1518,12 @@ msgid "%d entry"
 msgid_plural "%d entries"
 msgstr[0] "פריט %d"
 msgstr[1] "%d פריטים"
+
+msgid "Cluster"
+msgstr "אשכול"
+
+msgid "%s: %d of %d processors busy, %ld MiB free"
+msgstr "%s: %d מתוך %d מעבדים עסוקים, %ld MiB פנויים"
+
+msgid "%s: does not answer"
+msgstr "%s: לא עונה"

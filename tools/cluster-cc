@@ -1,0 +1,50 @@
+#!/bin/sh
+# tools/velos-cc's compile (-c), on another machine of the cluster (M57b): the preprocessor runs here, where the headers are, and
+# what it makes is compiled where there is room, to the same bytes. Anything unusual, or a cluster that fails, compiles here.
+# usage: cluster-cc clang|clang++ ARGUMENT...
+cc=$1
+shift
+src= obj= n=$# lang=
+for a; do
+	case $a in
+	*.c) src=$a lang=cpp-output ;;
+	*.cc|*.cpp|*.cxx) src=$a lang=c++-cpp-output ;;
+	-g|-g[1-9]*) exec "$cc" "$@" ;; # debug information has a checksum of the source, which would be missing
+	*.S|*.s|-E|-S|-x|-M|-MM|-|@*|-save-temps*|-fprofile*) exec "$cc" "$@" ;;
+	esac
+done
+[ -n "$src" ] || exec "$cc" "$@"
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+# "$@" becomes the preprocessor's arguments; $t/args, one a line, the compiler's: no include paths, macros or dependency files
+: > "$t/args"
+skip=
+while [ $n -gt 0 ]; do
+	a=$1
+	shift
+	n=$((n - 1))
+	case $skip in
+	obj) obj=$a skip=; continue ;;
+	pre) set -- "$@" "$a"; skip=; continue ;;
+	both) set -- "$@" "$a"; printf '%s\n' "$a" >> "$t/args"; skip=; continue ;;
+	esac
+	case $a in
+	-c) ;;
+	-o) skip=obj ;;
+	-o*) obj=${a#-o} ;;
+	"$src") set -- "$@" "$a" ;;
+	-I|-D|-U|-isystem|-iquote|-idirafter|-include|-imacros|-MF|-MT|-MQ) set -- "$@" "$a"; skip=pre ;;
+	-I*|-D*|-U*|-isystem*|-iquote*|-M*|-nostdinc*|-nostdlibinc|-Wp,*) set -- "$@" "$a" ;;
+	-Xclang|-mllvm|-target|--param|-arch) set -- "$@" "$a"; printf '%s\n' "$a" >> "$t/args"; skip=both ;;
+	*) set -- "$@" "$a"; printf '%s\n' "$a" >> "$t/args" ;;
+	esac
+done
+[ -n "$obj" ] || obj=$(basename "${src%.*}").o
+"$cc" "$@" -E -o "$t/in.i" || exit
+set --
+while IFS= read -r a; do set -- "$@" "$a"; done < "$t/args"
+if (cd "$t" && ${VCLUSTER:-vcluster} run -n "$cc" -i in.i -o out.o "$cc" "$@" -w -x $lang -c in.i -o out.o) > "$t/said" 2>&1 && [ -s "$t/out.o" ]; then
+	mv "$t/out.o" "$obj"
+else
+	"$cc" "$@" -x $lang -c "$t/in.i" -o "$obj" # here: its messages are the ones to see
+fi
