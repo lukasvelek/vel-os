@@ -2577,7 +2577,9 @@ vui_window *vui_window_new(const char *title, int width, int height)
     struct wm_window handle = wm_first();
     if (nwindows == MAX_WINDOWS || width < 0 || height < 0 || (first_taken && wm_open_window(&handle) < 0))
         return NULL;
-    uint32_t *px = wm_window_pixels(&handle, &size);
+    uint32_t *px = first_taken ? wm_window_pixels(&handle, &size) : wm_pixels(&size);
+    if (!first_taken)
+        handle = wm_first();
     if (px == NULL || (width > 0 && height > 0 && (size_t)width * height * 4 > size))
     {
         if (first_taken && px == NULL)

@@ -727,7 +727,7 @@ static void test_devices(void)
         count += d->d_type == DT_CHR;
         disks += d->d_type == DT_BLK;
     }
-    check(count == 14 && disks > 0, "readdir /dev lists 14 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg)
+    check(count == 15 && disks > 0, "readdir /dev lists 15 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg; M52b: kvm)
     if (dir)
         closedir(dir);
     dir = NULL;
@@ -1002,6 +1002,25 @@ static int wm_victim_client(void)
     }
     sleep(30); // until force quit
     return 0;
+}
+
+// test --wm-child, run by wm: a program it starts, as a shell in a terminal does, has a window of its own and not this one's
+static int wm_child(bool child)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL)
+        return printf("wm-child: no window\n"), 1;
+    px[0] = child ? 0x00123456 : 0x00654321;
+    wm_present(64, 16);
+    if (child)
+        return 0;
+    char *argv[] = { "/bin/test", "--wm-child2", NULL };
+    char out[128];
+    int status = run_capture(argv, out, sizeof(out));
+    bool own = px[0] == 0x00654321;
+    printf(exited_with(status, 0) && own ? "wm-child: ok\n" : "wm-child: status %x, %s\n%s", status, own ? "its own window" : "it drew into this one", out);
+    return !own;
 }
 
 // test --qt-panel, run by wm with qttest --selftest (M41): this is the panel. The Qt window's menus arrive here
@@ -2162,6 +2181,11 @@ static void test_graphics(void)
     char *twoin[] = { "/bin/wm", "/bin/test", "--wm-two", NULL };
     status = run_capture(twoin, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-two: ok\n") == 0, "wm: a program opens a second window (descriptors over AF_UNIX)");
+    char *childwm[] = { "/bin/wm", "/bin/test", "--wm-child", NULL };
+    status = run_capture(childwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-child: ok\n") == 0, "wm: a program started from a terminal gets its own window, not the terminal's");
+    if (strcmp(out, "wm-child: ok\n") != 0)
+        printf("%s", out);
     char *killwm[] = { "/bin/wm", "/bin/test", "--wm-kill", NULL };
     status = run_capture(killwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
@@ -7636,6 +7660,8 @@ int main(int argc, char **argv)
         return wm_two_client();
     if (argc == 2 && strcmp(argv[1], "--wm-browser") == 0)
         return wm_browser_client();
+    if (argc == 2 && strncmp(argv[1], "--wm-child", 10) == 0)
+        return wm_child(argv[1][10] != '\0');
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
     if (argc == 2 && strcmp(argv[1], "--wm-victim") == 0)

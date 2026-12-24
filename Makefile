@@ -39,6 +39,8 @@ $(MLIBC_SRC)/meson.build:
 
 # Needs meson and ninja. The first run also fetches mlibc's subprojects (frigg, headers) with git.
 $(MLIBC): $(MLIBC_SRC)/meson.build $(MLIBC_SYSDEPS)
+	# wait3 is wait4 for any child, not a warning on every script's screen
+	sed -i '/wait3() is not implemented/,+1d; /^pid_t wait3/,/^}/{/(void) rusage/d; s/return waitpid(-1, status, options);/return wait4(-1, status, options, rusage);/}' $(MLIBC_SRC)/options/posix/generic/sys-wait.cpp
 	rm -rf $(MLIBC_SRC)/sysdeps/velos
 	cp -r user/mlibc $(MLIBC_SRC)/sysdeps/velos
 	mkdir -p $(MLIBC_SRC)/sysdeps/velos/include/velos
@@ -254,7 +256,7 @@ build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/installed # C++: the llvm port's libc++
 build/ports/harfbuzz/installed: build/ports/llvm/installed build/ports/freetype/installed # M39a: libc++ headers, FreeType
-build/ports/qt/installed: $(addprefix $(SYSROOT)/include/velos/,reader.h settings.h theme.h) $(wildcard ports/qt/velos/*) build/ports/llvm/installed build/ports/freetype/installed build/ports/harfbuzz/installed # M41: libc++, fonts
+build/ports/qt/installed: $(addprefix $(SYSROOT)/include/velos/,reader.h settings.h theme.h wm.h) $(wildcard ports/qt/velos/*) build/ports/llvm/installed build/ports/freetype/installed build/ports/harfbuzz/installed # M41: libc++, fonts
 build/ports/autoconf/installed: build/ports/m4/installed # builds its own m4 from the m4 port's sources
 build/ports/netsurf/installed: $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(foreach p,curl mbedtls zlib libpng libjpeg-turbo libwebp libiconv expat,build/ports/$(p)/installed) # M34a
 build/ports/libtool/installed build/ports/automake/installed: build/ports/autoconf/installed

@@ -152,17 +152,23 @@ struct wm_event {
 // over a socket (wm_open_window, M28c). Each function below has a short form for the first window.
 struct wm_window { int pixels, events, requests, acks; };
 
+__attribute__((weak)) struct wm_window wm_first_window = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }; // one for the whole program
+
 static inline struct wm_window wm_first(void)
 {
-    return (struct wm_window){ WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    return wm_first_window;
 }
 
 // maps the window buffer and stores its size in bytes; NULL if wm did not give us this window
 static inline uint32_t *wm_window_pixels(const struct wm_window *w, size_t *size)
 {
-    struct stat st;
-    if (fstat(w->pixels, &st) < 0 || st.st_size <= 0)
+    struct stat st, ev;
+    if (fstat(w->pixels, &st) < 0 || st.st_size <= 0 || fstat(w->events, &ev) < 0 || !S_ISFIFO(ev.st_mode)) // some other file of the program's
         return NULL;
+    // the window is this program's alone: what it starts (a shell in a terminal, and programs from there) would draw into it
+    const int fds[4] = { w->pixels, w->events, w->requests, w->acks };
+    for (int i = 0; i < 4; i++)
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
     void *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, w->pixels, 0);
     if (p == MAP_FAILED || fcntl(w->events, F_SETFL, O_NONBLOCK) < 0)
         return NULL;
@@ -245,8 +251,10 @@ static inline void wm_close_window(struct wm_window *w)
 // ---- the first window ----
 static inline uint32_t *wm_pixels(size_t *size)
 {
-    struct wm_window w = wm_first();
-    return wm_window_pixels(&w, size);
+    uint32_t *p = wm_window_pixels(&wm_first_window, size);
+    if (p == NULL && wm_open_window(&wm_first_window) == 0) // not started by wm but by another program: asks for one
+        p = wm_window_pixels(&wm_first_window, size);
+    return p;
 }
 
 static inline int wm_present_rows(uint32_t width, uint32_t height, uint32_t y0, uint32_t y1)
