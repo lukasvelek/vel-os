@@ -5,6 +5,10 @@
 // It may carry `keys` and `keys.sig`, a newer key list signed by the offline root key: installed first, so an update
 // can rotate or revoke the package and update keys.
 //
+// On a machine with Secure Boot (M36f: \EFI\vel\current is there) an update is instead the vendor's signed set, the manifest's
+// lines "set NAME SHA512HEX" for limine.efi, limine.conf, kernel and vboot.efi, in files called set-N-NAME: it goes into a folder
+// of its own, EFI/vel/vN, EFI/vel/current names it and EFI/vel/previous the one before; vboot (boot/vboot.c) starts it.
+//
 //   vupdate install DIR   checks the signature and the kernel's hash, then writes the ESP's files:
 //                         boot/kernel.old (what ran), boot/kernel (the new one), boot/version, and a marker
 //                         boot/trying that starts the trial; adds a "previous kernel" entry to limine.conf
@@ -82,17 +86,6 @@ static int write_file(const char *path, const void *data, long len)
     }
     fsync(fd);
     return close(fd);
-}
-
-// mlibc has no sync(); an fsync on any fd makes the kernel write back everything (Sysdeps<Fsync>)
-static void flush_all(void)
-{
-    int fd = open("/", O_RDONLY);
-    if (fd >= 0)
-    {
-        fsync(fd);
-        close(fd);
-    }
 }
 
 static int hex_value(int c)
@@ -245,6 +238,135 @@ static void add_previous_entry(void)
     free(conf);
 }
 
+// ---- signed sets (M36f) ----
+
+static const char *const set_files[] = { "limine.efi", "limine.conf", "kernel", "vboot.efi" };
+#define SET_FILES (int)(sizeof(set_files) / sizeof(set_files[0]))
+
+static void vel_path(char *out, size_t size, const char *name) // under the ESP's EFI/vel
+{
+    snprintf(out, size, "%s/../EFI/vel/%s", boot_dir(), name);
+}
+
+static int pointer_get(const char *which, char *out, size_t size) // "current" or "previous": the set's name
+{
+    char path[512];
+    vel_path(path, sizeof(path), which);
+    char *text = read_file(path, NULL);
+    snprintf(out, size, "%.*s", text ? (int)strcspn(text, "\r\n") : 0, text ? text : "");
+    free(text);
+    return out[0] != '\0' && strchr(out, '/') == NULL && out[0] != '.';
+}
+
+static int pointer_set(const char *which, const char *name) // the new one is there or the old one still is
+{
+    char path[512], tmp[520];
+    vel_path(path, sizeof(path), which);
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    return write_file(tmp, name, (long)strlen(name)) < 0 ? -1 : rename(tmp, path);
+}
+
+static int on_sets(void)
+{
+    char name[40];
+    return pointer_get("current", name, sizeof(name));
+}
+
+static void set_delete(const char *name)
+{
+    char path[512], file[40 + 32];
+    for (int i = 0; i < SET_FILES; i++)
+    {
+        snprintf(file, sizeof(file), "%s/%s", name, set_files[i]);
+        vel_path(path, sizeof(path), file);
+        unlink(path);
+    }
+    vel_path(path, sizeof(path), name);
+    rmdir(path);
+}
+
+static int install_set(const char *dir, const char *manifest, const char *version)
+{
+    char name[40], now[40], before[40], path[512], file[80], key[40], want[160];
+    snprintf(name, sizeof(name), "v%d", atoi(version));
+    pointer_get("current", now, sizeof(now));
+    pointer_get("previous", before, sizeof(before));
+    if (strcmp(name, now) == 0)
+        return fprintf(stderr, "vupdate: %s runs already\n", name), 1;
+    if (before[0] && strcmp(before, now) != 0)
+        set_delete(before); // the machine runs the current one: room for the new one
+    vel_path(path, sizeof(path), name);
+    mkdir(path, 0755);
+    int ok = 1;
+    for (int i = 0; ok && i < SET_FILES; i++)
+    {
+        uint8_t hash[64], expect[64];
+        long len = 0;
+        snprintf(key, sizeof(key), "set %s", set_files[i]);
+        snprintf(path, sizeof(path), "%s/set-%d-%s", dir, atoi(version), set_files[i]);
+        char *data = read_file(path, &len);
+        if (data)
+            crypto_sha512(hash, (const uint8_t *)data, (size_t)len);
+        if (!data || !manifest_get(manifest, key, want, sizeof(want)) || strlen(want) != 128 || unhex(want, expect, 64) < 0 || memcmp(hash, expect, 64) != 0)
+        {
+            fprintf(stderr, "vupdate: %s is not the one the signed manifest names: refusing it\n", set_files[i]);
+            ok = 0;
+        }
+        else
+        {
+            snprintf(file, sizeof(file), "%s/%s", name, set_files[i]);
+            vel_path(path, sizeof(path), file);
+            if (write_file(path, data, len) < 0)
+            {
+                fprintf(stderr, "vupdate: cannot write the ESP: %s\n", strerror(errno));
+                ok = 0;
+            }
+        }
+        free(data);
+    }
+    if (!ok)
+    {
+        set_delete(name);
+        return 1;
+    }
+    sync(); // the set is on the disk before anything names it
+    char to[512];
+    path_of(path, sizeof(path), "version");
+    path_of(to, sizeof(to), "version.old");
+    if (access(path, F_OK) != 0 || copy_file(path, to) < 0)
+        write_file(to, "0\n", 2);
+    if (pointer_set("previous", now) < 0)
+        return fprintf(stderr, "vupdate: cannot write the ESP: %s\n", strerror(errno)), 1;
+    path_of(to, sizeof(to), "trying"); // before the switch: a power cut in between counts boots of the old set, and ends with it
+    write_file(to, "0\n", 2);
+    sync();
+    if (pointer_set("current", name) < 0)
+        return fprintf(stderr, "vupdate: cannot write the ESP: %s\n", strerror(errno)), 1;
+    write_file(path, version, (long)strlen(version));
+    unlink("/var/cache/vupdate-check/result");
+    sync();
+    printf("vupdate: version %s is in place; reboot to try it (two unconfirmed boots put the old one back)\n", version);
+    return 0;
+}
+
+// the set that runs has a newer vboot: it takes the firmware's place only now that the set is known to start
+static void renew_vboot(void)
+{
+    char name[40], file[80], from[512], to[512], tmp[520];
+    long a = 0, b = 0;
+    if (!pointer_get("current", name, sizeof(name)))
+        return;
+    snprintf(file, sizeof(file), "%s/vboot.efi", name);
+    vel_path(from, sizeof(from), file);
+    vel_path(to, sizeof(to), "../BOOT/BOOTX64.EFI");
+    snprintf(tmp, sizeof(tmp), "%s.new", to);
+    char *new = read_file(from, &a), *old = read_file(to, &b);
+    if (new && (!old || a != b || memcmp(new, old, (size_t)a) != 0) && write_file(tmp, new, a) == 0)
+        rename(tmp, to);
+    free(new);
+    free(old);
+}
+
 static int do_install(const char *dir)
 {
     if (install_keys(dir) < 0)
@@ -253,6 +375,16 @@ static int do_install(const char *dir)
     if (!manifest)
         return 1;
     char version[16], want[160], path[512], to[512], tmp[512];
+    if (on_sets() && manifest_get(manifest, "version", version, sizeof(version)) && atoi(version) > installed_version())
+    {
+        int r = 1;
+        if (manifest_get(manifest, "set kernel", want, sizeof(want)))
+            r = install_set(dir, manifest, version);
+        else
+            fprintf(stderr, "vupdate: this computer starts with Secure Boot, and the update has no signed set for that: refusing it\n");
+        free(manifest);
+        return r;
+    }
     if (!manifest_get(manifest, "version", version, sizeof(version)) || !manifest_get(manifest, "kernel", want, sizeof(want))
         || strlen(want) != 128 || atoi(version) <= installed_version())
     {
@@ -301,7 +433,7 @@ static int do_install(const char *dir)
     write_file(path, "0\n", 2);
     add_previous_entry();
     unlink("/var/cache/vupdate-check/result"); // it named this version; the next check writes it anew
-    flush_all();
+    sync();
     printf("vupdate: version %s is in place; reboot to try it (two unconfirmed boots put the old kernel back)\n", version);
     return 0;
 }
@@ -320,6 +452,8 @@ static int do_boot(void)
     }
     int attempts = atoi(t) + 1;
     free(t);
+    if (on_sets())
+        return 0; // vboot counts, always: only it starts sets
     if (attempts <= 2)
     {
         char text[16];
@@ -340,7 +474,7 @@ static int do_boot(void)
     if (access(version_old, F_OK) == 0)
         rename(version_old, version);
     unlink(path);
-    flush_all();
+    sync();
     printf("vupdate: the new kernel did not reach the greeter twice: the old one is back, restarting\n");
     if (!getenv("VUPDATE_BOOT")) // not in a test
         reboot(RB_AUTOBOOT);
@@ -355,7 +489,9 @@ static int do_confirm(void)
     unlink(path);
     path_of(path, sizeof(path), "version.old");
     unlink(path);
-    flush_all();
+    if (on_sets())
+        renew_vboot();
+    sync();
     if (had)
         printf("vupdate: the new kernel is confirmed\n");
     return 0;
@@ -457,9 +593,23 @@ static int stage(const char *url, const char *dir, int with_kernel)
     char *manifest = signed_manifest(dir);
     if (!manifest)
         return -1;
-    char name[64] = "kernel";
+    char name[64] = "kernel", version[16] = "0", key[40], hash[160];
     manifest_get(manifest, "file", name, sizeof(name));
+    manifest_get(manifest, "version", version, sizeof(version));
+    int set = on_sets() && manifest_get(manifest, "set kernel", hash, sizeof(hash));
+    for (int i = 0; set && i < SET_FILES; i++)
+    {
+        snprintf(key, sizeof(key), "set-%d-%s", atoi(version), set_files[i]);
+        snprintf(path, sizeof(path), "%s/%s", dir, key);
+        if (download(url, key, path) < 0)
+        {
+            free(manifest);
+            return -1;
+        }
+    }
     free(manifest);
+    if (set)
+        return 0;
     if (strchr(name, '/') != NULL || name[0] == '.')
     {
         fprintf(stderr, "vupdate: the manifest names a file outside its folder: refusing it\n");

@@ -607,6 +607,34 @@ int vfs_rename(const char *old_path, const char *new_path)
     return err;
 }
 
+int64_t vfs_getxattr(struct vnode *v, const char *name, void *buf, uint64_t size)
+{
+    if (v->ops->getxattr == NULL)
+        return -EOPNOTSUPP;
+    if (name != NULL && strncmp(name, "user.", 5) == 0 && !vfs_permitted(v, VFS_R))
+        return -EACCES;
+    if (name != NULL && strncmp(name, "trusted.", 8) == 0 && current_cred()->euid != 0)
+        return -ENODATA;
+    return v->ops->getxattr(v, name, buf, size);
+}
+
+int64_t vfs_setxattr(struct vnode *v, const char *path, const char *name, const void *buf, uint64_t size, uint32_t flags)
+{
+    if (thread_current_process() != NULL && thread_current_process()->root_rdonly)
+        return -EROFS;
+    if (v->ops->setxattr == NULL)
+        return -EOPNOTSUPP;
+    bool user = strncmp(name, "user.", 5) == 0;
+    if (user ? v->type != VFS_FILE && v->type != VFS_DIR : current_cred()->euid != 0)
+        return -EPERM;
+    if (user && !vfs_permitted(v, VFS_W))
+        return -EACCES;
+    int64_t err = v->ops->setxattr(v, name, buf, size, flags);
+    if (err == 0 && path != NULL)
+        inotify_path(path, IN_ATTRIB, 0);
+    return err;
+}
+
 int vfs_chmod(const char *path, uint32_t mode)
 {
     if (thread_current_process() != NULL && thread_current_process()->root_rdonly)

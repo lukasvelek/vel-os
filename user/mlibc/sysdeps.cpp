@@ -14,6 +14,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
 #include <termios.h>
@@ -163,6 +164,22 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
 	return err(sc(SYS_MPROTECT, pointer, size, prot));
 }
 
+int Sysdeps<Mlock>::operator()(const void *pointer, size_t size) {
+	return err(sc(SYS_MLOCK, pointer, size, 1));
+}
+
+int Sysdeps<Munlock>::operator()(const void *pointer, size_t size) {
+	return err(sc(SYS_MLOCK, pointer, size, 0));
+}
+
+int Sysdeps<Mlockall>::operator()(int flags) {
+	return flags == 0 ? EINVAL : err(sc(SYS_MLOCK, flags, 0, 2));
+}
+
+int Sysdeps<Munlockall>::operator()() {
+	return err(sc(SYS_MLOCK, 0, 0, 2));
+}
+
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
 	return err(sc(SYS_MUNMAP, pointer, size));
 }
@@ -273,6 +290,34 @@ int Sysdeps<Fsync>::operator()(int fd) {
 	struct sys_stat st;
 	long r = sc(SYS_FSTAT, fd, &st);
 	return err(r < 0 ? r : sc(SYS_SYNC));
+}
+
+void Sysdeps<Sync>::operator()() {
+	sc(SYS_SYNC);
+}
+
+static int space(const char *path, int fd, struct statvfs *out) {
+	int64_t s[16]; // Linux's struct statfs: type, block, blocks, free, free to users, files, files free, id, name's length, fragment, flags
+	if (long r = sc(SYS_STATFS, path, fd, s); r < 0)
+		return (int)-r;
+	memset(out, 0, sizeof(*out));
+	out->f_bsize = s[1];
+	out->f_blocks = s[2];
+	out->f_bfree = s[3];
+	out->f_bavail = s[4];
+	out->f_files = s[5];
+	out->f_ffree = out->f_favail = s[6];
+	out->f_namemax = s[8];
+	out->f_frsize = s[9];
+	return 0;
+}
+
+int Sysdeps<Statvfs>::operator()(const char *path, struct statvfs *out) {
+	return path == nullptr ? EFAULT : space(path, -1, out);
+}
+
+int Sysdeps<Fstatvfs>::operator()(int fd, struct statvfs *out) {
+	return space(nullptr, fd, out);
 }
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
@@ -883,9 +928,9 @@ int Sysdeps<Flock>::operator()(int fd, int op) {
 	return r < 0 ? -r : 0;
 }
 
-// shortcut: only the kernel's three limits count (descriptors, processes, address space); others are accepted and ignored
+// shortcut: only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored
 int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
-	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS)
+	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS && resource != RLIMIT_MEMLOCK)
 		return 0;
 	long r = sc(SYS_RLIMIT, resource, (long)limit, 0);
 	return r < 0 ? -r : 0;

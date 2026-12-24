@@ -11,7 +11,9 @@
 #define OUT_MAX   16
 #define FLOWS     512                       // datagram conversations remembered, a power of two
 #define FLOW_NS   (60 * 1000000000ULL)
-#define SYN_RATE  200                       // new connections per second to all open ports together, and the burst
+// New connections per second to all open ports together, and the burst. A listener's backlog bounds the half-open ones
+// (M51b), so this only keeps a flood from taking all the CPU time.
+#define SYN_RATE  5000
 
 struct port { uint8_t proto; bool service; uint16_t port; }; // proto 0: unused
 struct out_rule { bool used; uint32_t uid; char exe[64]; };  // exe "": the uid
@@ -158,7 +160,7 @@ static bool ask(const struct packet *p) // lock held
         if (add > 0)
         {
             syn_tokens = syn_tokens + add > SYN_RATE ? SYN_RATE : syn_tokens + add;
-            syn_time = now;
+            syn_time = syn_tokens == SYN_RATE ? now : syn_time + add * 1000000000ULL / SYN_RATE;
         }
         return syn_tokens > 0 && syn_tokens-- > 0;
     }

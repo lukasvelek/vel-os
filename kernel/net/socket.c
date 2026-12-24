@@ -5,8 +5,11 @@
 #include <stdbool.h>
 #include "net/firewall.h"
 #include "net/socket.h" // before lwIP's header, which skips the O_ flags syscall.h already has
+#include "lwip/api.h"
 #include "lwip/sockets.h"
+#include "lwip/priv/sockets_priv.h"
 #include "core/kprintf.h"
+#include "fs/epoll.h"
 #include "core/process.h"
 #include "core/sched.h"
 #include "drivers/timer.h"
@@ -129,7 +132,38 @@ static void sock_close(struct file *f)
     lwip_close(sock(f));
 }
 
-static const struct file_ops socket_ops = { .read = sock_read, .write = sock_write, .close = sock_close };
+// What poll(2) needs from lwIP's socket, read directly: lwip_poll looks through every socket it is given, for each wait
+static int16_t sock_poll(struct file *f, int16_t events)
+{
+    struct lwip_sock *k = lwip_socket_dbg_get_socket(sock(f));
+    if (k == NULL)
+        return SYS_POLLNVAL;
+    SYS_ARCH_DECL_PROTECT(lev);
+    SYS_ARCH_PROTECT(lev);
+    int16_t r = (int16_t)((k->lastdata.pbuf != NULL || k->rcvevent > 0 ? events & SYS_POLLIN : 0) | (k->sendevent != 0 ? events & SYS_POLLOUT : 0)
+                          | (k->errevent != 0 ? SYS_POLLERR : 0));
+    SYS_ARCH_UNPROTECT(lev);
+    return r;
+}
+
+static uint64_t poll_bit(int s) { return 2ULL << (s % 63); } // bit 0 is for everything else (fs/file.h)
+
+static netconn_callback lwip_event; // what lwIP's socket layer does with a connection's events
+
+// ... and after it: who polls hears of a socket that became ready, not of each packet
+static void on_event(struct netconn *conn, enum netconn_evt evt, u16_t len)
+{
+    struct lwip_sock *k = conn->callback_arg.socket >= 0 ? lwip_socket_dbg_get_socket(conn->callback_arg.socket) : NULL;
+    bool could_send = k != NULL && k->sendevent != 0;
+    lwip_event(conn, evt, len);
+    if (k != NULL && (evt == NETCONN_EVT_ERROR || (evt == NETCONN_EVT_SENDPLUS && !could_send) || (evt == NETCONN_EVT_RCVPLUS && k->rcvevent <= 1)))
+    {
+        epoll_socket_event(conn->callback_arg.socket);
+        poll_notify_mask(poll_bit(conn->callback_arg.socket));
+    }
+}
+
+static const struct file_ops socket_ops = { .read = sock_read, .write = sock_write, .close = sock_close, .poll = sock_poll };
 
 static struct file *wrap(int s, bool nonblock)
 {
@@ -161,6 +195,9 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
         return NULL;
     }
     own(s, (int)kind, false);
+    struct netconn *conn = lwip_socket_dbg_get_socket(s)->conn;
+    lwip_event = conn->callback; // always the same one
+    conn->callback = on_event;   // a listening socket's connections get it too
     return wrap(s, type & SYS_SOCK_NONBLOCK);
 }
 
@@ -374,71 +411,37 @@ int64_t socket_name(struct file *f, bool peer, union sys_sockaddr *out)
 
 int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
 {
-    kassert(n <= SOCKET_POLL_MAX);
-    struct pollfd *socks = kmalloc(n * sizeof(*socks) + 16); // the sockets among fds, for lwip_poll
-    uint64_t *index = kmalloc(n * sizeof(*index) + 16);      // socks[k] is fds[index[k]]
-    uint64_t nsocks = 0;
-    int64_t ready = 0;
-
+    uint64_t mask = 0;
     for (uint64_t i = 0; i < n; i++)
-        if (fds[i].fd >= 0 && files[i] != NULL && files[i]->ops == &socket_ops) // lwIP's, not AF_UNIX
-        {
-            short events = (fds[i].events & SYS_POLLIN ? POLLIN : 0) | (fds[i].events & SYS_POLLOUT ? POLLOUT : 0);
-            socks[nsocks] = (struct pollfd){ .fd = sock(files[i]), .events = events };
-            index[nsocks++] = i;
-        }
+        if (fds[i].fd >= 0 && files[i] != NULL) // an epoll in it may hold any socket
+            mask |= files[i]->ops == &socket_ops ? poll_bit(sock(files[i])) : files[i]->type == SYS_STAT_EPOLL ? ~0ULL : 1;
 
+    struct poller me;
+    poll_begin(&me, mask, NULL);
     uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : timer_ns() + (uint64_t)timeout_ms * 1000000;
+    int64_t ready;
     for (;;)
     {
-        // the other files, again each time round: what changed since we last looked wakes poll_wait
-        uint64_t generation = poll_generation();
         ready = 0;
         for (uint64_t i = 0; i < n; i++)
         {
             struct file *f = files[i];
-            fds[i].revents = fds[i].fd < 0 || (f != NULL && f->ops == &socket_ops) ? 0
-                           : f == NULL ? SYS_POLLNVAL
+            fds[i].revents = fds[i].fd < 0 ? 0 : f == NULL ? SYS_POLLNVAL
                            : f->ops->poll != NULL ? f->ops->poll(f, fds[i].events)
                            : fds[i].events & (SYS_POLLIN | SYS_POLLOUT); // regular files and most devices never block
             ready += fds[i].revents != 0;
         }
-
         uint64_t now = timer_ns();
-        int slice = ready > 0 || now >= deadline ? 0
-                  : deadline - now >= SLICE_MS * 1000000ULL ? SLICE_MS : (int)((deadline - now + 999999) / 1000000);
-        int r = 0;
-        // shortcut: with sockets among them, other files are only looked at between slices
-        if (nsocks > 0)
-            r = lwip_poll(socks, nsocks, slice); // 0: just look
-        else if (slice > 0)
-            poll_wait(generation, now + slice * 1000000ULL);
-        if (r < 0)
-        {
-            kfree(socks);
-            kfree(index);
-            return lwip_error();
-        }
-        if (r > 0 || ready > 0 || slice == 0)
+        if (ready > 0 || now >= deadline)
             break;
         if (signal_pending())
         {
-            kfree(socks);
-            kfree(index);
-            return -EINTR;
+            ready = -EINTR;
+            break;
         }
+        poll_sleep(&me, deadline - now >= SLICE_MS * 1000000ULL ? now + SLICE_MS * 1000000ULL : deadline);
     }
-
-    for (uint64_t k = 0; k < nsocks; k++)
-    {
-        short got = socks[k].revents;
-        int16_t rev = (got & POLLIN ? SYS_POLLIN : 0) | (got & POLLOUT ? SYS_POLLOUT : 0) | (got & POLLERR ? SYS_POLLERR : 0)
-                    | (got & POLLHUP ? SYS_POLLHUP : 0) | (got & POLLNVAL ? SYS_POLLNVAL : 0);
-        fds[index[k]].revents = rev;
-        ready += rev != 0;
-    }
-    kfree(socks);
-    kfree(index);
+    poll_end(&me);
     return ready;
 }
 
@@ -477,4 +480,9 @@ size_t socket_format(char *buf, size_t size)
                        !tcp ? "-" : o.listening ? "listen" : "connected", v6 ? "[" : "", addr, v6 ? "]" : "", port, o.uid, o.pid, reach, o.exe);
     }
     return n;
+}
+
+int socket_number(struct file *f)
+{
+    return f->ops == &socket_ops ? sock(f) : -1;
 }

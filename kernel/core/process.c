@@ -417,10 +417,41 @@ static struct process *process_alloc(const char *name)
 {
     struct process *p = kmalloc(sizeof(*p));
     *p = (struct process){ .child_exited = WAITQ_INIT, .threads_left = WAITQ_INIT, .continued = WAITQ_INIT, .nthreads = 1,
-                              .fd_lock = SPINLOCK_INIT, .nofile = { FD_MAX, FD_MAX },
-                              .nproc = { USER_PROCESSES, USER_PROCESSES }, .mem.max = { UINT64_MAX, UINT64_MAX } };
+                              .fd_lock = SPINLOCK_INIT, .nofile = { 1024, 1024 },
+                              .nproc = { USER_PROCESSES, USER_PROCESSES }, .memlock = { 8 << 20, 8 << 20 }, .mem.max = { UINT64_MAX, UINT64_MAX } };
     set_name(p, name);
+    process_fds_grow(p, 0);
     return p;
+}
+
+void process_fds_grow(struct process *p, int64_t fd)
+{
+    int64_t cap = 64;
+    while (cap <= fd)
+        cap *= 2;
+    if (cap <= __atomic_load_n(&p->fd_cap, __ATOMIC_RELAXED))
+        return;
+    struct file **fds = kmalloc(cap * sizeof(*fds)), **old_fds = fds;
+    uint64_t *cloexec = kmalloc(cap / 8), *old_cloexec = cloexec;
+    memset(fds, 0, cap * sizeof(*fds));
+    memset(cloexec, 0, cap / 8);
+    uint64_t flags = spin_lock_irqsave(&p->fd_lock);
+    if (cap > p->fd_cap) // no other thread did it meanwhile
+    {
+        old_fds = p->fds;
+        old_cloexec = p->cloexec;
+        if (p->fd_cap > 0)
+        {
+            memcpy(fds, old_fds, p->fd_cap * sizeof(*fds));
+            memcpy(cloexec, old_cloexec, p->fd_cap / 8);
+        }
+        p->fds = fds;
+        p->cloexec = cloexec;
+        p->fd_cap = cap;
+    }
+    spin_unlock_irqrestore(&p->fd_lock, flags);
+    kfree(old_fds);
+    kfree(old_cloexec);
 }
 
 // gives p a pid and makes it visible: in the process list and its parent's children
@@ -568,6 +599,8 @@ int process_wait(int64_t pid)
                 init_process = NULL;
             spin_unlock_irqrestore(&process_lock, flags);
             sysfilter_put(p->filter);
+            kfree(p->fds);
+            kfree(p->cloexec);
             kfree(p);
             return status;
         }
@@ -688,6 +721,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     child->umask = parent->umask;
     memcpy(child->nofile, parent->nofile, sizeof(child->nofile));
     memcpy(child->nproc, parent->nproc, sizeof(child->nproc));
+    memcpy(child->memlock, parent->memlock, sizeof(child->memlock));
     child->no_new_privs = parent->no_new_privs;
     child->pidns = parent->pidns;
     child->login = parent->login;
@@ -696,13 +730,24 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     child->root_rdonly = parent->root_rdonly;
     memcpy(child->root, parent->root, sizeof(child->root));
     child->filter = sysfilter_ref(parent->filter);
-    memcpy(child->cloexec, parent->cloexec, sizeof(child->cloexec));
+
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     memcpy(child->actions, parent->actions, sizeof(child->actions));
     child->start_blocked = me()->blocked;
     uspace_copy(&child->mem, &parent->mem);
-    uint64_t fd_flags = spin_lock_irqsave(&parent->fd_lock);
-    for (int fd = 0; fd < FD_MAX; fd++)
+    uint64_t fd_flags;
+    for (;;)
+    {
+        fd_flags = spin_lock_irqsave(&parent->fd_lock);
+        int64_t cap = parent->fd_cap;
+        if (cap <= child->fd_cap)
+            break;
+        spin_unlock_irqrestore(&parent->fd_lock, fd_flags);
+        process_fds_grow(child, cap - 1);
+    }
+    memcpy(child->cloexec, parent->cloexec, parent->fd_cap / 8);
+    child->fd_free = parent->fd_free;
+    for (int64_t fd = 0; fd < parent->fd_cap; fd++)
     {
         if (parent->fds[fd] != NULL)
         {
@@ -756,7 +801,7 @@ int64_t process_rlimit(int resource, const uint64_t set[2], uint64_t old[2])
 {
     struct process *p = current();
     uint64_t *limit = resource == SYS_RLIMIT_NPROC ? p->nproc : resource == SYS_RLIMIT_NOFILE ? p->nofile
-        : resource == SYS_RLIMIT_AS ? p->mem.max : NULL;
+        : resource == SYS_RLIMIT_MEMLOCK ? p->memlock : resource == SYS_RLIMIT_AS ? p->mem.max : NULL;
     if (limit == NULL)
         return -EINVAL;
     uint64_t was[2] = { limit[0], limit[1] };
@@ -827,7 +872,7 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     if (mem.compat || thread_get_segs().compat)
         thread_set_segs(&(struct thread_segs){ .compat = mem.compat, .ds = mem.compat ? GDT_USER_DATA | 3 : 0, .es = mem.compat ? GDT_USER_DATA | 3 : 0 });
     me()->clear_tid = me()->alt_size = 0;
-    for (int fd = 0; fd < FD_MAX; fd++)
+    for (int64_t fd = 0; fd < p->fd_cap; fd++)
     {
         if (CLOEXEC_GET(p, fd))
         {
@@ -837,7 +882,8 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
             p->fds[fd] = NULL;
         }
     }
-    memset(p->cloexec, 0, sizeof(p->cloexec));
+    memset(p->cloexec, 0, p->fd_cap / 8);
+    p->fd_free = 0;
     flags = spin_lock_irqsave(&process_lock);
     drop_timers(p, false);
     spin_unlock_irqrestore(&process_lock, flags);
@@ -1182,7 +1228,7 @@ void process_exit(int status)
     vfork_done(p, true);
     wait_visitors(p);
 
-    for (int fd = 0; fd < FD_MAX; fd++)
+    for (int64_t fd = 0; fd < p->fd_cap; fd++)
     {
         if (p->fds[fd] != NULL)
         {
@@ -2663,7 +2709,7 @@ int process_tty_background(struct tty *t, int sig)
 bool process_has_ctty(struct tty *t)
 {
     struct process *p = current();
-    return p->ctty == t && __atomic_load_n(&t->session, __ATOMIC_RELAXED) == p->sid;
+    return p != NULL && p->ctty == t /* none: the boot asks for a disk's passphrase */ && __atomic_load_n(&t->session, __ATOMIC_RELAXED) == p->sid;
 }
 
 int process_acquire_ctty(struct tty *t, bool steal)

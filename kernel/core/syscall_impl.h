@@ -28,6 +28,7 @@ struct linux_stat {
 };
 _Static_assert(sizeof(struct linux_stat) == 144, "Linux's struct stat");
 bool linux_restartable(uint64_t nr); // SA_RESTART resumes it
+int64_t linux_statfs(uint64_t path, int64_t fd, uint64_t out); // SYS_STATFS too; path 0: fd
 // path, absolute and canonical, becomes the one under /compat/linux (inside the process's root) if there is something there
 void linux_path(char *path, size_t root_len);
 

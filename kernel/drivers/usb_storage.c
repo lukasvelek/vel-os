@@ -80,6 +80,16 @@ static int ums_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf
     return ums_rw(d, lba, count, buf, false);
 }
 
+static int ums_flush(struct block_dev *d)
+{
+    static const uint8_t cb[10] = { 0x35 }; // SYNCHRONIZE CACHE (10), all of it
+    struct ums *m = (struct ums *)d;
+    block_begin(d);
+    scsi(m, cb, 10, 0, false); // many sticks don't know it: they have no cache to flush
+    block_end(d);
+    return 0;
+}
+
 static int ums_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf)
 {
     return ums_rw(d, lba, count, (void *)buf, true);
@@ -103,7 +113,7 @@ int usb_storage_probe(struct usb_dev *u, const uint8_t *desc, const uint8_t *end
         return -1;
 
     struct ums *m = kmalloc(sizeof(*m));
-    *m = (struct ums){ .dev = { .lock = SPINLOCK_INIT, .read = ums_read, .write = ums_write }, .u = u,
+    *m = (struct ums){ .dev = { .lock = SPINLOCK_INIT, .read = ums_read, .write = ums_write, .flush = ums_flush }, .u = u,
                        .cmd_phys = pmm_alloc(), .bounce_phys = pmm_alloc() };
     m->cmd = PHYS_TO_VIRT(m->cmd_phys);
     m->bounce = PHYS_TO_VIRT(m->bounce_phys);

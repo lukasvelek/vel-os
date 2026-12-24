@@ -3,6 +3,7 @@
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/sched.h"
+#include "arch/x86_64/efi.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/idt.h"
@@ -187,11 +188,9 @@ int64_t copy_to_user(uint64_t dst, const void *src, size_t len)
 // close, dup2 or exec on another thread then cannot free it under a read that is asleep (M30a).
 struct file *fd_get(int64_t fd)
 {
-    if (fd < 0 || fd >= FD_MAX)
-        return NULL;
     struct process *p = thread_current_process();
     uint64_t flags = spin_lock_irqsave(&p->fd_lock);
-    struct file *f = p->fds[fd];
+    struct file *f = fd < 0 || fd >= p->fd_cap ? NULL : p->fds[fd];
     if (f != NULL)
         file_ref(f);
     spin_unlock_irqrestore(&p->fd_lock, flags);
@@ -202,7 +201,16 @@ struct file *fd_get(int64_t fd)
 static struct file *fd_swap(int64_t fd, struct file *f, bool cloexec)
 {
     struct process *p = thread_current_process();
+    if (f != NULL)
+        process_fds_grow(p, fd);
     uint64_t flags = spin_lock_irqsave(&p->fd_lock);
+    if (fd >= p->fd_cap) // nothing was there
+    {
+        spin_unlock_irqrestore(&p->fd_lock, flags);
+        return NULL;
+    }
+    if (f == NULL && fd < p->fd_free)
+        p->fd_free = fd;
     struct file *old = p->fds[fd];
     p->fds[fd] = f;
     CLOEXEC_SET(p, fd, cloexec && f != NULL);
@@ -229,18 +237,25 @@ static void fd_set(int64_t fd, struct file *f, bool cloexec)
 static int64_t fd_install_from(struct file *f, bool cloexec, int64_t min)
 {
     struct process *p = thread_current_process();
-    uint64_t flags = spin_lock_irqsave(&p->fd_lock);
-    for (int64_t fd = min; fd < (int64_t)p->nofile[0]; fd++)
+    int64_t fd = min;
+    for (;;)
     {
-        if (p->fds[fd] == NULL)
-        {
-            p->fds[fd] = f;
-            CLOEXEC_SET(p, fd, cloexec);
-            spin_unlock_irqrestore(&p->fd_lock, flags);
-            return fd;
-        }
+        uint64_t flags = spin_lock_irqsave(&p->fd_lock);
+        for (fd = fd > p->fd_free ? fd : p->fd_free; fd < (int64_t)p->nofile[0] && fd < p->fd_cap; fd++)
+            if (p->fds[fd] == NULL)
+            {
+                p->fds[fd] = f;
+                CLOEXEC_SET(p, fd, cloexec);
+                if (min <= p->fd_free)
+                    p->fd_free = fd + 1;
+                spin_unlock_irqrestore(&p->fd_lock, flags);
+                return fd;
+            }
+        spin_unlock_irqrestore(&p->fd_lock, flags);
+        if (fd >= (int64_t)p->nofile[0])
+            break;
+        process_fds_grow(p, fd);
     }
-    spin_unlock_irqrestore(&p->fd_lock, flags);
     file_unref(f);
     return -EMFILE;
 }
@@ -330,7 +345,7 @@ static int64_t sys_fdpath(int64_t fd, uint64_t buf, uint64_t size)
 
 static int64_t sys_close(int64_t fd)
 {
-    if (fd < 0 || fd >= FD_MAX)
+    if (fd < 0)
         return -EBADF;
     struct file *old = fd_swap(fd, NULL, false);
     if (old == NULL)
@@ -768,6 +783,9 @@ static int64_t sys_swap(uint64_t user_source)
     char path[PATH_MAX];
     if (current_cred()->euid != 0 || thread_current_process()->own_root)
         return -EPERM;
+    char word[4];
+    if (user_source != 0 && copy_string_from_user(word, user_source, sizeof(word)) == 0 && strcmp(word, "ram") == 0)
+        return swap_on(word); // not a path
     int64_t err = user_source == 0 ? 0 : copy_path_from_user(path, user_source);
     return err < 0 ? err : user_source == 0 ? swap_off() : swap_on(path);
 }
@@ -779,6 +797,86 @@ static int64_t sys_rlimit(uint64_t resource, uint64_t user_new, uint64_t user_ol
         return -EFAULT;
     int64_t err = resource > SYS_RLIMIT_AS ? -EINVAL : process_rlimit((int)resource, user_new ? set : NULL, old);
     return err < 0 ? err : user_old != 0 ? copy_to_user(user_old, old, sizeof(old)) : 0;
+}
+
+static int64_t sys_efivar(uint64_t op, uint64_t user)
+{
+    struct sys_efivar v;
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    int64_t err = copy_from_user(&v, user, sizeof(v));
+    if (err < 0)
+        return err;
+    if (v.size > 65536 || v.name[sizeof(v.name) - 1] != '\0')
+        return -EINVAL;
+    if (op == SYS_EFIVAR_NEXT)
+    {
+        err = efi_next_variable(v.name, sizeof(v.name), v.guid);
+        return err == 0 ? copy_to_user(user, &v, sizeof(v)) : err;
+    }
+    void *data = kmalloc(v.size + 1);
+    if (op == SYS_EFIVAR_GET)
+    {
+        err = efi_get_variable(v.name, v.guid, &v.attrs, data, v.size);
+        if (err >= 0 && (copy_to_user(v.data, data, (uint64_t)err) < 0 || copy_to_user(user, &v, sizeof(v)) < 0))
+            err = -EFAULT;
+    }
+    else if (op == SYS_EFIVAR_SET)
+    {
+        err = copy_from_user(data, v.data, v.size);
+        if (err == 0)
+            err = efi_set_variable(v.name, v.guid, v.attrs, data, v.size);
+    }
+    else
+        err = -EINVAL;
+    kfree(data);
+    return err;
+}
+
+static int64_t sys_xattr(uint64_t user_path, int64_t fd, uint64_t user_name, uint64_t user_value, uint64_t size, uint64_t flags, bool set)
+{
+    char path[PATH_MAX], name[XATTR_NAME_MAX + 1];
+    AUTO_FILE struct file *f = NULL;
+    int64_t err = 0;
+    if (user_path != 0)
+        err = copy_path_from_user(path, user_path);
+    else if ((f = fd_get(fd)) == NULL || f->vnode == NULL)
+        err = -EBADF;
+    if (err == 0 && (user_name != 0 || set))
+        err = copy_string_from_user(name, user_name, sizeof(name));
+    if (err < 0)
+        return err == -E2BIG ? -ERANGE : err;
+    bool remove = set && (flags & 0x200);
+    if (size > XATTR_SIZE_MAX)
+    {
+        if (set)
+            return -E2BIG;
+        size = XATTR_SIZE_MAX;
+    }
+    char *value = kmalloc(size + 1); // never NULL, which means remove
+    if (set && !remove)
+        err = copy_from_user(value, user_value, size);
+    struct vnode *v = err < 0 || f != NULL ? NULL : flags & 0x100 ? vfs_lookup_link(path) : vfs_lookup(path), *at = f != NULL ? f->vnode : v;
+    if (err == 0 && at == NULL)
+        err = -ENOENT;
+    else if (err == 0 && set)
+        err = vfs_setxattr(at, f == NULL ? path : NULL, name, remove ? NULL : value, size, flags & 3);
+    else if (err == 0)
+    {
+        err = vfs_getxattr(at, user_name != 0 ? name : NULL, value, size);
+        if (err > 0 && size != 0 && copy_to_user(user_value, value, (uint64_t)err) < 0)
+            err = -EFAULT;
+    }
+    if (v != NULL)
+        vfs_put(v);
+    kfree(value);
+    return err;
+}
+
+static int64_t sys_mlock(struct uspace *mem, uint64_t addr, uint64_t len, uint64_t how)
+{
+    uint64_t limit = current_cred()->euid == 0 ? UINT64_MAX : thread_current_process()->memlock[0];
+    return how > 2 ? -EINVAL : how == 2 ? uspace_mlockall(mem, addr, limit) : uspace_mlock(mem, addr, len, how == 1, limit);
 }
 
 static int64_t sys_umask(uint64_t mask)
@@ -1105,11 +1203,6 @@ static int64_t sys_epoll_ctl(int64_t epfd, int64_t op, int64_t fd, uint64_t user
     return epoll_control(ep, (int)op, (int)fd, target, ev.events, ev.data);
 }
 
-static struct file *epoll_lookup(int64_t fd)
-{
-    return fd_get(fd);
-}
-
 static int64_t sys_epoll_wait(int64_t epfd, uint64_t user_out, uint64_t max, int64_t timeout_ms)
 {
     AUTO_FILE struct file *ep = fd_get(epfd);
@@ -1120,7 +1213,7 @@ static int64_t sys_epoll_wait(int64_t epfd, uint64_t user_out, uint64_t max, int
     if (!user_writable(user_out, max * sizeof(struct sys_epoll_event)))
         return -EFAULT;
     struct sys_epoll_event *out = kmalloc(max * sizeof(*out));
-    int64_t n = epoll_poll(ep, out, (uint32_t)max, timeout_ms, epoll_lookup);
+    int64_t n = epoll_poll(ep, out, (uint32_t)max, timeout_ms);
     if (n > 0 && copy_to_user(user_out, out, (size_t)n * sizeof(*out)) < 0)
         n = -EFAULT;
     kfree(out);
@@ -1488,7 +1581,7 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
     return n;
 }
 
-// n <= SOCKET_POLL_MAX; fds is the kernel's copy
+// n <= FD_MAX; fds is the kernel's copy
 int64_t poll_fds(struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
 {
     struct file **files = kmalloc((n + 1) * sizeof(*files));
@@ -1504,7 +1597,7 @@ int64_t poll_fds(struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms)
 
 static int64_t sys_poll(uint64_t user_fds, uint64_t n, int64_t timeout_ms)
 {
-    if (n > SOCKET_POLL_MAX)
+    if (n > FD_MAX)
         return -EINVAL;
     struct sys_pollfd *fds = kmalloc((n + 1) * sizeof(*fds));
     int64_t ready = n > 0 ? copy_from_user(fds, user_fds, n * sizeof(fds[0])) : 0;
@@ -1928,7 +2021,12 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_FDPATH:      result = sys_fdpath(a1, a2, a3); break;
         case SYS_MOUNT:       result = sys_mount(a1, a2, true); break;
         case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
+        case SYS_STATFS:      result = linux_statfs(a1, (int32_t)a2, a3); break;
         case SYS_SWAP:        result = sys_swap(a1); break;
+        case SYS_EFIVAR:      result = sys_efivar(a1, a2); break;
+        case SYS_GETXATTR:    result = sys_xattr(a1, (int32_t)a2, a3, a4, a5, a6, false); break;
+        case SYS_SETXATTR:    result = sys_xattr(a1, (int32_t)a2, a3, a4, a5, a6, true); break;
+        case SYS_MLOCK:       result = sys_mlock(mem, a1, a2, a3); break;
         case SYS_MACHINE:     result = a1 == 0 ? (int64_t)sched_cpus() : a1 == 1 ? (int64_t)pmm_usable_pages()
                                      : a1 == 2 ? (int64_t)pmm_free_pages() : -EINVAL; break;
         case SYS_RLIMIT:      result = sys_rlimit(a1, a2, a3); break;

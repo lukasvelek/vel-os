@@ -11,12 +11,17 @@
 #include "core/kprintf.h"
 #include "arch/x86_64/cpu.h"
 #include "drivers/pty.h"
+#include "net/net.h"
+#include "core/kcov.h"
 #include "drivers/block.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "drivers/tty.h"
 #include "core/process.h"
 #include "mm/uspace.h"
+#include "core/syscall_impl.h"
+#include "lib/vcrypt.h"
+#include "lib/monocypher/monocypher.h"
 
 struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
@@ -329,6 +334,31 @@ static int64_t disk_ioctl(struct file *f, uint64_t request, uint64_t arg)
     struct block_dev *d = disk_of(f);
     if (request == SYS_BLKRRPART)
         return current_cred()->euid == 0 ? block_rescan(d) : -EPERM;
+    if (request == SYS_CRYPT_OPEN || request == SYS_CRYPT_CLOSE)
+    {
+        uint8_t key[64];
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        if (request == SYS_CRYPT_CLOSE)
+            return block_lock(d);
+        if (copy_from_user(key, arg, sizeof(key)) < 0)
+            return -EFAULT;
+        int err = block_unlock(d, VCRYPT_HEADER_BYTES, key, NULL);
+        crypto_wipe(key, sizeof(key));
+        return err;
+    }
+    if (request == SYS_DISK_HEALTH)
+    {
+        struct sys_disk_health h;
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        if (d->health == NULL)
+            return -ENOTTY;
+        memset(&h, 0xFF, sizeof(h));
+        h.model[0] = h.serial[0] = '\0';
+        int err = d->health(d, &h);
+        return err < 0 ? err : copy_to_user(arg, &h, sizeof(h));
+    }
     if (request == SYS_BLKFLSBUF)
     {
         block_sync();
@@ -354,12 +384,17 @@ static void disk_close(struct file *f)
 static const struct file_ops disk_ops = { .read = disk_read, .write = disk_write, .ioctl = disk_ioctl, .close = disk_close };
 
 static const struct file_ops ptmx_ops; // a marker: /dev/ptmx makes a pty (pty.h)
+static const struct file_ops tap_marker;
 
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
     { .name = "zero", .ops = &zero_ops, .mode = 0666 },
     { .name = "tty",  .ops = NULL, .mode = 0666 },          // the caller's controlling terminal
     { .name = "ptmx", .ops = &ptmx_ops, .mode = 0666 },     // a new pty's master
+#ifdef KCOV
+    { .name = "kcov", .ops = &kcov_ops, .mode = 0600 },     // the fuzzer's
+#endif
+    { .name = "tap", .ops = &tap_marker, .mode = 0666 },    // a network of its own behind NAT (net/tap.c)
     { .name = "fb0",  .ops = &fb_ops, .mode = 0600, .seat = true },       // the screen: only its owner reads it
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
     { .name = "input", .ops = &input_ops, .mode = 0600, .seat = true },   // every key typed: no keyloggers
@@ -480,8 +515,7 @@ struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pit
     full_h = height;
     for (size_t i = 0; i < NODE_COUNT; i++)
         nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode, .dev = devno,
-                                      .ino = i + 2, .nlink = 1 };
-    nodes[4].vn.size = (uint64_t)pitch * height; // fb0
+                                      .ino = i + 2, .nlink = 1, .size = nodes[i].ops == &fb_ops ? (uint64_t)pitch * height : 0 };
     pty_init(devno);
     return &dir;
 }
@@ -501,6 +535,8 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
     }
     if (n->ops == &ptmx_ops)
         return pty_open_master(err);
+    if (n->ops == &tap_marker)
+        return tap_open(err);
     if ((n->ops == &dsp_ops && audio_devices() == NULL) || (n->ops == &fb_ops && fb_bytes == NULL))
     {
         *err = -ENXIO; // no sound card, or no screen

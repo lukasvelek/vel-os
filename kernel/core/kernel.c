@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limine.h>
+#include "arch/x86_64/efi.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/acpi.h"
 #include "arch/x86_64/apic.h"
@@ -90,6 +91,18 @@ static volatile struct limine_module_request module_request = { // the live syst
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_file_request executable_file_request = {
     .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_efi_system_table_request efi_system_table_request = {
+    .id = LIMINE_EFI_SYSTEM_TABLE_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_efi_memmap_request efi_memmap_request = {
+    .id = LIMINE_EFI_MEMMAP_REQUEST_ID,
     .revision = 0
 };
 
@@ -214,11 +227,15 @@ static void smp_stress_test(uint32_t cpu_count)
 // The disk Limine loaded the kernel from holds the filesystems: the kernel's own partition is
 // the ESP (FAT32, mounted on /boot), and the first ext2 partition on that disk is the root.
 // a root on an encrypted partition (M36g): unlock it, mount what is inside
-static struct vnode *ext2_mount_unlocked(struct block_dev *d)
+static struct vnode *ext2_mount_unlocked(struct block_dev *d, struct block_dev **dev)
 {
     struct block_dev *plain = crypt_unlock(d);
-    return plain != NULL ? ext2_mount(plain) : NULL;
+    struct vnode *root = plain != NULL ? ext2_mount(plain) : NULL;
+    if (root != NULL)
+        *dev = plain;
+    return root;
 }
+
 
 static void mount_filesystems(struct limine_framebuffer *fb)
 {
@@ -230,6 +247,15 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     struct block_dev *esp = NULL;
     struct vnode *root = NULL;
     struct block_dev *root_dev = NULL;
+    // vinstall calls its partitions "VEL OS" and "VEL OS recovery" (the second is a whole system to repair the first with,
+    // started with "recovery" on the command line): another system's root may be on the disk as well (M61a). On a disk
+    // without them the first ext2 partition is the root
+    const char *want = cmdline_has("recovery") ? "VEL OS recovery" : "VEL OS";
+    bool named = false;
+    for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
+        named |= d->parent != NULL && memcmp(d->parent->guid, disk, 16) == 0 && d->sectors != 0 && strcmp(d->label, want) == 0;
+    if (!named && cmdline_has("recovery"))
+        panic("this disk has no recovery system");
     bool live = module_request.response != NULL && module_request.response->module_count > 0;
     if (live) // a whole ext2 filesystem that the boot loader read into memory: the disks stay untouched
     {
@@ -246,10 +272,11 @@ static void mount_filesystems(struct limine_framebuffer *fb)
             break;
         if (memcmp(d->guid, part, 16) == 0)
             esp = d;
-        else if (root == NULL && ((root = ext2_mount(d)) != NULL || (root = ext2_mount_unlocked(d)) != NULL))
+        else if (root == NULL && d->sectors != 0 && d->sealed == NULL && (!named || strcmp(d->label, want) == 0))
         {
             root_dev = d;
-            kprintf("%s mounted as /\n", d->name);
+            if ((root = ext2_mount(d)) != NULL || (root = ext2_mount_unlocked(d, &root_dev)) != NULL)
+                kprintf("%s mounted as /\n", root_dev->name);
         }
     }
     if (root == NULL)
@@ -371,7 +398,7 @@ static void vfs_selftest(void)
 }
 
 // true if the kernel command line (limine.conf's cmdline) contains the word
-static bool cmdline_has(const char *word)
+bool cmdline_has(const char *word)
 {
     const char *s = kernel_cmdline();
     size_t len = strlen(word);
@@ -665,6 +692,13 @@ __attribute__((no_stack_protector)) void kmain(void)
     kprintf("paging: own page tables loaded, %lu MiB free\n", pmm_free_pages() * PAGE_SIZE / (1024 * 1024));
 
     mm_selftest();
+
+    if (efi_system_table_request.response != NULL && efi_memmap_request.response != NULL)
+    {
+        uint64_t table = (uint64_t)efi_system_table_request.response->address;
+        efi_init(table >= hhdm_offset ? table - hhdm_offset : table, efi_memmap_request.response->memmap,
+                 efi_memmap_request.response->memmap_size, efi_memmap_request.response->desc_size);
+    }
 
     sched_init();
     

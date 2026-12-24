@@ -10,7 +10,7 @@
 #define ARGS_MAX       16384       // most arguments (and, separately, environment strings) a program can start with
 #define ARGS_MAX_BYTES (256 * 1024) // their total size, NULs included
 #define USER_PROCESSES 200         // a user's RLIMIT_NPROC unless root raised it: leaves root some of PROCESS_MAX
-#define FD_MAX         1024        // a bit each in cloexec
+#define FD_MAX         65536       // the most one process may have, if root allows it; the limit starts at 1024
 
 struct file;
 struct fpu_state;
@@ -55,11 +55,12 @@ struct process {
     uint64_t start_blocked;     // the signal mask its first thread starts with (fork)
     struct uspace mem;
     spinlock_t fd_lock;         // guards fds: a thread's close or dup2 while another uses the file (M30a)
-    struct file *fds[FD_MAX];
-    uint64_t cloexec[FD_MAX / 64]; // bit n % 64 of word n / 64: fd n closes at execve
+    struct file **fds;          // fd_cap of them, a multiple of 64 (process_fds_grow)
+    uint64_t *cloexec;          // bit n % 64 of word n / 64: fd n closes at execve
+    int64_t fd_cap, fd_free;    // no fd below fd_free is free
 #define CLOEXEC_GET(p, fd) (((p)->cloexec[(fd) / 64] >> ((fd) % 64)) & 1)
 #define CLOEXEC_SET(p, fd, on) ((p)->cloexec[(fd) / 64] = ((p)->cloexec[(fd) / 64] & ~(1ULL << ((fd) % 64))) | ((uint64_t)(on) << ((fd) % 64)))
-    uint64_t nofile[2], nproc[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
+    uint64_t nofile[2], nproc[2], memlock[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
     char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;
@@ -189,3 +190,4 @@ void process_trace_syscall(struct interrupt_frame *f); // at a system call's ent
 // The memory of process pid, if the caller may trace it: copies between it and a kernel buffer. -> bytes or -errno
 int64_t process_memory(int64_t pid, uint64_t addr, void *buf, uint64_t len, bool write);
 int64_t process_format_maps(int64_t pid, char *buf, size_t size); // /proc/PID/maps: the length it needs, or -errno
+void process_fds_grow(struct process *p, int64_t fd); // room for fd (< FD_MAX) in p's table; fd_lock not held

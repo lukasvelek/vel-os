@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "core/kprintf.h"
+#include "core/kcov.h"
 #include "core/spinlock.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
@@ -188,6 +189,9 @@ void panic(const char *fmt, ...)
     kprintf(" ***\n");
     va_end(args);
     symbols_backtrace((uint64_t)__builtin_frame_address(0));
+#ifdef KCOV
+    kprintf("fuzz: the program was (fuzz -r): %s\n", kcov_program());
+#endif
     screen_panic_flush();
 
     if (panic_reboot_secs > 0) // M36d: `panic=N` on the kernel command line: look at the message for N seconds, then restart

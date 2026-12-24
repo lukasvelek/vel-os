@@ -73,16 +73,23 @@ $(VEL_BINS): build/root/bin/%: build/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := build/user/monocypher/monocypher.o build/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd
+CRYPT_BINS := login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
 $(CRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=build/user/%.o): USER_CFLAGS += -Iuser/monocypher
+# M36g: the header of an encrypted partition, the kernel's own code
+build/user/vcrypt_header.o: kernel/lib/vcrypt.c kernel/lib/vcrypt.h $(MLIBC)
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ikernel/lib -c $< -o $@
+VCRYPT_BINS := vcrypt vinstall
+$(VCRYPT_BINS:%=build/root/bin/%): LINK_EXTRA += build/user/vcrypt_header.o
+$(VCRYPT_BINS:%=build/root/bin/%): build/user/vcrypt_header.o
 
 # M26g: libvui, the UI toolkit over wm.h (user/vui/vui.c): libvui.a and <velos/vui.h> in the sysroot,
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := build/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate
+VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate disks installer
 VUI_STB := build/user/vui/stb.o
 # M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
 TEXT_PORTS := freetype harfbuzz fribidi
@@ -516,6 +523,7 @@ build/vboot.efi: boot/vboot.c
 test-rollback: build/vel-os.img build/kernel-crash-early.elf build/kernel-crash-init.elf
 	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-early.elf $(OVMF) early
 	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-init.elf $(OVMF) init
+	sh tools/rollback-test.sh build/vel-os.img build/kernel.elf build/kernel-crash-init.elf $(OVMF) set $(LIMINE)
 
 # M61a: the live system and installer. ANSWERS=file: installs with no questions (tools/iso.sh)
 .PHONY: iso test-install
@@ -537,14 +545,17 @@ test-vnc: build/vel-os.img
 	sh tools/vnc-test.sh build/vel-os.img $(OVMF)
 
 test-install: build/vel-os.img
-	sh tools/install-test.sh build/vel-os.img $(OVMF) $(LIMINE)
+	sh tools/install-test.sh build/vel-os.img /usr/share/OVMF $(LIMINE)
 
 # M45c: the power goes in the middle of a write loop; the next boot replays the root's journal and mounts it
 # cleanly, and Linux's e2fsck finds nothing (tools/powercut-test.sh)
-.PHONY: test-powercut test-late
+.PHONY: test-powercut test-late test-net-load
 # the slow groups at the end of /bin/test alone (userland, sandbox, vsvc, build tools), to debug them in minutes
 test-late: build/vel-os.img
 	sh tools/test-late.sh build/vel-os.img $(OVMF)
+# M51b: speed and 10 000 connections over a tap
+test-net-load: build/vel-os.img
+	sh tools/net-load-test.sh build/vel-os.img $(OVMF)
 
 test-powercut: build/vel-os.img
 	sh tools/powercut-test.sh build/vel-os.img $(OVMF) $$((1 + $(ESP_MB))) $(ROOT_MB)
@@ -554,6 +565,11 @@ test-powercut: build/vel-os.img
 build/vcrypt: tools/vcrypt.c kernel/lib/aes.c kernel/lib/vcrypt.c kernel/lib/monocypher/monocypher.c
 	@mkdir -p build
 	cc -O2 -Ikernel/lib -o $@ $^
+
+# M46a: the coverage-guided fuzzer; FUZZSECS=3600 for the nightly hour
+.PHONY: test-fuzz
+test-fuzz: build/vel-os.img build/kernel-kcov.elf
+	sh tools/fuzz-test.sh build/vel-os.img build/kernel-kcov.elf $(OVMF)
 
 # M65: 512 MiB of memory and a swap partition
 .PHONY: test-swap
@@ -573,5 +589,5 @@ test-crypt: build/vel-os.img build/vcrypt
 # virt-fw-vars (apt-get download sbsigntool efitools python3-virt-firmware, dpkg -x into it)
 SBTOOLS ?= $(HOME)/sbtools/root
 .PHONY: test-secureboot
-test-secureboot: build/vel-os.img
-	sh tools/secureboot-test.sh build/vel-os.img build/vboot.efi $(LIMINE) build/kernel.elf $(SBTOOLS) /usr/share/OVMF
+test-secureboot: build/vel-os.img build/kernel-crash-init.elf
+	sh tools/secureboot-test.sh build/vel-os.img build/vboot.efi $(LIMINE) build/kernel.elf $(SBTOOLS) /usr/share/OVMF build/kernel-crash-init.elf

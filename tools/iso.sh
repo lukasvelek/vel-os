@@ -2,6 +2,7 @@
 # make iso (M61a): the live system and installer. One ISO that starts from a DVD or, written to it as it is, from a USB
 # stick, with UEFI or BIOS. The boot loader reads the whole root filesystem into memory (kernel.c, module_request), so
 # the live system needs no disk and changes none; vinstall installs from it.
+# SET=dir: installs this signed set for Secure Boot; the folder is called v and the version, as tools/bootset.sh was told.
 # usage: iso.sh <disk image> <limine directory> <output.iso> [answers file: installs with no questions, erasing its disk]
 set -eu
 img=$1 limine=$2 out=$3 answers=${4:-}
@@ -25,11 +26,22 @@ mcopy -n -i "$esp" ::/EFI/BOOT/BOOTX64.EFI "$work/vboot.efi"
 mcopy -n -i "$esp" ::/EFI/vel/limine.efi "$work/limine.efi"
 mcopy -n -i "$esp" ::/boot/limine/limine.conf "$work/limine.conf"
 {
+	# the Installer: in the menu, and started with the desktop
+	printf 'Name=Install VEL OS\nExec=installer\n' > "$work/installer"; echo installer > "$work/autostart"
+	echo "write $work/installer /usr/share/apps/installer"
+	echo "mkdir /home/user/.config"
+	echo "write $work/autostart /home/user/.config/autostart"
 	for d in "" /EFI /EFI/BOOT /EFI/vel /boot /boot/limine; do echo "mkdir /usr/lib/vel-boot$d"; done
 	echo "write $work/kernel /usr/lib/vel-boot/boot/kernel"
 	echo "write $work/vboot.efi /usr/lib/vel-boot/EFI/BOOT/BOOTX64.EFI"
 	echo "write $work/limine.efi /usr/lib/vel-boot/EFI/vel/limine.efi"
 	echo "write $work/limine.conf /usr/lib/vel-boot/boot/limine/limine.conf"
+	if [ -n "${SET:-}" ]; then # M36f: a signed set (tools/bootset.sh) to install. shortcut: the ISO itself starts only with Secure Boot off
+		printf %s "$(basename "$SET")" > "$work/current"
+		echo "mkdir /usr/lib/vel-boot/EFI/vel/$(basename "$SET")"
+		echo "write $work/current /usr/lib/vel-boot/EFI/vel/current"
+		for f in limine.efi limine.conf kernel vboot.efi; do echo "write $SET/$f /usr/lib/vel-boot/EFI/vel/$(basename "$SET")/$f"; done
+	fi
 } | debugfs -w -f - "$root" > "$work/debugfs.log" 2>&1
 debugfs -R "stat /usr/lib/vel-boot/EFI/BOOT/BOOTX64.EFI" "$root" 2> /dev/null | grep -q "Type: regular" || { cat "$work/debugfs.log"; exit 1; }
 

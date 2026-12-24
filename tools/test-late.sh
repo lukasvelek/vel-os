@@ -6,6 +6,14 @@
 set -eu
 img=$1 ovmf=$2
 
+linux_check() # the disk after the machine powered off, and what test_xattr left on it
+{
+	tail -c +$((65 * 1048576 + 1)) "$1" | head -c 1024M | cp --sparse=always /dev/stdin "$1.root"
+	e2fsck -fn "$1.root" && { ! debugfs -R "stat /root/from-velos-xattr" "$1.root" 2>&1 | grep -q "^Inode" \
+		|| [ "$(debugfs -R "ea_get -V /root/from-velos-xattr user.zone" "$1.root" 2>/dev/null)" = "written by VEL OS" ]; } || { rm -f "$1.root"; return 1; }
+	rm -f "$1.root"
+}
+
 boot() # number, groups
 {
 	work=build/test-late$1.img log=build/test-late$1.log
@@ -23,6 +31,7 @@ boot() # number, groups
 		-device qemu-xhci,id=xhci,p2=8 -qmp "unix:build/test-late$1.qmp,server=on,wait=off" \
 		-audiodev none,id=a0 -device virtio-sound-pci,audiodev=a0 \
 		-device isa-debug-exit,iobase=0xf4,iosize=0x04 || true
+	! grep -q "vda2 unmounted" "$log" || linux_check "$work" >> "$log" 2>&1 || echo "test: FAIL Linux finds the disk in order" >> "$log"
 	rm -f "$work" "build/test-late$1-blank.img"
 }
 
@@ -37,6 +46,6 @@ failed=0
 for i in $(seq $n); do
 	grep -a "test: \|make test-late\|panic" "build/test-late$i.log" | grep -v "test: PASS" || true
 	echo "($(grep -ac 'test: PASS' "build/test-late$i.log" || true) checks passed)"
-	grep -q "make test-late: passed" "build/test-late$i.log" || failed=1
+	{ grep -q "make test-late: passed" "build/test-late$i.log" && ! grep -aq "test: FAIL" "build/test-late$i.log"; } || failed=1
 done
 exit $failed

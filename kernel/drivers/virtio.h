@@ -35,4 +35,6 @@ int virtio_start(struct pci_device *pd, struct virtio *v, uint32_t features);
 // Sets up queue q with size entries (<= VIRTQ_MAX) in the page at ring_phys, interrupting on
 // MSI-X entry 0. Returns its notify register (write the queue number to it), or NULL.
 volatile uint16_t *virtio_queue(struct virtio *v, uint16_t q, uint16_t size, uint64_t ring_phys);
+// The same for a bigger queue, whose three parts lie where the driver says.
+volatile uint16_t *virtio_queue_at(struct virtio *v, uint16_t q, uint16_t size, uint64_t desc, uint64_t avail, uint64_t used);
 void virtio_ready(struct virtio *v); // the queues are set up: the device may start

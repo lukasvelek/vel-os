@@ -139,9 +139,20 @@
 #define SYS_SWAP        112 // swap(device or NULL): on it, or with NULL off (everything comes back first); root only (M65)
 #define SYS_RLIMIT      113 // rlimit(resource, const uint64_t new[2] or NULL, uint64_t old[2] or NULL): the soft and the hard limit
 #define SYS_RLIMIT_NPROC  6 // processes of the user; root has no such limit (Linux's numbers)
-#define SYS_RLIMIT_NOFILE 7 // file descriptors, at most 1024
+#define SYS_RLIMIT_NOFILE 7 // file descriptors: 1024 unless root says otherwise, at most 65536
+#define SYS_RLIMIT_MEMLOCK 8 // bytes a process may lock; root has no such limit
 #define SYS_RLIMIT_AS     9 // bytes of address space, checked by mmap and brk
+// extended attributes (M54b) of path, or with path NULL of the open file fd. flags: 0x100 a symlink itself
+#define SYS_GETXATTR    117 // getxattr(path, fd, name, value, size, flags) -> its length (size 0: only that); name NULL: their names
+#define SYS_SETXATTR    118 // setxattr(path, fd, name, value, size, flags): XATTR_CREATE 1, XATTR_REPLACE 2; 0x200 removes it
+#define SYS_MLOCK       116 // mlock(addr, len, how): how 0 munlock, 1 mlock; 2 is mlockall(addr = the MCL_ flags, 0: munlockall)
 #define SYS_MACHINE     114 // machine(what) -> 0: processors, 1: pages of memory, 2: free ones
+// the firmware's (UEFI's) variables, for its boot menu (M61a); root only, -ENODEV when it did not start this machine
+#define SYS_EFIVAR      119 // efivar(op, struct sys_efivar *) -> get: the length
+#define SYS_EFIVAR_GET    0
+#define SYS_EFIVAR_SET    1 // size 0 deletes it
+#define SYS_EFIVAR_NEXT   2 // name and guid become the next variable's; name "" starts, -ENOENT ends
+#define SYS_STATFS      122 // statfs(path or NULL, fd, int64_t out[16]): Linux's struct statfs, how full the file system is
 #define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
@@ -177,6 +188,9 @@
 #define SYS_BLKFLSBUF    0x1261
 #define SYS_BLKSSZGET    0x1268     // uint32_t *: bytes per sector
 #define SYS_BLKGETSIZE64 0x80081272 // uint64_t *: bytes
+#define SYS_CRYPT_OPEN   0x40405600 // const uint8_t [64], the volume key, on an encrypted partition: /dev/NAMEc is its plain text (M36g; root)
+#define SYS_CRYPT_CLOSE  0x5601     // it is gone again; -EBUSY while mounted
+#define SYS_DISK_HEALTH  0x80805602 // struct sys_disk_health * on a disk: what it says of itself (S.M.A.R.T.); root, -ENOTTY if it says nothing
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
 #define SYS_TCGETS      0x5401     // struct sys_termios *
@@ -192,6 +206,7 @@
 #define SYS_TIOCSCTTY   0x540E     // a value: the caller (a session leader) takes it as controlling terminal; 1: from another session (root)
 #define SYS_TIOCGPGRP   0x540F     // int32_t *: the foreground process group (gets Ctrl-C)
 #define SYS_TIOCSPGRP   0x5410     // int32_t *: only on the caller's controlling terminal
+#define SYS_TAP_NET    0x5480     // on /dev/tap (M56): -> N of its network 10.77.N.0/24
 #define SYS_TIOCGWINSZ  0x5413     // struct sys_winsize *
 #define SYS_TIOCSWINSZ  0x5414     // struct sys_winsize *; the foreground group gets SIGWINCH if it changed
 #define SYS_FIONREAD    0x541B     // int32_t *: bytes ready to read
@@ -295,6 +310,7 @@
 #define EINVAL  22
 #define EMFILE  24
 #define ENOTTY  25
+#define ETXTBSY 26
 #define EFBIG   27
 #define ENOSPC  28
 #define EROFS   30
@@ -304,6 +320,7 @@
 #define ENAMETOOLONG 36
 #define ENOSYS  38
 #define ERANGE  34
+#define ENODATA 61
 #define ENOTEMPTY 39
 #define ELOOP   40
 #define ENOTSOCK 88
@@ -424,6 +441,18 @@
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
+struct sys_disk_health { // SYS_DISK_HEALTH, 128 bytes. All ones (-1): the disk doesn't say
+    char model[41], serial[21];
+    uint8_t failing;        // 1: the disk expects to fail, copy what is on it
+    uint8_t wear;           // per cent of a solid state disk's life used
+    int32_t celsius;
+    uint32_t pad;
+    uint64_t hours;         // switched on
+    uint64_t bad_sectors;   // replaced or waiting for it (NVMe: errors of the medium)
+    uint64_t written_mib;
+    uint64_t reserved[4];
+};
+struct sys_efivar { char name[64]; uint8_t guid[16]; uint32_t attrs, size; uint64_t data; }; // SYS_EFIVAR
 // SYS_FILTER's allow-list. exit, thread_exit and sigreturn are always allowed
 struct sys_filter {
     uint64_t allow[2];          // bit n: system call n allowed

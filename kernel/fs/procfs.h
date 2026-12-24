@@ -6,4 +6,5 @@
 // /proc/net/resolv.conf (the DNS servers DHCP gave; /etc/resolv.conf links to it) and /proc/cmdline (the
 // kernel command line: init looks for "text", M27).
 const char *kernel_cmdline(void); // kernel.c
+bool cmdline_has(const char *word); // kernel.c: is it on the command line?
 struct vnode *procfs_init(void);

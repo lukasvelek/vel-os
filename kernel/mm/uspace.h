@@ -15,6 +15,7 @@ struct vm_area {
     uint64_t offset;
     bool shared;           // MAP_SHARED: writes reach the file
     bool read_only_file;   // shared, from an fd open read-only: mprotect may not add PROT_WRITE
+    bool locked;           // mlock (M65): never goes to swap
     struct vm_area *next;  // sorted by address, never overlapping
 };
 
@@ -25,6 +26,7 @@ struct uspace {
     uint64_t brk_start, brk; // the heap brk() grows: [brk_start, brk)
     uint64_t mmap_bottom, mmap_top; // mmap looks for room between these; brk ends at the first
     uint64_t max[2];         // RLIMIT_AS in bytes, soft and hard
+    bool lock_future;        // mlockall(MCL_FUTURE): new areas are locked
     bool linux_abi;          // its program makes Linux's system calls (M50a)
     bool compat;             // and is a 32-bit one (M50b): everything lies below 4 GiB
     char exe[256];           // the program's path (VFS_PATH_MAX)
@@ -85,6 +87,10 @@ int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len);
 int64_t uspace_unmap_area(struct uspace *us, uint64_t addr);
 // changes the protection of mapped pages in the current address space; -ENOMEM if any page isn't mapped
 int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t prot);
+// mlock, munlock (on false): brings the range in and keeps it out of swap, at most limit bytes of the process at once;
+// -ENOMEM if a page isn't mapped or can't be had, or the limit is passed. A child of fork starts with nothing locked.
+int64_t uspace_mlock(struct uspace *us, uint64_t addr, uint64_t len, bool on, uint64_t limit);
+int64_t uspace_mlockall(struct uspace *us, uint64_t flags, uint64_t limit); // MCL_CURRENT 1, MCL_FUTURE 2; 0: munlockall
 // the highest free range of len bytes (page aligned) in the mmap area, or 0
 uint64_t uspace_find_gap(struct uspace *us, uint64_t len);
 uint64_t uspace_brk(struct uspace *us, uint64_t addr); // returns the (new) break

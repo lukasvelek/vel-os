@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "fs/file.h"
+#include "fs/epoll.h"
 #include "fs/inotify.h"
 #include "fs/rlock.h"
 #include "core/spinlock.h"
@@ -28,10 +29,54 @@ struct timerfd {
 };
 static struct timerfd *timers;
 
-static void notify_locked(void)
+static struct poller *pollers; // under poll_lock
+
+static void notify_locked(uint64_t mask)
 {
-    __atomic_add_fetch(&poll_gen, 1, __ATOMIC_RELEASE);
-    wake_all(&poll_wq);
+    if (mask & 1)
+    {
+        __atomic_add_fetch(&poll_gen, 1, __ATOMIC_RELEASE);
+        wake_all(&poll_wq);
+    }
+    for (struct poller *p = pollers; p != NULL; p = p->next)
+        if ((p->mask & mask) && !p->told)
+        {
+            p->told = true;
+            wake_all(&p->wq);
+        }
+}
+
+void poll_notify_key(const void *key)
+{
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    for (struct poller *p = pollers; p != NULL; p = p->next)
+        if (p->key == key && !p->told)
+        {
+            p->told = true;
+            wake_all(&p->wq);
+        }
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+void poll_begin(struct poller *p, uint64_t mask, const void *key)
+{
+    *p = (struct poller){ .mask = mask, .key = key, .wq = WAITQ_INIT };
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    p->next = pollers;
+    p->at = &pollers;
+    if (pollers != NULL)
+        pollers->at = &p->next;
+    pollers = p;
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+void poll_end(struct poller *p)
+{
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    *p->at = p->next;
+    if (p->next != NULL)
+        p->next->at = p->at;
+    spin_unlock_irqrestore(&poll_lock, flags);
 }
 
 // when the next timer runs out; those that have are told to all sleepers, once
@@ -44,7 +89,7 @@ static uint64_t next_timer(void)
         else if (t->at != 0 && t->at <= now && !t->told)
         {
             t->told = true;
-            notify_locked();
+            notify_locked(1);
         }
     return next;
 }
@@ -58,11 +103,26 @@ void poll_wait(uint64_t generation, uint64_t deadline_ns)
     spin_unlock_irqrestore(&poll_lock, flags);
 }
 
-void poll_notify(void)
+void poll_sleep(struct poller *p, uint64_t deadline_ns)
 {
     uint64_t flags = spin_lock_irqsave(&poll_lock);
-    notify_locked();
+    uint64_t next = next_timer();
+    if (!p->told)
+        wait_on_until(&p->wq, &poll_lock, next < deadline_ns ? next : deadline_ns);
+    p->told = false;
     spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+void poll_notify_mask(uint64_t mask)
+{
+    uint64_t flags = spin_lock_irqsave(&poll_lock);
+    notify_locked(mask);
+    spin_unlock_irqrestore(&poll_lock, flags);
+}
+
+void poll_notify(void)
+{
+    poll_notify_mask(1);
 }
 
 static int64_t timerfd_read(struct file *f, void *buf, uint64_t len)
@@ -145,7 +205,7 @@ void timerfd_set(struct file *f, uint64_t next, uint64_t interval)
     t->at = next;
     t->interval = interval;
     t->told = false;
-    notify_locked(); // sleepers look at the timers again
+    notify_locked(1); // sleepers look at the timers again
     spin_unlock_irqrestore(&poll_lock, flags);
 }
 
@@ -171,11 +231,21 @@ void file_ref(struct file *f)
     __atomic_fetch_add(&f->refs, 1, __ATOMIC_RELAXED);
 }
 
+bool file_tryref(struct file *f)
+{
+    uint32_t n = __atomic_load_n(&f->refs, __ATOMIC_RELAXED);
+    while (n != 0 && !__atomic_compare_exchange_n(&f->refs, &n, n + 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        ;
+    return n != 0;
+}
+
 void file_unref(struct file *f)
 {
     if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) != 0)
         return;
 
+    if (__atomic_load_n(&f->watchers, __ATOMIC_ACQUIRE) != NULL)
+        epoll_forget(f);
     if (f->flocked)
         rlock_release(0, 0, (int64_t)f, true);
     if (f->ops->close != NULL)

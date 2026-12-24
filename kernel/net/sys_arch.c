@@ -249,3 +249,29 @@ u32_t sys_arch_mbox_tryfetch(sys_mbox_t *mbox, void **msg)
     spin_unlock_irqrestore(&m->lock, flags);
     return empty ? SYS_MBOX_EMPTY : 0;
 }
+
+// The Internet checksum's sum, folded to 16 bits and not inverted, in memory's byte order: the sum of 64-bit words with the
+// carries put back is the same modulo 65535 as that of 16-bit ones.
+uint16_t lwip_port_chksum(const void *data, int len)
+{
+    const uint8_t *p = data;
+    uint64_t sum = 0, w;
+    for (; len >= 8; p += 8, len -= 8)
+    {
+        __builtin_memcpy(&w, p, 8); // inlined: with -ffreestanding a plain memcpy is a call
+        sum += w;
+        sum += sum < w;
+    }
+    if (len > 0)
+    {
+        w = 0;
+        memcpy(&w, p, len);
+        sum += w;
+        sum += sum < w;
+    }
+    sum = (sum & 0xFFFFFFFF) + (sum >> 32);
+    sum = (sum & 0xFFFFFFFF) + (sum >> 32);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    return (uint16_t)((sum & 0xFFFF) + (sum >> 16));
+}

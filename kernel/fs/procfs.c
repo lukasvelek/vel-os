@@ -170,9 +170,11 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
     {
         case MEMINFO:
             // MemAvailable: what programs can still get; the caches that would give memory back are not counted
-            return ksnprintf(buf, size, "MemTotal: %lu kB\nMemFree: %lu kB\nMemAvailable: %lu kB\nSwapTotal: %lu kB\nSwapFree: %lu kB\n",
+            return ksnprintf(buf, size, "MemTotal: %lu kB\nMemFree: %lu kB\nMemAvailable: %lu kB\nSwapTotal: %lu kB\nSwapFree: %lu kB\n"
+                             "Zswap: %lu kB\nZswapped: %lu kB\n", // Linux's names: compressed in memory, and what that was before
                              pmm_usable_pages() * (PAGE_SIZE / 1024), pmm_free_pages() * (PAGE_SIZE / 1024), pmm_free_pages() * (PAGE_SIZE / 1024),
-                             swap_total_pages() * (PAGE_SIZE / 1024), swap_free_pages() * (PAGE_SIZE / 1024));
+                             swap_total_pages() * (PAGE_SIZE / 1024), swap_free_pages() * (PAGE_SIZE / 1024),
+                             swap_pool_pages() * (PAGE_SIZE / 1024), swap_packed_pages() * (PAGE_SIZE / 1024));
         case MOUNTS:
             return vfs_format_mounts(buf, size);
         case NETSTATUS:

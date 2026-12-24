@@ -1,12 +1,13 @@
 // keyringd (M53c): the keyring's daemon, root's (keyring.h says what it does and speaks). A user's keyring is
 // /var/lib/keyring/UID: struct file_head, then "name\0" and a length and value for each, encrypted (XChaCha20-Poly1305).
-// shortcut: keys are in ordinary memory and could reach the swap partition; mlock them once the kernel has it (M65)
+// The keys are locked in memory (mlock), so none reaches a swap partition
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include "keyring.h"
 #include "monocypher.h"
@@ -243,6 +244,7 @@ static void drop(int i)
 
 int main(void)
 {
+    mlock(rings, sizeof(rings)); // M65: never to a disk, not even encrypted
     signal(SIGPIPE, SIG_IGN);
     mkdir("/var/lib", 0755);
     mkdir(DIR_PATH, 0700);

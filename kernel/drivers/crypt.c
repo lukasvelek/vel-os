@@ -9,7 +9,6 @@
 #include "lib/monocypher/monocypher.h"
 #include "mm/heap.h"
 
-static struct block_dev plain; // the one unlocked volume's plain text. shortcut: one volume
 
 // the value of the command line's word "key=VALUE" copied into out (a zero-terminated string), or false
 static bool cmdline_word(const char *key, char *out, size_t size)
@@ -50,7 +49,7 @@ static bool cmdline_has_word(const char *word)
 struct block_dev *crypt_unlock(struct block_dev *part)
 {
     uint8_t *header = kmalloc(VCRYPT_HEADER_BYTES);
-    if (part->sector_size != 512 || part->sectors <= VCRYPT_HEADER_SECTORS || block_read(part, 0, VCRYPT_HEADER_SECTORS, header) != 0)
+    if (part->sectors * part->sector_size <= VCRYPT_HEADER_BYTES || block_read(part, 0, VCRYPT_HEADER_BYTES / part->sector_size, header) != 0)
     {
         kfree(header);
         return NULL;
@@ -94,13 +93,11 @@ struct block_dev *crypt_unlock(struct block_dev *part)
     if (!unlocked)
         return NULL;
 
-    plain = (struct block_dev){ .sector_size = 512, .sectors = part->sectors - VCRYPT_HEADER_SECTORS, .parent = part->parent,
-                                .start = part->start + VCRYPT_HEADER_SECTORS };
-    size_t n = strlen(part->name);
-    memcpy(plain.name, part->name, n < sizeof(plain.name) - 2 ? n : sizeof(plain.name) - 2);
-    plain.name[n < sizeof(plain.name) - 2 ? n : sizeof(plain.name) - 2] = 'c';
-    block_crypt_range(part->parent, plain.start, plain.sectors, key);
+    struct block_dev *plain = NULL;
+    int err = block_unlock(part, VCRYPT_HEADER_BYTES, key, &plain);
     crypto_wipe(key, sizeof(key));
-    kprintf("%s unlocked as %s\n", part->name, plain.name);
-    return &plain;
+    if (err < 0)
+        return NULL;
+    kprintf("%s unlocked as %s\n", part->name, plain->name);
+    return plain;
 }

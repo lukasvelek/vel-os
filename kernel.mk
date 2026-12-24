@@ -22,6 +22,7 @@ OBJS := $(patsubst %,build/%.o,$(basename $(SRCS)))
 # type (lwIP: netif_poll as a tcpip_callback_fn); UBSan's other checks stay on for it
 build/kernel/lib/%.o: CFLAGS += -fno-sanitize=function
 build/kernel/lib/monocypher/%.o: CFLAGS += -w # vendored (Argon2id, XChaCha20-Poly1305 for M36g)
+build/kernel/lib/lz4.o build/kcov/kernel/lib/lz4.o: CFLAGS += -fno-sanitize=undefined # M65: runs for every page that goes to swap
 
 build/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -43,3 +44,19 @@ build/crash-%/kernel.o: kernel/core/kernel.c
 
 build/kernel-crash-%.elf: $(OBJS) build/crash-%/kernel.o linker.ld
 	$(LD) $(LDFLAGS) $(filter-out build/kernel/core/kernel.o,$(OBJS)) build/crash-$*/kernel.o -o $@
+
+# M46a: the kernel for make test-fuzz, which notes what it runs (kernel/core/kcov.c). Not the vendored code, nor what
+# thread_current() itself needs
+build/kcov/kernel/%.o: CFLAGS += -DKCOV -fsanitize-coverage=trace-pc
+build/kcov/kernel/lib/%.o: CFLAGS += -fno-sanitize-coverage=trace-pc -fno-sanitize=function
+build/kcov/kernel/lib/monocypher/%.o: CFLAGS += -w
+build/kcov/kernel/core/kcov.o build/kcov/kernel/core/sched.o build/kcov/kernel/arch/%.o: CFLAGS += -fno-sanitize-coverage=trace-pc
+build/kcov/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+build/kcov/%.o: %.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+build/kernel-kcov.elf: $(OBJS:build/%=build/kcov/%) linker.ld
+	$(LD) $(LDFLAGS) $(OBJS:build/%=build/kcov/%) -o $@
+-include $(OBJS:build/%.o=build/kcov/%.d)

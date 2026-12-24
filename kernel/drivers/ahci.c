@@ -47,6 +47,8 @@
 #define SIG_ATA         0x00000101
 
 #define ATA_IDENTIFY    0xEC
+#define ATA_SMART       0xB0
+#define ATA_FLUSH_EXT   0xEA
 #define ATA_READ_EXT    0x25
 #define ATA_WRITE_EXT   0x35
 
@@ -91,11 +93,11 @@ static void ahci_irq(void)
     }
 }
 
-// runs one ATA command on slot 0 with up to a page of data in the bounce page; 0 or -EIO
-static int ahci_command(struct port *p, uint8_t command, uint64_t lba, uint32_t count, uint32_t bytes, bool write)
+// runs one ATA command (its features in the high byte) on slot 0 with up to a page of data in the bounce page; 0 or -EIO
+static int ahci_command(struct port *p, uint16_t command, uint64_t lba, uint32_t count, uint32_t bytes, bool write)
 {
     uint32_t *header = (uint32_t *)p->page;    // command header 0
-    header[0] = 5 | (write ? 1u << 6 : 0) | (1u << 16); // 5-dword FIS, direction, one PRDT entry
+    header[0] = 5 | (write ? 1u << 6 : 0) | (bytes != 0 ? 1u << 16 : 0); // 5-dword FIS, direction, one PRDT entry
     header[1] = 0;                              // bytes transferred, set by the HBA
     header[2] = (uint32_t)(p->page_phys + OFF_TABLE);
     header[3] = (uint32_t)((p->page_phys + OFF_TABLE) >> 32);
@@ -105,7 +107,8 @@ static int ahci_command(struct port *p, uint8_t command, uint64_t lba, uint32_t 
     uint8_t *fis = table;                       // register FIS, host to device
     fis[0] = 0x27;
     fis[1] = 0x80;                              // this is a command
-    fis[2] = command;
+    fis[2] = (uint8_t)command;
+    fis[3] = command >> 8;
     fis[4] = lba, fis[5] = lba >> 8, fis[6] = lba >> 16;
     fis[7] = 0x40;                              // LBA mode
     fis[8] = lba >> 24, fis[9] = lba >> 32, fis[10] = lba >> 40;
@@ -155,6 +158,58 @@ static int ahci_write(struct block_dev *d, uint64_t lba, uint32_t count, const v
     return ahci_rw(d, lba, count, (void *)buf, true);
 }
 
+static int ahci_flush(struct block_dev *d)
+{
+    block_begin(d);
+    int err = ahci_command((struct port *)d, ATA_FLUSH_EXT, 0, 0, 0, false);
+    block_end(d);
+    return err;
+}
+
+static int ahci_health(struct block_dev *d, struct sys_disk_health *h)
+{
+    struct port *p = (struct port *)d;
+    uint8_t limits[512], *data = p->bounce;
+    block_begin(d);
+    int err = ahci_command(p, ATA_IDENTIFY, 0, 0, 512, false);
+    if (err == 0)
+    {
+        block_text(h->model, data + 54, 40, 1);
+        block_text(h->serial, data + 20, 20, 1);
+        if (!(data[82 * 2] & 1) || !(data[85 * 2] & 1)) // no S.M.A.R.T., or it is off
+            err = -ENOTTY;
+    }
+    if (err == 0)
+        err = ahci_command(p, ATA_SMART | 0xD1 << 8, 0xC24F00, 1, 512, false); // the attributes' thresholds
+    memcpy(limits, data, sizeof(limits));
+    if (err == 0)
+        err = ahci_command(p, ATA_SMART | 0xD0 << 8, 0xC24F00, 1, 512, false);
+    if (err == 0)
+    {
+        h->failing = 0;
+        h->bad_sectors = 0;
+        for (int i = 0; i < 30; i++)
+        {
+            const uint8_t *a = data + 2 + 12 * i;
+            uint64_t raw = 0;
+            memcpy(&raw, a + 5, 6);
+            for (int k = 0; k < 30; k++) // of the attributes that foretell a failure, one at its limit
+                if (a[0] != 0 && limits[2 + 12 * k] == a[0] && limits[3 + 12 * k] != 0 && (a[1] & 1) && a[3] <= limits[3 + 12 * k])
+                    h->failing = 1;
+            switch (a[0])
+            {
+                case 5: case 197: h->bad_sectors += raw & 0xFFFFFFFF; break;
+                case 9:   h->hours = raw & 0xFFFFFFFF; break;
+                case 194: h->celsius = (int32_t)(raw & 0xFF); break;
+                case 231: h->wear = a[3] <= 100 ? 100 - a[3] : 0xFF; break;
+                case 241: h->written_mib = raw / 2048; break; // most count sectors
+            }
+        }
+    }
+    block_end(d);
+    return err;
+}
+
 // clears ST and FRE and waits for the port's engines to stop; false if they don't
 static bool port_stop(volatile uint8_t *regs)
 {
@@ -185,7 +240,7 @@ static void port_init(volatile uint8_t *hba, int index)
     }
 
     struct port *p = kmalloc(sizeof(*p));
-    *p = (struct port){ .dev = { .lock = SPINLOCK_INIT, .read = ahci_read, .write = ahci_write },
+    *p = (struct port){ .dev = { .lock = SPINLOCK_INIT, .read = ahci_read, .write = ahci_write, .health = ahci_health, .flush = ahci_flush },
                         .hba = hba, .regs = regs, .index = index };
     p->page_phys = pmm_alloc();
     p->bounce_phys = pmm_alloc();

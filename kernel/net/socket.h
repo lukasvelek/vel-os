@@ -27,9 +27,9 @@ int64_t socket_name(struct file *f, bool peer, union sys_sockaddr *out); // getp
 // the options a program usually sets that lwIP lacks are accepted and ignored. 0 or -errno; a get puts the size in *len
 int64_t socket_option(struct file *f, bool set, int level, int name, void *val, uint32_t *len);
 
-// poll(2) on n entries, at most SOCKET_POLL_MAX (a kernel copy; revents are filled in); files[i]
+// poll(2) on n entries (a kernel copy; revents are filled in); files[i]
 // is fds[i]'s open file, NULL if fds[i].fd is not open. Returns the number of entries with revents.
-#define SOCKET_POLL_MAX 1024
 int64_t socket_poll(struct file *const files[], struct sys_pollfd *fds, uint64_t n, int64_t timeout_ms);
 // M56: /proc/net/sockets: a line per socket with a port, "tcp listen 0.0.0.0:22 uid 0 pid 9 open /usr/bin/dropbear"
 size_t socket_format(char *buf, size_t size);
+int socket_number(struct file *f); // lwIP's number of it, or -1 if f is no such socket

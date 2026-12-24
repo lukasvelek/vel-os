@@ -64,6 +64,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "vauth: /etc/sudoers does not let you\n");
             return 1;
         }
+        // the live system (M61a): its only account's password is printed on the screen, and nothing on it lasts
+        granted = access("/usr/lib/vel-boot/boot/kernel", F_OK) == 0;
+    }
+    if (uid != 0 && !granted)
+    {
         win = vui_window_new("Administrator password", 0, 0);
         if (win == NULL)
         {
