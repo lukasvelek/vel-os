@@ -92,6 +92,7 @@ struct process;
 void process_charge(struct process *p, uint64_t ns); // process.c: a thread of p was on a cpu that long
 uint64_t sched_running_ns(void); // how long the calling thread has been on its cpu, not charged yet
 size_t sched_format_stat(char *buf, size_t size); // /proc/stat: each cpu's busy and idle time, as Linux writes it
+void sched_reap_all(void);                // frees ended threads now, not at each cpu's next switch: for counting memory
 uint64_t sched_stack_pages(void);         // pages kernel stacks hold, in use or kept for reuse
 
 // Wait queues. A thread sleeps in one until it is woken; it then re-checks what it waits for.

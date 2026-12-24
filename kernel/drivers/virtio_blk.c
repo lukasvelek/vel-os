@@ -123,7 +123,7 @@ static int vblk_probe(struct pci_device *pd)
     struct vblk *v = kmalloc(sizeof(*v));
     *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write, .max_write = BLOCK_WRITE_MAX, .flush = cached ? vblk_flush : NULL } };
     v->ring_phys = pmm_alloc();
-    for (int i = 0; i < PAGES; i++)
+    for (uint64_t i = 0; i < PAGES; i++)
         v->bounce_phys[i] = pmm_alloc();
     v->ring = PHYS_TO_VIRT(v->ring_phys);
     v->dev.sectors = *(volatile uint64_t *)vio.device; // capacity, always in 512-byte sectors

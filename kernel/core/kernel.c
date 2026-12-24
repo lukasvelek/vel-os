@@ -559,7 +559,8 @@ static bool audio_selftest(void)
 // free pages, after a run of the tests
 static uint64_t pages_left(void)
 {
-    timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
+    timer_sleep_ms(100); // the last threads end
+    sched_reap_all();
     // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
     // many depends on how many threads happened to overlap; so do cached file pages, which
     // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)

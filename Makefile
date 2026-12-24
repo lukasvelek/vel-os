@@ -360,6 +360,7 @@ define build_img
 	python3 tools/po-check.py # M63: what the translations lack; the languages Settings offers, for the ports:
 	for l in cs_CZ he_IL; do [ ! -f /usr/share/i18n/locales/$$l ] || localedef --no-archive -c -i $$l -f UTF-8 $(CURDIR)/$(B)/root/usr/lib/locale/$$l.utf8 2>/dev/null || true; done
 	ln -sfn /proc/net/resolv.conf $(B)/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
+	rm -rf $(B)/root/usr/src/vel-os # a source file that has moved must not stay: kernel.mk builds every one it finds
 	mkdir -p $(B)/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
 	cp -r kernel kernel.mk linker.ld $(B)/root/usr/src/vel-os/
 	for port in $(PORTS); do cp -rf $(B)/ports/$$port/root/. $(B)/root/; \
@@ -524,10 +525,13 @@ selfhost-test: $(B)/selfhost.img $(B)/test-limine.conf $(DISKS)
 	mcopy -n -i $<@@1048576 ::/boot/kernel $(B)/selfhost-kernel.elf
 	! cmp -s $(B)/selfhost-kernel.elf $(B)/kernel.elf # VEL OS's build, not the one make put there
 	mcopy -o -i $<@@1048576 $(B)/test-limine.conf ::/boot/limine/limine.conf
-	sh tools/test-repo.sh $(VPKG_KEY) $(B)/test-repo $(B)/ports/lua/pkg
+	sh tools/test-repo.sh $(VPKG_KEY) $(B)/test-repo $(B)/ports/lua/pkg $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY)
 	@sh tools/fs-test-disk.sh $(B)/fs-test.img
 	@rm -f $(B)/blank.img && truncate -s 320M $(B)/blank.img
-	$(call run_headless,600,make selfhost-test (the tests),,$(TEST_FS))
+	@mkdir -p $(B)/printer
+	@rm -f $(B)/serial.log $(QMP_SOCK)
+	@python3 tools/test-host.py $(B)/serial.log $(QMP_SOCK) > $(B)/test-host.log 2>&1 &
+	$(call run_headless,2100,make selfhost-test (the tests),,$(TEST_QMP) $(TEST_FS))
 	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 
 clean:

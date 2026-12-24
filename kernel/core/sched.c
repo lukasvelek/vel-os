@@ -412,6 +412,18 @@ static void reap_zombies(struct runq *rq)
     }
 }
 
+// Frees what ended threads left on every cpu: an idle one does it only when it next has work. A cpu holds its queue's
+// lock until it has switched away from a dead thread, so none of these is still in use.
+void sched_reap_all(void)
+{
+    for (int i = 0; i < MAX_CPUS; i++)
+    {
+        uint64_t flags = spin_lock_irqsave(&rqs[i].lock);
+        reap_zombies(&rqs[i]);
+        spin_unlock_irqrestore(&rqs[i].lock, flags);
+    }
+}
+
 // The body of schedule(), entered with this cpu's queue lock held. Releases it before returning.
 static void schedule_locked(void)
 {
