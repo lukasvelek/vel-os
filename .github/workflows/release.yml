@@ -14,7 +14,7 @@ env:
     mtools e2fsprogs openssl tzdata python3 python3-packaging perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client gh
 jobs:
   release:
-    runs-on: [self-hosted, linux] # container jobs do not run on Windows
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 300
     steps:
@@ -41,5 +41,5 @@ jobs:
       - run: make test-headless
       - run: gh release create "$GITHUB_REF_NAME" --title "VEL OS $GITHUB_REF_NAME" --notes-file out/CHANGELOG.md out/vel-os-* out/update.tar out/SHA256SUMS
         env: { GH_TOKEN: '${{ github.token }}' }
-      - run: rm -f build/vpkg.key build/vupdate.key # a self-hosted runner keeps its workspace
+      - run: rm -f build/vpkg.key build/vupdate.key
         if: always()

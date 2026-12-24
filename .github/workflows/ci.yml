@@ -14,7 +14,7 @@ env:
     clang libclang-rt-dev lld llvm gcc gcc-multilib g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
     mtools e2fsprogs openssl tzdata python3 python3-packaging perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client
 jobs:
-  # LLVM and the ports that do not need it, side by side if there are two runners. Each hands its part of build/ports to the
+  # LLVM and the ports that do not need it, side by side. Each hands its part of build/ports to the
   # job below, which builds the rest and whatever these did not finish: so only that one decides whether the run failed.
   ports-part:
     if: github.event_name != 'push'
@@ -28,7 +28,7 @@ jobs:
             path: |
               build/ports/*
               !build/ports/llvm
-    runs-on: [self-hosted, linux] # container jobs do not run on Windows
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 350
     continue-on-error: true
@@ -45,7 +45,7 @@ jobs:
   ports:
     needs: ports-part
     if: ${{ !cancelled() && github.event_name != 'push' }}
-    runs-on: [self-hosted, linux] # container jobs do not run on Windows
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 350
     steps:
@@ -76,7 +76,7 @@ jobs:
   fuzz: # M46a: every night an hour of coverage-guided fuzzing; the log of a panic ends with the program to give "fuzz -r"
     if: github.event_name != 'push'
     needs: ports
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 150
     steps:
@@ -92,7 +92,7 @@ jobs:
         with: { name: fuzz-logs, path: 'build/fuzz-*.log' }
   test:
     if: github.event_name == 'push'
-    runs-on: [self-hosted, linux] # container jobs do not run on Windows
+    runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 150
     steps:
