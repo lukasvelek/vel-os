@@ -22,5 +22,5 @@ exec clang++ --target=x86_64-linux-musl --ld-path=/usr/bin/ld.lld --rtlib=compil
 	-Wl,--dynamic-linker=/lib/ld.so -Wl,-z,max-page-size=0x1000 -Wl,--gc-sections "$usr/lib/crt1.o" "$@" \
 	-L"$usr/lib" -L"$usr/lib/swift_static/musl" -L"$swift" -Wl,--start-group -lFoundationNetworking -l_CFURLSessionInterface -lFoundation \
 	-lCoreFoundation -lFoundationInternationalization -lFoundationEssentials -l_FoundationCollections -l_FoundationCShims -l_FoundationICU \
-	-lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lRegexBuilder -l_StringProcessing -l_RegexParser -lswiftSynchronization -lDispatch -ldispatch \
+	-lvui -lharfbuzz -lfreetype -lfribidi -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lRegexBuilder -l_StringProcessing -l_RegexParser -lswiftSynchronization -lDispatch -ldispatch \
 	-lBlocksRuntime -lMusl -lswift_Concurrency -lswiftCore -lswiftCommandLineSupport -Wl,--end-group -lc++ -lc++abi -lunwind -lm

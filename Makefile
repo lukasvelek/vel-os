@@ -250,7 +250,7 @@ $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: 
 	touch $@
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
-$(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed $(B)/ports/mandoc/installed # libc++; URLSession; its fts
+$(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed $(B)/ports/mandoc/installed $(B)/ports/harfbuzz/installed $(B)/ports/fribidi/installed # libc++; URLSession; its fts; VelUI
 $(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed

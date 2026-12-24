@@ -42,7 +42,7 @@ build() {
 	cxx=$others/llvm/build/cxx
 	cp -Rp $cxx/include/. $usr/include/ && cp $cxx/lib/*.a $usr/lib/
 	cp -Rp $ports/include/. $usr/include/
-	for l in curl/libcurl zlib/libz mbedtls/libmbedtls mbedtls/libmbedx509 mbedtls/libmbedcrypto; do
+	for l in freetype/libfreetype harfbuzz/libharfbuzz fribidi/libfribidi curl/libcurl zlib/libz mbedtls/libmbedtls mbedtls/libmbedx509 mbedtls/libmbedcrypto; do
 		cp $others/${l%/*}/root/usr/lib/${l#*/}.a $usr/lib/
 	done
 	cp -Rp $others/curl/root/usr/include/curl $usr/include/
