@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include "arch/cpu.h"
 #include "drivers/pci.h"
 #include "drivers/virtio.h"
 #include "drivers/console.h"
@@ -114,7 +115,7 @@ static bool command(uint32_t len)
     if (panicking)
     {
         for (uint64_t spin = 0; spin < 100000000 && *virtq_used_idx(gpu.ring) != gpu.avail_idx; spin++)
-            __asm__ volatile("pause");
+            cpu_relax();
         return resp->type == RESP_OK_NODATA;
     }
     while (!gpu.done)
@@ -292,8 +293,22 @@ void screen_panic_flush(void)
     CMD(struct flush, { .type = CMD_RESOURCE_FLUSH }, r, RESOURCE, 0);
 }
 
+// Where the firmware draws through virtio-gpu itself (aarch64's), it has no framebuffer to pass on: this is ours then
+static void make_framebuffer(void)
+{
+    struct limine_framebuffer fb = { .width = 1280, .height = 800, .pitch = 1280 * 4, .bpp = 32, .memory_model = LIMINE_FRAMEBUFFER_RGB,
+        .red_mask_size = 8, .red_mask_shift = 16, .green_mask_size = 8, .green_mask_shift = 8, .blue_mask_size = 8 };
+    uint64_t phys = pmm_alloc_run((fb.pitch * fb.height + PAGE_SIZE - 1) / PAGE_SIZE);
+    if (phys == 0)
+        return;
+    fb.address = PHYS_TO_VIRT(phys);
+    console_init(&fb);
+}
+
 static int gpu_probe(struct pci_device *pd)
 {
+    if (console_framebuffer() == NULL)
+        make_framebuffer();
     struct limine_framebuffer *fb = console_framebuffer();
     struct virtio vio;
     if (fb == NULL || fb->bpp != 32 || running || virtio_start(pd, &vio, 0) < 0 || pci_enable_irq(pd, gpu_irq) < 0)

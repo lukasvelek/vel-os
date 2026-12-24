@@ -56,6 +56,40 @@ static inline void sti(void)
 }
 
 
+// between two looks at something another cpu or a device changes
+static inline void cpu_relax(void)
+{
+    __asm__ volatile ("pause");
+}
+
+// the address space in use (physical address of its top table)
+static inline uint64_t page_table_current(void)
+{
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    return cr3;
+}
+
+static inline void page_table_load(uint64_t phys) // also drops this cpu's TLB entries for user memory
+{
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(phys) : "memory");
+}
+
+static inline void page_table_load_kernel(uint64_t phys) { page_table_load(phys); } // the first time: vmm_init's own
+
+static inline bool irqs_enabled(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    return flags & (1 << 9);
+}
+
+// with interrupts off: turns them on and sleeps until one comes, with none slipping in between
+static inline void irq_wait(void)
+{
+    __asm__ volatile ("sti; hlt");
+}
+
 // sleeps until the next interrupt
 static inline void wait_for_interrupt(void)
 {
@@ -94,6 +128,10 @@ static inline void irq_restore(uint64_t flags)
         __asm__ volatile ("sti" : : : "memory");
 }
 
+__attribute__((noreturn)) void machine_reset(void); // the last resort of acpi_reboot (percpu.c)
+static inline void machine_off(void) {}             // ACPI does it
+void machine_test_exit(bool pass);                 // make test: ends QEMU with the result; returns if it isn't there
+
 static inline uint64_t rdmsr(uint32_t msr)
 {
     uint32_t lo, hi;
@@ -130,3 +168,9 @@ static inline void user_access_end(void)
 }
 
 uint64_t random_u64(void); // RDRAND if the cpu has it (percpu.c)
+
+// The user's TLS pointer. Here only the kernel can change it, so struct thread always knows it (aarch64's programs set theirs)
+#define TLS_SET_BY_USER false
+#define MSR_FS_BASE 0xC0000100
+static inline void tls_set(uint64_t base) { wrmsr(MSR_FS_BASE, base); }
+static inline uint64_t tls_get(void) { return rdmsr(MSR_FS_BASE); }

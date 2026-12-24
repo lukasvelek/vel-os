@@ -1,6 +1,6 @@
 #include "drivers/serial.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
+#include "arch/cpu.h"
+#include "arch/trap.h"
 #include "drivers/tty.h"
 
 #define COM1 0x3F8

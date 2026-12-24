@@ -2,21 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limine.h>
-
-#define PTE_PRESENT (1ULL << 0)
-#define PTE_WRITE   (1ULL << 1)
-#define PTE_USER    (1ULL << 2)
-#define PTE_PWT     (1ULL << 3)
-#define PTE_PCD     (1ULL << 4)
-#define PTE_ACCESSED (1ULL << 5) // set by the cpu on any access
-#define PTE_DIRTY   (1ULL << 6)  // set by the cpu on a write through the entry
-#define PTE_PAT     (1ULL << 7)
-#define PTE_SWAP    (1ULL << 8)  // in a not-present entry (M65): the page is in the swap slot that the address bits number
-#define PTE_COW     (1ULL << 9)  // ignored by the cpu: read-only now, copy on the first write
-#define PTE_SHARED  (1ULL << 10) // ignored by the cpu: shared memory (SYS_SHM), never copy-on-write
-#define PTE_DOOMED  (1ULL << 11) // in a not-present entry: unmapped, the page freed once other cpus flushed it
-#define PTE_NX      (1ULL << 63)
-#define PTE_ADDR    0x000FFFFFFFFFF000ULL
+#include "arch/pte.h"
 
 void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_address_response * exec);
 
@@ -39,6 +25,8 @@ void vmm_put_address_space(uint64_t pml4_phys);
 // cache its entries: changes are shot down on every cpu then (M26b).
 uint64_t vmm_fork_address_space(void); // copy-on-write clone; 0 if out of memory
 uint64_t vmm_user_entry(uint64_t va);   // the page table entry for va, 0 if none
+// aarch64: marks the page at va accessed, which x86's hardware does itself; false if it was, or there is none
+bool vmm_user_touched(uint64_t va);
 int vmm_user_cow(uint64_t va);          // copies the copy-on-write page at va: 1 done, 0 not one, -1 out of memory
 // ptrace: the private page at va gets a copy of its own if anything else has it too, protected as before; false if it can't
 bool vmm_user_unshare(uint64_t va);

@@ -41,6 +41,7 @@
 #include <grp.h>
 #include "crypt.h"
 #include <velos/settings.h>
+#include "regs.h"
 #include <velos/theme.h>
 #include <locale.h>
 #include <wchar.h>
@@ -2783,7 +2784,7 @@ static int handler_interrupts_read(void)
 
 static void *segv_page;
 static volatile int segv_seen;
-static volatile uint64_t segv_rip;
+static volatile uint64_t segv_pc;
 
 // SIGSEGV with SA_SIGINFO: checks the address, makes the page writable and returns, so the write is retried
 static void on_segv(int sig, siginfo_t *info, void *ctx)
@@ -2792,7 +2793,7 @@ static void on_segv(int sig, siginfo_t *info, void *ctx)
     if (sig == SIGSEGV && info->si_addr == segv_page && uc != NULL)
     {
         segv_seen++;
-        segv_rip = uc->uc_mcontext.gregs[REG_RIP];
+        segv_pc = UC_PC(uc);
         mprotect(segv_page, 4096, PROT_READ | PROT_WRITE);
     }
 }
@@ -2804,7 +2805,7 @@ static void test_fault_handlers(void)
     struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO };
     sigaction(SIGSEGV, &sa, NULL);
     *(volatile int *)segv_page = 42; // faults once; the handler fixes it
-    check(segv_seen == 1 && *(volatile int *)segv_page == 42 && segv_rip != 0,
+    check(segv_seen == 1 && *(volatile int *)segv_page == 42 && segv_pc != 0,
           "a SIGSEGV handler gets si_addr and a ucontext, and the faulting write goes on after it");
     signal(SIGSEGV, SIG_DFL);
     munmap(segv_page, 4096);
@@ -2921,10 +2922,16 @@ static int stack_code(void)
     return 0;
 }
 
+#ifdef __aarch64__
+static const unsigned char ret_code[] = { 0xC0, 0x03, 0x5F, 0xD6 };
+#else
+static const unsigned char ret_code[] = { 0xC3 };
+#endif
+
 static int mmap_code(void)
 {
     unsigned char *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    code[0] = 0xC3; // ret
+    memcpy(code, ret_code, sizeof(ret_code));
     ((void (*)(void))code)();
     return 0;
 }
@@ -2955,7 +2962,7 @@ static int cow_prot_page(void)
 static int mprotect_code(void)
 {
     unsigned char *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    code[0] = 0xC3; // ret
+    memcpy(code, ret_code, sizeof(ret_code));
     if (mprotect(code, 4096, PROT_READ | PROT_EXEC) != 0)
         return 1;
     ((void (*)(void))code)();
@@ -6812,7 +6819,7 @@ static void test_ptrace(void)
         long made_up = getppid(); // the tracer changes the result
         _exit(got == 42 && traced_word == 7 && made_up == 4242 ? 0 : 1);
     }
-    check(trace_wait(pid) == SIGSTOP && ptrace(PTRACE_GETREGS, pid, NULL, &r) == 0 && r.rip != 0 && r.rsp != 0,
+    check(trace_wait(pid) == SIGSTOP && ptrace(PTRACE_GETREGS, pid, NULL, &r) == 0 && r.R_PC != 0 && r.R_SP != 0,
           "ptrace: a child asks to be traced and stops, and its registers can be read");
     errno = 0;
     check(ptrace(PTRACE_PEEKDATA, pid, (void *)&traced_word, NULL) == 1 && errno == 0
@@ -6822,23 +6829,23 @@ static void test_ptrace(void)
     check(ptrace(PTRACE_PEEKDATA, pid, (void *)16, NULL) == -1 && errno == EIO
               && ptrace(PTRACE_POKEDATA, pid, (void *)0xffffffff80000000, NULL) == -1 && errno == EIO,
           "ptrace: an unmapped or kernel address gives EIO");
-    r.rip = 0xffffffff80000000;
+    r.R_PC = 0xffffffff80000000;
     check(ptrace(PTRACE_SETREGS, pid, NULL, &r) == -1, "ptrace: the program can't be sent into the kernel");
 
     // a breakpoint in code both processes map: only the child's copy gets it
     long at = (long)traced_function, word = ptrace(PTRACE_PEEKTEXT, pid, (void *)at, NULL);
-    ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)((word & ~0xffl) | 0xcc));
+    ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)WITH_BREAKPOINT(word));
     ptrace(PTRACE_CONT, pid, NULL, NULL);
     int sig = trace_wait(pid);
     ptrace(PTRACE_GETREGS, pid, NULL, &r);
-    check(sig == SIGTRAP && r.rip == (unsigned long)at + 1 && r.rdi == 41 && traced_function(1) == 2, "ptrace: a breakpoint stops the child, and only it");
+    check(sig == SIGTRAP && r.R_PC == (unsigned long)at + BREAKPOINT_SIZE && r.R_ARG0 == 41 && traced_function(1) == 2, "ptrace: a breakpoint stops the child, and only it");
     ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)word);
-    r.rip = (unsigned long)at;
+    r.R_PC = (unsigned long)at;
     ptrace(PTRACE_SETREGS, pid, NULL, &r);
     ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL);
     sig = trace_wait(pid);
     ptrace(PTRACE_GETREGS, pid, NULL, &r);
-    check(sig == SIGTRAP && r.rip > (unsigned long)at && r.rip < (unsigned long)at + 16, "ptrace: a single step runs one instruction");
+    check(sig == SIGTRAP && r.R_PC > (unsigned long)at && r.R_PC < (unsigned long)at + 16, "ptrace: a single step runs one instruction");
 
     // system calls: stop at entry and exit, change a result
     ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)PTRACE_O_TRACESYSGOOD);
@@ -6849,10 +6856,10 @@ static void test_ptrace(void)
         if (trace_wait(pid) != (SIGTRAP | 0x80))
             break;
         ptrace(PTRACE_GETREGS, pid, NULL, &r);
-        if (!entry && r.orig_rax == 28 /* SYS_GETPPID */)
+        if (!entry && r.R_NR == 28 /* SYS_GETPPID */)
         {
-            found = r.rax == (unsigned long)getpid();
-            r.rax = 4242;
+            found = r.R_RESULT == (unsigned long)getpid();
+            r.R_RESULT = 4242;
             ptrace(PTRACE_SETREGS, pid, NULL, &r);
         }
     }
@@ -6902,6 +6909,8 @@ static void test_ptrace(void)
     read_file("/tmp/strace-out", trace, 262144);
     bool listed = strstr(trace, "open(\"/etc/motd\", 0x0") != NULL && strstr(trace, "fork(") != NULL && strstr(trace, "execve(\"/bin/cat\"") != NULL;
     check(exited_with(status, 3) && listed && strstr(trace, "+++ exited with 3 +++") != NULL, "strace -f lists the calls of a shell and its child");
+    if (!listed)
+        printf("test: strace: %.1500s\n", strstr(trace, "motd") != NULL ? strstr(trace, "motd") - 6 : trace);
     if (!exited_with(status, 3) || !listed)
         printf("test: strace gave %x and: %.1500s\n", status, trace);
     free(trace);
@@ -7708,7 +7717,11 @@ static void check_fds(const char *group, uint64_t before, long memory)
         printf("test: %s left fd %d open\n", group, __builtin_ctzll(extra));
 }
 
+#ifdef __x86_64__
 #include "kvmtest.h"
+#else
+static void test_kvm(void) {} // no /dev/kvm on this cpu
+#endif
 
 static const char *only; // the groups to run, comma separated and without test_, or NULL for all
 

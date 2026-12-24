@@ -83,7 +83,11 @@ static void child(int calls)
     {
         for (size_t i = 0; i < sizeof(buffer) / 8; i++)
             ((uint64_t *)buffer)[i] = garbage();
+#ifdef __aarch64__
+        __asm__ volatile ("mov sp, %0; mov x8, %1; svc #0" : : "r"(buffer + 4096), "r"((uint64_t)SYS_SIGRETURN) : "x8", "memory");
+#else
         __asm__ volatile ("mov %0, %%rsp; syscall" : : "r"(buffer + 4096), "a"((uint64_t)SYS_SIGRETURN) : "memory");
+#endif
     }
     _exit(0);
 }

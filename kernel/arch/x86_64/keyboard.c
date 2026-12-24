@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
+#include "arch/cpu.h"
+#include "arch/trap.h"
 #include "drivers/keyboard.h"
 #include "drivers/tty.h"
 #include "drivers/input.h"

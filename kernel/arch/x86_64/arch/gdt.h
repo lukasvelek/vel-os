@@ -25,6 +25,3 @@ _Static_assert(sizeof(struct tss) == 104, "TSS must be 104 bytes");
 
 struct cpu;
 void gdt_init(struct cpu *cpu);   // fills and loads this CPU's GDT and TSS
-
-// Stack this CPU switches to when entering the kernel from user mode (interrupts and syscalls).
-void gdt_set_kernel_stack(uint64_t top);

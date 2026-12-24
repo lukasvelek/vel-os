@@ -8,9 +8,9 @@
 #include <uacpi/sleep.h>
 #include <uacpi/utilities.h>
 #include <uacpi/resources.h>
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
+#include "drivers/acpi.h"
+#include "arch/cpu.h"
+#include "arch/trap.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "drivers/pci.h"
@@ -81,12 +81,21 @@ uacpi_status uacpi_kernel_io_map(uacpi_io_addr base, uacpi_size len, uacpi_handl
 void uacpi_kernel_io_unmap(uacpi_handle h) { (void)h; }
 
 #define PORT(h, off) ((uint16_t)((uintptr_t)(h) + (off)))
+#ifdef __x86_64__
 uacpi_status uacpi_kernel_io_read8(uacpi_handle h, uacpi_size off, uacpi_u8 *v)   { *v = inb(PORT(h, off)); return UACPI_STATUS_OK; }
 uacpi_status uacpi_kernel_io_read16(uacpi_handle h, uacpi_size off, uacpi_u16 *v) { *v = inw(PORT(h, off)); return UACPI_STATUS_OK; }
 uacpi_status uacpi_kernel_io_read32(uacpi_handle h, uacpi_size off, uacpi_u32 *v) { *v = inl(PORT(h, off)); return UACPI_STATUS_OK; }
 uacpi_status uacpi_kernel_io_write8(uacpi_handle h, uacpi_size off, uacpi_u8 v)   { outb(PORT(h, off), v); return UACPI_STATUS_OK; }
 uacpi_status uacpi_kernel_io_write16(uacpi_handle h, uacpi_size off, uacpi_u16 v) { outw(PORT(h, off), v); return UACPI_STATUS_OK; }
 uacpi_status uacpi_kernel_io_write32(uacpi_handle h, uacpi_size off, uacpi_u32 v) { outl(PORT(h, off), v); return UACPI_STATUS_OK; }
+#else // no such ports: firmware that names them is refused
+uacpi_status uacpi_kernel_io_read8(uacpi_handle h, uacpi_size off, uacpi_u8 *v)   { (void)h, (void)off, (void)v; return UACPI_STATUS_UNIMPLEMENTED; }
+uacpi_status uacpi_kernel_io_read16(uacpi_handle h, uacpi_size off, uacpi_u16 *v) { (void)h, (void)off, (void)v; return UACPI_STATUS_UNIMPLEMENTED; }
+uacpi_status uacpi_kernel_io_read32(uacpi_handle h, uacpi_size off, uacpi_u32 *v) { (void)h, (void)off, (void)v; return UACPI_STATUS_UNIMPLEMENTED; }
+uacpi_status uacpi_kernel_io_write8(uacpi_handle h, uacpi_size off, uacpi_u8 v)   { (void)h, (void)off, (void)v; return UACPI_STATUS_UNIMPLEMENTED; }
+uacpi_status uacpi_kernel_io_write16(uacpi_handle h, uacpi_size off, uacpi_u16 v) { (void)h, (void)off, (void)v; return UACPI_STATUS_UNIMPLEMENTED; }
+uacpi_status uacpi_kernel_io_write32(uacpi_handle h, uacpi_size off, uacpi_u32 v) { (void)h, (void)off, (void)v; return UACPI_STATUS_UNIMPLEMENTED; }
+#endif
 
 // ---- time ----
 
@@ -96,7 +105,7 @@ void uacpi_kernel_stall(uacpi_u8 usec)
 {
     uint64_t end = timer_ns() + usec * 1000ULL;
     while (timer_ns() < end)
-        __asm__ volatile ("pause");
+        cpu_relax();
 }
 
 void uacpi_kernel_sleep(uacpi_u64 msec) { timer_sleep_ms(msec); }
@@ -272,7 +281,7 @@ void uacpi_kernel_schedule_work(uacpi_work_type type, uacpi_handle item, uacpi_w
 uacpi_status uacpi_kernel_wait_for_work_completion(void)
 {
     while (__atomic_load_n(&sci_running, __ATOMIC_ACQUIRE) != 0) // handlers are short
-        __asm__ volatile ("pause");
+        cpu_relax();
 
     uint64_t flags = spin_lock_irqsave(&work_lock);
     while (work_head != NULL || work_busy)
@@ -397,6 +406,7 @@ void acpi_poweroff(void)
     vfs_unmount_all();
     if (aml_ready && check(uacpi_prepare_for_sleep_state(UACPI_SLEEP_STATE_S5), "preparing for S5"))
     {
+        machine_off(); // where the cpu's own firmware does it
         cli(); // entering S5 must not be interrupted
         check(uacpi_enter_sleep_state(UACPI_SLEEP_STATE_S5), "entering S5");
     }
@@ -408,11 +418,5 @@ void acpi_reboot(void)
     vfs_unmount_all();
     if (aml_ready)
         check(uacpi_reboot(), "reset register");
-    // the reset register is missing or ignored: the keyboard controller's reset line, then a triple fault
-    outb(0x64, 0xFE);
-    timer_sleep_ms(100);
-    cli();
-    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) empty = { 0, 0 };
-    __asm__ volatile ("lidt %0; int3" : : "m"(empty));
-    halt();
+    machine_reset(); // the reset register is missing or ignored
 }

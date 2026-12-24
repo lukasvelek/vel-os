@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include "arch/frame.h"
 #include "core/syscall_impl.h"
 #include "core/process.h"
 #include "core/sched.h"
@@ -840,7 +841,9 @@ bool linux_restartable(uint64_t nr)
 
 int64_t syscall_linux(struct interrupt_frame *f)
 {
-    return linux_call(f, f->rax, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    uint64_t a[6];
+    frame_args(f, a);
+    return linux_call(f, f->FRAME_NR, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 
 int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
@@ -980,7 +983,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 124: return NATIVE(SYS_GETSID, (int32_t)a1);
         case 125: return linux_capget(a1, a2);
         case 130: return (err = call_mask(a1, a2)) < 0 ? err : NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0); // rt_sigsuspend
-        case 131: return linux_sigaltstack(a1, a2, f->rsp);
+        case 131: return linux_sigaltstack(a1, a2, f->FRAME_SP);
         case 137: return a1 == 0 ? -EFAULT : linux_statfs(a1, 0, a2);
         case 138: return linux_statfs(0, fd, a2);
         case 149: case 325: return NATIVE(SYS_MLOCK, a1, a2, 1); // mlock, mlock2

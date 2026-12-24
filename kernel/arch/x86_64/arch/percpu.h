@@ -7,7 +7,7 @@
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 #include <stddef.h>
-#include "arch/x86_64/gdt.h"
+#include "arch/gdt.h"
 #include "core/spinlock.h"
 
 struct thread;
@@ -47,6 +47,10 @@ static inline struct thread *cpu_current(void)
     __asm__ volatile ("movq %%gs:%c1, %0" : "=r"(t) : "i"(__builtin_offsetof(struct cpu, current)));
     return t;
 }
+static inline void cpu_set_current(struct cpu *cpu, struct thread *t) { cpu->current = t; } // this cpu's
+
+// Stack this CPU switches to when entering the kernel from user mode (interrupts and syscalls).
+void cpu_set_kernel_stack(uint64_t top);
 void cpu_init(struct cpu *cpu, uint32_t id); // loads this cpu's gdt/tss and points gs base at cpu
 void cpu_init_bsp(void);   // must be the first thing kmain does: locks and kprintf need this_cpu()
 #endif

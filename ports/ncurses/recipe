@@ -7,7 +7,7 @@ url=https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz
 sha256=136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6
 
 build() {
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc BUILD_CC=cc --without-cxx --without-cxx-binding --without-ada
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc BUILD_CC=cc --without-cxx --without-cxx-binding --without-ada
 		--without-manpages --without-tests --without-progs --without-debug --disable-shared --enable-widec
 		--disable-database --with-fallbacks=linux,vt100,xterm,xterm-256color,ansi --without-gpm --without-sysmouse
 		--disable-stripping --disable-db-install --enable-overwrite --disable-home-terminfo ac_cv_func_pselect=no ac_cv_func_tsearch=no --disable-ext-colors"

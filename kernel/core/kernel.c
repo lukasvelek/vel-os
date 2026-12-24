@@ -1,13 +1,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limine.h>
-#include "arch/x86_64/efi.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/smp.h"
+#include "drivers/efi.h"
+#include "arch/cpu.h"
+#include "drivers/acpi.h"
+#include "arch/percpu.h"
+#include "arch/trap.h"
+#include "arch/smp.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
@@ -39,7 +38,12 @@
 #include "mm/heap.h"
 
 __attribute__((used, section(".limine_requests")))
-static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(4);
+static volatile uint64_t limine_base_revision[] =
+#ifdef __x86_64__
+    LIMINE_BASE_REVISION(4);
+#else
+    LIMINE_BASE_REVISION(6); // Limine 12 has nothing older for aarch64
+#endif
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_framebuffer_request framebuffer_request = {
@@ -701,7 +705,7 @@ __attribute__((no_stack_protector)) void kmain(void)
     else
         kprintf("no screen: the console is on the serial line\n");
     
-    idt_init();
+    trap_init();
     kprintf("GDT and IDT loaded\n");
 
     if (memmap_request.response == NULL || hhdm_request.response == NULL || executable_address_request.response == NULL)
@@ -732,7 +736,7 @@ __attribute__((no_stack_protector)) void kmain(void)
         rsdp -= hhdm_offset; // limine versions differ on whether this is physical or in the hhdm
 
     acpi_init(rsdp);
-    apic_init();
+    irqchip_init();
     timer_init(100); // 100 ticks per second
     rtc_init();
 
@@ -756,7 +760,7 @@ __attribute__((no_stack_protector)) void kmain(void)
     pci_route_intx();           // the _PRT says where the devices without MSI raise their interrupts
     net_init();                 // after pci_init: the network card drivers registered their cards
     mirror_scan();              // after pci_init: every disk is known
-    mount_filesystems(fb);      // after pci_init: needs the disk drivers
+    mount_filesystems(console_framebuffer() != NULL ? console_framebuffer() : fb); // after pci_init: needs the disk drivers, and virtio-gpu may have made a screen
     vfs_selftest();
 
     uint32_t cpu_count = smp_init(mp_request.response);

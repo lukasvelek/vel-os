@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/idt.h"
+#include "arch/trap.h"
 
 // PCI Express through ECAM (the ACPI MCFG table), and the driver registry.
 
@@ -39,7 +39,7 @@ struct pci_driver {
 
 void pci_init(void); // BSP, with interrupts on: finds every device, then binds drivers (list in pci.c)
 struct pci_device *pci_devices(void); // the first device; follow ->next
-void pci_move_msi(void); // every MSI again, to where apic_msi_message now sends it
+void pci_move_msi(void); // every MSI again, to where irq_msi_message now sends it
 // 4 KiB of config space for any address ECAM covers, present or not (absent: reads all ones); NULL if none
 volatile uint8_t *pci_config(uint16_t segment, uint8_t bus, uint8_t dev, uint8_t fn);
 

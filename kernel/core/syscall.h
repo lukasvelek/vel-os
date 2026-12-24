@@ -394,11 +394,16 @@
 #define O_EXCL      0x80
 #define O_TRUNC     0x200
 #define O_APPEND    0x400
-#define O_DIRECTORY 0x10000
 #define O_NOCTTY    0x100
 #define O_NONBLOCK  0x800
 #define O_CLOEXEC   0x80000
-#define O_NOFOLLOW  0x20000 // -ELOOP if the last name is a symlink
+#ifdef __aarch64__ // Linux has other values there
+#define O_DIRECTORY 0x4000
+#define O_NOFOLLOW  0x8000 // -ELOOP if the last name is a symlink
+#else
+#define O_DIRECTORY 0x10000
+#define O_NOFOLLOW  0x20000
+#endif
 #define F_DUPFD 0
 #define F_GETFD 1
 #define F_SETFD 2
@@ -582,8 +587,12 @@ struct sys_pollfd {
     int16_t events, revents;
 };
 
-// Linux's struct epoll_event on x86_64 (packed): events are SYS_POLLIN, SYS_POLLOUT, SYS_POLLERR and SYS_POLLHUP
+// Linux's struct epoll_event (packed on x86_64 only): events are SYS_POLLIN, SYS_POLLOUT, SYS_POLLERR and SYS_POLLHUP
+#ifdef __x86_64__
 struct __attribute__((packed)) sys_epoll_event {
+#else
+struct sys_epoll_event {
+#endif
     uint32_t events;
     uint64_t data;
 };
@@ -625,6 +634,27 @@ struct sys_flock {
     int32_t pad1;
 };
 
+#ifdef __aarch64__
+// What a SA_SIGINFO handler's third argument points at: Linux's (and mlibc's) ucontext_t. sigreturn takes it back from here.
+struct sys_ucontext {
+    uint64_t flags, link;
+    uint64_t stack_sp;
+    int32_t stack_flags, pad0;
+    uint64_t stack_size;
+    uint64_t sigmask[16]; // only the first word counts
+    uint64_t pad1;
+    uint64_t fault_address, regs[31], sp, pc, pstate; // the machine context, 16-byte aligned
+    uint64_t pad2;
+    uint32_t fp_magic, fp_size, fpsr, fpcr; // Linux's struct fpsimd_context
+    uint64_t vregs[64];
+    uint8_t end[4096 - 528]; // zeros: no further contexts
+};
+
+// Linux's struct user_pt_regs
+struct sys_user_regs {
+    uint64_t regs[31], sp, pc, pstate;
+};
+#else
 // What a SA_SIGINFO handler's third argument points at: Linux's (and mlibc's) ucontext_t on x86_64.
 // The handler may change gregs and sigmask; sigreturn takes them from here.
 struct sys_ucontext {
@@ -645,6 +675,7 @@ struct sys_user_regs {
     uint64_t r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8, rax, rcx, rdx, rsi, rdi, orig_rax, rip, cs, eflags, rsp, ss;
     uint64_t fs_base, gs_base, ds, es, fs, gs;
 };
+#endif
 
 #ifndef VELOS_LIBC
 void syscall_init(void); // kernel only

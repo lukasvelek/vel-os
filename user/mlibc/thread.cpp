@@ -9,6 +9,7 @@
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "syscall.hpp"
 
 extern "C" long __velos_clone(void *stack, void *tls); // thread.S
 
@@ -16,11 +17,6 @@ namespace {
 
 constexpr size_t default_stack = 2 * 1024 * 1024; // demand-zero: only what a thread touches uses memory
 
-long sc0(long n) {
-	long ret;
-	asm volatile("syscall" : "=a"(ret) : "a"(n) : "rcx", "r11", "memory");
-	return ret;
-}
 
 } // namespace
 
@@ -67,7 +63,7 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *tid_out, void *stack) {
 }
 
 void Sysdeps<ThreadExit>::operator()() {
-	sc0(SYS_THREAD_EXIT);
+	syscall6(SYS_THREAD_EXIT);
 	__builtin_unreachable();
 }
 

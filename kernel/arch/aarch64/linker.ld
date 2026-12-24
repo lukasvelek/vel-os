@@ -1,6 +1,6 @@
-/* M44 part 1: the aarch64 kernel, linked at the top 2 GiB as Limine wants; not relocatable yet (no KASLR) */
+/* the x86_64 kernel's (linker.ld at the top), for aarch64 */
 OUTPUT_FORMAT(elf64-littleaarch64)
-ENTRY(kmain)
+ENTRY(_start)
 
 PHDRS
 {
@@ -8,10 +8,12 @@ PHDRS
     text            PT_LOAD;
     rodata          PT_LOAD;
     data            PT_LOAD;
+    dynamic         PT_DYNAMIC;
 }
 
 SECTIONS
 {
+    /* Limine protocol requires the kernel in the top 2 GiB of the address space. */
     . = 0xffffffff80000000;
 
     .limine_requests : {
@@ -21,14 +23,43 @@ SECTIONS
     } :limine_requests
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
-    .text : { *(.text .text.*) } :text
+    __text_start = .;
+    .text : {
+        *(.text .text.*)
+    } :text
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
-    .rodata : { *(.rodata .rodata.*) } :rodata
+    __rodata_start = .;
+    .rodata : {
+        *(.rodata .rodata.*)
+    } :rodata
+
+    /* M46a: the relocations Limine applies when it moves the kernel (KASLR) */
+    .dynsym  : { *(.dynsym) } :rodata
+    .dynstr  : { *(.dynstr) } :rodata
+    .hash    : { *(.hash) } :rodata
+    .gnu.hash : { *(.gnu.hash) } :rodata
+    .rela.dyn : { *(.rela.dyn) } :rodata
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
-    .data : { *(.data .data.*) } :data
-    .bss : { *(.bss .bss.*) *(COMMON) } :data
+    __data_start = .;
+    .data : {
+        *(.data .data.*)
+    } :data
 
-    /DISCARD/ : { *(.eh_frame*) *(.note .note.*) *(.comment) }
+    .dynamic : { *(.dynamic) } :data :dynamic
+    .got : { *(.got .got.*) } :data
+
+    /* .bss must be last in the data segment */
+    .bss : {
+        *(.bss .bss.*)
+        *(COMMON)
+    } :data
+
+    __kernel_end = .;
+
+    /DISCARD/ : {
+        *(.eh_frame*)
+        *(.note .note.*)
+    }
 }

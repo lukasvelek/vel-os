@@ -3,13 +3,11 @@
 // close, so two of them run at once and their numbers can be compared.
 #include <stdio.h>
 #include <unistd.h>
-#define VELOS_LIBC
-#include <velos/syscall.h>
+#include "../raw_syscall.h"
 
 int main(void)
 {
-    long phys;
-    __asm__ volatile ("syscall" : "=a"(phys) : "a"(SYS_PAGE_PHYS), "D"((long)printf) : "rcx", "r11", "memory");
+    long phys = RAW1(SYS_PAGE_PHYS, printf);
     printf("%lx\n", phys);
     fflush(stdout);
     char c;

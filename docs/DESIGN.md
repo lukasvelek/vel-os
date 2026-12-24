@@ -28,6 +28,7 @@ kernel/
   include/limine.h        vendored from the Limine protocol repo
   core/                   kmain, panic, kprintf
   arch/x86_64/            GDT, IDT, interrupt stubs, port I/O, CPU helpers
+  arch/aarch64/           the same for 64-bit ARM (M44): vectors, page table format, GICv3, timer, PSCI
   mm/                     physical + virtual memory, heap
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
   fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
@@ -160,7 +161,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M42a | Planned | Bluetooth: core and HID | From *Later*. USB HCI transport (on xHCI's bulk and interrupt endpoints), the HCI core, L2CAP, SMP pairing with Secure Simple Pairing and stored link keys (`/var/lib/bluetooth`, root only), then HID over Bluetooth into `/dev/input`; a Bluetooth page in Settings (scan, pair, forget) and a panel icon. Tested with a real dongle passed through to QEMU (`-device usb-host`), since QEMU no longer emulates one | A Bluetooth mouse and keyboard pair from Settings, work after a reboot without pairing again, and can be forgotten **Skipped: needs real hardware.** QEMU emulates no Bluetooth controller, so the HCI transport, L2CAP, pairing and HID can only be built and tested with a real USB dongle passed through (`-device usb-host`); not done here |
 | M42b | Planned | Bluetooth: audio | From *Later*. A2DP sink support for headphones: AVDTP, the SBC codec (mandatory; AAC and others left out), and a soundd output that sends the mix to the headset, chosen in Settings' output device list; volume through AVRCP | DOOM's sound plays through Bluetooth headphones and the panel volume changes it **Skipped: needs real hardware** (M42a's dongle, and headphones) |
 | M43 | Done | Printing | From *Later*. Driverless printing only, not CUPS: IPP Everywhere and AirPrint printers take PDF or PWG raster over IPP on port 631, so a small IPP client (`lp`, `lpstat`) and a print dialog in libvui cover most printers in use; printers found through DNS-SD (a small mDNS responder and browser) or typed as `ipp://`; PDF made by a small writer for text and images (MuPDF from M35d for documents). CUPS with cups-filters and Ghostscript only if a needed printer is not driverless | Edit and the image viewer print to `ippeveprinter` running on the host (reached through QEMU's network), and `lpstat` lists the job until it is done **As built:** `user/ipp.h` is the IPP client (Print-Job, Get-Jobs over HTTP, a printer is an `ipp://` URI, the default `$PRINTER` or `/etc/printer`); `lp` and `lpstat` use it, and `user/pdf.h` makes the PDF: text in Courier on A4 pages, or one picture fitted to a page. libvui has `vui_print_dialog`; Edit's File > Print… and the image viewer's Ctrl+P print through it (`--print PRINTER FILE` does the same without a window). make test's printer is `tools/ipp-printer.py` at 10.0.2.101:631 (a guestfwd), not `ippeveprinter` (the host has no CUPS and no root to install it); `tools/check-pdf.py` checks the PDFs it got. **Discovery:** `lpfind` (`user/mdns.h`) asks 224.0.0.251 one-shot DNS-SD questions for `_ipp._tcp` from an ordinary port, so the answers come to it alone and no multicast group is needed; the firewall lets answers from port 5353 in after such a question. Printers that take PDF are listed in the print dialog. Tested against a responder on the loopback, not a real printer. **Left:** `ipps://`, and PDFs beyond ASCII text and plain pictures |
-| M44 | Partly done | aarch64 port | From *Later*. The kernel is already split under `kernel/arch/x86_64`: add `kernel/arch/aarch64` (exception levels and vectors, GICv3, the generic timer, PSCI for SMP, the MMU with 4 KiB pages), UEFI boot through Limine as now, ACPI through uACPI (QEMU `virt` and servers) with a device-tree path left for boards, PCIe virtio as on x86; mlibc sysdeps for aarch64; ports cross-built by the same recipes with a second target. Target QEMU `virt` first; a real board (Raspberry Pi 4/5 with UEFI firmware, or an ARM laptop) only after | `make ARCH=aarch64 test` boots in QEMU `virt` with UEFI and passes the same tests as on x86_64; then the desktop session starts **As built (part 1):** `kernel/arch/aarch64` is a kernel of its own for now: it boots on QEMU `virt` through UEFI firmware and Limine's `BOOTAA64.EFI` (base revision 6, which Limine 12 needs on aarch64), maps the first GiB of physical space as device memory at an L0 slot Limine leaves empty, prints on the PL011 UART, takes exceptions through its own vectors (on a stack of its own: Limine leaves SP_EL1 pointing nowhere), and counts the generic timer's interrupts through GICv3. `aarch64.mk` builds it and `make test-aarch64` boots it and checks the log; `make test` runs that when an aarch64 QEMU is installed. **Left:** building `kernel/core` and the rest for aarch64 (the MMU and scheduler behind an arch layer, PSCI for SMP, ACPI through uACPI instead of fixed addresses), mlibc sysdeps, ports with a second target, the desktop; a real board after QEMU |
+| M44 | Partly done | aarch64 port | From *Later*. The kernel is already split under `kernel/arch/x86_64`: add `kernel/arch/aarch64` (exception levels and vectors, GICv3, the generic timer, PSCI for SMP, the MMU with 4 KiB pages), UEFI boot through Limine as now, ACPI through uACPI (QEMU `virt` and servers) with a device-tree path left for boards, PCIe virtio as on x86; mlibc sysdeps for aarch64; ports cross-built by the same recipes with a second target. Target QEMU `virt` first; a real board (Raspberry Pi 4/5 with UEFI firmware, or an ARM laptop) only after | `make ARCH=aarch64 test` boots in QEMU `virt` with UEFI and passes the same tests as on x86_64; then the desktop session starts **As built:** `make ARCH=aarch64 build/aarch64/vel-os.img` builds the whole system for aarch64 from the same sources: the shared kernel over `kernel/arch/aarch64`, mlibc, every program of `user/` with the desktop, and the ports in `aarch64.mk`'s list (dash, toybox, e2fsprogs, dropbear, git, vim, SDL2 and more). `make test-aarch64` boots it on QEMU `virt` and runs groups of `/bin/test`; `make run-aarch64` opens it in a window. See "How M44 works". **Left:** the C++ ports (LLVM and what is built on it: Qt, NetSurf's libraries, ninja, cmake) and Python and Perl, whose recipes name x86_64; `/dev/kvm`; Linux programs; device trees (ACPI only) and GICv2, so no Raspberry Pi yet; a real machine has not been tried |
 | M45a | Done | Kernel: POSIX gaps | Shortcuts that programs will hit next (§10): close-on-exec everywhere (`O_CLOEXEC`, `FD_CLOEXEC`, `SOCK_CLOEXEC`, `accept4`; today every fd leaks into every program started, setuid ones too, `socket.c:83`); job control (stopped processes, `SIGTSTP`/`SIGCONT`/`SIGTTIN`, Ctrl-Z, `fg`/`bg` in dash, `tty.c:95` and `process.c:1072`); `SIGSEGV` and `SIGBUS` delivered to handlers (`idt.c:124`, needed by V8 in M34b-0) and `-EFAULT` from syscalls through an exception table (`idt.c:156`); `SA_SIGINFO` with a `ucontext_t`; `SIGPIPE` on sockets; `O_NONBLOCK` on every file; `fcntl` record locks; supplementary groups and `setgroups`; `MSG_PEEK` and `SOCK_DGRAM` on AF_UNIX; `SA_RESTART` (read, write, waitpid, open, accept, recv/send, ioctl and lock waits go on after the handler; libuv in cmake relies on it) | `make test` checks that an fd opened without `O_CLOEXEC` is not seen after `execve` of a setuid program when it is closed-on-exec; `sleep 100`, Ctrl-Z, `bg`, `fg` works in the terminal; a program catches its own `SIGSEGV` and goes on |
 | M45b | Done (numbers left) | Kernel: memory and speed | Measure first with a small profiler (timer-interrupt sampling of RIP per CPU into `/proc/profile`, symbolized with the table from M30a), then: a slab allocator for the kernel heap (`heap.c:12`, first-fit O(n)); ELF pages mapped from the page cache on first touch instead of read at `execve` (`elf.c:72`); 2 MiB pages for the direct map and big mappings (`vmm.c:110`); bootloader memory reclaimed (`pmm.c:57`); page-cache eviction under pressure and an OOM killer that picks the biggest user process instead of failing the allocation that happened to come last; IRQs spread over CPUs (`apic.c:315`); shared anonymous memory (`MAP_SHARED` with `MAP_ANONYMOUS`, `shm_open`, SysV `shmget`; today only `SYS_SHM`, `uspace.c:294`), which PostgreSQL, Wine, QEMU and Steam need. All of it is in; the before-and-after boot and `make -j` times were not written down (the profiler is there for when they matter) | Boot-to-desktop time and a `make -j` of the kernel on VEL OS are written down before and after; a program that allocates past RAM is killed while the desktop keeps working |
 | M45c | Done | Filesystems: journal and tmpfs | ext2 survives a power cut only through M29's `e2fsck`: add ext3/ext4's journal (jbd2 format, metadata journalling; replay at mount), then extents and 64-bit block numbers so images made by today's `mkfs.ext4` mount read-write; `tmpfs` for `/tmp` and `/run`; exFAT for USB sticks and SD cards (read-write) | A test cuts the power (QEMU killed) in the middle of a write loop and the next boot mounts cleanly without a full check; an image made by Linux `mkfs.ext4` with default options mounts read-write and Linux's `e2fsck -f` finds it clean afterwards **As built:** jbd2 metadata journal with replay at mount (`make test-powercut`), each commit waiting for the write-back block cache (M26c) between its steps, and ext3's orphan list for files unlinked while open; ext4 extents, 64-bit, checksums and flex_bg read-write (kernel/fs/ext2.c); tmpfs on `/tmp` and `/run`; exFAT read-write (kernel/fs/exfat.c, `tools/mkexfat.py` makes and checks test images; with exfatprogs' `mkfs.exfat` and `fsck.exfat` on PATH, `tools/fs-test-disk.sh` makes the exFAT partition with `mkfs.exfat` and has `fsck.exfat` check it too, both clean on 2026-12-15 with exfatprogs 1.2.9); a third test disk with an ext4 and an exFAT partition, auto-mounted under `/media`. readdir keeps its place while entries are removed (rm -rf) on ext2, FAT, exFAT and tmpfs |
@@ -442,7 +443,7 @@ Item 3 came after M24: until then one run queue behind one `sched_lock` served e
 M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting to the power-off path.
 
 - **uACPI** 7.0.0 is vendored in `lib/uacpi` (unmodified; `VERSION` says where from) and built
-  with the kernel. `arch/x86_64/uacpi_port.c` is its kernel API and the only file that includes
+  with the kernel. `drivers/uacpi_port.c` is its kernel API and the only file that includes
   it. Tables map at their HHDM address and are never unmapped; PCI config space goes through
   `pci_config()` (ECAM, present devices or not); semaphores are wait queues (timed waits yield
   in a loop); deferred work (GPE methods, Notify) runs in order on one `acpi-work` thread.
@@ -1555,7 +1556,7 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   the Installer there repairs the main system. On it, as on the live system, administrators need no password: whoever sits
   there can change the disk anyway.
 - **OEM mode** makes no account: the first start is the Welcome assistant (M61b).
-- **The firmware's boot menu** gets an entry "VEL OS" through UEFI runtime services: `kernel/arch/x86_64/efi.c` calls them in an
+- **The firmware's boot menu** gets an entry "VEL OS" through UEFI runtime services: `kernel/drivers/efi.c` calls them in an
   address space of their own, `SYS_EFIVAR` is for root only, and `efiboot` lists, reorders and deletes the entries.
 - A computer started in BIOS mode is refused before anything is erased (Limine puts `fw=BIOS` on the command line): the
   installed disk starts with UEFI only.
@@ -1875,10 +1876,28 @@ With Limine, the kernel sees the same environment on both. Differences that stil
   (`access_ptr` in `target/i386/tcg/access.c`: `size1 - len` wraps around). Real processors are fine. The crash line
   shows the code the kernel reads; wm starts another panel when it crashes.
 
+### How M44 works
+
+- **One kernel, two CPUs.** What depends on the CPU is behind the headers in `kernel/arch/<cpu>/arch/` (`cpu.h`, `trap.h`, `frame.h`,
+  `pte.h`, `percpu.h`, `switch.h`, `fpu.h`, `smp.h`), which shared code includes as `"arch/x.h"`. Both offer the same functions:
+  `irqchip_init`, `irq_msi_message`, `page_table_load`, `frame_call_handler`, `machine_off`. The rest of the kernel has a few
+  `#ifdef __x86_64__` (32-bit programs, AES-NI, port I/O).
+- **Page tables.** `vmm.c` keeps its x86 flags; `pte_leaf()` adds what ARM needs in software-defined and spare bits when an entry is
+  written. ARM has two roots: the kernel's (TTBR1) is the same on every CPU, a program's (TTBR0) is all its address space holds. The
+  hardware sets no accessed bit on these CPUs: the first touch faults and `vmm_user_touched()` sets it. A TLB entry is dropped on every
+  CPU by one instruction, so there are no shootdown interrupts. New code pages are flushed out of the data cache (`code_sync`).
+- **Interrupts.** GICv3, found through the MADT. PCI devices' MSIs go through the ITS as LPIs, or their lines are used when there is
+  none. The generic timer fires once at each deadline, as the TSC deadline timer does on x86.
+- **System calls** have the same numbers and structures as on x86_64 (`svc #0`, number in x8). Where Linux's ABI differs by CPU
+  (`O_DIRECTORY`, `O_NOFOLLOW`, `struct epoll_event`, the signal frame, ptrace's registers) `core/syscall.h` follows it.
+- **The screen.** The firmware of QEMU's `virt` draws through virtio-gpu itself and has no framebuffer to hand over, so the
+  driver makes one (`make_framebuffer`), and the console starts then.
+- **The clock** is read with the firmware's `GetTime`; the serial console is where ACPI's SPCR table says.
+
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-05: 123 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-24: 307 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -1888,56 +1907,56 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vcluster.c:14` | no search for machines on the network, the line is carried by hand; when mDNS answers for this machine |
 | `kernel/arch/x86_64/kvm.c:8` | no VT-x: it could not be tried here; when it runs on Intel hardware |
 | `kernel/arch/x86_64/kvm.c:9` | a guest's breakpoints don't stop it, and no task switches; when a guest needs them |
-| `kernel/arch/x86_64/kvm.c:1297` | taking one memory slot away maps all of them anew; when a guest's devices move their memory often |
+| `kernel/arch/x86_64/kvm.c:327` | taking one memory slot away maps all of them anew; when a guest's devices move their memory often |
 | `kernel/arch/x86_64/kvm.c:1350` | the dirty log says every page was written; when a guest's screen updates too slowly |
 | `kernel/drivers/mirror.c` | a write goes to one disk after the other, so it takes as long as both; a full copy after a power cut, whatever was written then (no map of what changed); an unreadable sector on the only full disk ends the copy; a disk that never answers holds it up |
 | `kernel/arch/x86_64/apic.c:174` | xAPIC (MMIO) only; firmware that leaves x2APIC on needs the MSR interface |
-| `kernel/arch/x86_64/apic.c:336` | IRQs are spread over CPUs round robin, not by load (no irqbalance); pin busy devices to CPUs if it matters |
-| `kernel/arch/x86_64/idt.c:194` | a file's read or write into the user's buffer that faults outside any area can't fail back to the call (only explicit user copies have the exception table), so it gets a page of its own and the process is killed |
-| `kernel/arch/x86_64/idt.h:23` | handlers get no argument, so a driver with several devices looks them up by irq; add a void * when one needs it |
+| `kernel/arch/x86_64/apic.c:337` | IRQs are spread over CPUs round robin, not by load (no irqbalance); pin busy devices to CPUs if it matters |
+| `kernel/arch/x86_64/idt.c:181` | a file's read or write into the user's buffer that faults outside any area can't fail back to the call (only explicit user copies have the exception table), so it gets a page of its own and the process is killed |
+| `kernel/arch/x86_64/arch/trap.h:38` | handlers get no argument, so a driver with several devices looks them up by irq; add a void * when one needs it |
 | `kernel/arch/x86_64/percpu.c:70` | without RDRAND this is the timestamp counter through splitmix64, which an attacker can guess; seed a real generator (RTC, interrupt timing) if that matters |
-| `kernel/arch/x86_64/uacpi_port.c:180` | one ACPI interrupt (the SCI, an ISA IRQ) is all uACPI asks for on PCs; a table when there are more |
-| `kernel/arch/x86_64/uacpi_port.c:200` | the IOAPIC uses ISA defaults (edge, active high) unless the MADT overrides the IRQ; the SCI is level/active low, and firmware (QEMU too) gives it an override |
-| `kernel/arch/x86_64/uacpi_port.c:259` | GPE work should run on CPU 0 (firmware SMI bugs); the worker runs wherever it is scheduled |
-| `kernel/arch/x86_64/uacpi_port.c:366` | only the first root bridge's _PRT, so only bus 0 (pci.c swizzles devices behind bridges onto it); a second host bridge needs its own, like pci.c's scan |
+| `kernel/drivers/uacpi_port.c:189` | one ACPI interrupt (the SCI, an ISA IRQ) is all uACPI asks for on PCs; a table when there are more |
+| `kernel/drivers/uacpi_port.c:209` | the IOAPIC uses ISA defaults (edge, active high) unless the MADT overrides the IRQ; the SCI is level/active low, and firmware (QEMU too) gives it an override |
+| `kernel/drivers/uacpi_port.c:268` | GPE work should run on CPU 0 (firmware SMI bugs); the worker runs wherever it is scheduled |
+| `kernel/drivers/uacpi_port.c:375` | only the first root bridge's _PRT, so only bus 0 (pci.c swizzles devices behind bridges onto it); a second host bridge needs its own, like pci.c's scan |
 | `kernel/arch/x86_64/usermode.S:22` | no protection against an NMI or machine check right here, before swapgs. |
 
 ### Processes, scheduler and syscalls
 
 | Where | Shortcut |
 |---|---|
-| `kernel/core/elf.c:125` | a program's file written in place (not renamed, as vpkg does) while it runs changes the pages it has not touched yet; ETXTBSY on opening it for writing if that bites |
-| `kernel/core/process.c:476` | polls each tick; only kmain waits this way, for init |
-| `kernel/core/process.c:782` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
-| `kernel/core/process.c:828` | tgkill reaches only the caller's own threads; add others' when a program needs it |
-| `kernel/core/process.c:1381` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
-| `kernel/core/process.c:1399` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
+| `kernel/core/elf.c:133` | a program's file written in place (not renamed, as vpkg does) while it runs changes the pages it has not touched yet; ETXTBSY on opening it for writing if that bites |
+| `kernel/core/process.c:611` | polls each tick; only kmain waits this way, for init |
+| `kernel/core/process.c:1148` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
+| `kernel/core/process.c:1200` | tgkill reaches only the caller's own threads; add others' when a program needs it |
+| `kernel/core/process.c:2522` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
+| `kernel/core/process.c:2540` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
 | `kernel/core/process.h:52` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
-| `kernel/core/sched.c:115` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
-| `kernel/core/sched.c:120` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
+| `kernel/core/sched.c:121` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
+| `kernel/core/sched.c:126` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
 | `kernel/core/spinlock.c:14` | LOCK_ANY locks taken in both orders (ABBA) aren't caught; give subsystem locks levels of their own when that bites |
-| `kernel/core/syscall.c:812` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
-| `kernel/core/syscall.c:906` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
-| `kernel/core/syscall.c:751` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
-| `kernel/core/syscall.h:533` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
-| `kernel/core/syscall.c:1177` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
-| `kernel/core/syscall.c:1249` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
+| `kernel/core/syscall.c:958` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
+| `kernel/core/syscall.c:1055` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
+| `kernel/core/syscall.c:896` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
+| `kernel/core/syscall.h:623` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
+| `kernel/core/syscall.c:1333` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
+| `kernel/core/syscall.c:1389` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
 | `kernel/core/elf.h:30` | a static Linux program that doesn't say so (Go's) counts as one only under `/compat/linux` |
-| `kernel/core/process.c:333` | a process with a system call filter can't start Linux programs; judge both sets of numbers when a sandbox needs them |
-| `kernel/core/sched.c:189` | users take turns on each cpu, with equal shares; add weights and run times when they should differ |
-| `kernel/core/linux.c:106` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
-| `kernel/core/linux.c:205` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
-| `kernel/core/linux.c:423` | setresuid and setresgid do only what VEL OS's own calls can |
-| `kernel/core/linux.c:559` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
-| `kernel/core/linux.c:1050` | a robust mutex whose owner died stays locked |
-| `kernel/core/linux.c:678` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
-| `kernel/core/linux.c:743` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
-| `kernel/core/linux.c:898` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
+| `kernel/core/process.c:328` | a process with a system call filter can't start Linux programs; judge both sets of numbers when a sandbox needs them |
+| `kernel/core/sched.c:225` | users take turns on each cpu, with equal shares; add weights and run times when they should differ |
+| `kernel/core/linux.c:107` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
+| `kernel/core/linux.c:206` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
+| `kernel/core/linux.c:425` | setresuid and setresgid do only what VEL OS's own calls can |
+| `kernel/core/linux.c:561` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
+| `kernel/core/linux.c:1070` | a robust mutex whose owner died stays locked |
+| `kernel/core/linux.c:680` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
+| `kernel/core/linux.c:750` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
+| `kernel/core/linux.c:908` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
 | `kernel/core/linux32.c:56` | a 32-bit program's old time calls wrap after 2038, as on Linux |
 | `kernel/core/linux32.c:392` | set_thread_area: data segments only (an old DOS emulator or Wine's 16-bit part needs code) |
 | `kernel/core/linux32.c:514` | System V semaphores and message queues are missing |
-| `kernel/core/process.c:1678` | a 32-bit signal handler can't look at the x87 and SSE registers |
-| `kernel/core/process.c:1768` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
+| `kernel/core/process.c:1695` | a 32-bit signal handler can't look at the x87 and SSE registers |
+| `kernel/core/process.c:1785` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
 
 ### Memory
 
@@ -1945,54 +1964,52 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 |---|---|
 | `kernel/mm/heap.c:16` | one lock for the slabs and the big blocks, and slab pages never go back; per-cpu caches and freeing empty slabs if a profile or a long uptime shows the need |
 | `kernel/core/profile.c:3` | the profiler samples only on timer interrupts (one-shot: slice ends and sleepers' deadlines), so idle CPUs are barely sampled and short paths between ticks can be missed |
-| `kernel/mm/pmm.c:191` | reclaiming bootloader memory would also free ACPI tables that firmware put in boot services memory (UEFI says they don't go there); keep the ranges uACPI maps if a machine shows otherwise |
-| `kernel/mm/pmm.c:185` | two cpus can both pass the check; the reserve absorbs that |
-| `kernel/mm/uspace.c:153` | a failed write-back of a MAP_SHARED page is lost (munmap can't report it); msync would |
-| `kernel/mm/uspace.c:320` | ignores the address hint |
-| `kernel/mm/vmm.c:445` | emptied page tables stay until the process exits |
-| `kernel/mm/swap.c:17` | one swap device; a list with priorities when somebody has two |
-| `kernel/mm/swap.c:76` | swap reads one page a fault; its neighbours too when a slow disk matters |
-| `kernel/mm/swap.c:184` | a machine that does nothing but swap goes on slowly until swap is full |
-| `kernel/mm/uspace.c:219` | a failing swap disk looks like no memory |
-| `kernel/mm/vmm.c:567` | pages shared since a fork stay in memory |
+| `kernel/mm/pmm.c:212` | reclaiming bootloader memory would also free ACPI tables that firmware put in boot services memory (UEFI says they don't go there); keep the ranges uACPI maps if a machine shows otherwise |
+| `kernel/mm/pmm.c:206` | two cpus can both pass the check; the reserve absorbs that |
+| `kernel/mm/uspace.c:482` | ignores the address hint |
+| `kernel/mm/vmm.c:509` | emptied page tables stay until the process exits |
+| `kernel/mm/swap.c:20` | one swap device; a list with priorities when somebody has two |
+| `kernel/mm/swap.c:196` | swap reads one page a fault; its neighbours too when a slow disk matters |
+| `kernel/mm/swap.c:311` | a machine that does nothing but swap goes on slowly until swap is full |
+| `kernel/mm/uspace.c:226` | a failing swap disk looks like no memory |
+| `kernel/mm/vmm.c:599` | pages shared since a fork stay in memory |
 
 ### Storage and block layer
 
 | Where | Shortcut |
 |---|---|
-| `kernel/drivers/ahci.c:194` | a 32-bit-only HBA panics if the pages land above 4 GiB; add a low-memory allocator then |
-| `kernel/drivers/ahci.c:217` | the port stays in ports[] and its pages allocated |
-| `kernel/drivers/ahci.c:249` | no BIOS/OS handoff (BOHC); firmware that keeps the HBA needs it on real hardware |
+| `kernel/drivers/ahci.c:249` | a 32-bit-only HBA panics if the pages land above 4 GiB; add a low-memory allocator then |
+| `kernel/drivers/ahci.c:272` | the port stays in ports[] and its pages allocated |
+| `kernel/drivers/ahci.c:304` | no BIOS/OS handoff (BOHC); firmware that keeps the HBA needs it on real hardware |
 | `kernel/drivers/block.c:23` | pages are mostly empty with 512-byte sectors |
-| `kernel/drivers/block.c:264` | a failed write keeps the entries dirty and is retried at the next flush forever; report it to the filesystem if a disk ever fails that way |
-| `kernel/drivers/block.c:288` | a run of dirty entries that finds no page for the coalesced write goes one sector at a time |
-| `kernel/drivers/block.c:362` | no timeout; a device that never answers hangs its caller (make test's timeout catches it) |
-| `kernel/drivers/block.c:433` | the backup header at the end of the disk is never read |
-| `kernel/drivers/nvme.c:238` | stays in ctrls[] with its pages and irq; the controller is left idle |
-| `kernel/drivers/nvme.c:252` | any queue pages already allocated stay allocated |
+| `kernel/drivers/block.c:317` | a failed write keeps the entries dirty and is retried at the next flush forever; report it to the filesystem if a disk ever fails that way |
+| `kernel/drivers/block.c:425` | no timeout; a device that never answers hangs its caller (make test's timeout catches it) |
+| `kernel/drivers/block.c:509` | the backup header at the end of the disk is never read |
+| `kernel/drivers/nvme.c:279` | stays in ctrls[] with its pages and irq; the controller is left idle |
+| `kernel/drivers/nvme.c:293` | any queue pages already allocated stay allocated |
 | `kernel/drivers/usb_storage.c:14` | no reset recovery; a stalled endpoint ends the device's use until reboot |
-| `kernel/drivers/usb_storage.c:126` | names stop making sense past usb9 |
-| `kernel/drivers/usb_storage.c:134` | endpoints already configured stay configured |
-| `kernel/drivers/virtio_blk.c:120` | the pages and irq stay allocated |
+| `kernel/drivers/usb_storage.c:136` | names stop making sense past usb9 |
+| `kernel/drivers/usb_storage.c:144` | endpoints already configured stay configured |
+| `kernel/drivers/virtio_blk.c:133` | the pages and irq stay allocated |
 | `kernel/lib/aes.h:8` | AES without AES-NI uses table lookups, which leak through cache timing: only for local disks |
 
 ### USB, input and terminals
 
 | Where | Shortcut |
 |---|---|
-| `kernel/drivers/keyboard.c:66` | arrows, alt etc. ignored; handle when the shell needs them |
+| `kernel/arch/x86_64/keyboard.c:66` | arrows, alt etc. ignored; handle when the shell needs them |
 | `kernel/drivers/pty.c:62` | a pty's echo that doesn't fit the master's output ring is dropped |
 | `kernel/drivers/pty.c:121` | what the master writes that doesn't fit the slave's input ring is dropped |
 | `kernel/drivers/tty.c:195` | VMIN above 1 is taken as 1 and VTIME is only a timeout for the first byte (VMIN 0); count bytes and the time between them if a program needs it |
 | `kernel/drivers/usb_hid.c:16` | no key repeat here (wm repeats keys for its clients), no caps lock or keypad; add them when the shell needs them |
 | `kernel/drivers/usb_hid.c:148` | scaled to screen pixels: Linux says the range by ioctl, which we lack |
 | `kernel/drivers/usb_hid.c:159` | devices with report IDs (several reports) are refused; parse them when one needs it |
-| `kernel/drivers/xhci.c:552` | an unclaimed device keeps its slot and pages |
-| `kernel/drivers/xhci.c:556` | the slot stays enabled, with its rings and contexts |
-| `kernel/drivers/xhci.c:561` | the class driver isn't told (a disk stays in the block device list, failing every request; the structs it holds are kept); tell the drivers when one needs it |
-| `kernel/drivers/xhci.c:861` | our pages may be above 4 GiB |
-| `kernel/drivers/xhci.c:928` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
-| `kernel/drivers/xhci.c:957` | pages already allocated stay allocated |
+| `kernel/drivers/xhci.c:573` | an unclaimed device keeps its slot and pages |
+| `kernel/drivers/xhci.c:577` | the slot stays enabled, with its rings and contexts |
+| `kernel/drivers/xhci.c:582` | the class driver isn't told (a disk stays in the block device list, failing every request; the structs it holds are kept); tell the drivers when one needs it |
+| `kernel/drivers/xhci.c:883` | our pages may be above 4 GiB |
+| `kernel/drivers/xhci.c:950` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
+| `kernel/drivers/xhci.c:979` | pages already allocated stay allocated |
 | `kernel/drivers/usb_net.c:15` | USB Ethernet is CDC-ECM only: no RNDIS (phone tethering), no NCM |
 
 ### PCI, timers, display, sound and network cards
@@ -2002,65 +2019,64 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/drivers/watchdog.c:10` | sees a dead kernel, not a dead service (vsvc restarts those) |
 | `kernel/drivers/console.c:82` | flanterm doesn't say which rows it drew |
 | `kernel/drivers/e1000e.c:234` | the pages and the struct stay allocated |
-| `kernel/drivers/hda.c:18` | no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M29 laptops (the comment in the code ends here) |
-| `kernel/drivers/hda.c:165` | an entry marking a range of nodes is taken as the single node it names |
-| `kernel/drivers/hda.c:297` | stays claimed if the probe fails |
+| `kernel/drivers/hda.c:19` | no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M29 laptops (the comment in the code ends here) |
+| `kernel/drivers/hda.c:166` | an entry marking a range of nodes is taken as the single node it names |
+| `kernel/drivers/hda.c:298` | stays claimed if the probe fails |
 | `kernel/drivers/pci.c:108` | scans only from the first bus of each segment, so a second host bridge's root bus is missed; fine on QEMU and PCs with one |
 | `kernel/drivers/pci.c:160` | no legacy port 0xCF8 access; every PCIe machine (and QEMU q35) has an MCFG |
-| `kernel/drivers/pci.c:309` | a line shared by two devices would need a list of handlers per irq; refused |
-| `kernel/drivers/pci.c:341` | the irq stays allocated; nothing gives irqs back yet |
-| `kernel/drivers/rtc.c:86` | the CMOS clock itself isn't written, so the next boot starts from its old time again; write it back when machines without network time need it |
-| `kernel/drivers/timer.c:55` | without an HPET the clock stays at tick resolution; calibrate against the PIT when a machine needs it |
-| `kernel/drivers/timer.c:67` | a 32-bit HPET counter wraps after ~40 s at QEMU's 100 MHz, far longer than this loop |
-| `kernel/drivers/timer.c:86` | a TSC that is not invariant changes speed with CPU power states, and TSCs are assumed in sync across CPUs; both hold on QEMU and modern PCs |
-| `kernel/drivers/timer.c:107` | one-shot (tickless) needs the TSC clock (an HPET); without one every cpu ticks and sleeps round up to a tick |
-| `kernel/drivers/virtio_gpu.c:306` | the page and irq stay allocated |
-| `kernel/drivers/virtio_net.c:79` | assumes the device finishes sends in order (QEMU does, at once), so a slot is free once fewer than QSIZE are outstanding; track free descriptors if a device reorders |
-| `kernel/drivers/virtio_net.c:134` | the pages, the struct and the irq stay allocated |
+| `kernel/drivers/pci.c:311` | a line shared by two devices would need a list of handlers per irq; refused |
+| `kernel/drivers/pci.c:343` | the irq stays allocated; nothing gives irqs back yet |
+| `kernel/drivers/rtc.c:33` | the CMOS clock itself isn't written, so the next boot starts from its old time again; write it back when machines without network time need it |
+| `kernel/arch/x86_64/timer.c:55` | without an HPET the clock stays at tick resolution; calibrate against the PIT when a machine needs it |
+| `kernel/arch/x86_64/timer.c:67` | a 32-bit HPET counter wraps after ~40 s at QEMU's 100 MHz, far longer than this loop |
+| `kernel/arch/x86_64/timer.c:86` | a TSC that is not invariant changes speed with CPU power states, and TSCs are assumed in sync across CPUs; both hold on QEMU and modern PCs |
+| `kernel/arch/x86_64/timer.c:107` | one-shot (tickless) needs the TSC clock (an HPET); without one every cpu ticks and sleeps round up to a tick |
+| `kernel/drivers/virtio_gpu.c:321` | the page and irq stay allocated |
+| `kernel/drivers/virtio_net.c:100` | assumes the device finishes sends in order (QEMU does, at once), so a slot is free once fewer than QSIZE are outstanding; track free descriptors if a device reorders |
+| `kernel/drivers/virtio_net.c:155` | the pages, the struct and the irq stay allocated |
 | `kernel/drivers/virtio_snd.c:141` | the pages and irq stay allocated, and a second card can't bind |
 
 ### Filesystems and files
 
 | Where | Shortcut |
 |---|---|
-| `kernel/fs/ext2.c:180` | the journal: every operation is its own transaction, written at the journal's start and checkpointed at once, waiting for the disk three times; one bigger than a descriptor block commits in parts. Batch transactions when metadata writes get slow; one transaction per operation when a cut between parts matters |
+| `kernel/fs/ext2.c:182` | the journal: every operation is its own transaction, written at the journal's start and checkpointed at once, waiting for the disk three times; one bigger than a descriptor block commits in parts. Batch transactions when metadata writes get slow; one transaction per operation when a cut between parts matters |
 | `kernel/fs/tmpfs.c:36` | one lock for every tmpfs, held while copying to or from the caller: a write from a mapping of a not-yet-touched tmpfs file would wait for itself. Copy through a kernel buffer when a program does that |
-| `kernel/fs/ext2.c:371` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
-| `kernel/fs/ext2.c:1683` | devices and fifos are listed but can't be opened; add them when a program needs one |
-| `kernel/fs/ext2.c:1703` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
-| `kernel/fs/ext2.c:2344` | leaks the half-made fs; only a broken disk gets here |
-| `kernel/fs/ext2.c:1007` | ext4: writing into a preallocated (unwritten) extent zeroes all of it (up to 128 MiB) instead of splitting it |
-| `kernel/fs/ext2.c:1054` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
-| `kernel/fs/exfat.c:983` | exFAT: the allocation bitmap must be one run of clusters (mkfs.exfat and Windows make it so) |
-| `kernel/core/kernel.c:262` | every partition of the other disks is mounted at boot on /media, owned by root; M53c's devices daemon mounts them for the console's user |
-| `kernel/core/syscall.c:1676` | two threads installing system call filters at once may lose one; filter before starting threads |
-| `kernel/fs/fat.c:370` | no times for stat |
-| `kernel/fs/fat.c:557` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
-| `kernel/fs/fat.c:777` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
-| `kernel/fs/file.c:269` | devices ignore the access mode (a read-only /dev/null can be written) |
-| `kernel/fs/file.c:324` | stops at a NUL byte in the data; fine for text |
+| `kernel/fs/ext2.c:373` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
+| `kernel/fs/ext2.c:1975` | devices and fifos are listed but can't be opened; add them when a program needs one |
+| `kernel/fs/ext2.c:1995` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
+| `kernel/fs/ext2.c:2668` | leaks the half-made fs; only a broken disk gets here |
+| `kernel/fs/ext2.c:1009` | ext4: writing into a preallocated (unwritten) extent zeroes all of it (up to 128 MiB) instead of splitting it |
+| `kernel/fs/ext2.c:1056` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
+| `kernel/fs/exfat.c:1001` | exFAT: the allocation bitmap must be one run of clusters (mkfs.exfat and Windows make it so) |
+| `kernel/core/kernel.c:329` | every partition of the other disks is mounted at boot on /media, owned by root; M53c's devices daemon mounts them for the console's user |
+| `kernel/core/syscall.c:1864` | two threads installing system call filters at once may lose one; filter before starting threads |
+| `kernel/fs/fat.c:389` | no times for stat |
+| `kernel/fs/fat.c:576` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
+| `kernel/fs/fat.c:796` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
+| `kernel/fs/file.c:342` | devices ignore the access mode (a read-only /dev/null can be written) |
+| `kernel/fs/file.c:397` | stops at a NUL byte in the data; fine for text |
 | `kernel/fs/epoll.c:41` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
-| `kernel/net/net.c:322` | a port in TIME_WAIT is reused for IPv4 only |
+| `kernel/net/net.c:325` | a port in TIME_WAIT is reused for IPv4 only |
 | `kernel/net/nat.h:10` | NAT has no fragments and passes no ICMP errors on |
 | `kernel/mm/swap.c:44` | what is in the compressed pool stays until somebody wants it, so once it is full new pages go to the disk though older ones lie idle |
 | `kernel/core/kcov.c:11` | coverage of one thread at a time |
-| `kernel/fs/pcache.c:25` | one lock for every file's page cache (not held while a page is read in), so lookups in different files contend for it; give each vnode a lock if that shows |
-| `kernel/fs/pcache.c:152` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
-| `kernel/fs/procfs.c:133` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
-| `kernel/fs/procfs.c:189` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
-| `kernel/fs/rlock.c:22` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
-| `kernel/fs/rlock.c:112` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
+| `kernel/fs/pcache.c:26` | one lock for every file's page cache (not held while a page is read in), so lookups in different files contend for it; give each vnode a lock if that shows |
+| `kernel/fs/pcache.c:180` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
+| `kernel/fs/procfs.c:153` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
+| `kernel/fs/procfs.c:263` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
+| `kernel/fs/rlock.c:25` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
+| `kernel/fs/rlock.c:115` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
 | `kernel/fs/sysvshm.c:29` | SysV shm: a fixed table of 128 segments and one lock |
-| `kernel/fs/vfs.c:190` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
-| `kernel/fs/vfs.h:101` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
+| `kernel/fs/vfs.c:367` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
+| `kernel/fs/vfs.h:137` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
 
 ### Networking
 
 | Where | Shortcut |
 |---|---|
-| `kernel/net/firewall.c:30` | connections are remembered in a table by hash with no chains: two busy ones in the same place push each other out |
-| `kernel/net/net.c:248` | link state is not watched; a card is assumed plugged in |
-| `kernel/net/socket.c:350` | with sockets among them, other files are only looked at between slices |
+| `kernel/net/firewall.c:32` | connections are remembered in a table by hash with no chains: two busy ones in the same place push each other out |
+| `kernel/net/net.c:395` | link state is not watched; a card is assumed plugged in |
 | `kernel/net/unix.c:300` | AF_UNIX: no autobind (an abstract name) at listen; bind first |
 | `kernel/net/unix.c:379` | a full backlog refuses at once instead of waiting for room |
 
@@ -2068,34 +2084,26 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `user/vinstall.c:301` | hard links become separate files |
-| `user/vpart.c:151` | partitions do not shrink or move |
+| `user/vinstall.c:515` | hard links become separate files |
 | `user/crashd.c:14` | one crash at a time: two at once may mix their frames |
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
-| `root/etc/vsvc/ntpdate:2` | a fixed wait for DHCP; ask the kernel whether a card is configured if 5 s is too short |
-| `user/mlibc/sysdeps.cpp:242` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
-| `user/mlibc/sysdeps.cpp:214` | AT_SYMLINK_NOFOLLOW is ignored by fchmodat too (a symlink's target changes mode) |
-| `user/mlibc/sysdeps.cpp:270` | the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow |
-| `user/mlibc/sysdeps.cpp:659` | AT_EACCESS is ignored (the real ids are checked) |
-| `user/mlibc/sysdeps.cpp:700` | AT_SYMLINK_FOLLOW is ignored: a hard link to a symlink links the symlink |
-| `user/mlibc/sysdeps.cpp:750` | no resource accounting; wait4 callers get the struct unchanged |
-| `user/mlibc/sysdeps.cpp:783` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
-| `user/mlibc/sysdeps.cpp:170` | the *at calls use the path a directory was opened by (SYS_FDPATH): one renamed while open leaves the old path; real kernel *at calls if a program depends on that |
-| `user/mlibc/sysdeps.cpp:804` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
-| `user/mlibc/sysdeps.cpp:790` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
-| `ports/toybox/compat/sys/syscall.h:1` | toybox's raw `syscall()`, inotify, extended attributes and `sysinfo` are stubs that fail (ENOSYS, ENOTSUP): the commands that need them (`inotifyd`, `getfattr`, `free`) are left out of the build. Real ones come with M50a's inotify |
+| `user/mlibc/sysdeps.cpp:258` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
+| `user/mlibc/sysdeps.cpp:230` | AT_SYMLINK_NOFOLLOW is ignored by fchmodat too (a symlink's target changes mode) |
+| `user/mlibc/sysdeps.cpp:286` | the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow |
+| `user/mlibc/sysdeps.cpp:720` | AT_EACCESS is ignored (the real ids are checked) |
+| `user/mlibc/sysdeps.cpp:761` | AT_SYMLINK_FOLLOW is ignored: a hard link to a symlink links the symlink |
+| `user/mlibc/sysdeps.cpp:828` | no resource accounting; wait4 callers get the struct unchanged |
+| `user/mlibc/sysdeps.cpp:861` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
+| `user/mlibc/sysdeps.cpp:186` | the *at calls use the path a directory was opened by (SYS_FDPATH): one renamed while open leaves the old path; real kernel *at calls if a program depends on that |
+| `user/mlibc/sysdeps.cpp:882` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
+| `user/mlibc/sysdeps.cpp:868` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
 | `kernel/arch/x86_64/percpu.c:37` | M46a: no KPTI, retpolines, IBRS or STIBP; the kernel trusts that whoever shares the cpu is the machine's owner |
 | `user/pdf.h:3` | M43: printed text is ASCII in Courier (other characters print as `?`) and pictures go uncompressed |
 | `kernel/fs/inotify.c:17` | inotify: no IN_DELETE_SELF, IN_MOVE_SELF or IN_UNMOUNT; truncates and writes through a mapping are not reported; a watch follows its path, not the file |
-| `kernel/arch/aarch64/start.c:9` | M44: the aarch64 kernel has its own printf and QEMU `virt`'s fixed device addresses; the shared kernel and ACPI/device tree come in part 2 |
-| `kernel/core/syscall.c:81` | M38b: absolute symlinks and directories opened before `pivot_root` lead out of the new root |
-| `user/vsvc.c:509` | M53b: a service file edited in place keeps its old settings until vsvc restarts |
-| `user/crashd.c:4` | M53c: a crash report is the kernel's line (the fault and where it happened), no backtrace (M62) |
-| `user/indexd.c:4` | M53d: the search index has file names only, not the text in documents |
+| `kernel/core/syscall.c:62` | M38b: absolute symlinks and directories opened before `pivot_root` lead out of the new root |
+| `user/vsvc.c:553` | M53b: a service file edited in place keeps its old settings until vsvc restarts |
 | `user/backup.c:8` | M53d: restore is a command, not the file manager's; no setup window for the disk and the timer |
 | `tools/velapp:9` | M54a: no `ports/` template, and the store does not install bundles |
-| `user/velrun.c:5` | M54c: network is the only permission enforced, and refusing it refuses AF_UNIX sockets too; no powerbox |
-| `user/appupdate.c:6` | M54c: no badge in the panel for a waiting update |
 | `user/init.c` | M55a: soundd mixes every session, those in the background too; Restart in the vel menu does not wait for other users' sessions |
 | `user/seat.h` | M55a: a user's services belong to their first session and stop with it, even if another one goes on |
 | `user/keyringd.c` | M53c: keys are in ordinary memory and could reach the swap partition (M65: `mlock`) |
@@ -2105,44 +2113,155 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `ports/qt/velos/velos.cpp` | M64: Qt's roles are said in English |
 | `user/sudo.c:9` | M46b: sudo's five minutes are keyed by the session id, which a later boot may hand out again (the uptime clock makes a stale stamp unlikely to pass) |
 | `user/auth.h:136` | M46b: `/etc/sudoers` understands only `ALL`; a line that names commands is ignored |
-| `user/vui/vui.c:32` | fixed tables of 16 timers and 8 watched descriptors; `vui_timer` and `vui_watch_fd` fail when full |
-| `user/vui/vui.c:231` | a failed allocation aborts: a toolkit that can't allocate can't draw |
-| `user/vui/vui.c:758` | one dirty rectangle, the union of everything invalidated; a list of rectangles if a window often changes in far apart places |
-| `user/vui/vui.c:1864` | the textbox has no undo, and the mouse selects by dragging only (no word or line selection) |
+| `user/vui/vui.c:36` | fixed tables of 16 timers and 8 watched descriptors; `vui_timer` and `vui_watch_fd` fail when full |
+| `user/vui/vui.c:258` | a failed allocation aborts: a toolkit that can't allocate can't draw |
+| `user/vui/vui.c:785` | one dirty rectangle, the union of everything invalidated; a list of rectangles if a window often changes in far apart places |
+| `user/vui/vui.c:1968` | the textbox has no undo, and the mouse selects by dragging only (no word or line selection) |
 | `user/layout.h:7` | caps lock changes only a-z (and ASCII-looking letters), AltGr has a few symbols per layout, the Russian layout has none; add more when someone needs them |
-| `user/vui/vui.c:303` | M39a: libvui's text has no kerning across font changes, a line's direction from its first strong character, a layout cache keyed on the text (64 lines), and a caret in right-to-left text where the logical prefix ends; no emoji font |
+| `user/vui/vui.c:330` | M39a: libvui's text has no kerning across font changes, a line's direction from its first strong character, a layout cache keyed on the text (64 lines), and a caret in right-to-left text where the logical prefix ends; no emoji font |
 | `user/linux.c:6` | Linux programs: no pointer lock (3D games), no drag and drop between programs, no pointer pictures of their own |
-| `user/linux.c:890` | the display server reads the scale once, at the session's first Linux program |
 | `user/linux.c:1129` | full screen is maximized, under the panel |
 | `user/linux.c:1957` | the screen reader can't read Linux programs (no AT-SPI bus) |
 | `user/xwm.h:411` | X11 text above 64 KiB is not copied |
 | `user/pulsed.c:10` | Linux programs' sound is about 100 ms late |
 | `user/pulsed.c:11` | no recording, no stored samples, no notices of volume changes |
-| `user/bwrap.c:4` | the bubblewrap stand-in isolates nothing |
-| `user/wm.c:35` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
+| `user/wm.c:36` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
 | `ports/qt/velos/velos.cpp:5` | M41: Qt windows have no drag and drop, cursor shapes or HiDPI scale, popups open where wm puts them (at the pointer), and global positions are window-local (wm does not tell a window where it is) |
 | `user/ime.c:7` | M39b: the pinyin table is a small hand-written one of common syllables and words, nine candidates with no paging, not clickable; a full open table (libpinyin's, Unihan's readings) when someone types Chinese daily |
-| `user/vui/vui.c:3029` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
-| `kernel/drivers/virtio_gpu.c:19` | only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory); a bigger one needs a new framebuffer and a console that can move |
-| `user/wm.c:942` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
+| `user/vui/vui.c:3141` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
+| `kernel/drivers/virtio_gpu.c:20` | only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory); a bigger one needs a new framebuffer and a console that can move |
+| `user/wm.c:974` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
 | `user/passwd.c:5` | passwd takes no lock on `/etc/shadow` and `/etc/passwd`: two runs at once can lose one change. Add a lock file if several users change passwords at once |
-| `user/wm.c:47` | M37e: the pointer stays at 100 %, and SDL programs draw at 100 % in a window of the same size. Scale them when someone uses 200 % daily |
-| `kernel/fs/file.c:287` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
+| `user/wm.c:50` | M37e: the pointer stays at 100 %, and SDL programs draw at 100 % in a window of the same size. Scale them when someone uses 200 % daily |
+| `kernel/fs/file.c:360` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
 | `user/files.c:7` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept only until the folder changes. A cache in ~/.cache and a background queue when folders of photos get big |
 | `user/term.c:11` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
 | `user/edit.c:6` | M37d: the Editor does not wrap lines, keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
 | `user/settings.c:6` | M37d: a section's rows are rebuilt on every change of section or search |
-| `user/settings.c:557` | the output device row lists the one card the kernel drives; list them when soundd has more |
-| `user/vsvc.c:255` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
-| `user/vsvc.c:651` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
+| `user/settings.c:585` | the output device row lists the one card the kernel drives; list them when soundd has more |
+| `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
+| `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:67` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:15` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:1884` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `user/test.c:1990` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
-| `user/vui/vui.c:1612` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
-| `kernel/drivers/virtio_gpu.c:283` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
+| `user/vui/vui.c:1716` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
+| `kernel/drivers/virtio_gpu.c:284` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
+
+### Added since the tables above were made
+
+| Where | Shortcut |
+|---|---|
+| `aarch64.mk:8` | the desktop, a shell and the tools; the other ports' recipes still say x86_64 |
+| `boot/vboot.c:14` | any error reading or writing the ESP is ignored: Limine starts regardless, so a bug here cannot stop the machine booting. |
+| `kernel/arch/aarch64/arch/cpu.h:52` | no PAN, so a stray kernel pointer into user memory is not caught as SMAP does; set PSTATE.PAN outside these two on cpus that have it (ARMv8.1) |
+| `kernel/arch/aarch64/arch/pte.h:14` | a writable page counts as written, so msync writes more than it must |
+| `kernel/arch/aarch64/irq.c:18` | GICv3 only (QEMU's gic-version=3, servers since 2015); a Raspberry Pi 4's GICv2 needs its own few functions |
+| `kernel/arch/aarch64/irq.c:83` | every message goes to the first cpu; a collection per cpu (and LPI tables for each) spreads them |
+| `kernel/arch/aarch64/irq.c:136` | an ITS without two-level tables needs a big table in one piece |
+| `kernel/arch/aarch64/irq.c:173` | the PCI requester's number is taken for the ITS's device number, as on every machine whose IORT maps them 1:1 |
+| `kernel/arch/aarch64/irq.c:288` | the first one only |
+| `kernel/arch/aarch64/percpu.c:21` | no ASIDs, so every switch of address space empties the TLB of the user's entries; number them when it shows |
+| `kernel/arch/aarch64/percpu.c:69` | without RNDR this is the counter through splitmix64, which an attacker can guess; take the firmware's random numbers (EFI_RNG_PROTOCOL) or virtio-rng's when such a machine matters |
+| `kernel/arch/aarch64/rtc.c:5` | the firmware's clock is taken as UTC, and there is none without UEFI |
+| `kernel/arch/aarch64/smp.c:78` | an ordinary interrupt, so a cpu stuck with them off goes on; the GIC's pseudo-NMIs reach those too |
+| `kernel/arch/aarch64/smp.c:109` | device interrupts stay on the first cpu (irq.c) |
+| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
+| `kernel/arch/x86_64/kvm.c:731` | a page that isn't there loses it |
+| `kernel/arch/x86_64/kvm.c:941` | NMIs aren't held back until its IRET; when a guest gets many |
+| `kernel/arch/x86_64/kvm.c:1011` | pages a fork made copy-on-write part from the guest's; when a VM's program forks |
+| `kernel/arch/x86_64/kvm.c:1297` | also the other slots; only this one's entries when a guest's devices move their memory often |
+| `kernel/core/kprintf.c:199` | a counted loop, about a second per 300 million turns on a 3 GHz cpu; the timer is off in a panic |
+| `kernel/core/process.c:325` | linux.c knows x86_64's system call numbers only |
+| `kernel/core/process.c:1072` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
+| `kernel/core/process.c:1226` | the registers of an exiting thread read as zeros |
+| `kernel/core/process.c:1270` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
+| `kernel/core/process.c:1912` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
+| `kernel/core/process.c:2162` | whole register sets only (Linux copies part of one) |
+| `kernel/core/process.c:2219` | no debug registers, so no hardware watchpoints |
+| `kernel/core/process.c:2360` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
+| `kernel/core/syscall.c:1220` | AF_UNIX sockets take and ignore options |
+| `kernel/drivers/mirror.c:175` | one after the other, so a write takes as long as both; at the same time when that is too slow |
+| `kernel/drivers/mirror.c:248` | one unreadable sector ends the copy; skip it when a disk like that has to be saved |
+| `kernel/fs/epoll.c:253` | no epoll inside epoll |
+| `kernel/fs/epoll.c:392` | a full counter never blocks the writer |
+| `kernel/fs/pcache.h:26` | a file renamed since shows its old path; names in the filesystem if that misleads someone |
+| `kernel/fs/vfs.c:106` | for the moment until a busy one is back in the table, paths under it lead to the directory it covers |
+| `kernel/fs/vfs.c:125` | m.path stays allocated: a mount made at boot has a constant there |
+| `kernel/lib/aes.c:207` | aarch64's AES instructions are not used yet |
+| `kernel/mm/uspace.c:18` | the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow |
+| `kernel/mm/uspace.c:654` | future areas are not counted against the limit; when users share a machine that swaps |
+| `kernel/net/net.c:118` | IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot) |
+| `ports/netsurf/velos.patch:241` | all of the text or nothing; part of it, if the address bar ever selects one |
+| `ports/netsurf/velos.patch:513` | more windows open, but get no tab until others close |
+| `ports/qt/velos/velos.cpp:83` | the roles are in English; a catalogue in the Qt programs when one of ours is written with Qt |
+| `ports/toybox/compat/sys/syscall.h:1` | toybox makes two system calls by number (renameat2, copy_file_range); VEL OS has neither, so both fail with ENOSYS and toybox takes its portable path |
+| `tools/aarch64-test.sh:7` | not the groups that need ports this image lacks (Qt, NetSurf, clang, Python...) or make test's network |
+| `tools/iso.sh:39` | the ISO itself starts only with Secure Boot off |
+| `user/bwrap.c:4` | the program sees every file the user can read, not just the ones named here, and a seccomp filter is left out; give it a root of its own when bind mounts exist |
+| `user/disks.c:5` | no exFAT (VEL OS has no mkfs for it) and no shrinking, as vpart |
+| `user/diskuse.c:94` | a text bar, 20 steps |
+| `user/doctext.c:5` | no PDF (its text needs a PDF library), the first 256 KiB of different words, and files of up to 16 MiB |
+| `user/efiboot.h:103` | Boot0000 to Boot00FF; firmware counts up from 0 |
+| `user/files.c:3` | names with spaces cannot be passed on (wm's spawn splits at spaces); no copy or move; delete is the trash (Actions). M37f: places on the left (home, its usual folders, the trash, the whole disk), and Grid shows the folder as tiles, an image's tile its thumbnail. Thumbnails come from /bin/thumb, a child process under a system call filter, so a bad image only loses its own thumbnail. files --selftest DIR checks the thumbnails and places (make test). |
+| `user/files.c:386` | files only, not folders |
+| `user/indexd.c:5` | all of it is kept in memory and written again at a change, 64 MiB of words at most; a database when homes get bigger |
+| `user/init.c:109` | soundd mixes every session, those in the background too |
+| `user/init.c:309` | Restart in the vel menu does not wait for other users' sessions; the greeter's does ask |
+| `user/linux.c:890` | the scale stays that of the login: windows already open are laid out by it |
+| `user/linux.c:1212` | the box around everything added; holes are not kept |
+| `user/linux.c:1294` | a subsurface's changes show at once, not with its parent's next commit |
+| `user/linux.c:1537` | an open popup changes its size, not its place |
+| `user/mlibc/sysdeps.cpp:910` | checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it |
+| `user/mlibc/sysdeps.cpp:959` | madvise is only a hint and DONTNEED/FREE do not give the pages back |
+| `user/mlibc/sysdeps.cpp:973` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
+| `user/mlibc/sysdeps.cpp:981` | only time is counted, all of it as user time; count the kernel's apart when a profile needs it |
+| `user/mlibc/sysdeps.cpp:1013` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
+| `user/mlibc/sysdeps.cpp:1098` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
+| `user/netconf.c:4` | no way to ask which cards there are (cat /proc/net/status), and the setting is lost at reboot. |
+| `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
+| `user/pdf.h:85` | at most 512 pages |
+| `user/png.h:2` | the image data is a zlib stream of stored (uncompressed) blocks, so a file is as big as the raw pixels (3 bytes each); compress it (zlib is a port) when the files matter. |
+| `user/pulsed.c:646` | a chunk half sent to soundd makes this fail; the program asks again or keeps the old rate |
+| `user/rdp.h:6` | lossless bitmaps, no RemoteFX or H.264: fine on a local network, slow for moving pictures over a thin line; one monitor; 32-bit colour only |
+| `user/rfb.h:5` | the clipboard is Latin-1, RFB's own; other characters become '?' (the Extended Clipboard encoding has UTF-8) |
+| `user/seat.h:73` | they belong to the user's first session and stop with it, even if another one goes on |
+| `user/settings.c:91` | nothing remembers the choice across a reboot |
+| `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
+| `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
+| `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
+| `user/test.c:6465` | 8 bytes sent at once come at once |
+| `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
+| `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
+| `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
+| `user/velrt/object.c:20` | destroy releases fields recursively, so freeing a very long linked list can overflow the C stack; queue objects to free in a loop if that shows up |
+| `user/velrt/velrt.h:42` | refcounts are not atomic; make them atomic when velOS user programs get threads |
+| `user/velrun.c:8` | a file dropped on such an app, and one a dialog's file refers to, stay closed; and an app can't replace a picked file by renaming a new one over it. No microphone or camera permission: sound is there for every app, when a driver for a camera comes |
+| `user/view.c:273` | nearest-neighbour scaling to at most 640x480, no zoom or pan |
+| `user/vinstall.c:6` | UEFI machines only |
+| `user/vncd.c:8` | one viewer per session (a second connection takes it over); a session belongs to the protocol it began with |
+| `user/vncd.c:338` | Restart and Shut down in the vel menu only log out here; others may be using the machine |
+| `user/vpart.c:256` | no shrinking and no moving: both can lose files; make a new partition and copy instead |
+| `user/vui/vui.c:163` | Czech's rule and English's (Hebrew's too) are built in; read Plural-Forms when a language needs another |
+| `user/vui/vui.c:3109` | the blocked window is not raised over the dialog; it just does nothing |
+| `user/vui/vui.c:3368` | separate from the text clipboard (copying one doesn't clear the other), at most 16 Mpixels |
+| `user/vui/vui.c:3421` | nothing clears the others, no limit on size, and the text and image calls above keep their own files |
+| `user/vui/vui.c:3564` | wm's spawn splits its command at spaces, so a path with one can't be opened |
+| `user/vui/vui.c:3629` | not freed (a few bytes per question) |
+| `user/vui/vui.c:3726` | not freed (a few bytes per print) |
+| `user/vui/vui.c:3790` | the first 512 entries |
+| `user/vui/vui.c:3955` | the state is not freed when the dialog closes (a few hundred bytes), and it is not modal: the window it was opened from still takes input |
+| `user/vui/vui.c:4431` | strings only (a file's path, some text), at most 4 KiB, and anyone who can read the user's files sees it |
+| `user/vui/vui.c:4674` | the whole window is laid out and drawn again, not just the area |
+| `user/vui/vui.c:4699` | one line |
+| `user/vui/vui.c:4951` | the item is not freed, and only the first 32 go to the panel M37b: the items also go to wm, which shows them in the panel while the window has the keys |
+| `user/vui/vui.h:247` | the blocked windows are not raised over the dialog. |
+| `user/vupdate.c:24` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
+| `user/wm.c:377` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
+| `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
+| `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 
 ## 11. Suggested additions
 

@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/acpi.h"
+#include "drivers/acpi.h"
 #include "core/kprintf.h"
 #include "lib/string.h"
 #include "mm/vmm.h"

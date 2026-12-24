@@ -1,11 +1,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/fpu.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/smp.h"
+#include "arch/cpu.h"
+#include "arch/fpu.h"
+#include "arch/percpu.h"
+#include "arch/switch.h"
+#include "arch/smp.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
@@ -20,11 +20,12 @@
 // of a stack faults on the guard page and the double fault handler panics (sched_is_stack_guard).
 #define STACKS_START 0xffffe00000000000ULL
 #define STACK_SLOT (PAGE_SIZE + STACK_SIZE)
-#define MSR_FS_BASE 0xC0000100
+#ifdef __x86_64__
 #define MSR_KERNEL_GS_BASE 0xC0000102 // the user's gs base while we are in the kernel
+#endif
 
 struct thread {
-    uint64_t rsp;           // saved stack pointer while the thread is not running
+    uint64_t rsp;           // (sp) saved stack pointer while the thread is not running
     struct thread *next;    // next thread in the run queue or the zombie list
     const char *name;
     bool dead;
@@ -48,6 +49,7 @@ struct thread {
     struct fpu_state fpu;  // user x87/SSE registers while the thread is switched out
 };
 
+#ifdef __x86_64__
 // the registers still hold the user's: the kernel doesn't use them, but for gs, whose selector it leaves alone
 static void save_segs(struct thread_segs *s)
 {
@@ -79,13 +81,15 @@ static void load_segs(struct cpu *cpu, const struct thread *t)
         wrmsr(MSR_KERNEL_GS_BASE, 0);
 }
 
+#else // no other cpu we run on has segments
+static void save_segs(struct thread_segs *s) { (void)s; }
+static void load_segs(struct cpu *cpu, const struct thread *t) { (void)cpu, (void)t; }
+#endif
+
 struct thread_user *thread_user(struct thread *t)
 {
     return &t->user;
 }
-
-void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
-void thread_trampoline(void);                             // switch.S
 
 // One run queue per CPU, each behind its own lock. A CPU runs its own queue round robin; when it
 // is empty it takes a thread from another CPU's queue (only with spin_trylock, so two CPUs never
@@ -284,17 +288,7 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
     *t = (struct thread){ .name = name, .uid = UINT32_MAX, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = stack_alloc() };
     t->fpu = fpu_default;
 
-    // Build the stack switch_context expects: RFLAGS, 6 saved registers, then the return address.
-    uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
-    *--sp = (uint64_t)thread_trampoline; // switch_context "returns" here
-    *--sp = 0;                           // rbp
-    *--sp = 0;                           // rbx
-    *--sp = (uint64_t)entry;             // r12
-    *--sp = (uint64_t)arg;               // r13
-    *--sp = 0;                           // r14
-    *--sp = 0;                           // r15
-    *--sp = 0x2;                         // rflags: interrupts off (thread_trampoline turns them on), AC clear
-    t->rsp = (uint64_t)sp;
+    t->rsp = switch_first_stack((uint8_t *)t->stack + STACK_SIZE, entry, arg);
     return t;
 }
 
@@ -302,10 +296,10 @@ void sched_idle(void)
 {
     for (;;) {
         // a thread that an interrupt woke on this cpu, which may not get a reschedule IPI (before
-        // smp_init) nor, tickless, a timer interrupt (M26b). sti; hlt: no interrupt slips in between
+        // smp_init) nor, tickless, a timer interrupt (M26b). No interrupt slips in between
         cli();
         schedule();
-        __asm__ volatile ("sti; hlt");
+        irq_wait();
     }
 }
 
@@ -325,7 +319,7 @@ void sched_init(void)
     boot_thread.running = true;
     for (uint32_t i = 0; i < MAX_CPUS; i++)
         rqs[i].lock = (spinlock_t)SPINLOCK_INIT_LEVEL(LOCK_RUNQ);
-    cpu->current = &boot_thread;
+    cpu_set_current(cpu, &boot_thread);
     cpu->idle = thread_alloc("idle", idle_loop, NULL, 0);   // never in the queue
     cpu->idle->cpu = cpu->id;
     __atomic_fetch_or(&online_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
@@ -341,7 +335,7 @@ void sched_init_ap(void)
     struct cpu *cpu = this_cpu();
     t->cpu = cpu->id;
     t->running = true;
-    cpu->current = t;
+    cpu_set_current(cpu, t);
     cpu->idle = t;
 
     __atomic_fetch_or(&idle_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
@@ -500,17 +494,19 @@ static void schedule_locked(void)
 
     fpu_save(&old->fpu);
     fpu_restore(&next->fpu);
+    if (TLS_SET_BY_USER)
+        old->fs_base = tls_get();
     if (old->segs.compat)
         save_segs(&old->segs);
     if (old->segs.compat || next->segs.compat)
         load_segs(cpu, next);
     else if (next->fs_base != old->fs_base)
-        wrmsr(MSR_FS_BASE, next->fs_base);
-    cpu->current = next;
+        tls_set(next->fs_base);
+    cpu_set_current(cpu, next);
     if (next->stack != NULL)
-        gdt_set_kernel_stack((uint64_t)next->stack + STACK_SIZE);
+        cpu_set_kernel_stack((uint64_t)next->stack + STACK_SIZE);
     if (next->cr3 != old->cr3)
-        __asm__ volatile ("mov %0, %%cr3" : : "r"(next->cr3) : "memory");
+        page_table_load(next->cr3);
 
     switch_context(&old->rsp, next->rsp);
 
@@ -570,7 +566,7 @@ void thread_set_cr3(uint64_t cr3)
 {
     uint64_t flags = irq_save(); // stay on this cpu while cr3 and the field disagree
     cpu_current()->cr3 = cr3;
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    page_table_load(cr3);
     irq_restore(flags);
 }
 
@@ -712,13 +708,13 @@ void thread_set_fs_base(uint64_t base)
 {
     uint64_t flags = irq_save(); // the field and the msr must agree when we're switched out
     cpu_current()->fs_base = base;
-    wrmsr(MSR_FS_BASE, base);
+    tls_set(base);
     irq_restore(flags);
 }
 
 uint64_t thread_fs_base(void)
 {
-    return cpu_current()->fs_base;
+    return TLS_SET_BY_USER ? tls_get() : cpu_current()->fs_base;
 }
 
 void mutex_lock(struct mutex *m)

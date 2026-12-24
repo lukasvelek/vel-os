@@ -3,12 +3,12 @@
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/sched.h"
-#include "arch/x86_64/efi.h"
-#include "arch/x86_64/kvm.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/acpi.h"
+#include "drivers/efi.h"
+#include "arch/kvm.h"
+#include "arch/cpu.h"
+#include "arch/frame.h"
+#include "arch/trap.h"
+#include "drivers/acpi.h"
 #include "drivers/block.h"
 #include "drivers/rtc.h"
 #include "drivers/timer.h"
@@ -36,27 +36,6 @@
 
 _Static_assert(SYS_STAT_FILE == VFS_FILE && SYS_STAT_DIR == VFS_DIR, "dirent types are passed through");
 _Static_assert(sizeof(((struct sys_dirent *)0)->name) == VFS_NAME_MAX + 1, "dirent names are passed through");
-
-#define MSR_EFER    0xC0000080
-#define MSR_STAR    0xC0000081
-#define MSR_LSTAR   0xC0000082
-#define MSR_CSTAR   0xC0000083
-#define MSR_SFMASK  0xC0000084
-
-void syscall_entry(void); // usermode.S
-void syscall_entry32(void); // usermode.S
-
-void syscall_init(void)
-{
-    wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1); // sce: enable syscall/sysret
-    // syscall loads cs = 0x08, ss = 0x10. We return with iretq, so the sysret half
-    // (user selectors) is only filled in for completeness.
-    wrmsr(MSR_STAR, ((uint64_t)(GDT_USER_DATA - 8) << 48) | ((uint64_t)GDT_KERNEL_CODE << 32));
-    wrmsr(MSR_LSTAR, (uint64_t)syscall_entry);
-    wrmsr(MSR_CSTAR, (uint64_t)syscall_entry32); // 32-bit code on an AMD processor: it must not land at address 0
-    wrmsr(MSR_SFMASK, 0x40700); // clear tf, if, df and ac on entry (a user's ac would turn SMAP off)
-}
-
 
 // ---- user memory ----
 
@@ -2005,7 +1984,7 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_KILL:        result = process_kill(a1, (int)a2); break;
         case SYS_SIGACTION:   result = sys_sigaction(a1, a2, a3); break;
         case SYS_SIGPROCMASK: result = sys_sigprocmask(a1, a2, a3); break;
-        case SYS_SIGRETURN:   process_sigreturn(f); result = f->rax; break; // keeps the restored rax
+        case SYS_SIGRETURN:   process_sigreturn(f); result = (int64_t)f->FRAME_RET; break; // keeps the restored one
         case SYS_GETPID:      result = thread_current_process()->pid; break;
         case SYS_GETPPID:     result = process_getppid(); break;
         case SYS_SETPGID:     result = process_setpgid(a1, a2); break;
@@ -2102,27 +2081,29 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
 void syscall_dispatch(struct interrupt_frame *f)
 {
     struct thread_user *thread = thread_user(thread_current());
-    thread->orig_rax = (int64_t)f->rax;
+    uint64_t a[6];
+    frame_args(f, a); // before a result can take the place of the first (aarch64)
+    thread->orig_rax = (int64_t)f->FRAME_NR;
     __atomic_store_n(&thread->npins, 0, __ATOMIC_RELEASE);
     if (thread->tracer != NULL)
     {
-        f->rax = (uint64_t)-ENOSYS; // what a tracer sees at entry, as on Linux
+        f->FRAME_RET = (uint64_t)-ENOSYS; // what a tracer sees at entry, as on Linux
         process_trace_syscall(f);
-        f->rax = (uint64_t)thread->orig_rax; // it may have changed the call; the filter below judges what it is now
+        frame_args(f, a);
+        f->FRAME_NR = (uint64_t)thread->orig_rax; // it may have changed the call; the filter below judges what it is now
     }
-    uint64_t a1 = f->rdi, a2 = f->rsi, a3 = f->rdx, a4 = f->r10, a5 = f->r8, a6 = f->r9;
-    uint64_t syscall_nr = f->rax;
+    uint64_t syscall_nr = f->FRAME_NR;
 
     struct sysfilter *filter = __atomic_load_n(&thread_current_process()->filter, __ATOMIC_ACQUIRE);
     uint32_t action;
-    if (filter != NULL && !filter_allows(filter, f->rax, a2, &action))
+    if (filter != NULL && !filter_allows(filter, syscall_nr, a[1], &action))
     {
         if (action == SYS_FILTER_KILL)
         {
-            kprintf("[%s killed: system call %lu is not allowed by its filter]\n", thread_current_name(), f->rax);
+            kprintf("[%s killed: system call %lu is not allowed by its filter]\n", thread_current_name(), syscall_nr);
             process_exit(W_SIGNALED(SIGSYS));
         }
-        f->rax = (uint64_t)-EPERM;
+        f->FRAME_RET = (uint64_t)-EPERM;
         process_trace_syscall(f);
         signal_deliver(f);
         thread->orig_rax = -1;
@@ -2131,12 +2112,12 @@ void syscall_dispatch(struct interrupt_frame *f)
 
     bool linux_abi = thread_current_process()->mem.linux_abi; // before the call: execve may change it
     bool compat = thread_current_process()->mem.compat;
-    int64_t result = compat != (f->cs == (GDT_USER_CODE32 | 3)) ? -ENOSYS // int 0x80 in a 64-bit program, syscall in a 32-bit one
-                   : compat ? syscall_linux32(f) : linux_abi ? syscall_linux(f) : syscall_native(f, f->rax, a1, a2, a3, a4, a5, a6);
-    f->rax = compat ? (uint32_t)result : (uint64_t)result;
+    int64_t result = compat != frame_is_32bit(f) ? -ENOSYS // int 0x80 in a 64-bit program, syscall in a 32-bit one
+                   : compat ? syscall_linux32(f) : linux_abi ? syscall_linux(f) : syscall_native(f, syscall_nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+    f->FRAME_RET = compat ? (uint32_t)result : (uint64_t)result;
     process_trace_syscall(f);
     // as on Linux, a handler with SA_RESTART resumes these calls; poll, sleeps and futex waits say EINTR
-    uint64_t nr = f->rax == (compat ? (uint32_t)-EINTR : (uint64_t)-EINTR) ? (uint64_t)syscall_nr : UINT64_MAX;
+    uint64_t nr = f->FRAME_RET == (compat ? (uint32_t)-EINTR : (uint64_t)-EINTR) ? (uint64_t)syscall_nr : UINT64_MAX;
     bool restartable = nr == SYS_READ || nr == SYS_WRITE || nr == SYS_WAITPID || nr == SYS_OPEN || nr == SYS_ACCEPT
                        || nr == SYS_ACCEPT4 || nr == SYS_SENDTO || nr == SYS_RECVFROM || nr == SYS_SENDMSG
                        || nr == SYS_RECVMSG || nr == SYS_IOCTL || nr == SYS_FCNTL || nr == SYS_PREAD || nr == SYS_PWRITE

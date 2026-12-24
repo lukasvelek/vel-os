@@ -6,15 +6,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#define VELOS_LIBC
-#include <velos/syscall.h>
+#include "raw_syscall.h"
 
 static const uint8_t efi_global[16] = { 0x61, 0xDF, 0xE4, 0x8B, 0xCA, 0x93, 0xD2, 0x11, 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C };
 
 static long efi_call(long op, struct sys_efivar *v)
 {
-    long r;
-    __asm__ volatile ("syscall" : "=a"(r) : "a"(SYS_EFIVAR), "D"(op), "S"(v) : "rcx", "r11", "memory");
+    long r = RAW2(SYS_EFIVAR, op, v);
     if (r < 0)
         errno = (int)-r;
     return r < 0 ? -1 : r;

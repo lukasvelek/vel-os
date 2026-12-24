@@ -4,14 +4,12 @@
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "syscall.hpp"
 
 namespace {
 
 long call(long n, const char *path, long fd, const char *name, const void *value, size_t size, long flags) {
-	long ret;
-	register long r10 asm("r10") = (long)value, r8 asm("r8") = (long)size, r9 asm("r9") = flags;
-	asm volatile("syscall" : "=a"(ret) : "a"(n), "D"(path), "S"(fd), "d"(name), "r"(r10), "r"(r8), "r"(r9)
-	             : "rcx", "r11", "memory");
+	long ret = syscall6(n, (long)path, fd, (long)name, (long)value, (long)size, flags);
 	if (ret < 0) {
 		errno = (int)-ret;
 		return -1;

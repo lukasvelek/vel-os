@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 
 // layout must match the push order in isr.S (last pushed = first field)
 struct interrupt_frame {
@@ -9,11 +10,25 @@ struct interrupt_frame {
     uint64_t rip, cs, rflags, rsp, ss; // pushed by the CPU
 };
 
-void idt_init(void); // fills the IDT (shared by all CPUs) and loads it
+// what shared code calls the registers it needs of a frame (kernel/arch/aarch64/arch/trap.h has the same names)
+#define FRAME_PC  rip
+#define FRAME_SP  rsp
+#define FRAME_FP  rbp
+#define FRAME_NR  rax // a system call's number ...
+#define FRAME_RET rax // ... and its result
+
+// The interrupt controller. irqchip_init: BSP only, after acpi_init
+void irqchip_init(void);
+bool irq_route_pci(uint32_t gsi, int irq, bool level, bool active_low); // a PCI legacy interrupt line; false if nothing has it
+static inline bool irq_msi_available(void) { return true; }
+// what the PCI device with this bus/device/function writes, and where, to raise irq
+void irq_msi_message(uint32_t rid, int irq, uint64_t *addr, uint32_t *data);
+
+void trap_init(void); // fills the IDT (shared by all CPUs) and loads it
 void idt_load(void); // loads it on another CPU
 
 #define IRQ_BASE        32   // irq n arrives as vector irq_base + n
-#define IRQ_LAPIC_TIMER 16   // irqs 0-15 are the isa irqs (through the ioapic), 16 is the local apic timer
+#define IRQ_TIMER 16   // irqs 0-15 are the isa irqs (through the ioapic), 16 is the local apic timer
 #define IRQ_RESCHEDULE  17   // IPIs from other cpus
 #define IRQ_TLB_FLUSH   18
 #define IRQ_MSI_FIRST   19   // 19-50: handed out by irq_alloc() for MSI/MSI-X

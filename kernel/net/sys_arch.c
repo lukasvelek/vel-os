@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "lwip/sys.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/cpu.h"
+#include "arch/percpu.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "drivers/timer.h"

@@ -41,9 +41,7 @@ static void die(const char *what, const char *why)
 
 static long call2(long n, const char *a, const char *b)
 {
-    long r;
-    __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b) : "rcx", "r11", "memory");
-    return r;
+    return RAW2(n, a, b);
 }
 
 static void mount_on(const char *dev, const char *dir)

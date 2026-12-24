@@ -4,8 +4,8 @@
 #include "mm/swap.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/smp.h"
+#include "arch/cpu.h"
+#include "arch/smp.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
 #include "core/process.h"
@@ -21,16 +21,13 @@ static spinlock_t vmm_lock = SPINLOCK_INIT_LEVEL(LOCK_VMM);
 static uint64_t tables_made;    // by next_table, under vmm_lock
 static uint64_t kernel_tables;  // those of the kernel half, which are never freed
 
-#define PTE_HUGE (1ULL << 7)  // in a PD entry: a 2 MiB page, not a table (PTE_PAT's bit in a PT entry)
-#define PTE_HUGE_PAT (1ULL << 12) // a 2 MiB page's PAT bit
-
 // return the next-level table, creating it if needed; a 2 MiB page there (the direct map) becomes
 // a table of 512 small pages with the same mapping, so part of it can be mapped differently
 static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
 {
     if (!(table[index] & PTE_PRESENT))
     {
-        table[index] = pmm_alloc() | PTE_PRESENT | PTE_WRITE;
+        table[index] = pmm_alloc() | PTE_TABLE;
         tables_made++;
     }
     else if (table[index] & PTE_HUGE)
@@ -38,10 +35,10 @@ static uint64_t *next_table(uint64_t *table, size_t index, uint64_t flags)
         uint64_t big = table[index], small = pmm_alloc();
         tables_made++;
         uint64_t *t = PHYS_TO_VIRT(small);
-        uint64_t keep = (big & ~(PTE_ADDR | PTE_HUGE | PTE_HUGE_PAT)) | (big & PTE_HUGE_PAT ? PTE_PAT : 0);
+        uint64_t keep = pte_big_flags(big);
         for (int i = 0; i < 512; i++)
-            t[i] = ((big & PTE_ADDR & ~0x1FFFFFULL) + (uint64_t)i * PAGE_SIZE) | keep;
-        table[index] = small | PTE_PRESENT | PTE_WRITE; // the same pages: no TLB flush needed
+            t[i] = pte_leaf(((big & PTE_ADDR & ~0x1FFFFFULL) + (uint64_t)i * PAGE_SIZE) | keep, false);
+        table[index] = small | PTE_TABLE; // the same pages: no TLB flush needed
     }
     
     table[index] |= flags & PTE_USER;      // user pages need the user bit at every level
@@ -74,7 +71,7 @@ void vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags
 
     uint64_t *pte = &pt[(virt >> 12) & 0x1FF];
     uint64_t old = *pte;
-    *pte = (phys & PTE_ADDR) | flags | PTE_PRESENT;
+    *pte = pte_leaf((phys & PTE_ADDR) | flags | PTE_PRESENT, virt < USER_END);
 
     if ((old & PTE_PRESENT) && old != *pte)
         smp_tlb_shootdown(virt);   // a remap: other cpus may still use the old entry
@@ -132,7 +129,7 @@ static void map_range_big(uint64_t virt, uint64_t phys, uint64_t size, uint64_t 
         uint64_t *pdpt = next_table(pml4, ((virt + off) >> 39) & 0x1FF, flags);
         uint64_t *pd = next_table(pdpt, ((virt + off) >> 30) & 0x1FF, flags);
         kassert(!(pd[((virt + off) >> 21) & 0x1FF] & PTE_PRESENT)); // regions don't overlap
-        pd[((virt + off) >> 21) & 0x1FF] = (phys + off) | flags | PTE_PRESENT | PTE_HUGE;
+        pd[((virt + off) >> 21) & 0x1FF] = pte_big(phys + off, flags);
     }
     map_range(virt + off, phys + off, size - off, flags);
 }
@@ -186,11 +183,11 @@ void vmm_init(struct limine_memmap_response *memmap, struct limine_executable_ad
     // Give every kernel-half PML4 slot a table now. Address spaces copy these slots,
     // so kernel mappings added later (e.g. heap growth) show up in all of them.
     uint64_t *pml4 = PHYS_TO_VIRT(kernel_pml4);
-    for (int i = 256; i < 512; i++)
+    for (int i = KERNEL_ROOT_FIRST; i < 512; i++)
         if (!(pml4[i] & PTE_PRESENT))
-            pml4[i] = pmm_alloc() | PTE_PRESENT | PTE_WRITE;
+            pml4[i] = pmm_alloc() | PTE_TABLE;
 
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(kernel_pml4) : "memory");
+    page_table_load_kernel(kernel_pml4);
 }
 
 // for physical memory the hhdm skipped (mmio, firmware tables); never executable
@@ -214,7 +211,7 @@ uint64_t vmm_new_address_space(void)
     uint64_t *pml4 = PHYS_TO_VIRT(pml4_phys);
     uint64_t *kernel = PHYS_TO_VIRT(kernel_pml4);
 
-    for (int i = 256; i < 512; i++)
+    for (int i = KERNEL_ROOT_FIRST; KERNEL_ROOT_SHARED && i < 512; i++)
         pml4[i] = kernel[i];
 
     return pml4_phys;
@@ -269,9 +266,7 @@ void vmm_put_address_space(uint64_t pml4_phys)
 
 static uint64_t current_pml4(void)
 {
-    uint64_t cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-    return cr3 & PTE_ADDR;
+    return page_table_current() & PTE_ADDR;
 }
 
 // true if another thread of the current process may run on another cpu, with this address
@@ -313,7 +308,7 @@ static uint64_t fork_table(uint64_t *src, int level)
         }
 
         if ((e & PTE_WRITE) && !(e & PTE_SHARED))
-            e = (e & ~PTE_WRITE) | PTE_COW;
+            e = e & PTE_PRESENT ? pte_leaf((e & ~PTE_WRITE) | PTE_COW, true) : (e & ~PTE_WRITE) | PTE_COW;
         src[i] = e;
         dst[i] = e;
         if (e & PTE_PRESENT)
@@ -354,7 +349,7 @@ uint64_t vmm_fork_address_space(void)
     if (shared_address_space())
         smp_tlb_shootdown(SMP_TLB_ALL);
     else
-        __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+        page_table_load(cr3);
 
     spin_unlock_irqrestore(&vmm_lock, irq);
     return child;
@@ -389,6 +384,20 @@ uint64_t vmm_user_entry(uint64_t va)
     return e;
 }
 
+bool vmm_user_touched(uint64_t va)
+{
+    uint64_t irq = spin_lock_irqsave(&vmm_lock);
+    uint64_t *pte = va < USER_END ? user_leaf(va) : NULL;
+    bool ok = pte != NULL && (*pte & PTE_PRESENT) && !(*pte & PTE_ACCESSED);
+    if (ok)
+    {
+        *pte |= PTE_ACCESSED;
+        pte_sync();
+    }
+    spin_unlock_irqrestore(&vmm_lock, irq);
+    return ok;
+}
+
 int vmm_user_cow(uint64_t va)
 {
     int result = 0;
@@ -404,7 +413,7 @@ int vmm_user_cow(uint64_t va)
 
         if (pmm_refcount(old) == 1)
         {
-            *pte = old | flags; // everyone else already copied it: the page is ours
+            *pte = pte_leaf(old | flags, true); // everyone else already copied it: the page is ours
         }
         else
         {
@@ -416,7 +425,7 @@ int vmm_user_cow(uint64_t va)
             else
             {
                 memcpy(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(old), PAGE_SIZE);
-                *pte = copy | flags;
+                pte_replace(pte, va, pte_leaf(copy | flags, true));
                 pmm_free(old);
             }
         }
@@ -443,7 +452,7 @@ bool vmm_user_unshare(uint64_t va)
     {
         uint64_t old = *pte & PTE_ADDR;
         memcpy(PHYS_TO_VIRT(copy), PHYS_TO_VIRT(old), PAGE_SIZE);
-        *pte = copy | (*pte & ~PTE_ADDR); // as protected as before
+        pte_replace(pte, va, copy | (*pte & ~PTE_ADDR)); // as protected as before
         smp_tlb_shootdown(SMP_TLB_ALL); // threads of the process may run on other cpus
         pmm_free(old);
         used = true;
@@ -553,7 +562,8 @@ static void protect_leaf(uint64_t *pte, uint64_t va, uint64_t flags)
     // writable again: the page may be shared since a fork, so the first write goes through vmm_user_cow
     if (flags & PTE_WRITE)
         e |= *pte & PTE_SHARED ? PTE_WRITE : keep != 0 ? keep : PTE_COW;
-    *pte = e | (flags & (PTE_USER | PTE_NX));
+    e |= flags & (PTE_USER | PTE_NX);
+    *pte = e & PTE_PRESENT ? pte_leaf(e, true) : e;
     invlpg(va);
 }
 
@@ -633,7 +643,8 @@ bool vmm_swap_in(uint64_t va)
     }
     uint64_t irq = spin_lock_irqsave(&vmm_lock);
     // a fork's other half has the slot too: each reads its own copy, writable once the first write asks for it (PTE_COW)
-    *user_leaf(va) = page | (e & ~PTE_ADDR & ~PTE_SWAP) | PTE_PRESENT | PTE_ACCESSED;
+    *user_leaf(va) = pte_leaf(page | (e & ~PTE_ADDR & ~PTE_SWAP) | PTE_PRESENT | PTE_ACCESSED, true);
+    pte_sync();
     spin_unlock_irqrestore(&vmm_lock, irq);
     swap_slot_put(slot);
     return true;

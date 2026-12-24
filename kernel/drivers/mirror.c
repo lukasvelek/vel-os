@@ -9,7 +9,7 @@
 // went between the write to one and to the other, and the second gets a copy of the first.
 #include "drivers/mirror.h"
 #include "drivers/timer.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/cpu.h"
 #include "core/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include "arch/cpu.h"
 #include "drivers/pci.h"
 #include "drivers/audio.h"
 #include "drivers/timer.h"
@@ -107,7 +108,7 @@ static struct {
 #define SD32(o) (*(volatile uint32_t *)(hda.sd + (o)))
 // true once cond holds, false if it doesn't within ms; interrupts on
 #define WAIT(cond, ms) ({ uint64_t d_ = timer_ns() + (ms) * 1000000ull; bool ok_; \
-    while (!(ok_ = (cond)) && timer_ns() < d_) __asm__ volatile("pause"); ok_; })
+    while (!(ok_ = (cond)) && timer_ns() < d_) cpu_relax(); ok_; })
 
 // sends a verb to node nid of the codec in use and returns its response (0 after a timeout)
 static uint32_t cmd(unsigned nid, uint32_t verb)

@@ -7,11 +7,11 @@
 // VMRUN checks again (a bad one gives KVM_EXIT_FAIL_ENTRY); every interrupt ends the run.
 // shortcut: no VT-x: this machine's QEMU can't imitate it, so it could not be tried; when it runs on Intel hardware
 // shortcut: guest breakpoints (DR0-7) are kept but don't stop it, and no task switches; when a guest needs them
-#include "arch/x86_64/kvm.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/fpu.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/smp.h"
+#include "arch/kvm.h"
+#include "arch/cpu.h"
+#include "arch/fpu.h"
+#include "arch/percpu.h"
+#include "arch/smp.h"
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/syscall.h"

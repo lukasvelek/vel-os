@@ -1,8 +1,8 @@
 #include "core/spinlock.h"
 #include "core/kprintf.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/smp.h"
+#include "arch/cpu.h"
+#include "arch/percpu.h"
+#include "arch/smp.h"
 #include "drivers/serial.h"
 
 #define NO_OWNER UINT32_MAX
@@ -45,9 +45,7 @@ static void lock_at(spinlock_t *lock, void *caller)
     }
 
     // panic() is safe here: panic turns the checks off before it prints
-    uint64_t rflags;
-    __asm__ volatile ("pushfq; popq %0" : "=r"(rflags));
-    if ((rflags & (1 << 9)) && !lock_checks_off)
+    if (irqs_enabled() && !lock_checks_off)
         panic("spin_lock(%p) from %p with interrupts on", lock, caller);
     if (!lock_order_ok(lock) && !lock_checks_off)
         panic("lock order: lock %p (level %u) taken from %p while holding a higher level", lock, lock->level, caller);
@@ -56,7 +54,7 @@ static void lock_at(spinlock_t *lock, void *caller)
     {
         while (lock->locked)
         {
-            __builtin_ia32_pause();  // spin on a plain read, tells the cpu we're waiting
+            cpu_relax();  // spin on a plain read, tells the cpu we're waiting
             smp_tlb_flush_pending(); // the holder may be waiting for us to flush, with our interrupts off
         }
     }

@@ -8,7 +8,12 @@ static inline void copy_up(uint8_t *d, const uint8_t *s, size_t n)
 {
     size_t words = n >= 64 ? n / 8 : 0; // rep takes a while to start
     if (words)
+#ifdef __x86_64__
         __asm__ volatile ("rep movsq" : "+D"(d), "+S"(s), "+c"(words) : : "memory");
+#else
+        for (; words > 0; words--, d += 8, s += 8)
+            *(volatile word *)d = *(const word *)s; // volatile: or the compiler makes this a call of memcpy
+#endif
     for (size_t i = 0, rest = n >= 64 ? n % 8 : n; i < rest; i++)
         d[i] = s[i];
 }
@@ -24,7 +29,12 @@ void *memset(void *s, int c, size_t n)
     uint8_t *p = s;
     size_t words = n >= 64 ? n / 8 : 0;
     if (words)
+#ifdef __x86_64__
         __asm__ volatile ("rep stosq" : "+D"(p), "+c"(words) : "a"(0x0101010101010101ull * (uint8_t)c) : "memory");
+#else
+        for (; words > 0; words--, p += 8)
+            *(volatile word *)p = 0x0101010101010101ull * (uint8_t)c;
+#endif
     for (size_t i = 0, rest = n >= 64 ? n % 8 : n; i < rest; i++)
         p[i] = (uint8_t)c;
     return s;

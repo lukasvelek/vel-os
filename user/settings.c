@@ -7,7 +7,9 @@
 #define _DEFAULT_SOURCE
 #include "session.h"
 #include "sound.h"
+#ifdef __x86_64__
 #include <cpuid.h>
+#endif
 #include <ctype.h>
 #include <limits.h>
 #include <pwd.h>
@@ -682,6 +684,7 @@ static void row_zone(vui_widget *r) { option_row(r, "timezone"); }
 
 static void row_cpu(vui_widget *r)
 {
+#ifdef __x86_64__
     unsigned regs[12] = { 0 };
     char text[49];
     for (unsigned i = 0; i < 3; i++)
@@ -689,6 +692,9 @@ static void row_cpu(vui_widget *r)
     snprintf(text, sizeof(text), "%.48s", (char *)regs);
     char *name = text + strspn(text, " ");
     vui_label(r, name[0] ? name : "?");
+#else
+    vui_label(r, "64-bit ARM"); // no program may read its name
+#endif
 }
 
 static void row_disk(vui_widget *r)

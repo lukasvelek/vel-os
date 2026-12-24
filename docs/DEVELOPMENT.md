@@ -33,6 +33,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`); then boots the disk again with cmdline `overflow`, where a kernel stack overflow must panic cleanly (M26a). About 15 minutes (UBSan, M26a, about doubles it; the build-tool checks of M47b run in the first pass only); times out after 1500 s. The serial output of the last boot is in `build/serial.log` |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
 | `make test-powercut` | M45c: boots `build/vel-os.img` with `powercut` (`/bin/test --powercut` writes, renames and removes files in `/root/powercut`), kills QEMU after 5 s of it, boots again with `powercheck`: the root must mount with its journal (replayed if a transaction was cut) and no complaint, the files must read back, and Linux's `e2fsck -fn` must find the root clean (tools/powercut-test.sh) |
+| `make test-aarch64`, `make run-aarch64` | builds everything for 64-bit ARM under `build/aarch64` and tests it, or opens it in a window, on QEMU's `virt` machine (needs `qemu-system-arm` and `qemu-efi-aarch64`; the llvm port's sources must be there). `make ARCH=aarch64 <target>` builds any one file |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
 | `make test-vnc` | M55b: logs in to the desktop over VNC through an SSH tunnel, types, resizes, reconnects, logs out (tools/vnc-test.sh). Pictures in `build/vnc.d`. Two minutes without KVM; needs OpenSSH's clients and Python |
@@ -125,9 +126,11 @@ kernel/
   arch/x86_64/            GDT/TSS, IDT + ISR stubs, per-CPU data, PIC, LAPIC/IOAPIC,
                           SMP (AP start, IPIs, TLB shootdown), user-mode entry/exit,
                           cpu.h (port I/O, MSRs, rdtsc, cli/sti, irq_save/irq_restore),
-                          acpi.c (static tables), uacpi_port.c (uACPI's kernel API; power off/reboot)
+                          serial, PS/2 keyboard, CMOS clock, TSC timer. Shared code includes "arch/x.h"
+  arch/aarch64/           the same interface for 64-bit ARM (M44): vectors.S, trap.c, irq.c (GICv3), psci.c
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
-  drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
+  drivers/                acpi.c (static tables), uacpi_port.c (uACPI's kernel API), efi.c,
+                          framebuffer console, tty (line editing, Ctrl-C),
                           PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c), virtio.c

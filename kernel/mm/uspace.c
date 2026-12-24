@@ -8,7 +8,7 @@
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/syscall.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/cpu.h"
 #include "fs/pcache.h"
 #include "fs/tmpfs.h"
 #include "fs/vfs.h"

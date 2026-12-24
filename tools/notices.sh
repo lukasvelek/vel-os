@@ -6,7 +6,7 @@
 set -eu
 root=$1; shift
 out=$root/usr/share/licenses
-ports=${PORTS_DIR:-build/ports}
+ports=${PORTS_DIR:-${PORTS_DIR:-build/ports}}
 rm -rf "$out"
 mkdir -p "$out"
 missing=

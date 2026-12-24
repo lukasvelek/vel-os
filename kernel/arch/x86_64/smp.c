@@ -1,11 +1,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limine.h>
-#include "arch/x86_64/smp.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/smp.h"
+#include "arch/apic.h"
+#include "arch/cpu.h"
+#include "arch/trap.h"
+#include "arch/percpu.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
@@ -32,7 +32,7 @@ static uint64_t boot_stacks[MAX_CPUS]; // physical: where each ap's limine stack
 static void ap_main(struct limine_mp_info *info)
 {
     // limine's page table don't map our heap, where this cpu's struct cpu lives
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(vmm_kernel_pml4()) : "memory");
+    page_table_load(vmm_kernel_pml4());
 
     struct cpu *cpu = (struct cpu *)info->extra_argument;
     boot_stacks[cpu->id] = (uint64_t)__builtin_frame_address(0) - hhdm_offset;
@@ -80,7 +80,7 @@ uint32_t smp_init(struct limine_mp_response *mp)
     }
 
     while ((uint32_t)__builtin_popcountll(__atomic_load_n(&online, __ATOMIC_ACQUIRE)) < next_id)
-        __builtin_ia32_pause();
+        cpu_relax();
 
     kprintf("smp: %u cpus online\n", next_id);
     return next_id;
@@ -136,7 +136,7 @@ void smp_tlb_shootdown(uint64_t virt)
                 lapic_send_ipi(lapic_ids[id], IRQ_BASE + IRQ_TLB_FLUSH);
 
         while (__atomic_load_n(&tlb_waiting, __ATOMIC_ACQUIRE) != 0)
-            __builtin_ia32_pause();
+            cpu_relax();
     }
 
     spin_unlock_irqrestore(&tlb_lock, flags);
@@ -160,7 +160,7 @@ bool smp_stop_others(void)
 
     // bounded: a wedged cpu must not keep the panic message from printing
     for (uint32_t i = 0; i < (1u << 26) && stopped < (uint32_t)__builtin_popcountll(others); i++)
-        __builtin_ia32_pause();
+        cpu_relax();
 
     return true;
 }

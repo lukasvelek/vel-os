@@ -2,7 +2,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-#include "arch/x86_64/gdt.h"
+#ifdef __x86_64__
+#include "arch/gdt.h"
+#endif
 #include "core/spinlock.h"
 
 struct thread;
@@ -70,8 +72,10 @@ void thread_set_cr3(uint64_t cr3); // switches the current thread to another add
 // none of it (compat false): theirs are null.
 struct thread_segs {
     bool compat;
+#ifdef __x86_64__
     uint16_t ds, es, fs, gs;
     uint64_t tls[GDT_TLS_COUNT];
+#endif
 };
 struct thread_segs thread_get_segs(void);          // the current thread's
 void thread_set_segs(const struct thread_segs *s); // of the current thread, at once

@@ -13,6 +13,7 @@
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "regs.h"
 
 #define TEXT_SHOWN 48 // characters of a string or buffer
 
@@ -189,8 +190,8 @@ static const char *name_of(long nr)
 static void print_args(struct task *t, bool entry, long result)
 {
     const struct user_regs_struct *r = &t->entry;
-    unsigned long a[6] = { r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9 };
-    long nr = (long)r->orig_rax;
+    unsigned long a[6] = R_ARGS(r);
+    long nr = (long)r->R_NR;
     const char *args = nr >= 0 && (unsigned long)nr < NCALLS && calls[nr].name != NULL ? calls[nr].args : "xxxxxx";
     for (int i = t->shown; args[i] != '\0'; i++)
     {
@@ -232,23 +233,23 @@ static void on_call(struct task *t)
         t->entry = r;
         t->shown = 0;
         line(t);
-        fprintf(out, "%s(", name_of((long)r.orig_rax));
+        fprintf(out, "%s(", name_of((long)r.R_NR));
         print_args(t, true, 0);
         open_line = t;
     }
     else
     {
-        long result = (long)r.rax;
+        long result = (long)r.R_RESULT;
         t->in_call = false;
         if (open_line != t)
         {
             line(t);
-            fprintf(out, "<... %s resumed>", name_of((long)t->entry.orig_rax));
+            fprintf(out, "<... %s resumed>", name_of((long)t->entry.R_NR));
         }
         print_args(t, false, result);
         if (result < 0 && result > -4096)
             fprintf(out, ") = -1 (%s)\n", strerror((int)-result));
-        else if (t->entry.orig_rax == SYS_MMAP || t->entry.orig_rax == SYS_BRK || t->entry.orig_rax == SYS_SHMAT)
+        else if (t->entry.R_NR == SYS_MMAP || t->entry.R_NR == SYS_BRK || t->entry.R_NR == SYS_SHMAT)
             fprintf(out, ") = 0x%lx\n", result);
         else
             fprintf(out, ") = %ld\n", result);

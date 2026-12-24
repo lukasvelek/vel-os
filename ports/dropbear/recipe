@@ -15,7 +15,7 @@ build() {
 		done
 		ar rcs libcrypt.a crypt.o monocypher.o monocypher-ed25519.o
 	fi
-	[ -f Makefile ] || CC=velos-cc LDFLAGS=-L$PWD $tree/configure --host=x86_64-linux-musl --build=x86_64-pc-linux-gnu \
+	[ -f Makefile ] || CC=velos-cc LDFLAGS=-L$PWD $tree/configure --host=${VELOS_ARCH:-x86_64}-linux-musl --build=x86_64-pc-linux-gnu \
 		--prefix=/usr --disable-zlib --disable-pam --disable-syslog --disable-lastlog --disable-utmp --disable-utmpx \
 		--disable-wtmp --disable-wtmpx --disable-pututline --disable-pututxline
 	make -j$JOBS PROGRAMS="dropbear dbclient dropbearkey scp" MULTI=1

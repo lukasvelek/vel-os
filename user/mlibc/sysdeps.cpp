@@ -22,9 +22,11 @@
 #include <termios.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/tcb.hpp>
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "syscall.hpp"
 
 #ifndef TIOCGPGRP // termios.h defines these only for some option sets; Linux values
 #define TIOCGPGRP 0x540F
@@ -32,18 +34,6 @@
 #endif
 
 namespace {
-
-long syscall6(long n, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0, long f = 0) {
-	long ret;
-	register long r10 asm("r10") = d;
-	register long r8 asm("r8") = e;
-	register long r9 asm("r9") = f;
-	asm volatile("syscall"
-		: "=a"(ret)
-		: "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
-		: "rcx", "r11", "memory");
-	return ret;
-}
 
 template<typename... Args>
 long sc(long n, Args... args) {
@@ -115,7 +105,13 @@ void Sysdeps<Exit>::operator()(int status) {
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
+#ifdef __aarch64__
+	// variant 1 TLS: the thread pointer is 16 bytes before the variables, which follow the Tcb
+	asm volatile("msr tpidr_el0, %0" :: "r"((uintptr_t)pointer + sizeof(Tcb) - TP_TCB_OFFSET));
+	return 0;
+#else
 	return err(sc(SYS_SET_FS_BASE, pointer));
+#endif
 }
 
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {

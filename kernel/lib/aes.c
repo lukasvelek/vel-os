@@ -160,6 +160,7 @@ void xts_set_key(struct xts *x, const uint8_t *key, int half_len)
     aes_set_key(&x->tweak, key + half_len, half_len);
 }
 
+#ifdef __x86_64__
 // AES-NI: the round keys above are what the instructions take, both ways
 static int have_ni(void)
 {
@@ -203,6 +204,13 @@ static void xts_ni(const uint32_t *rk, int rounds, const uint8_t t[16], uint8_t 
 #undef RUN
 #undef ROUNDS
 }
+#else // shortcut: aarch64's AES instructions are not used yet
+static int have_ni(void) { return 0; }
+static void xts_ni(const uint32_t *rk, int rounds, const uint8_t t[16], uint8_t *data, size_t blocks, int decrypt)
+{
+    (void)rk, (void)rounds, (void)t, (void)data, (void)blocks, (void)decrypt;
+}
+#endif
 
 void xts_crypt(const struct xts *x, uint64_t unit, uint8_t *data, size_t len, int decrypt)
 {

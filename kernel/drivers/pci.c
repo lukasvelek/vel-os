@@ -1,8 +1,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "drivers/pci.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/apic.h"
+#include "drivers/acpi.h"
+#include "arch/trap.h"
 #include "core/kprintf.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -229,6 +229,8 @@ uint8_t pci_find_cap(struct pci_device *d, uint8_t id, uint8_t after)
     return 0;
 }
 
+static uint32_t rid(const struct pci_device *d) { return (uint32_t)d->bus << 8 | (uint32_t)d->dev << 3 | d->fn; }
+
 static bool enable_msix(struct pci_device *d, uint8_t cap, int irq)
 {
     uint32_t table = pci_read32(d, cap + 4); // BAR number in bits 0-2, offset in the rest
@@ -238,7 +240,7 @@ static bool enable_msix(struct pci_device *d, uint8_t cap, int irq)
 
     uint64_t addr;
     uint32_t data;
-    apic_msi_message(irq, &addr, &data);
+    irq_msi_message(rid(d), irq, &addr, &data);
 
     uint16_t ctrl = pci_read16(d, cap + 2);
     pci_write16(d, cap + 2, ctrl | (1 << 15) | (1 << 14)); // enable, every vector masked while we set up
@@ -260,7 +262,7 @@ static void enable_msi(struct pci_device *d, uint8_t cap, int irq)
 {
     uint64_t addr;
     uint32_t data;
-    apic_msi_message(irq, &addr, &data);
+    irq_msi_message(rid(d), irq, &addr, &data);
 
     uint16_t ctrl = pci_read16(d, cap + 2);
     bool is64 = ctrl & (1 << 7);
@@ -310,7 +312,7 @@ void pci_route_intx(void)
         for (int k = 0; gsi >= 0 && k < i; k++)
             if (routed[k] == (uint32_t)gsi)
                 gsi = -1;
-        if (gsi < 0 || !ioapic_route_pci(gsi, intx[i].irq, level, active_low))
+        if (gsi < 0 || !irq_route_pci(gsi, intx[i].irq, level, active_low))
         {
             kprintf("pci %02x:%02x.%x: no route for its INT%c; it gets no interrupts\n",
                     d->bus, d->dev, d->fn, 'A' + pin);
@@ -326,7 +328,7 @@ void pci_route_intx(void)
 int pci_enable_irq(struct pci_device *d, irq_handler_t handler)
 {
     uint8_t msix = pci_find_cap(d, CAP_MSIX, 0), msi = pci_find_cap(d, CAP_MSI, 0);
-    if (msix == 0 && msi == 0)
+    if ((msix == 0 && msi == 0) || !irq_msi_available())
         return enable_intx(d, handler);
 
     int irq = irq_alloc(handler);
@@ -344,7 +346,7 @@ int pci_enable_irq(struct pci_device *d, irq_handler_t handler)
     return irq;
 }
 
-// Programs every device's MSI again with apic_msi_message's current destination: after
+// Programs every device's MSI again with irq_msi_message's current destination: after
 // apic_spread_irqs, so the irqs go to the cpus it picked (M45b)
 void pci_move_msi(void)
 {
@@ -354,7 +356,7 @@ void pci_move_msi(void)
             continue;
         uint64_t addr;
         uint32_t data;
-        apic_msi_message(d->msi_irq, &addr, &data);
+        irq_msi_message(rid(d), d->msi_irq, &addr, &data);
         if (d->msix_entry != NULL)
         {
             d->msix_entry[3] = 1; // masked while the address changes

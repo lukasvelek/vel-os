@@ -5,9 +5,9 @@
 #include "core/spinlock.h"
 #include "drivers/serial.h"
 #include "drivers/console.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/smp.h"
-#include "arch/x86_64/acpi.h"
+#include "arch/cpu.h"
+#include "arch/smp.h"
+#include "drivers/acpi.h"
 
 static spinlock_t print_lock = SPINLOCK_INIT_LEVEL(LOCK_LEAF); // also protects console_buf
 
@@ -212,6 +212,6 @@ int panic_reboot_secs;
 
 void qemu_exit(bool pass)
 {
-    outb(0xF4, pass ? 0 : 1); // QEMU exits with (value << 1) | 1
+    machine_test_exit(pass);
     halt();                   // not under QEMU's test setup: just stop
 }

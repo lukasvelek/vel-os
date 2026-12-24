@@ -1,6 +1,7 @@
-#include "arch/x86_64/efi.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/fpu.h"
+#include "drivers/efi.h"
+#include "drivers/rtc.h"
+#include "arch/cpu.h"
+#include "arch/fpu.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
@@ -91,6 +92,20 @@ static int64_t call(uint32_t offset, const uint64_t args[5])
     fpu_restore(&fpu);
     irq_restore(flags);
     return error(status);
+}
+
+uint64_t efi_seconds(void)
+{
+    struct { uint16_t year; uint8_t month, day, hour, minute, second, pad; uint32_t ns; int16_t zone; uint8_t daylight, pad2; } *t;
+    if (services == 0)
+        return 0;
+    t = kmalloc(sizeof(*t)); // the kernel's stack is not mapped for the firmware on every cpu type
+    memset(t, 0, sizeof(*t));
+    uint64_t secs = 0;
+    if (call(24, (uint64_t[5]){ (uint64_t)t }) == 0 && t->month >= 1 && t->month <= 12)
+        secs = (uint64_t)(rtc_days_from_civil(t->year, t->month, t->day) * 86400 + t->hour * 3600 + t->minute * 60 + t->second);
+    kfree(t);
+    return secs;
 }
 
 struct request { uint16_t name[NAME_CHARS]; uint8_t guid[16]; uint64_t size; uint32_t attrs; };

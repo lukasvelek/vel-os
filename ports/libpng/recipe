@@ -6,7 +6,7 @@ sha256=60c4da1d5b7f0aa8d158da48e8f8afa9773c1c8baa5d21974df61f1886b8ce8e
 
 build() {
 	z=$DESTDIR/../../zlib/root/usr
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc CPPFLAGS=-I$z/include LDFLAGS=-L$z/lib --disable-shared --disable-tests --enable-hardware-optimizations=no"
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc CPPFLAGS=-I$z/include LDFLAGS=-L$z/lib --disable-shared --disable-tests --enable-hardware-optimizations=no"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
 	make -j$JOBS libpng16.la
 	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include

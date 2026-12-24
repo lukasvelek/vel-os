@@ -8,7 +8,7 @@ build() {
 	z=$DESTDIR/../../zlib/root/usr
 	# no getifaddrs, and only half of the ioctls the other way needs: "samenet" in pg_hba.conf then means this machine
 	sed -i "s/^#elif defined(SIOCGIFCONF).*/#elif 0/; s/^#if.*SIOCGIFCONF.*/#if 0/" $tree/src/backend/libpq/ifaddr.c
-	args="--build=x86_64-linux-gnu --host=x86_64-elf --prefix=/usr --sysconfdir=/etc/postgresql --with-template=linux CC=velos-cc
+	args="--build=x86_64-linux-gnu --host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr --sysconfdir=/etc/postgresql --with-template=linux CC=velos-cc
 		--without-icu --without-readline --disable-rpath PORTNAME=linux LDFLAGS_EX_BE=-Wl,--export-dynamic"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CPPFLAGS=-I$z/include LDFLAGS=-L$z/lib $tree/configure $args > configure.out && echo "$args" > configured; }
 	unset MAKELEVEL # it makes its generated headers only when it is the first make

@@ -1,5 +1,5 @@
 #include "net/nat.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/cpu.h"
 #include "core/syscall.h"
 #include "lib/string.h"
 

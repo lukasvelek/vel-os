@@ -47,3 +47,6 @@ ssize_t ${v% *}(int fd, const struct iovec *iovs, int iovc, off_t offset) {
 X
 	done
 fi
+
+# aarch64 (M44): lld leaves the first GOT entry empty there, so ld.so finds where it was loaded as on RISC-V
+sed -i '/^uintptr_t getLdsoBase() {/,/^}/{s/ || defined(__aarch64__)//; s/^#elif defined(__riscv)$/#elif defined(__riscv) || defined(__aarch64__)/}' rtld/generic/main.cpp

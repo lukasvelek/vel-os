@@ -31,10 +31,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "files.h"
-#ifndef VELOS_LIBC
-#define VELOS_LIBC
-#endif
-#include <velos/syscall.h>
+#include "../raw_syscall.h"
 
 // shortcut: fixed tables of timers and watched descriptors (vui_timer and vui_watch_fd fail when full)
 #define MAX_TIMERS 16
@@ -3921,9 +3918,8 @@ static void outside_answer(vui_window *win, int fd, void *ctx)
     if (a.ok && h != NULL && h->cmsg_type == SCM_RIGHTS)
     {
         int file;
-        long r;
         memcpy(&file, CMSG_DATA(h), sizeof(file));
-        __asm__ volatile ("syscall" : "=a"(r) : "a"(SYS_PATHS_ADD), "D"(file) : "rcx", "r11", "memory"); // from here on the path works
+        RAW1(SYS_PATHS_ADD, file); // from here on the path works
         close(file);
         a.path[sizeof(a.path) - 1] = '\0';
         q->cb(a.path, q->ctx);

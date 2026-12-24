@@ -1,12 +1,12 @@
 #include <stdint.h>
 #include <stddef.h>
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/apic.h"
+#include "arch/trap.h"
+#include "arch/gdt.h"
+#include "arch/cpu.h"
+#include "arch/apic.h"
 #include "core/profile.h"
 #include "core/kprintf.h"
-#include "arch/x86_64/smp.h"
+#include "arch/smp.h"
 #include "core/sched.h"
 #include "core/process.h"
 #include "core/syscall_impl.h"
@@ -54,7 +54,7 @@ static void idt_set(int vector, uint64_t handler, uint8_t ist)
     };
 }
 
-void idt_init(void)
+void trap_init(void)
 {
     // double fault and NMI run on IST1: an NMI can arrive in syscall_entry before it has switched
     // off the user stack. They can share it because both end in halt().
@@ -118,7 +118,7 @@ void isr_handler(struct interrupt_frame *f)
     {
         int irq = (int)(f->vector - IRQ_BASE);
 
-        if (irq == IRQ_LAPIC_TIMER)
+        if (irq == IRQ_TIMER)
             profile_sample(f->rip, (f->cs & 3) == 3);
 
         // EOI first: the timer handler may switch to another thread and not come back here for a while.
@@ -140,26 +140,9 @@ void isr_handler(struct interrupt_frame *f)
                 : f->vector == 6 ? SIGILL : SIGSEGV;
         if (f->vector == 14) {
             __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-            enum fault_result r = uspace_fault(&thread_current_process()->mem, cr2,
-                                               f->error_code & 2, f->error_code & 16);
-            // out of memory: drop unmapped file pages, else kill the biggest process and wait for
-            // its memory, then try again (M45b); the caller dies if it is the biggest
-            for (int tries = 0; r == FAULT_OOM && tries < 50; tries++)
-            {
-                if (pcache_evict() == 0)
-                {
-                    if (tries % 10 == 0 && process_oom_kill())
-                        break;
-                    timer_sleep_ms(20);
-                }
-                r = uspace_fault(&thread_current_process()->mem, cr2, f->error_code & 2, f->error_code & 16);
-            }
-            if (r == FAULT_OK)
+            sig = process_page_fault(cr2, f->error_code & 2, f->error_code & 16);
+            if (sig == 0)
                 return;
-            if (r == FAULT_OOM)
-                sig = SIGKILL;
-            if (r == FAULT_BUS)
-                sig = SIGBUS;
         }
         if (f->vector == 1 || f->vector == 3)
             sig = SIGTRAP;

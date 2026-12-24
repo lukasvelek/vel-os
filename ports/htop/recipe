@@ -17,7 +17,7 @@ build() {
 		cat $ports/$f.c >> $o.new
 		cmp -s $o.new $o || cp $o.new $o
 	done
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc CPPFLAGS=-I$nc/include LDFLAGS=-L$nc/lib --disable-dependency-tracking"
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc CPPFLAGS=-I$nc/include LDFLAGS=-L$nc/lib --disable-dependency-tracking"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CFLAGS="-O2 -w -D_GNU_SOURCE" $tree/configure $args > /dev/null && echo "$args" > configured; }
 	make -j$JOBS htop
 	mkdir -p $DESTDIR/usr/bin

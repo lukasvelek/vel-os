@@ -1,5 +1,5 @@
 #include "mm/swap.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/cpu.h"
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/sched.h"

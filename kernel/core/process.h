@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/idt.h"
+#include "arch/trap.h"
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "fs/vfs.h"
@@ -187,6 +187,8 @@ void signal_deliver(struct interrupt_frame *f);
 void process_backtrace(const struct interrupt_frame *f);
 // A fault in user mode (f): runs the process's handler for sig with si_addr addr (or its tracer decides) and returns
 // true; false if sig has no handler or is blocked (the caller kills the process).
+// The current process touched addr: 0 once the page is there, else the signal that access ends in (SIGKILL: out of memory)
+int process_page_fault(uint64_t addr, bool write, bool exec);
 bool signal_fault(struct interrupt_frame *f, int sig, int code, uint64_t addr); // code: si_code
 
 // ptrace (M62)
