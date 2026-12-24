@@ -124,6 +124,9 @@ static int hover_controls = -1; // the window whose three controls the pointer i
 static uint32_t *wall_px;     // the desktop picture, screen sized, or NULL (load_wall)
 static char wall_path[PATH_MAX];
 static bool relock;                      // it died while locked: start another
+static pid_t panel_pid;                  // the panel's process and program, to start another after a crash
+static char panel_app[24];
+static bool repanel;
 static int focused = -1;                  // the window last told it has the keys
 static struct { uint32_t width, height, pitch, bpp; } screen;
 static uint32_t *back;                    // what we draw, then copy to fb0
@@ -1369,6 +1372,8 @@ static void read_requests(int idx)
                 if (panel_idx < 0 && c->w == 0)
                 {
                     panel_idx = idx;
+                    panel_pid = c->pid;
+                    memcpy(panel_app, c->app, sizeof(panel_app));
                     c->panel = true;
                     c->x = c->y = 0;
                 }
@@ -2628,9 +2633,19 @@ int main(int argc, char **argv)
                 read_requests(i);
                 alive += clients[i].pid != 0 && i != ime_idx; // M39b: the input method alone does not keep wm going
             }
-        for (pid_t gone; (gone = waitpid(-1, NULL, WNOHANG)) > 0;)
+        int status;
+        for (pid_t gone; (gone = waitpid(-1, &status, WNOHANG)) > 0;)
             if (gone == reader)
                 reader = 0;
+            else if (gone == panel_pid)
+                repanel = WIFSIGNALED(status) && WTERMSIG(status) != SIGTERM && WTERMSIG(status) != SIGKILL && WTERMSIG(status) != SIGHUP && WTERMSIG(status) != SIGINT;
+        static long long panel_started_ms;
+        if (repanel && panel_idx < 0 && !quit_deadline && now_ms() - panel_started_ms >= 5000) // it crashed: another
+        {
+            repanel = false;
+            panel_started_ms = now_ms();
+            spawn_line(panel_app);
+        }
         if (reader_ready) // the window with the keys introduces itself
         {
             reader_ready = 0;
@@ -2693,7 +2708,7 @@ int main(int argc, char **argv)
             wait = idle_left > 0 ? (int)idle_left : 1;
         if (note[0] && (wait < 0 || wait > note_until - now_ms()))
             wait = note_until - now_ms() > 0 ? (int)(note_until - now_ms()) : 1;
-        if (relock && (wait < 0 || wait > 200))
+        if ((relock || repanel) && (wait < 0 || wait > 200))
             wait = 200;
         poll(fds, n, wait); // EINTR (a child exited) just goes round again
         if (listener >= 0 && (fds[1].revents & POLLIN))

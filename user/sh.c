@@ -381,8 +381,9 @@ static void report(int status, const char *cmd)
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && strcmp(argv[1], "-c") == 0)
+    if (argc >= 3 && strcmp(argv[1], "-c") == 0)
     {
+        execv("/bin/dash", argv); // a program's system() or popen() means a POSIX shell: quotes, variables, "&&". This one is for typing
         int status = run_line(argv[2]);
         if (status == -1)
             return 0;

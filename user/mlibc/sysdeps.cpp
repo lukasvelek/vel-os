@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <poll.h>
 #include <sys/select.h>
+#include <sched.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/shm.h>
@@ -648,7 +649,7 @@ int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off, ss
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
-	long ns = sc(SYS_CLOCK_GET, clock == CLOCK_REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC);
+	long ns = clock == CLOCK_PROCESS_CPUTIME_ID ? sc(SYS_CPU_TIME, 0) : sc(SYS_CLOCK_GET, clock == CLOCK_REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC);
 	if (ns < 0)
 		return (int)-ns;
 	*secs = ns / 1000000000;
@@ -898,6 +899,33 @@ int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, si
 	return 0;
 }
 
+int Sysdeps<Sigsuspend>::operator()(const sigset_t *set) {
+	return (int)-sc(SYS_PPOLL, 0, 0, -1, to_kernel_mask(set)); // EINTR once a handler ran
+}
+
+int Sysdeps<Fdatasync>::operator()(int fd) {
+	return sysdep<Fsync>(fd);
+}
+
+int Sysdeps<Msync>::operator()(void *addr, size_t length, int) {
+	return err(sc(SYS_MSYNC, addr, length));
+}
+
+// shortcut: checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it
+int Sysdeps<ThreadSetname>::operator()(void *, const char *name) {
+	return strlen(name) > 15 ? ERANGE : 0;
+}
+
+int Sysdeps<GetSchedparam>::operator()(void *, int *policy, struct sched_param *param) {
+	*policy = SCHED_OTHER; // the only one
+	param->sched_priority = 0;
+	return 0;
+}
+
+int Sysdeps<Fadvise>::operator()(int, off_t, off_t, int) {
+	return 0; // advice, which may be ignored
+}
+
 // Sockets: mlibc's sockaddr_in, pollfd, flags and socket types have Linux's layout and values,
 // which is what the kernel takes.
 
@@ -954,9 +982,14 @@ int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
 	return r < 0 ? -r : 0;
 }
 
-// shortcut: no resource accounting, so everything reads zero
-int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
+// shortcut: only time is counted, all of it as user time; count the kernel's apart when a profile needs it
+int Sysdeps<GetRusage>::operator()(int who, struct rusage *usage) {
 	memset(usage, 0, sizeof(*usage));
+	long ns = sc(SYS_CPU_TIME, who == RUSAGE_CHILDREN ? -1 : 0);
+	if (ns < 0)
+		return (int)-ns;
+	usage->ru_utime.tv_sec = ns / 1000000000;
+	usage->ru_utime.tv_usec = ns % 1000000000 / 1000;
 	return 0;
 }
 
@@ -983,7 +1016,13 @@ int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event
 
 // shortcut: the signal mask argument is ignored (a signal still ends the wait with EINTR)
 int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int timeout, const sigset_t *sigmask, int *raised) {
-	(void)sigmask;
+	if (sigmask != nullptr) { // wait with the mask until there is something, then take it
+		struct pollfd p = { .fd = epfd, .events = POLLIN, .revents = 0 };
+		long ready = sc(SYS_PPOLL, &p, 1, timeout, to_kernel_mask(sigmask));
+		if (ready < 0)
+			return (int)-ready;
+		timeout = 0;
+	}
 	long r = sc(SYS_EPOLL_WAIT, epfd, ev, n, timeout);
 	if (r < 0)
 		return (int)-r;
@@ -1070,7 +1109,7 @@ static void sel_set(fd_set *s, int fd) {
 }
 
 int Sysdeps<Pselect>::operator()(int nfds, fd_set *rs, fd_set *ws, fd_set *es, const struct timespec *timeout,
-                                 const sigset_t *, int *num_events) {
+                                 const sigset_t *mask, int *num_events) {
 	if (nfds < 0 || nfds > FD_SETSIZE)
 		return EINVAL;
 	struct pollfd fds[FD_SETSIZE];
@@ -1081,7 +1120,7 @@ int Sysdeps<Pselect>::operator()(int nfds, fd_set *rs, fd_set *ws, fd_set *es, c
 			fds[n++] = (struct pollfd){ .fd = fd, .events = ev, .revents = 0 };
 	}
 	long ms = timeout == nullptr ? -1 : timeout->tv_sec * 1000 + (timeout->tv_nsec + 999999) / 1000000;
-	long r = sc(SYS_POLL, fds, n, ms);
+	long r = mask != nullptr ? sc(SYS_PPOLL, fds, n, ms, to_kernel_mask(mask)) : sc(SYS_POLL, fds, n, ms);
 	if (r < 0)
 		return (int)-r;
 	if (rs) memset(rs, 0, sizeof(fd_set));

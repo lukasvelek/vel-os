@@ -738,6 +738,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     memcpy(child->root, parent->root, sizeof(child->root));
     child->filter = sysfilter_ref(parent->filter);
     child->paths = pathrules_copy(parent->paths);
+    child->cpu_ns = child->child_ns = 0;
 
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
     memcpy(child->actions, parent->actions, sizeof(child->actions));
@@ -952,6 +953,7 @@ int64_t process_waitpid(int64_t pid, int *status, int options)
 
             *link = c->sibling;
             unlink_from_list(c);
+            me->child_ns += c->cpu_ns + c->child_ns;
             spin_unlock_irqrestore(&process_lock, flags);
 
             int64_t child_pid = c->pid;
@@ -2626,6 +2628,19 @@ int64_t process_setsid(void)
 }
 
 // M55a: /proc shows a user only their own processes (Linux's hidepid=2); root sees all
+void process_charge(struct process *p, uint64_t ns)
+{
+    __atomic_fetch_add(&p->cpu_ns, ns, __ATOMIC_RELAXED);
+}
+
+int64_t process_cpu_time(int64_t who)
+{
+    struct process *p = current();
+    if (who != 0 && who != -1)
+        return -EINVAL;
+    return (int64_t)(who == 0 ? __atomic_load_n(&p->cpu_ns, __ATOMIC_RELAXED) + sched_running_ns() : p->child_ns);
+}
+
 int process_snapshot(struct process_info *out, int max)
 {
     int n = 0;
@@ -2638,7 +2653,8 @@ int process_snapshot(struct process_info *out, int max)
         struct process_info *i = &out[n++];
         *i = (struct process_info){ .pid = p->pid, .ppid = p->parent != NULL ? p->parent->pid : 0, .pgid = p->pgid,
                                     .sid = p->sid, .uid = p->cred.ruid, .nthreads = p->nthreads, .login = p->login, .confined = p->paths != NULL,
-                                    .state = p->zombie ? 'Z' : p->stopped ? 'T' : 'R' };
+                                    .state = p->zombie ? 'Z' : p->stopped ? 'T' : 'R', .resident = p->zombie ? 0 : p->mem.resident,
+                                    .cpu_ns = __atomic_load_n(&p->cpu_ns, __ATOMIC_RELAXED) };
         memcpy(i->name, p->name, sizeof(i->name));
         i->name[sizeof(i->name) - 1] = '\0';
     }

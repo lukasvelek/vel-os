@@ -1,0 +1,14 @@
+# Redis 7.2 (the last BSD-licensed line): the server, and redis-cli. libc's malloc, poll through its select fallback, no TLS.
+version=7.2.11-1
+desc="Redis, an in-memory data store"
+url=https://download.redis.io/releases/redis-7.2.11.tar.gz
+sha256=2f9886eca68d30114ad6a01da65631f8007d802fd3e6c9fac711251e6390323d
+
+build() {
+	[ -f Makefile ] || cp -r $tree/. . # builds only in its source tree: a copy
+	make -j$JOBS -C src redis-server redis-cli redis-benchmark uname_S=VELOS uname_M=x86_64 CC=velos-cc AR=ar RANLIB=ranlib \
+		MALLOC=libc USE_SYSTEMD=no BUILD_TLS=no OPTIMIZATION=-O2 "CFLAGS=-D_GNU_SOURCE -fPIE -w" V=1 > make.log 2>&1 || { grep -m20 "error" make.log; exit 1; }
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/etc
+	for p in redis-server redis-cli redis-benchmark; do strip -o $DESTDIR/usr/bin/$p src/$p; done
+	cp redis.conf $DESTDIR/etc/
+}

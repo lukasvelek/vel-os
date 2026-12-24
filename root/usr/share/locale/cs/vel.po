@@ -1529,3 +1529,9 @@ msgstr "%s: %d z %d procesorů pracuje, volno %ld MiB"
 
 msgid "%s: does not answer"
 msgstr "%s: neodpovídá"
+
+msgid "Page %d of %d"
+msgstr "Strana %d z %d"
+
+msgid "This document can't be read."
+msgstr "Tento dokument nelze přečíst."

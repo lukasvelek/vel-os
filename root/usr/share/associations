@@ -12,3 +12,16 @@ zst archive
 velimg velimg
 html /usr/bin/netsurf-fb
 htm /usr/bin/netsurf-fb
+pdf view
+xps view
+epub view
+cbz view
+mp4 /usr/bin/ffplay
+mkv /usr/bin/ffplay
+webm /usr/bin/ffplay
+mov /usr/bin/ffplay
+avi /usr/bin/ffplay
+mp3 /usr/bin/ffplay
+ogg /usr/bin/ffplay
+flac /usr/bin/ffplay
+wav /usr/bin/ffplay

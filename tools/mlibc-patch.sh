@@ -1,0 +1,49 @@
+#!/bin/sh
+# What VEL OS changes in mlibc's own sources (the Makefile runs it before every build of libc; a second run changes nothing).
+# usage: mlibc-patch.sh <mlibc source directory>
+set -eu
+cd "$1/options"
+
+# wait3 is wait4 for any child, not a warning on every script's screen
+sed -i '/wait3() is not implemented/,+1d; /^pid_t wait3/,/^}/{/(void) rusage/d; s/return waitpid(-1, status, options);/return wait4(-1, status, options, rusage);/}' posix/generic/sys-wait.cpp
+
+# semaphores shared between processes: a futex in shared memory is one for all of them, so they need nothing more (M45b)
+sed -i '/^	if (pshared) {/,/^	}/d' posix/generic/semaphore.cpp
+
+# fflush(NULL) and popen() threw away what was read from a pipe and not used yet
+f=ansi/generic/file-io.cpp
+grep -q '__offset != __valid_limit) return post_flush' $f ||
+	sed -i '/^int abstract_file::flush() {/,/^}/s/^	purge();/	if (_type == stream_type::pipe_like \&\& __offset != __valid_limit) return post_flush();\n&/' $f
+
+# getopt: an option's argument may start with "-" ("-o -x", as on Linux), and after "-ab" the next word starts at its first letter
+f=internal/generic/getopt.cpp
+sed -i "s/ && required && argv\[optind + 1\]\[0\] != '-') {/ \&\& required) {/" $f
+grep -q 'optind++, __optpos = 1' $f || perl -0pi -e '
+	s/(return colon \? .:. : .\?.;\n\t+\}\n\t+)optind\+\+;(\n\t+\} else \{\n\t+if\(arg\[i\+1\]\))/$1optind++, __optpos = 1;$2/ or die "getopt 1";
+	s/(\} else if\(arg\[i\]\) \{\n\t+)optind\+\+;/$1optind++, __optpos = 1;/ or die "getopt 2"' $f
+
+# preadv and pwritev ended the program: pread and pwrite, one buffer after the other
+f=posix/generic/sys-uio.cpp
+if ! grep -q "VEL OS" $f; then
+	sed -i '/^ssize_t p\(readv\|writev\)(int, const struct iovec/,/^}/d' $f
+	for v in "preadv pread" "pwritev pwrite"; do
+		cat >> $f <<X
+
+// VEL OS
+ssize_t ${v% *}(int fd, const struct iovec *iovs, int iovc, off_t offset) {
+	ssize_t done = 0;
+	for (int i = 0; i < iovc; i++) {
+		if (iovs[i].iov_len == 0)
+			continue;
+		ssize_t n = ${v#* }(fd, iovs[i].iov_base, iovs[i].iov_len, offset + done);
+		if (n < 0)
+			return done > 0 ? done : -1;
+		done += n;
+		if ((size_t)n < iovs[i].iov_len)
+			break;
+	}
+	return done;
+}
+X
+	done
+fi

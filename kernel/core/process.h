@@ -52,6 +52,7 @@ struct process {
     // shortcut: only touched by the process's threads, which don't lock them against each other
     // (actions, cwd, cred); give them a lock when programs share fds across threads heavily
     struct sys_sigaction actions[NSIG];
+    uint64_t cpu_ns, child_ns;  // time on a cpu: its threads', and that of the children it waited for (with theirs)
     uint64_t start_blocked;     // the signal mask its first thread starts with (fork)
     struct uspace mem;
     spinlock_t fd_lock;         // guards fds: a thread's close or dup2 while another uses the file (M30a)
@@ -136,7 +137,10 @@ struct process_info {
     uint32_t uid, nthreads, login, confined; // confined: SYS_PATHS closed something to it (M54c)
     char state;   // 'R' alive (running or sleeping: not told apart), 'T' stopped, 'Z' a zombie
     char name[64];
+    uint64_t cpu_ns, resident; // time on a cpu; pages mapped, about
 };
+
+int64_t process_cpu_time(int64_t who); // SYS_CPU_TIME
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
 int64_t process_rlimit(int resource, const uint64_t set[2], uint64_t old[2]); // SYS_RLIMIT
 int process_unshare(uint64_t flags); // SYS_UNSHARE

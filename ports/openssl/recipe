@@ -1,0 +1,18 @@
+# OpenSSL 3.5 (LTS): the openssl program, and libssl.a and libcrypto.a for the ports that want them (python's ssl, nginx).
+# VEL OS's own programs use the mbedtls port. No assembler (perl would write it; the C code is enough), no engines or modules.
+version=3.5.4-1
+desc="OpenSSL, TLS and cryptography"
+url=https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz
+sha256=967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99
+
+build() {
+	args="linux-x86_64 --prefix=/usr --libdir=lib --openssldir=/etc/ssl no-shared no-tests no-docs no-asm no-async no-engine
+		no-module no-afalgeng no-ktls no-secure-memory no-dso no-pic --with-rand-seed=devrandom"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CC=velos-cc perl $tree/Configure $args -fPIE > /dev/null && echo "$args" > configured; }
+	make -j$JOBS build_sw > /dev/null
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib/pkgconfig $DESTDIR/usr/include/openssl $DESTDIR/etc/ssl
+	strip -o $DESTDIR/usr/bin/openssl apps/openssl
+	cp libssl.a libcrypto.a $DESTDIR/usr/lib/
+	cp $tree/include/openssl/*.h include/openssl/*.h $DESTDIR/usr/include/openssl/
+	cp $tree/apps/openssl.cnf $DESTDIR/etc/ssl/
+}

@@ -38,9 +38,8 @@ $(MLIBC_SRC)/meson.build:
 	sed -i "s|^elif host_machine.system() == 'demo'|elif host_machine.system() == 'velos'\n\tsubdir('sysdeps/velos')\n&|" $@
 
 # Needs meson and ninja. The first run also fetches mlibc's subprojects (frigg, headers) with git.
-$(MLIBC): $(MLIBC_SRC)/meson.build $(MLIBC_SYSDEPS)
-	# wait3 is wait4 for any child, not a warning on every script's screen
-	sed -i '/wait3() is not implemented/,+1d; /^pid_t wait3/,/^}/{/(void) rusage/d; s/return waitpid(-1, status, options);/return wait4(-1, status, options, rusage);/}' $(MLIBC_SRC)/options/posix/generic/sys-wait.cpp
+$(MLIBC): $(MLIBC_SRC)/meson.build $(MLIBC_SYSDEPS) tools/mlibc-patch.sh
+	sh tools/mlibc-patch.sh $(MLIBC_SRC)
 	rm -rf $(MLIBC_SRC)/sysdeps/velos
 	cp -r user/mlibc $(MLIBC_SRC)/sysdeps/velos
 	mkdir -p $(MLIBC_SRC)/sysdeps/velos/include/velos
@@ -246,13 +245,19 @@ $(PORT_STAMPS): build/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) 
 	touch $@
 
 build/ports/git/installed: build/ports/zlib/installed # git links the zlib port's libz.a
-build/ports/nano/installed build/ports/less/installed: build/ports/ncurses/installed # built against the ncurses port
+build/ports/nano/installed build/ports/less/installed build/ports/htop/installed: build/ports/ncurses/installed # built against the ncurses port
 build/ports/tmux/installed: build/ports/ncurses/installed build/ports/libevent/installed
 build/ports/vim/installed: build/ports/ncurses/installed
+build/ports/python/installed: build/ports/openssl/installed
 build/ports/mandoc/installed build/ports/python/installed build/ports/libpng/installed: build/ports/zlib/installed
 build/ports/sdl_mixer/installed: build/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
 build/ports/curl/installed: build/ports/mbedtls/installed build/ports/zlib/installed
 build/ports/sdl2_image/installed build/ports/sdl2_net/installed: build/ports/sdl2/installed
+build/ports/sdl2_ttf/installed: build/ports/sdl2/installed build/ports/freetype/installed
+build/ports/nginx/installed: build/ports/openssl/installed build/ports/zlib/installed
+build/ports/ffmpeg/installed: build/ports/sdl2/installed build/ports/zlib/installed
+build/ports/postgresql/installed: build/ports/zlib/installed
+build/ports/mupdf/installed: build/ports/llvm/installed # libc++ headers
 build/ports/doom/installed: build/ports/sdl2/installed build/ports/sdl_mixer/installed # doom links libSDL2.a and libSDL2_mixer.a
 build/ports/ninja/installed build/ports/cmake/installed: build/ports/llvm/installed # C++: the llvm port's libc++
 build/ports/harfbuzz/installed: build/ports/llvm/installed build/ports/freetype/installed # M39a: libc++ headers, FreeType
@@ -332,7 +337,7 @@ PERMS := 'sif /tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 01
 define set_perms
 	cd build/root && { find . -type d -printf 'sif /%P mode 040755\n'; \
 		find . -type f -printf 'sif /%P mode 0100644\n'; \
-		find bin lib $$(ls -d usr/bin usr/libexec Applications 2>/dev/null) -type f -printf 'sif /%p mode 0100755\n'; \
+		find bin lib $$(ls -d usr/bin usr/sbin usr/libexec Applications 2>/dev/null) -type f -printf 'sif /%p mode 0100755\n'; \
 		find . -printf 'sif /%P uid 0\nsif /%P gid 0\n'; \
 		printf '%s\n' $(PERMS); } > $(abspath $(1)).perms
 	debugfs -w -f $(1).perms $(1) > /dev/null

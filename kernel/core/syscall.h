@@ -158,6 +158,9 @@
 #define SYS_EFIVAR_SET    1 // size 0 deletes it
 #define SYS_EFIVAR_NEXT   2 // name and guid become the next variable's; name "" starts, -ENOENT ends
 #define SYS_ITIMER      123 // itimer(new or NULL, old or NULL): setitimer(ITIMER_REAL), and getitimer with new NULL; struct itimerval's
+#define SYS_CPU_TIME    124 // cpu_time(who): nanoseconds on a cpu; who 0: this process, -1: the children it waited for
+#define SYS_PPOLL       125 // ppoll(fds, n, timeout ms, mask): poll with these signals blocked (bit n: signal n) while it waits
+#define SYS_MSYNC       126 // msync(addr, len): what was written to a file shared in memory is in the file when this returns
 #define SYS_STATFS      122 // statfs(path or NULL, fd, int64_t out[16]): Linux's struct statfs, how full the file system is
 #define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data

@@ -1,0 +1,19 @@
+# PostgreSQL 17: server, initdb, psql and pg_dump. No ICU, readline, LLVM or TLS. Its semaphores are unnamed POSIX ones in shared memory (M45b).
+version=17.6-1
+desc="PostgreSQL, a database server"
+url=https://ftp.postgresql.org/pub/source/v17.6/postgresql-17.6.tar.bz2
+sha256=e0630a3600aea27511715563259ec2111cd5f4353a4b040e0be827f94cd7a8b0
+
+build() {
+	z=$DESTDIR/../../zlib/root/usr
+	# no getifaddrs, and only half of the ioctls the other way needs: "samenet" in pg_hba.conf then means this machine
+	sed -i "s/^#elif defined(SIOCGIFCONF).*/#elif 0/; s/^#if.*SIOCGIFCONF.*/#if 0/" $tree/src/backend/libpq/ifaddr.c
+	args="--build=x86_64-linux-gnu --host=x86_64-elf --prefix=/usr --sysconfdir=/etc/postgresql --with-template=linux CC=velos-cc
+		--without-icu --without-readline --disable-rpath PORTNAME=linux LDFLAGS_EX_BE=-Wl,--export-dynamic"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CPPFLAGS=-I$z/include LDFLAGS=-L$z/lib $tree/configure $args > configure.out && echo "$args" > configured; }
+	unset MAKELEVEL # it makes its generated headers only when it is the first make
+	make -j$JOBS world-bin > make.log 2>&1 || { grep -m20 "error" make.log; exit 1; }
+	make install-world-bin DESTDIR=$DESTDIR > /dev/null
+	rm -rf $DESTDIR/usr/include $DESTDIR/usr/lib/*.a
+	find $DESTDIR/usr/bin -type f -exec strip {} + 2>/dev/null || true
+}

@@ -1,0 +1,17 @@
+# SDL_ttf 2 for SDL ports: a static library, /usr/lib/libSDL2_ttf.a, and its header in /usr/include/SDL2. FreeType is the
+# freetype port's (link with -lSDL2_ttf -lfreetype); no HarfBuzz, so no shaping of Arabic or Indic text.
+version=2.24.0-1
+depends="sdl2 freetype"
+desc="SDL_ttf 2, a static library for drawing text"
+url=https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.24.0/SDL2_ttf-2.24.0.tar.gz
+sha256=0b2bf1e7b6568adbdbc9bb924643f79d9dedafe061fa1ed687d1d9ac4e453bfd
+
+build() {
+	mkdir -p $DESTDIR/usr/lib $DESTDIR/usr/include/SDL2
+	r=$DESTDIR/../..
+	velos-cc -O2 -w -fPIE -I$r/sdl2/root/usr/include/SDL2 -I$r/freetype/root/usr/include/freetype2 -I$r/freetype/root/usr/include \
+		-DTTF_USE_HARFBUZZ=0 -c $tree/SDL_ttf.c -o SDL_ttf.o
+	rm -f $DESTDIR/usr/lib/libSDL2_ttf.a
+	ar rcs $DESTDIR/usr/lib/libSDL2_ttf.a SDL_ttf.o
+	cp $tree/SDL_ttf.h $DESTDIR/usr/include/SDL2/
+}

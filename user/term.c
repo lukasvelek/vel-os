@@ -33,7 +33,7 @@
 
 #define COLS 80 // the first size
 #define ROWS 24
-#define CELL_W 8
+#define CELL_W 9 // the font's 8 pixels and the one between that new_screen asks Flanterm for
 #define CELL_H 16
 #define HISTORY 65536
 
@@ -600,7 +600,7 @@ int main(int argc, char **argv)
             printf("term-selftest: said '%s', '%s'\n", said, more), rc = 1;
         bool ok = rc == 0 && nterms == 2 && find_text(terms[0], "first-tab", line, sizeof(line)) == 1
                   && find_text(terms[1], "first-tab", line, sizeof(line)) == 0 && find_text(terms[1], "second-tab", line, sizeof(line)) == 1
-                  && strcmp(line, "second-tab") == 0 && has_wide(terms[0], 0x65E5) && new_screen(&probe, 10, 3) && (flanterm_flush(probe.ft), probe.px[0] == 0xF7F8FA);
+                  && strcmp(line, "second-tab") == 0 && has_wide(terms[0], 0x65E5) && new_screen(&probe, 10, 3) && probe.ft->cols == 10 && (flanterm_flush(probe.ft), probe.px[10 * CELL_W * 3 * CELL_H - 1] == 0xF7F8FA);
         printf(ok ? "term-selftest: ok\n" : "term-selftest: rc %d, %d tabs\n", rc, nterms);
         return !ok;
     }

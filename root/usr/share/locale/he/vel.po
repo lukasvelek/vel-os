@@ -1527,3 +1527,9 @@ msgstr "%s: %d מתוך %d מעבדים עסוקים, %ld MiB פנויים"
 
 msgid "%s: does not answer"
 msgstr "%s: לא עונה"
+
+msgid "Page %d of %d"
+msgstr "עמוד %d מתוך %d"
+
+msgid "This document can't be read."
+msgstr "לא ניתן לקרוא את המסמך."

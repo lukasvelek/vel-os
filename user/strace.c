@@ -42,6 +42,7 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_ACCESS] = { "access", "sx" }, [SYS_FCNTL] = { "fcntl", "ddx" }, [SYS_PREAD] = { "pread", "drdd" },
     [SYS_PATHS] = { "paths", "p" },
     [SYS_PATHS_ADD] = { "paths_add", "d" },
+    [SYS_CPU_TIME] = { "cpu_time", "d" }, [SYS_PPOLL] = { "ppoll", "pddx" }, [SYS_MSYNC] = { "msync", "px" },
     [SYS_ITIMER] = { "itimer", "pp" }, [SYS_STATFS] = { "statfs", "sdp" },
     [SYS_MOUNT] = { "mount", "ss" }, [SYS_UMOUNT] = { "umount", "s" },
     [SYS_PWRITE] = { "pwrite", "dbdd" }, [SYS_GETRANDOM] = { "getrandom", "pd" }, [SYS_SHM] = { "shm", "d" },

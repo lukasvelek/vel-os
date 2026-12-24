@@ -220,6 +220,21 @@ static char pipe_buf[64] = "orig";
 
 static void test_pipes(void)
 {
+    char *args[] = { "x", "word", "-ab", "-o", "-k 1", "-cv", "end", NULL }, got[64] = "";
+    optind = 0;
+    for (int c; (c = getopt(7, args, "abo:c:")) != -1; )
+        snprintf(got + strlen(got), sizeof(got) - strlen(got), "%c%s,", c, c == 'o' || c == 'c' ? optarg : "");
+    check(strcmp(got, "a,b,o-k 1,cv,") == 0 && strcmp(args[optind], "word") == 0, "getopt: grouped options, and an argument that starts with -");
+    int in[2];
+    if (pipe(in) == 0 && write(in[1], "abc", 3) == 3)
+    {
+        FILE *f = fdopen(in[0], "r");
+        int a = getc(f);
+        fflush(NULL);
+        check(a == 'a' && getc(f) == 'b' && getc(f) == 'c', "fflush(NULL) keeps what was read from a pipe and not used yet");
+        fclose(f);
+        close(in[1]);
+    }
     int fds[2];
     check(pipe(fds) == 0, "pipe");
     check((fcntl(fds[0], F_GETFL) & O_ACCMODE) == O_RDONLY && (fcntl(fds[1], F_GETFL) & O_ACCMODE) == O_WRONLY, "a pipe's ends say which they are");
@@ -4817,6 +4832,92 @@ static void test_userland(void)
 }
 
 // M47b: projects build on VEL OS itself, with its own cc, from their usual one-line recipes
+static int works(const char *script);
+
+// M51c, M35b: nginx serves a page over TLS with a certificate openssl made, python fetches it and checks the certificate
+static void test_web_server(void)
+{
+    check(works("set -e; rm -rf /tmp/web; mkdir -p /tmp/web/html /tmp/web/logs; cd /tmp/web; echo 'a page over https' > html/index.html\n"
+                "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=localhost"
+                " -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem\n"
+                "openssl verify -CAfile cert.pem cert.pem"), "openssl makes a key and a certificate");
+    write_file("/tmp/web/nginx.conf", "pid /tmp/web/nginx.pid;\nerror_log /tmp/web/error.log;\nworker_processes 2;\nevents { worker_connections 64; }\n"
+               "http {\n access_log /tmp/web/access.log;\n client_body_temp_path /tmp/web/body;\n proxy_temp_path /tmp/web/proxy;\n gzip on;\n"
+               " server {\n  listen 127.0.0.1:8443 ssl;\n  ssl_certificate /tmp/web/cert.pem;\n  ssl_certificate_key /tmp/web/key.pem;\n"
+               "  location / { root /tmp/web/html; }\n }\n}\n");
+    check(works("/usr/sbin/nginx -c /tmp/web/nginx.conf && sleep 1 && kill -0 $(cat /tmp/web/nginx.pid) || { cat /tmp/web/error.log; exit 1; }"), "nginx starts, with two workers");
+    check(works("cd /tmp/web && python3 -c \"\nimport ssl, urllib.request\nc = ssl.create_default_context(cafile='cert.pem')\n"
+                "assert urllib.request.urlopen('https://localhost:8443/', context=c).read() == b'a page over https\\n'\n"
+                "try:\n    urllib.request.urlopen('https://localhost:8443/')\n    raise SystemExit('an unknown certificate was taken')\n"
+                "except urllib.error.URLError: pass\n\""), "python fetches a page over https from it, and not without knowing the certificate");
+    check(works("kill -QUIT $(cat /tmp/web/nginx.pid); i=0; while [ -e /tmp/web/nginx.pid ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ ! -e /tmp/web/nginx.pid ]"),
+          "nginx ends when told to");
+    sh("rm -rf /tmp/web");
+}
+
+// M51c: Redis, and PostgreSQL as an ordinary user (it refuses root): shared memory, semaphores, many processes
+static void test_databases(void)
+{
+    check(works("set -e; mkdir -p /tmp/rd; cd /tmp/rd; redis-server --port 6390 --dir /tmp/rd --save '' --daemonize yes --logfile /tmp/rd/log\n"
+                "i=0; until redis-cli -p 6390 ping 2>/dev/null | grep -q PONG || [ $i -gt 50 ]; do sleep 0.1; i=$((i+1)); done\n"
+                "redis-cli -p 6390 set colour green; [ \"$(redis-cli -p 6390 get colour)\" = green ]\n"
+                "redis-cli -p 6390 save; [ -s /tmp/rd/dump.rdb ]\n"
+                "redis-cli -p 6390 shutdown nosave; sleep 1; rm -rf /tmp/rd"), "redis keeps a value, saves its data and shuts down");
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (setgid(1000) != 0 || setuid(1000) != 0)
+            _exit(1);
+        setenv("HOME", "/tmp", 1), setenv("PATH", "/usr/bin:/bin", 1), setenv("PGDATA", "/tmp/pg", 1), setenv("PGHOST", "/tmp", 1), setenv("PGPORT", "5439", 1);
+        _exit(works("set -e; initdb -A trust -U me --locale=C -E UTF8 > /tmp/pg.log 2>&1 || { grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 20; exit 1; }\n"
+                    "pg_ctl -w -t 60 -l /tmp/pg.log -o '-k /tmp -c listen_addresses=127.0.0.1' start || { grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 20; exit 1; }\n"
+                    "psql -U me -d postgres -v ON_ERROR_STOP=1 -c 'create table t (n int primary key, s text)'"
+                    " -c \"insert into t select i, 'row ' || i from generate_series(1, 5000) i\"\n"
+                    "[ \"$(psql -U me -d postgres -Atc \"select count(*), max(s) from t where n % 2 = 0\")\" = '2500|row 998' ]\n"
+                    "pg_ctl -w -m immediate stop; pg_ctl -w -l /tmp/pg.log -o '-k /tmp' start\n" // a crash: the journal must bring it back
+                    "[ \"$(psql -U me -h 127.0.0.1 -d postgres -Atc 'select sum(n) from t')\" = 12502500 ]\n"
+                    "pg_ctl -w -m fast stop; rm -rf /tmp/pg /tmp/pg.log") ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "postgresql: a table, an index and a query, also after a crash");
+    if (!exited_with(status, 0))
+        works("grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 30; exit 1"), sh("kill $(head -n 1 /tmp/pg/postmaster.pid); sleep 2; rm -rf /tmp/pg /tmp/pg.log");
+}
+
+// M35a, M35c, M35d
+static void test_media_ports(void)
+{
+    check(works("set -e; mkdir -p /tmp/mp; cd /tmp/mp\n"
+                "ffmpeg -v error -f lavfi -i testsrc=duration=1:size=160x120:rate=10 -f lavfi -i sine=440:duration=1 -c:v mpeg4 -c:a aac -y v.mp4\n"
+                "[ \"$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 v.mp4 | tr '\\n' ' ')\" = 'mpeg4 aac ' ]\n"
+                "ffmpeg -v error -ss 0.5 -i v.mp4 -frames:v 1 -y f.png; file f.png | grep -q '160 x 120'"),
+          "ffmpeg writes a film with sound, and takes a picture out of it");
+    write_file("/tmp/mp/page", "%%MediaBox 0 0 200 100\n%%Font F Helvetica\nBT /F 20 Tf 10 40 Td (Hello page) Tj ET\n");
+    check(works("set -e; cd /tmp/mp; mutool create -o a.pdf page page; mutool draw -F txt a.pdf | grep -q 'Hello page'; mutool draw -r 72 -o p.png a.pdf; file p.png | grep -q '200 x 100'"),
+          "mutool makes a PDF, reads its text and draws it");
+    check(works("cd /tmp/mp; [ \"$(view --page a.pdf 1)\" = 'view: 2 pages, 720x360, with text' ] || { view --page a.pdf 1; exit 1; }; ! view --page a.pdf 3"),
+          "view draws a PDF's page");
+    sh("rm -rf /tmp/mp");
+    check(works("htop --version | grep -q 3.4.1; TERM=xterm htop --no-colour -d 5 < /dev/null > /tmp/ht & sleep 2; kill $!; grep -q 'Tasks' /tmp/ht; r=$?; rm -f /tmp/ht; exit $r"),
+          "htop shows the tasks");
+    struct rusage before, after;
+    getrusage(RUSAGE_SELF, &before);
+    clock_t c = clock();
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    do
+        clock_gettime(CLOCK_MONOTONIC, &t);
+    while ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 < 200);
+    sleep(1);
+    getrusage(RUSAGE_SELF, &after);
+    long ms = (after.ru_utime.tv_sec - before.ru_utime.tv_sec) * 1000 + (after.ru_utime.tv_usec - before.ru_utime.tv_usec) / 1000;
+    long cms = (long)(clock() - c) * 1000 / CLOCKS_PER_SEC;
+    check(ms >= 50 && ms <= 400 && cms >= 50 && cms <= 400, "getrusage and clock count time on the cpu, not asleep");
+    if (ms < 50 || ms > 400 || cms < 50 || cms > 400)
+        printf("test: %ld and %ld ms\n", ms, cms);
+}
+
 static void test_build_tools(void)
 {
     // minutes of Perl, Python and compiling: the first run only (the second checks for leaks; /tmp keeps the mark)
@@ -5333,16 +5434,21 @@ static void test_app_updates(void)
     run_capture(appupdate, out, sizeof(out));
     check(v1 && !updated_to_2(), "app updates: one signed by another key is refused");
     write_file("/tmp/au/feed", "2.0 /tmp/au/v2.velimg\n");
+    int held[2];
+    pipe(held);
     int open_app = fork();
     if (open_app == 0)
     {
-        execl("/tmp/au/home/Applications/Hello.app/bin/shell", "shell", "-c", "sleep 5; true", (char *)NULL);
+        dup2(held[0], STDIN_FILENO); // it waits here; a sleep would be left behind when the shell is killed
+        execl("/tmp/au/home/Applications/Hello.app/bin/shell", "shell", "-c", "read x", (char *)NULL);
         _exit(127);
     }
     usleep(300000);
     run_capture(appupdate, out, sizeof(out));
     check(!updated_to_2() && strstr(out, "waits until it is closed") != NULL, "app updates: an open app keeps its update");
     kill(open_app, SIGKILL);
+    close(held[0]);
+    close(held[1]);
     waitpid(open_app, NULL, 0);
     int status = run_capture(appupdate, out, sizeof(out));
     check(exited_with(status, 0) && updated_to_2() && stat("/tmp/au/home/Applications/Hello.app/Signer", &st) == 0,
@@ -5922,9 +6028,10 @@ static int trace_refused(void) // as user: another user's process, and what a tr
         _exit(127);
     }
     usleep(300000);
-    if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) != -1 || errno != EPERM)
-        return 7;
-    return 0;
+    bool refused = ptrace(PTRACE_ATTACH, pid, NULL, NULL) == -1 && errno == EPERM;
+    kill(pid, SIGKILL); // allowed: its real user is still ours
+    waitpid(pid, &status, 0);
+    return refused ? 0 : 7;
 }
 
 // M65: more memory than the machine has (tools/swap-test.sh: 512 MiB and a swap partition, /dev/vdb1)
@@ -7785,6 +7892,9 @@ int main(int argc, char **argv)
     GROUP(test_velimg);
     GROUP(test_app_updates);
     GROUP(test_logins);
+    GROUP(test_web_server);
+    GROUP(test_databases);
+    GROUP(test_media_ports);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
     GROUP(test_guided_fuzz);

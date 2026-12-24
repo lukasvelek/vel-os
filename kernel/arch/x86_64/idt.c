@@ -9,6 +9,7 @@
 #include "arch/x86_64/smp.h"
 #include "core/sched.h"
 #include "core/process.h"
+#include "core/syscall_impl.h"
 #include "core/syscall.h"
 #include "mm/vmm.h"
 #include "mm/uspace.h"
@@ -173,6 +174,9 @@ void isr_handler(struct interrupt_frame *f)
                 sig == SIGKILL ? "out of memory" : exception_names[f->vector], f->rip);
         if (f->vector == 14)
             kprintf(", address %p, error %lx", (void *)cr2, f->error_code);
+        uint8_t code[8];
+        if (f->vector == 6 && copy_from_user(code, f->rip, sizeof(code)) == 0) // a program's own trap is 0f 0b
+            kprintf(", code %02x %02x %02x %02x %02x %02x %02x %02x", code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
         kprintf("]\n");
         process_exit(W_SIGNALED(sig));
     }

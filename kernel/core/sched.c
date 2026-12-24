@@ -102,6 +102,8 @@ struct runq {
     uint32_t len;
     uint32_t last_uid;            // whose thread ran last
     struct thread *zombies;       // exited on this cpu, waiting to be freed
+    uint64_t since;               // when the last schedule() here was (timer_ns), 0: none yet
+    uint64_t busy_ns, idle_ns;    // before that
 };
 static struct runq rqs[MAX_CPUS];
 static spinlock_t waitq_lock = SPINLOCK_INIT_LEVEL(LOCK_WAITQ);
@@ -160,6 +162,36 @@ bool sched_is_stack_guard(uint64_t addr)
 uint64_t sched_stack_pages(void)
 {
     return __atomic_load_n(&stack_slots, __ATOMIC_RELAXED) * (STACK_SIZE / PAGE_SIZE);
+}
+
+uint64_t sched_running_ns(void)
+{
+    uint64_t flags = irq_save(); // stay on this cpu
+    uint64_t ns = timer_ns() - rqs[this_cpu()->id].since;
+    irq_restore(flags);
+    return ns;
+}
+
+size_t sched_format_stat(char *buf, size_t size)
+{
+    uint64_t sum[2] = { 0 }, all[MAX_CPUS][2], now = timer_ns();
+    for (uint32_t c = 0; c < MAX_CPUS; c++)
+    {
+        struct runq *rq = &rqs[c];
+        uint64_t flags = spin_lock_irqsave(&rq->lock);
+        bool idle = __atomic_load_n(&idle_cpus, __ATOMIC_RELAXED) >> c & 1;
+        uint64_t rest = rq->since != 0 && now > rq->since ? now - rq->since : 0; // an idle cpu may sleep for long
+        all[c][0] = rq->busy_ns + (idle ? 0 : rest);
+        all[c][1] = rq->idle_ns + (idle ? rest : 0);
+        spin_unlock_irqrestore(&rq->lock, flags);
+        sum[0] += all[c][0], sum[1] += all[c][1];
+    }
+    const uint64_t tick = 10000000; // Linux's 1/100 s
+    size_t n = ksnprintf(buf, size, "cpu  %lu 0 0 %lu 0 0 0 0 0 0\n", sum[0] / tick, sum[1] / tick);
+    for (uint32_t c = 0; c < MAX_CPUS; c++)
+        if (__atomic_load_n(&online_cpus, __ATOMIC_RELAXED) >> c & 1 && n < size)
+            n += ksnprintf(buf + n, size - n, "cpu%u %lu 0 0 %lu 0 0 0 0 0 0\n", c, all[c][0] / tick, all[c][1] / tick);
+    return n;
 }
 
 uint32_t sched_cpus(void)
@@ -398,6 +430,19 @@ static void schedule_locked(void)
         panic("schedule() in thread %s with a spinlock held", old->name);
 
     reap_zombies(rq);
+
+    uint64_t now = timer_ns();
+    if (rq->since == 0)
+        ;
+    else if (old == cpu->idle)
+        rq->idle_ns += now - rq->since;
+    else
+    {
+        rq->busy_ns += now - rq->since;
+        if (!old->dead && old->process != NULL) // a dead thread's process may be gone
+            process_charge(old->process, now - rq->since);
+    }
+    rq->since = now;
 
     if (!old->dead)
         old->uid = old->process != NULL ? process_uid(old->process) : UINT32_MAX;

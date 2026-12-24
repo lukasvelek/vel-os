@@ -1753,6 +1753,14 @@ static int64_t sys_ioctl(int64_t fd, uint64_t request, uint64_t arg)
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL)
         return -EBADF;
+    if (request == 0x5421) // FIONBIO, for any file: O_NONBLOCK by another way
+    {
+        int32_t on;
+        if (copy_from_user(&on, arg, sizeof(on)) < 0)
+            return -EFAULT;
+        f->flags = on ? f->flags | O_NONBLOCK : f->flags & ~(uint32_t)O_NONBLOCK;
+        return 0;
+    }
     if (f->ops->ioctl == NULL)
         return -ENOTTY;
     user_access_begin(); // arg may point at the user's memory; each request checks it
@@ -2074,6 +2082,9 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_SWAP:        result = sys_swap(a1); break;
         case SYS_PATHS:       result = sys_paths(a1); break;
         case SYS_PATHS_ADD:   result = sys_paths_add((int32_t)a1); break;
+        case SYS_CPU_TIME:    result = process_cpu_time((int32_t)a1); break;
+        case SYS_PPOLL:       process_mask_call(a4); result = sys_poll(a1, a2, (int32_t)a3); break;
+        case SYS_MSYNC:       result = uspace_msync(&thread_current_process()->mem, a1, a2); break;
         case SYS_EFIVAR:      result = sys_efivar(a1, a2); break;
         case SYS_GETXATTR:    result = sys_xattr(a1, (int32_t)a2, a3, a4, a5, a6, false); break;
         case SYS_SETXATTR:    result = sys_xattr(a1, (int32_t)a2, a3, a4, a5, a6, true); break;

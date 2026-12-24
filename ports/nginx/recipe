@@ -1,0 +1,31 @@
+# nginx 1.28 (stable): a web server with TLS (the openssl port's), gzip and proxying. No rewrite module: it wants PCRE.
+version=1.28.0-1
+desc="nginx, a web server"
+url=https://nginx.org/download/nginx-1.28.0.tar.gz
+sha256=c6b5c6b086c0df9d3ca3ff5e084c1d0ef909e6038279c71c1c3e985f576ff76a
+
+build() {
+	[ -f configure ] || cp -r $tree/. . # builds only in its source tree: a copy
+	# configure runs what it compiles, and the host can't run VEL OS programs: sizes come from the host's compiler (the
+	# same LP64 types), and a feature that links counts as there
+	sed -i 's|^ngx_test="$CC |ngx_test="cc |' auto/types/sizeof
+	sed -i 's|/bin/sh -c $NGX_AUTOTEST|true|g; s|`$NGX_AUTOTEST`|`true`|g' auto/feature
+	# libc has the option IPV6_RECVPKTINFO and not its struct: the test must want both
+	grep -q 'in6_pktinfo p;' auto/unix || sed -i 's|setsockopt(0, IPPROTO_IPV6, IPV6_RECVPKTINFO, NULL, 0)|struct in6_pktinfo p; (void) p; &|' auto/unix
+	# SIGIO for the pipe between master and workers: there is none, and poll reports it anyway
+	sed -i 's/ioctl(ngx_processes\[s\].channel\[0\], FIOASYNC, &on) == -1/0/; s/fcntl(ngx_processes\[s\].channel\[0\], F_SETOWN, ngx_pid) == -1/0/' src/os/unix/ngx_process.c
+	r=$DESTDIR/../..
+	args="--crossbuild=VELOS:1:x86_64 --with-cc=velos-cc --prefix=/usr/share/nginx --sbin-path=/usr/sbin/nginx
+		--conf-path=/etc/nginx/nginx.conf --pid-path=/run/nginx.pid --lock-path=/run/nginx.lock
+		--error-log-path=/var/log/nginx/error.log --http-log-path=/var/log/nginx/access.log
+		--http-client-body-temp-path=/var/cache/nginx/body --http-proxy-temp-path=/var/cache/nginx/proxy
+		--without-http_rewrite_module --without-http_fastcgi_module --without-http_uwsgi_module --without-http_scgi_module
+		--without-http_grpc_module --with-http_ssl_module --with-http_v2_module --without-select_module --with-poll_module --user=root --group=root"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { ./configure $args --with-cc-opt="-O2 -w -fPIE -I$r/openssl/root/usr/include -I$r/zlib/root/usr/include" \
+		--with-ld-opt="-L$r/openssl/root/usr/lib -L$r/zlib/root/usr/lib" > configure.log && echo "$args" > configured; }
+	make -j$JOBS > /dev/null
+	mkdir -p $DESTDIR/usr/sbin $DESTDIR/etc/nginx $DESTDIR/usr/share/nginx/html $DESTDIR/var/log/nginx $DESTDIR/var/cache/nginx
+	strip -o $DESTDIR/usr/sbin/nginx objs/nginx
+	cp conf/nginx.conf conf/mime.types $DESTDIR/etc/nginx/
+	cp html/*.html $DESTDIR/usr/share/nginx/html/
+}
