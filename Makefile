@@ -110,22 +110,23 @@ $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
 $(VUI_LIB): $(VUI_OBJ)
 	rm -f $@
 	ar rcs $@ $(filter %.o,$^)
-$(SYSROOT)/include/velos/vui.h: user/vui/vui.h $(MLIBC)
-	cp $< $@
-$(SYSROOT)/include/velos/gpu.h: kernel/drivers/gpu.h $(MLIBC)
-	cp $< $@
-$(SYSROOT)/include/velos/egl_window.h: user/egl_window.h $(MLIBC)
-	cp $< $@
+# cp -p, and libc only has to be there first: tools/ci-ports.sh gives headers that did not change an old date, so Qt stays built
+$(SYSROOT)/include/velos/vui.h: user/vui/vui.h | $(MLIBC)
+	cp -p $< $@
+$(SYSROOT)/include/velos/gpu.h: kernel/drivers/gpu.h | $(MLIBC)
+	cp -p $< $@
+$(SYSROOT)/include/velos/egl_window.h: user/egl_window.h | $(MLIBC)
+	cp -p $< $@
 
 # M37a: the desktop's colours and sizes (user/vui/theme.h) for wm, the panel and other programs, as <velos/theme.h>
-$(SYSROOT)/include/velos/theme.h: user/vui/theme.h $(MLIBC)
-	cp $< $@
+$(SYSROOT)/include/velos/theme.h: user/vui/theme.h | $(MLIBC)
+	cp -p $< $@
 # M37d: the settings file's reader (user/vui/settings.h) as <velos/settings.h>
-$(SYSROOT)/include/velos/settings.h: user/vui/settings.h $(MLIBC)
-	cp $< $@
+$(SYSROOT)/include/velos/settings.h: user/vui/settings.h | $(MLIBC)
+	cp -p $< $@
 # M64: what the reader is told (user/vui/reader.h) as <velos/reader.h>, for Qt
-$(SYSROOT)/include/velos/reader.h: user/vui/reader.h $(MLIBC)
-	cp $< $@
+$(SYSROOT)/include/velos/reader.h: user/vui/reader.h | $(MLIBC)
+	cp -p $< $@
 $(addprefix $(B)/user/,vinstall.o passwd.o welcome.o): user/account.h
 $(B)/user/reader.o: user/vui/reader.h user/sound.h
 $(B)/user/edit.o $(B)/user/settings.o: user/vui/round.h
@@ -288,7 +289,7 @@ $(B)/ports/libtool/installed $(B)/ports/automake/installed: $(B)/ports/autoconf/
 # there first (order-only): a copy after each libc rebuild would rebuild every port. Only SDL includes it; ports built
 # on SDL get the protocol from its library
 $(SYSROOT)/include/velos/wm.h: user/wm.h | $(MLIBC)
-	cp $< $@
+	cp -p $< $@
 $(B)/ports/sdl2/installed: $(SYSROOT)/include/velos/wm.h $(SYSROOT)/include/velos/egl_window.h
 $(PORT_STAMPS): | $(SYSROOT)/include/velos/wm.h
 
