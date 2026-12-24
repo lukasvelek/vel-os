@@ -1,0 +1,173 @@
+# Swift (M49a) for programs built on another computer: a Swift SDK ("swift build --swift-sdk velos") with the standard library,
+# concurrency, regular expressions, Dispatch and Foundation, all built from source against mlibc by the prebuilt compiler for
+# Linux (its musl target; the prebuilt static Linux SDK is for musl's own structures, which are smaller than mlibc's).
+# Everything is static. About 10 minutes. Nothing for the image: make test-swift builds a package with it and runs that.
+version=6.2-1
+desc="Swift SDK for building programs for VEL OS"
+url=https://github.com/swiftlang/swift/archive/refs/tags/swift-6.2-RELEASE.tar.gz
+sha256=012bd56c8edd2c61df4cddad5d2fd634c045146016570a431cd1a0e0c28a16a9
+# directory, address and sha256 of the rest: the compiler, then the libraries
+rest="
+tool https://download.swift.org/swift-6.2-release/ubuntu2404/swift-6.2-RELEASE/swift-6.2-RELEASE-ubuntu24.04.tar.gz 8e3d63a3371caad495e694414b9b9a22c5f68c6473077406c7296472a41bc077
+swift-corelibs-libdispatch https://github.com/swiftlang/swift-corelibs-libdispatch/archive/refs/tags/swift-6.2-RELEASE.tar.gz d4b8171d6711dabc3cb81093e954cedd521c8e4c170a688c1c369194c9eae4b3
+swift-experimental-string-processing https://github.com/swiftlang/swift-experimental-string-processing/archive/refs/tags/swift-6.2-RELEASE.tar.gz 40027a11963771722a2539f538bdcc265c209cae7a9fd93d8f0a71f13e338b0d
+swift-foundation-icu https://github.com/swiftlang/swift-foundation-icu/archive/refs/tags/swift-6.2-RELEASE.tar.gz 484b06da71a21730827dec01a8b3565035e4e8dee2b3e1a7b171136a1d74341a
+swift-foundation https://github.com/swiftlang/swift-foundation/archive/refs/tags/swift-6.2-RELEASE.tar.gz 94a6f5356ad2603c8bb325cafb26476af0d6007712a089d6427441357c9bfaab
+swift-corelibs-foundation https://github.com/swiftlang/swift-corelibs-foundation/archive/refs/tags/swift-6.2-RELEASE.tar.gz 871b5b034b0f42b26b9da0f50bea7f7e24f12594fa5b9536c622acb3d942dbe6
+swift-collections https://github.com/apple/swift-collections/archive/refs/tags/1.1.3.tar.gz 7e5e48d0dc2350bed5919be5cf60c485e72a30bd1f2baf718a619317677b91db"
+
+build() {
+	b=$PWD others=$PWD/../.. sdk=$PWD/sdk/velos.artifactbundle/velos
+	usr=$sdk/sysroot/usr
+	unset DESTDIR # everything is for the SDK
+	echo "$rest" | while read -r dir address sum; do
+		[ -n "$dir" ] && [ ! -e $dir/.unpacked ] || continue
+		[ -f $dir.tar.gz ] || curl -fL -o $dir.tar.gz "$address"
+		echo "$sum  $dir.tar.gz" | sha256sum -c --quiet
+		mkdir -p $dir && tar -xzf $dir.tar.gz -C $dir --strip-components=1
+		[ ! -f $ports/patches/$dir.patch ] || patch -d $dir -p1 -N < $ports/patches/$dir.patch
+		touch $dir/.unpacked
+	done
+	# SwiftPM is linked with libxml2.so.2, which Ubuntu has had until 25.04, but calls it only to read XML, which nothing here does
+	if ! tool/usr/bin/swift-build --version > /dev/null 2>&1; then
+		echo 'void (*xmlFree)(void *);' | cc -shared -fPIC -Wl,-soname,libxml2.so.2 -x c - -o tool/usr/lib/swift/linux/libxml2.so.2
+		tool/usr/bin/swift-build --version > /dev/null
+	fi
+	ln -sfn $tree swift # its CMake files look for the others beside it
+	[ -e .patched ] || { patch -d swift -p1 -N < $ports/patches/swift.patch && (cd swift/Runtimes && cmake -P Resync.cmake > /dev/null) && touch .patched; }
+
+	# the SDK's sysroot: mlibc and libc++, and what Swift's libraries expect of a C library that mlibc lacks (include/)
+	mkdir -p $usr/lib bin obj
+	cp -Rp $VELOS_SYSROOT/include $VELOS_SYSROOT/lib $usr/
+	cxx=$others/llvm/build/cxx
+	cp -Rp $cxx/include/. $usr/include/ && cp $cxx/lib/*.a $usr/lib/
+	cp -Rp $ports/include/. $usr/include/
+	for l in curl/libcurl zlib/libz mbedtls/libmbedtls mbedtls/libmbedx509 mbedtls/libmbedcrypto; do
+		cp $others/${l%/*}/root/usr/lib/${l#*/}.a $usr/lib/
+	done
+	cp -Rp $others/curl/root/usr/include/curl $usr/include/
+	export VELOS_SYSROOT=$usr VELOS_CXX_ROOT=$usr
+	# mlibc's headers as one clang module, and the others where they are
+	{
+		echo "module SwiftMusl [system] {"
+		sed 's/.*/  header "&"/' $ports/headers
+		echo "  export *"
+		echo "}"
+		echo 'extern module CDispatch "dispatch/module.modulemap"'
+	} > $usr/include/module.modulemap
+
+	# velos-cc, but the compiler and archiver of the toolchain, and the host's linker
+	for t in cc c++; do
+		sed 's,-fuse-ld=lld,--ld-path=/usr/bin/ld.lld,' $(command -v velos-$t) > bin/velos-$t && chmod +x bin/velos-$t
+	done
+	export PATH=$b/bin:$b/tool/usr/bin:$PATH
+	triple=x86_64-unknown-linux-musl lib=$usr/lib/swift_static
+	mods=$lib/musl
+	mkdir -p $lib/clang $mods/x86_64
+	cp -Rp tool/usr/lib/clang/17/include $lib/clang/
+	cflags="-U__musl__ -D__linux__=1 -D_GNU_SOURCE -D__environ=environ -w"
+	# mlibc's headers before clang's own, whose stdint.h and limits.h would include them back: a cycle of modules
+	swiftflags="-sdk $sdk/sysroot -resource-dir $lib -Xcc -U__musl__ -Xcc -D_GNU_SOURCE -Xcc -nostdlibinc -Xcc -isystem -Xcc $usr/include"
+	toolchain="-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=NO -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64
+		-DCMAKE_INSTALL_PREFIX=$usr -DCMAKE_INSTALL_LIBDIR=lib
+		-DCMAKE_C_COMPILER=$b/bin/velos-cc -DCMAKE_CXX_COMPILER=$b/bin/velos-c++ -DCMAKE_Swift_COMPILER=$b/tool/usr/bin/swiftc
+		-DCMAKE_C_COMPILER_TARGET=$triple -DCMAKE_CXX_COMPILER_TARGET=$triple -DCMAKE_Swift_COMPILER_TARGET=$triple
+		-DCMAKE_Swift_COMPILER_WORKS=YES"
+
+	compile=-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY # no Swift program links before the standard library is there
+	# Dispatch's C half first: Swift's concurrency runs on it
+	[ -e dispatch/build.ninja ] || cmake $toolchain -S swift-corelibs-libdispatch -B dispatch -DBUILD_TESTING=NO -DENABLE_SWIFT=NO \
+		-DCMAKE_C_FLAGS="$cflags" -DCMAKE_CXX_FLAGS="$cflags"
+	ninja -C dispatch -j $JOBS install > /dev/null
+	cp swift-corelibs-libdispatch/dispatch/generic/module.modulemap $usr/include/dispatch/
+	mkdir -p config
+	cat > config/dispatchConfig.cmake <<X
+add_library(dispatch STATIC IMPORTED GLOBAL)
+set_target_properties(dispatch PROPERTIES IMPORTED_LOCATION "$usr/lib/libdispatch.a" INTERFACE_INCLUDE_DIRECTORIES "$usr/include")
+add_library(swiftDispatch STATIC IMPORTED GLOBAL)
+set_target_properties(swiftDispatch PROPERTIES IMPORTED_LOCATION "$mods/x86_64/libDispatch.a" INTERFACE_LINK_LIBRARIES dispatch)
+X
+
+	# the standard library and concurrency
+	[ -e core/build.ninja ] || cmake $toolchain $compile -S swift/Runtimes/Core -B core -Ddispatch_DIR=$b/config \
+		-DCMAKE_C_FLAGS="$cflags" -DCMAKE_CXX_FLAGS="$cflags" -DCMAKE_Swift_FLAGS="-sdk $sdk/sysroot -Xcc -U__musl__" \
+		-DSwiftCore_THREADING_PACKAGE=PTHREADS -DSwiftCore_ENABLE_CONCURRENCY=YES -DSwiftCore_ENABLE_REFLECTION=YES \
+		-DSwiftCore_ENABLE_TYPE_PRINTING=YES -DSwiftCore_ENABLE_VECTOR_TYPES=YES -DSwiftCore_ENABLE_STDIN=YES \
+		-DSwiftCore_ENABLE_OVERRIDABLE_RETAIN_RELEASE=YES -DSwiftCore_ENABLE_COMMANDLINE_SUPPORT=YES \
+		-DSwiftCore_ENABLE_ENVIRONMENT=YES -DSwiftCore_ENABLE_BACKTRACING=NO -DSwiftCore_ENABLE_LIBRARY_EVOLUTION=NO
+	ninja -C core -j $JOBS install > /dev/null
+	[ ! -d $usr/lib/swift/shims ] || cp -Rp $usr/lib/swift/shims $lib/
+
+	# the modules that have CMake files only for a whole build of the compiler: "module NAME [FLAGS... --] FILES..."
+	module() {
+		m=$1 f=
+		shift
+		case " $* " in *" -- "*)
+			while [ "$1" != -- ]; do f="$f $1"; shift; done
+			shift ;;
+		esac
+		mkdir -p $mods/$m.swiftmodule obj/$m
+		swiftc -target $triple $swiftflags -Xfrontend -disable-implicit-string-processing-module-import -O -wmo -swift-version 5 $f \
+			-parse-as-library -module-name $m -emit-module -emit-module-path $mods/$m.swiftmodule/$triple.swiftmodule \
+			-c "$@" -o obj/$m/$m.o > obj/$m.log 2>&1 || { grep error: obj/$m.log | head -20; return 1; }
+		rm -f $mods/x86_64/lib$m.a
+		llvm-ar rcs $mods/x86_64/lib$m.a obj/$m/*.o
+	}
+	gyb() { python3 swift/utils/gyb --line-directive "" -DCMAKE_SIZEOF_VOID_P=8 -o obj/$(basename $1 .gyb) $1; }
+	platform=swift/stdlib/public/Platform sync=swift/stdlib/public/Synchronization
+	for g in $platform/Musl.swift $platform/tgmath.swift $sync/Atomics/AtomicIntegers.swift $sync/Atomics/AtomicStorage.swift; do gyb $g.gyb; done
+
+	mkdir -p obj/Musl obj/_StringProcessing # the first also holds fts, which mandoc brings along
+	echo '#include <fts.h>' > obj/compat_fts.h && : > obj/config.h
+	velos-cc -O2 -w -Iobj "-Drecallocarray(p,o,n,s)=realloc(p,n)" -c $others/mandoc/tree/compat_fts.c -o obj/Musl/fts.o
+	module Musl obj/Musl.swift obj/tgmath.swift $platform/Platform.swift $platform/TiocConstants.swift $platform/POSIXError.swift
+	r=swift-experimental-string-processing/Sources
+	module _RegexParser -enable-library-evolution -- $(find $r/_RegexParser -name '*.swift')
+	for c in $(find $r/_CUnicode -name '*.c'); do velos-cc -O2 -I$r/_CUnicode/include -c $c -o obj/_StringProcessing/$(basename $c .c).o; done
+	module _StringProcessing -Xcc -I$r/_CUnicode/include -- $(find $r/_StringProcessing -name '*.swift')
+	module RegexBuilder $(find $r/RegexBuilder -name '*.swift')
+	d=swift-corelibs-libdispatch
+	module Dispatch -Xcc -fblocks -Xcc -I$d/src/swift/shims -Xcc -I$d -- $d/src/swift/*.swift
+	# the availability macros hold spaces: one argument each
+	sed -n 's/^ *\(SwiftStdlib [0-9.]*:.*[^ ]\) *$/-Xfrontend\n-define-availability\n-Xfrontend\n"\1"/p' swift/utils/availability-macros.def > obj/availability
+	module Synchronization -enable-builtin-module -enable-experimental-feature RawLayout -enable-experimental-feature StaticExclusiveOnly \
+		-enable-experimental-feature Extern -- @obj/availability $sync/Atomics/*.swift $sync/Cell.swift \
+		$sync/Mutex/LinuxImpl.swift $sync/Mutex/Mutex.swift $sync/Mutex/SpinLoopHint.swift obj/AtomicIntegers.swift obj/AtomicStorage.swift
+	mv $mods/x86_64/libSynchronization.a $mods/x86_64/libswiftSynchronization.a # the name programs ask the linker for
+
+	# Foundation, with URLSession on the curl port
+	[ -e foundation/build.ninja ] || cmake $toolchain $compile -S swift-corelibs-foundation -B foundation -Ddispatch_DIR=$b/config \
+		-DCMAKE_C_FLAGS="$cflags" -DCMAKE_CXX_FLAGS="$cflags" -DCMAKE_Swift_FLAGS="$swiftflags -Xcc -fblocks" \
+		-DCURL_NO_CURL_CMAKE=ON -DCURL_INCLUDE_DIR=$usr/include -DCURL_LIBRARY=$usr/lib/libcurl.a \
+		-D_SwiftFoundationICU_SourceDIR=$b/swift-foundation-icu -D_SwiftFoundation_SourceDIR=$b/swift-foundation \
+		-D_SwiftCollections_SourceDIR=$b/swift-collections -DSwiftFoundation_MACRO=$b/tool/usr/lib/swift/host/plugins \
+		-DFETCHCONTENT_FULLY_DISCONNECTED=ON -DSWIFT_SYSTEM_NAME=musl
+	ninja -C foundation -j $JOBS install > /dev/null
+	# swift-collections has its own idea of the directory and the name
+	mkdir -p $mods/_FoundationCollections.swiftmodule
+	cp $lib/linux/_FoundationCollections.swiftmodule/x86_64.swiftmodule $mods/_FoundationCollections.swiftmodule/$triple.swiftmodule
+	cp $lib/linux/lib_FoundationCollections.a $mods/
+	for m in CoreFoundation:CoreFoundation _FoundationCShims:_FoundationCShims _FoundationICU:_foundation_unicode; do # not before: it has its own
+		echo "extern module ${m%:*} \"../lib/swift_static/${m#*:}/module.modulemap\""
+	done >> $usr/include/module.modulemap
+
+	# what swiftc and SwiftPM read. sdk/bin/clang is how both of them link (linker.sh)
+	mkdir -p $sdk/bin
+	cp $ports/linker.sh $sdk/bin/clang && chmod +x $sdk/bin/clang && cp $sdk/bin/clang $sdk/bin/clang++
+	: > $mods/static-stdlib-args.lnk
+	flags='"-Xcc", "-U__musl__", "-Xcc", "-D_GNU_SOURCE", "-Xcc", "-fblocks", "-Xcc", "-nostdlibinc", "-Xcc", "-isystem", "-Xcc", "'$usr/include'", "-static-stdlib"'
+	cat > $sdk/toolset.json <<X
+{ "schemaVersion": "1.0",
+  "swiftCompiler": { "extraCLIOptions": [$flags, "-tools-directory", "$sdk/bin"] },
+  "cCompiler": { "extraCLIOptions": ["-U__musl__", "-D_GNU_SOURCE"] },
+  "cxxCompiler": { "extraCLIOptions": ["-U__musl__", "-D_GNU_SOURCE", "-stdlib=libc++"] } }
+X
+	cat > $sdk/swift-sdk.json <<X
+{ "schemaVersion": "4.0", "targetTriples": { "$triple": {
+  "sdkRootPath": "sysroot", "swiftResourcesPath": "sysroot/usr/lib/swift_static", "swiftStaticResourcesPath": "sysroot/usr/lib/swift_static",
+  "toolsetPaths": ["toolset.json"] } } }
+X
+	cat > $sdk/../info.json <<X
+{ "schemaVersion": "1.0", "artifacts": { "velos": { "type": "swiftSDK", "version": "${version%-*}", "variants": [{ "path": "velos" }] } } }
+X
+}

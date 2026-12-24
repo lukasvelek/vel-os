@@ -1,0 +1,106 @@
+--- a/src/event/event_epoll.c
++++ b/src/event/event_epoll.c
+@@ -22,6 +22,7 @@
+ #include "internal.h"
+ #if DISPATCH_EVENT_BACKEND_EPOLL
+ #include <linux/sockios.h>
++#include <sys/ioctl.h>
+ #include <sys/epoll.h>
+ #include <sys/eventfd.h>
+ #include <sys/signalfd.h>
+--- a/src/internal.h
++++ b/src/internal.h
+@@ -269,7 +269,7 @@
+ #if defined(_WIN32)
+ #include <time.h>
+ #else
+-#include <sys/mount.h>
++//#include <sys/mount.h>
+ #ifdef __ANDROID__
+ #include <linux/sysctl.h>
+ #endif /* __ANDROID__ */
+--- a/src/shims/getprogname.h
++++ b/src/shims/getprogname.h
+@@ -26,8 +26,8 @@
+ 
+ #if !HAVE_GETPROGNAME
+ 
+-#ifdef __ANDROID__
+-extern const char *__progname;
++#if 1
++extern char *__progname;
+ #endif /* __ANDROID */
+ 
+ #if defined(_WIN32)
+@@ -39,10 +39,8 @@
+ {
+ # if HAVE_DECL_PROGRAM_INVOCATION_SHORT_NAME
+ 	return program_invocation_short_name;
+-# elif defined(__ANDROID__)
+-	return __progname;
+ # else
+-#   error getprogname(3) is not available on this platform
++	return __progname;
+ # endif
+ }
+ #endif /* _WIN32 */
+--- a/src/shims/lock.c
++++ b/src/shims/lock.c
+@@ -455,24 +455,6 @@
+ 	DISPATCH_INTERNAL_CRASH(errno, "_dlock_wake() failed");
+ }
+ 
+-static void
+-_dispatch_futex_lock_pi(uint32_t *uaddr, struct timespec *timeout, int detect,
+-	      int opflags)
+-{
+-	int err = _futex_blocking_op(uaddr, FUTEX_LOCK_PI, (uint32_t)detect,
+-			timeout, opflags);
+-	if (err == 0) return;
+-	DISPATCH_CLIENT_CRASH(err, "futex_lock_pi() failed");
+-}
+-
+-static void
+-_dispatch_futex_unlock_pi(uint32_t *uaddr, int opflags)
+-{
+-	int rc = _dispatch_futex(uaddr, FUTEX_UNLOCK_PI, 0, NULL, NULL, 0, opflags);
+-	if (rc == 0) return;
+-	DISPATCH_CLIENT_CRASH(errno, "futex_unlock_pi() failed");
+-}
+-
+ #endif
+ #pragma mark - wait for address
+ 
+@@ -611,8 +593,20 @@
+ _dispatch_unfair_lock_lock_slow(dispatch_unfair_lock_t dul,
+ 		dispatch_lock_options_t flags)
+ {
++	// VEL OS has no priority inheritance: the waiters bit says that unlocking has to wake one
++	dispatch_lock self = _dispatch_lock_value_for_self(), next = self, old_value, new_value;
+ 	(void)flags;
+-	_dispatch_futex_lock_pi(&dul->dul_lock, NULL, 1, FUTEX_PRIVATE_FLAG);
++	for (;;) {
++		os_atomic_rmw_loop(&dul->dul_lock, old_value, new_value, acquire, {
++			new_value = _dispatch_lock_is_locked(old_value) ? old_value | DLOCK_WAITERS_BIT : next;
++		});
++		if (likely(!_dispatch_lock_is_locked(old_value))) return;
++		if (unlikely(_dispatch_lock_is_locked_by(old_value, self))) {
++			DISPATCH_CLIENT_CRASH(0, "trying to lock recursively");
++		}
++		_dispatch_futex_wait(&dul->dul_lock, new_value, NULL, FUTEX_PRIVATE_FLAG);
++		next = self | DLOCK_WAITERS_BIT; // others may sleep still
++	}
+ }
+ #else
+ void
+@@ -644,8 +638,8 @@
+ 		_dispatch_unfair_lock_wake(&dul->dul_lock, 0);
+ 	}
+ #elif HAVE_FUTEX
+-	// futex_unlock_pi() handles both OWNER_DIED which we abuse & WAITERS
+-	_dispatch_futex_unlock_pi(&dul->dul_lock, FUTEX_PRIVATE_FLAG);
++	os_atomic_store(&dul->dul_lock, DLOCK_OWNER_NULL, release);
++	_dispatch_futex_wake(&dul->dul_lock, 1, FUTEX_PRIVATE_FLAG);
+ #else
+ 	(void)dul;
+ #endif

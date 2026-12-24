@@ -159,7 +159,7 @@ int64_t process_login(uint64_t op, uint64_t id, uint64_t sig); // SYS_LOGIN
 int process_snapshot(struct process_info *out, int max); // how many it filled
 int64_t process_auxv(int64_t pid, void *buf, uint64_t len); // the auxiliary vector it was started with: bytes
 int64_t process_exe(int64_t pid, char *buf, uint64_t size); // its program's path, not ended by a 0: the length
-int64_t process_thread_owner(int64_t tid); // the pid of the process thread tid is of, or -1
+int64_t process_thread_owner(int64_t tid, bool *asleep); // the pid of the process thread tid is of, or -1; asleep: or NULL
 int64_t process_thread_at(int64_t pid, uint64_t index); // the tid of its index-th thread, or -1
 int64_t process_getsid(int64_t pid);
 // controlling terminals (M26d), for tty.c: the caller's

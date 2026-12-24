@@ -233,7 +233,7 @@ $(B)/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c t
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
 # built only when asked for (make test-rust, make repo RUST=1): it takes hours, and is too big for the image
-EXTRA_PORTS := rust
+EXTRA_PORTS := rust swift
 REPO_EXTRA := $(if $(RUST),rust)
 PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
@@ -250,6 +250,7 @@ $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: 
 	touch $@
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
+$(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed $(B)/ports/mandoc/installed # libc++; URLSession; its fts
 $(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed
@@ -570,9 +571,11 @@ test-headless: $(B)/vel-os.img
 test-mirror: $(B)/vel-os.img
 	@sh tools/mirror-test.sh $(B)/vel-os.img $(OVMF)
 
-.PHONY: test-vnc test-seat test-rdp test-rust
+.PHONY: test-vnc test-seat test-rdp test-rust test-swift
 test-rust: $(B)/vel-os.img $(B)/ports/rust/installed # M35b: rustc and cargo at work on VEL OS
 	sh tools/rust-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/rust/root
+test-swift: $(B)/vel-os.img $(B)/ports/swift/installed # M49a: a Swift package built here, run on VEL OS
+	sh tools/swift-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift/build
 
 test-rdp: $(B)/vel-os.img
 	sh tools/rdp-test.sh $(B)/vel-os.img $(OVMF)

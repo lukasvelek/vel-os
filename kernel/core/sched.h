@@ -62,6 +62,7 @@ struct thread_user {
     struct sys_siginfo *trace_info;
     struct waitq trace_wait;
 };
+bool thread_asleep(const struct thread *t); // in a wait queue, as of now (/proc/TID/stat)
 struct thread_user *thread_user(struct thread *t);
 struct thread *thread_current(void);
 const char *thread_current_name(void);

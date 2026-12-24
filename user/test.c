@@ -4119,6 +4119,13 @@ static void test_net(void)
 
 // ---- system services (M26f) ----
 
+static void *stat_sleeper(void *tid)
+{
+    *(volatile int *)tid = gettid();
+    sleep(30);
+    return NULL;
+}
+
 static void test_services(void)
 {
     // /proc and ps
@@ -4140,6 +4147,24 @@ static void test_services(void)
     check(read_file(path, out, sizeof(out)) > 0 && strstr(out, "Name:\ttest\n") != NULL && strstr(out, pidline) != NULL
           && read_file("/proc/self/status", out, sizeof(out)) > 0 && strstr(out, pidline) != NULL,
           "/proc/<pid>/status and /proc/self");
+    { // a thread that sleeps, and this one, which runs
+        pthread_t sleeper;
+        volatile int tid = 0;
+        long number = 0;
+        char state = 0, own = 0;
+        check(pthread_create(&sleeper, NULL, stat_sleeper, (void *)&tid) == 0, "/proc/TID/stat: a thread");
+        for (int i = 0; i < 100 && state != 'S'; i++)
+        {
+            usleep(10000);
+            snprintf(path, sizeof(path), "/proc/%d/stat", tid);
+            if (tid == 0 || read_file(path, out, sizeof(out)) <= 0 || sscanf(out, "%ld (%*[^)]) %c", &number, &state) != 2)
+                state = 0;
+        }
+        check(state == 'S' && number == tid && read_file("/proc/self/stat", out, sizeof(out)) > 0 && sscanf(out, "%ld (%*[^)]) %c", &number, &own) == 2
+              && number == getpid() && own == 'R', "/proc/TID/stat: asleep or running");
+        pthread_cancel(sleeper);
+        pthread_join(sleeper, NULL);
+    }
     int pfd = open("/proc/meminfo", O_WRONLY); // root may open it, but nothing writes it
     check(open("/proc/99999/status", O_RDONLY) == -1 && errno == ENOENT && pfd >= 0 && write(pfd, "x", 1) == -1
           && errno == EROFS, "/proc: a missing pid; read only");

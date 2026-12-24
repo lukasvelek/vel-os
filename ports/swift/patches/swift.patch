@@ -1,0 +1,101 @@
+--- a/lib/Threading/Pthreads.cpp
++++ b/lib/Threading/Pthreads.cpp
+@@ -106,7 +106,7 @@
+     pthread_attr_destroy(&attr);
+     return {};
+   }
+-#elif defined(__linux__)
++#elif defined(__linux__) && !__has_include(<velos/syscall.h>) // mlibc has no pthread_getattr_np
+   if (pthread_getattr_np(pthread_self(), &attr))
+     return {};
+ #else
+--- a/stdlib/public/SwiftShims/swift/shims/_SynchronizationShims.h
++++ b/stdlib/public/SwiftShims/swift/shims/_SynchronizationShims.h
+@@ -32,36 +32,32 @@
+   return tid;
+ }
+ 
++// VEL OS has no priority-inheriting futexes: the same lock word (0, the owner's thread id, and FUTEX_WAITERS while others
++// may sleep) with plain waits and wakes
+ static inline __swift_uint32_t _swift_stdlib_futex_lock(__swift_uint32_t *lock) {
+-  int ret = syscall(SYS_futex, lock, FUTEX_LOCK_PI_PRIVATE,
+-                    /* val */ 0, // this value is ignored by this futex op
+-                    /* timeout */ NULL); // block indefinitely
+-
+-  if (ret == 0) {
+-    return ret;
++  __swift_uint32_t self = _swift_stdlib_gettid();
++  for (;;) {
++    __swift_uint32_t v = 0;
++    if (__atomic_compare_exchange_n(lock, &v, self | FUTEX_WAITERS, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++      return 0;
++    if ((v & FUTEX_TID_MASK) == self)
++      return 35; // EDEADLK
++    if ((v & FUTEX_WAITERS) || __atomic_compare_exchange_n(lock, &v, v | FUTEX_WAITERS, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++      velos_syscall(SYS_futex, (long)lock, FUTEX_WAIT, (long)(v | FUTEX_WAITERS), 0);
+   }
+-
+-  return errno;
+ }
+ 
+ static inline __swift_uint32_t _swift_stdlib_futex_trylock(__swift_uint32_t *lock) {
+-  int ret = syscall(SYS_futex, lock, FUTEX_TRYLOCK_PI);
+-
+-  if (ret == 0) {
+-    return ret;
+-  }
+-
+-  return errno;
++  __swift_uint32_t v = 0, self = _swift_stdlib_gettid();
++  if (__atomic_compare_exchange_n(lock, &v, self, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++    return 0;
++  return (v & FUTEX_TID_MASK) == self ? 35 : EAGAIN;
+ }
+ 
+ static inline __swift_uint32_t _swift_stdlib_futex_unlock(__swift_uint32_t *lock) {
+-  int ret = syscall(SYS_futex, lock, FUTEX_UNLOCK_PI_PRIVATE);
+-
+-  if (ret == 0) {
+-    return ret;
+-  }
+-
+-  return errno;
++  __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
++  velos_syscall(SYS_futex, (long)lock, FUTEX_WAKE, 1, 0);
++  return 0;
+ }
+ 
+ #endif // defined(__linux__)
+--- a/stdlib/public/runtime/LibPrespecialized.cpp
++++ b/stdlib/public/runtime/LibPrespecialized.cpp
+@@ -105,7 +105,7 @@
+ 
+   const char *__progname = pszBaseName.get();
+ #else
+-  extern const char *__progname;
++  extern char *__progname;
+ 
+   if (!__progname)
+     return true;
+--- a/stdlib/public/CommandLineSupport/CommandLine.cpp
++++ b/stdlib/public/CommandLineSupport/CommandLine.cpp
+@@ -226,6 +226,8 @@
+ #define ARGVDEBUG(...)
+ #endif
+ 
++extern "C" uintptr_t *__dlapi_entrystack(void) __attribute__((weak));
++
+ namespace {
+ 
+ struct ArgvGrabber {
+@@ -344,7 +346,9 @@
+ 
+ ArgvGrabber::ArgvGrabber() : argv(nullptr), argc(0) {
+   ARGVDEBUG("***GRABBING ARGV for %d***\n", getpid());
+-  findArgv(findStack());
++  uintptr_t *entry = __dlapi_entrystack(); // VEL OS: ld.so exports it (weak: programs do not link to ld.so); environ is a copy on the heap, so the search above fails
++  argc = (int)entry[0];
++  argv = (char **)(entry + 1);
+ #if DEBUG_ARGVGRABBER
+   fprintf(stderr, "ARGV is at %p with count %d\n", argv, argc);
+   for (int i = 0; i < argc; ++i) {

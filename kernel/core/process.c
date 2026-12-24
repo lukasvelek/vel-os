@@ -2185,12 +2185,14 @@ int64_t process_exe(int64_t pid, char *buf, uint64_t size)
     return n > 0 ? (int64_t)n : -ENOENT;
 }
 
-int64_t process_thread_owner(int64_t tid)
+int64_t process_thread_owner(int64_t tid, bool *asleep)
 {
     struct process *p;
     struct thread *t;
     uint64_t flags = spin_lock_irqsave(&process_lock);
     int64_t pid = find_thread(tid, &p, &t) != NULL ? p->pid : -1;
+    if (pid >= 0 && asleep != NULL)
+        *asleep = thread_asleep(t);
     spin_unlock_irqrestore(&process_lock, flags);
     return pid;
 }

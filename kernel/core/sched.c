@@ -86,6 +86,11 @@ static void save_segs(struct thread_segs *s) { (void)s; }
 static void load_segs(struct cpu *cpu, const struct thread *t) { (void)cpu, (void)t; }
 #endif
 
+bool thread_asleep(const struct thread *t)
+{
+    return __atomic_load_n(&t->blocked, __ATOMIC_RELAXED);
+}
+
 struct thread_user *thread_user(struct thread *t)
 {
     return &t->user;
