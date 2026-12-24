@@ -3,7 +3,7 @@
 // .velimg (URL or path). When VERSION is newer than the bundle's, `velimg update` replaces the bundle with it, but
 // only if it is signed by the key that signed the installed one (Signer, written by velimg) and the app is closed;
 // an open app keeps its update for the next run.
-// shortcut: no badge in the panel for a waiting update (it is said in the service's log); when updates are common
+// The apps that wait are in ~/.config/vel/updates-waiting, a name a line: the panel says so.
 #define _DEFAULT_SOURCE
 #include <limits.h>
 #include <stdio.h>
@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <velos/vui.h>
+#include "session.h"
 
 static int run(char *const argv[], const char *out_path)
 {
@@ -60,6 +61,15 @@ int main(void)
     snprintf(cache, sizeof(cache), "%s/.cache", home ? home : "/tmp");
     static struct vui_bundle b[64];
     int n = vui_bundles(b, 64), failed = 0;
+    char list[PATH_MAX], list_new[PATH_MAX + 8];
+    FILE *waiting = NULL;
+    if (session_path(list, sizeof(list), ".config/vel") != NULL)
+    {
+        mkdir(list, 0700);
+        session_path(list, sizeof(list), ".config/vel/updates-waiting");
+        snprintf(list_new, sizeof(list_new), "%s.new", list);
+        waiting = fopen(list_new, "w");
+    }
     for (int i = 0; i < n; i++)
     {
         if (b[i].feed[0] == '\0')
@@ -84,9 +94,15 @@ int main(void)
         if (status == 0)
             printf("appupdate: %s: updated to %s\n", b[i].name, version);
         else if (status == 4)
+        {
             printf("appupdate: %s: %s waits until it is closed\n", b[i].name, version);
+            if (waiting)
+                fprintf(waiting, "%s\n", b[i].name);
+        }
         else
             printf("appupdate: %s: %s was not installed\n", b[i].name, version), failed = 1;
     }
+    if (waiting && fclose(waiting) == 0)
+        rename(list_new, list);
     return failed;
 }

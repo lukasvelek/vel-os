@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/idt.h"
+#include "arch/trap.h"
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "fs/vfs.h"
@@ -10,7 +10,7 @@
 #define ARGS_MAX       16384       // most arguments (and, separately, environment strings) a program can start with
 #define ARGS_MAX_BYTES (256 * 1024) // their total size, NULs included
 #define USER_PROCESSES 200         // a user's RLIMIT_NPROC unless root raised it: leaves root some of PROCESS_MAX
-#define FD_MAX         1024        // a bit each in cloexec
+#define FD_MAX         65536       // the most one process may have, if root allows it; the limit starts at 1024
 
 struct file;
 struct fpu_state;
@@ -52,14 +52,16 @@ struct process {
     // shortcut: only touched by the process's threads, which don't lock them against each other
     // (actions, cwd, cred); give them a lock when programs share fds across threads heavily
     struct sys_sigaction actions[NSIG];
+    uint64_t cpu_ns, child_ns;  // time on a cpu: its threads', and that of the children it waited for (with theirs)
     uint64_t start_blocked;     // the signal mask its first thread starts with (fork)
     struct uspace mem;
     spinlock_t fd_lock;         // guards fds: a thread's close or dup2 while another uses the file (M30a)
-    struct file *fds[FD_MAX];
-    uint64_t cloexec[FD_MAX / 64]; // bit n % 64 of word n / 64: fd n closes at execve
+    struct file **fds;          // fd_cap of them, a multiple of 64 (process_fds_grow)
+    uint64_t *cloexec;          // bit n % 64 of word n / 64: fd n closes at execve
+    int64_t fd_cap, fd_free;    // no fd below fd_free is free
 #define CLOEXEC_GET(p, fd) (((p)->cloexec[(fd) / 64] >> ((fd) % 64)) & 1)
 #define CLOEXEC_SET(p, fd, on) ((p)->cloexec[(fd) / 64] = ((p)->cloexec[(fd) / 64] & ~(1ULL << ((fd) % 64))) | ((uint64_t)(on) << ((fd) % 64)))
-    uint64_t nofile[2], nproc[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
+    uint64_t nofile[2], nproc[2], memlock[2], core[2]; // soft and hard limits (SYS_RLIMIT), inherited; RLIMIT_AS is mem.max
     char cwd[VFS_PATH_MAX];     // the working directory, canonical (vfs_abspath)
     // changed only by the process's own thread; read by others under process_lock (kill)
     struct cred cred;
@@ -72,6 +74,7 @@ struct process {
     bool no_net;                // SYS_CLONE_NEWNET: no AF_INET sockets
     bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
     bool root_rdonly;           // nothing under root may be changed
+    struct pathrules *paths;    // M54c: the directories closed to it, or NULL
     char root[VFS_PATH_MAX];    // "" or the canonical directory that is "/" for it; cwd is inside it, written without it
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
@@ -84,6 +87,7 @@ struct process {
     uint32_t visitors;           // others using its memory: it neither exits nor replaces its program meanwhile
     uint32_t execs;              // threads in execve: nobody new may trace it or visit its memory
     bool secure;                 // runs or ran with other ids than its user's (setuid): only root may trace it
+    struct trace_exit *trace_exits; // threads it traced that ended, for its waitpid
     struct process *exit_tracer; // a zombie whose tracer (not its parent) must see its status first
     int64_t start_tracer;        // pid of the process that traces its first thread from the start, or 0
     uint32_t start_trace_opts;
@@ -111,6 +115,7 @@ void sysfilter_put(struct sysfilter *s);
 int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, uint64_t set_tid, uint64_t clear_tid, const struct thread_segs *segs);
 __attribute__((noreturn)) void process_thread_exit(int status); // the last thread's exit ends the process with status
 int64_t process_gettid(void);
+int64_t process_sigwait(uint64_t set, uint64_t ns); // SYS_SIGWAIT
 int64_t process_tgkill(int64_t pid, int64_t tid, int sig);
 // Timers that send the current process a signal (Linux's setitimer and timer_create, M50c). Times are timer_ns.
 #define PTIMER_ITIMER 0 // setitimer's, always there; the others' ids come from process_timer_new
@@ -131,10 +136,15 @@ int64_t process_setsid(void);
 // /proc (M26f): what ps shows of a process, copied out from under the process lock
 struct process_info {
     int64_t pid, ppid, pgid, sid;
-    uint32_t uid, nthreads, login;
+    uint32_t uid, nthreads, login, confined; // confined: SYS_PATHS closed something to it (M54c)
     char state;   // 'R' alive (running or sleeping: not told apart), 'T' stopped, 'Z' a zombie
     char name[64];
+    uint64_t cpu_ns, resident; // time on a cpu; pages mapped, about
 };
+
+int64_t process_cpu_time(int64_t who); // SYS_CPU_TIME
+struct interrupt_frame;
+bool process_core_dump(const struct interrupt_frame *f, int sig); // coredump.c: the caller is dying of sig; true: written
 #define PROCESS_INFO_MAX 256 // PROCESS_MAX: room for every process
 int64_t process_rlimit(int resource, const uint64_t set[2], uint64_t old[2]); // SYS_RLIMIT
 int process_unshare(uint64_t flags); // SYS_UNSHARE
@@ -147,6 +157,10 @@ struct vmm_pin;
 int process_pins(struct process *p, struct vmm_pin *out, int max); // its threads' pins; -1: too many, leave it alone
 int64_t process_login(uint64_t op, uint64_t id, uint64_t sig); // SYS_LOGIN
 int process_snapshot(struct process_info *out, int max); // how many it filled
+int64_t process_auxv(int64_t pid, void *buf, uint64_t len); // the auxiliary vector it was started with: bytes
+int64_t process_exe(int64_t pid, char *buf, uint64_t size); // its program's path, not ended by a 0: the length
+int64_t process_thread_owner(int64_t tid, bool *asleep); // the pid of the process thread tid is of, or -1; asleep: or NULL
+int64_t process_thread_at(int64_t pid, uint64_t index); // the tid of its index-th thread, or -1
 int64_t process_getsid(int64_t pid);
 // controlling terminals (M26d), for tty.c: the caller's
 struct tty;
@@ -181,6 +195,8 @@ void signal_deliver(struct interrupt_frame *f);
 void process_backtrace(const struct interrupt_frame *f);
 // A fault in user mode (f): runs the process's handler for sig with si_addr addr (or its tracer decides) and returns
 // true; false if sig has no handler or is blocked (the caller kills the process).
+// The current process touched addr: 0 once the page is there, else the signal that access ends in (SIGKILL: out of memory)
+int process_page_fault(uint64_t addr, bool write, bool exec);
 bool signal_fault(struct interrupt_frame *f, int sig, int code, uint64_t addr); // code: si_code
 
 // ptrace (M62)
@@ -189,3 +205,4 @@ void process_trace_syscall(struct interrupt_frame *f); // at a system call's ent
 // The memory of process pid, if the caller may trace it: copies between it and a kernel buffer. -> bytes or -errno
 int64_t process_memory(int64_t pid, uint64_t addr, void *buf, uint64_t len, bool write);
 int64_t process_format_maps(int64_t pid, char *buf, size_t size); // /proc/PID/maps: the length it needs, or -errno
+void process_fds_grow(struct process *p, int64_t fd); // room for fd (< FD_MAX) in p's table; fd_lock not held

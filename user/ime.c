@@ -160,7 +160,7 @@ int main(void)
             table[0] = 0;
         fclose(f);
     }
-    win = vui_window_new("Input method", 0, 0);
+    win = vui_window_new(_("Input method"), 0, 0);
     if (win == NULL)
     {
         fprintf(stderr, "ime: run me from wm\n");

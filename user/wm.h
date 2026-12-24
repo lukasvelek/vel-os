@@ -80,6 +80,8 @@
 // WM_REQ_KILL: (M37b, panel only) Force quit: the program of window `width` (a WM_WINDOW id) is killed (SIGKILL); its
 //   windows go away. A window of a program wm didn't start (a second window opened over WM_SOCKET) is left alone.
 // WM_REQ_LOCK: (M37b, panel only) locks the screen, as Ctrl+Alt+L does.
+// WM_REQ_SWITCH: (M55a, panel only) another user's turn at the screen: init shows the login screen, and this session goes
+//   on without it. Only where $WM_CAN_SWITCH is set (not over the network).
 // WM_REQ_MENU: (M37b) one item of the window's menus, `text` "Menu\tItem" or "Menu\tItem\tCtrl S" with its shortcut (a "-"
 //   before the item: a separator over it), `height` its number (0, 1, ... in order; `y0` = 1 starts the list again); wm
 //   passes them to the panel while the window has the keys
@@ -99,13 +101,16 @@
 // WM_REQ_IME_KEY: (input method only) a key it does not use goes on: WM_KEY a = `width`, pressed, `text`
 // WM_REQ_IME_TOGGLE: `width` 0 off, 1 on, 2 the other way (the panel's indicator); the panel and the input method get WM_IME
 // WM_REQ_CARET: the window's text caret is at (`width`, `height`), `y0` pixels high: the candidates go under it
+// WM_REQ_CONFINE: (M54c) from velrun, before it starts an app without the permission for the user's files: from here on this
+//   window may only ask for what concerns itself, not start programs or change the desktop. There is no way back; the
+//   program's further windows are found out by /proc/PID/status, Confined
 // WM_REQ_QUIT asks every window to close first (WM_CLOSE) and ends wm when they are gone; if one is still open
 //   after 30 s (its program asked about unsaved work and the user kept it), the log out is cancelled.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
        WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY,
        WM_REQ_KILL, WM_REQ_LOCK, WM_REQ_MENU, WM_REQ_MENU_PICK, WM_REQ_DOCK, WM_REQ_APP, WM_REQ_CLOSE, WM_REQ_RELOAD,
        WM_REQ_IME, WM_REQ_IME_PREEDIT, WM_REQ_IME_COMMIT, WM_REQ_IME_KEY, WM_REQ_IME_TOGGLE, WM_REQ_CARET,
-       WM_REQ_POPUP_AT };
+       WM_REQ_POPUP_AT, WM_REQ_SWITCH, WM_REQ_CONFINE };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -147,17 +152,23 @@ struct wm_event {
 // over a socket (wm_open_window, M28c). Each function below has a short form for the first window.
 struct wm_window { int pixels, events, requests, acks; };
 
+__attribute__((weak)) struct wm_window wm_first_window = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }; // one for the whole program
+
 static inline struct wm_window wm_first(void)
 {
-    return (struct wm_window){ WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    return wm_first_window;
 }
 
 // maps the window buffer and stores its size in bytes; NULL if wm did not give us this window
 static inline uint32_t *wm_window_pixels(const struct wm_window *w, size_t *size)
 {
-    struct stat st;
-    if (fstat(w->pixels, &st) < 0 || st.st_size <= 0)
+    struct stat st, ev;
+    if (fstat(w->pixels, &st) < 0 || st.st_size <= 0 || fstat(w->events, &ev) < 0 || !S_ISFIFO(ev.st_mode)) // some other file of the program's
         return NULL;
+    // the window is this program's alone: what it starts (a shell in a terminal, and programs from there) would draw into it
+    const int fds[4] = { w->pixels, w->events, w->requests, w->acks };
+    for (int i = 0; i < 4; i++)
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
     void *p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, w->pixels, 0);
     if (p == MAP_FAILED || fcntl(w->events, F_SETFL, O_NONBLOCK) < 0)
         return NULL;
@@ -240,8 +251,10 @@ static inline void wm_close_window(struct wm_window *w)
 // ---- the first window ----
 static inline uint32_t *wm_pixels(size_t *size)
 {
-    struct wm_window w = wm_first();
-    return wm_window_pixels(&w, size);
+    uint32_t *p = wm_window_pixels(&wm_first_window, size);
+    if (p == NULL && wm_open_window(&wm_first_window) == 0) // not started by wm but by another program: asks for one
+        p = wm_window_pixels(&wm_first_window, size);
+    return p;
 }
 
 static inline int wm_present_rows(uint32_t width, uint32_t height, uint32_t y0, uint32_t y1)
@@ -276,6 +289,7 @@ static inline int wm_popup(void)                  { return wm_send(WM_REQ_POPUP,
 static inline int wm_notify(const char *text)     { return wm_send(WM_REQ_NOTIFY, 0, text); }
 static inline int wm_drag(const char *label)      { return wm_send(WM_REQ_DRAG, 0, label); }
 static inline int wm_kill(uint32_t id)            { return wm_send(WM_REQ_KILL, id, NULL); }
+static inline int wm_switch_user(void)            { return wm_send(WM_REQ_SWITCH, 0, NULL); }
 static inline int wm_lock(void)                   { return wm_send(WM_REQ_LOCK, 0, NULL); }
 static inline int wm_close(uint32_t id)           { return wm_send(WM_REQ_CLOSE, id, NULL); }
 static inline int wm_reload(void)                 { return wm_send(WM_REQ_RELOAD, 0, NULL); }

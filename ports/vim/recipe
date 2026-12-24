@@ -7,7 +7,7 @@ sha256=8d2a74e358be9cf260174e15e2e29dba4773f2670718b5bf728db6f54b90e25d
 
 build() {
 	nc=$DESTDIR/../../ncurses/root/usr
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --with-features=normal --disable-gui --without-x --disable-nls
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --with-features=normal --disable-gui --without-x --disable-nls
 		--disable-selinux --disable-acl --disable-gpm --disable-sysmouse --disable-canberra --with-tlib=ncursesw
 		ac_cv_func_strptime=no vim_cv_toupper_broken=no vim_cv_terminfo=yes vim_cv_tgetent=zero vim_cv_getcwd_broken=no vim_cv_stat_ignores_slash=no
 		vim_cv_memmove_handles_overlap=yes vim_cv_memcpy_handles_overlap=yes vim_cv_bcopy_handles_overlap=yes

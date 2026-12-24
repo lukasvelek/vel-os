@@ -1,0 +1,13 @@
+# pixman (M52a): pixel arithmetic, for QEMU's displays. /usr/lib/libpixman-1.a (static).
+version=0.46.4-1
+desc="pixman, the pixel manipulation library (static)"
+url=https://cairographics.org/releases/pixman-0.46.4.tar.gz
+sha256=d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c
+
+build() {
+	sh $VELOS_REPO/tools/meson-cross.sh cross $PWD/../..
+	[ -e out/build.ninja ] || meson setup out $tree --cross-file cross --prefix /usr --libdir lib --buildtype release -Ddefault_library=static \
+		-Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Dopenmp=disabled > configure.out
+	ninja -C out > /dev/null
+	meson install -C out --quiet
+}

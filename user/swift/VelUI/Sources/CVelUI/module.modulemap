@@ -1,0 +1,5 @@
+module CVelUI [system] {
+    header "include/cvelui.h"
+    link "vui"
+    export *
+}

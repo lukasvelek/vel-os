@@ -28,6 +28,8 @@
 #define OP_CREATE_SQ 0x01
 #define OP_CREATE_CQ 0x05
 #define OP_IDENTIFY  0x06
+#define OP_LOG_PAGE   0x02
+#define OP_FLUSH     0x00
 #define OP_WRITE     0x01
 #define OP_READ      0x02
 
@@ -178,6 +180,45 @@ static int admin(struct nvme *n, uint8_t op, uint32_t nsid, uint64_t prp1, uint3
     return nvme_command(n, &n->admin, cmd);
 }
 
+static int nvme_flush(struct block_dev *d)
+{
+    uint32_t cmd[16] = { OP_FLUSH, 1 }; // namespace 1
+    struct nvme *n = (struct nvme *)d;
+    block_begin(d);
+    int err = nvme_command(n, &n->io, cmd);
+    block_end(d);
+    return err;
+}
+
+static int nvme_health(struct block_dev *d, struct sys_disk_health *h)
+{
+    struct nvme *n = (struct nvme *)d;
+    block_begin(d);
+    int err = admin(n, OP_IDENTIFY, 0, n->bounce_phys, 1, 0); // CNS 1: the controller
+    if (err == 0)
+    {
+        block_text(h->serial, n->bounce + 4, 20, 0);
+        block_text(h->model, n->bounce + 24, 40, 0);
+        err = admin(n, OP_LOG_PAGE, 0xFFFFFFFF, n->bounce_phys, 127 << 16 | 2, 0); // 512 bytes of log 2, SMART / health
+    }
+    if (err == 0)
+    {
+        const uint8_t *log = n->bounce;
+        uint16_t kelvin;
+        uint64_t units; // of 1000 sectors of 512 bytes
+        memcpy(&kelvin, log + 1, 2);
+        memcpy(&units, log + 48, 8);
+        memcpy(&h->hours, log + 128, 8);
+        memcpy(&h->bad_sectors, log + 160, 8);
+        h->failing = (log[0] & 0x1D) != 0; // all but "too hot": little spare left, unreliable, read-only, backup power gone
+        h->wear = log[5] > 100 ? 100 : log[5];
+        h->celsius = kelvin != 0 ? kelvin - 273 : -1;
+        h->written_mib = units * 125 / 256;
+    }
+    block_end(d);
+    return err;
+}
+
 static int nvme_probe(struct pci_device *pd)
 {
     if (pd->prog_if != 0x02 || nctrls == MAX_CTRLS)
@@ -187,7 +228,7 @@ static int nvme_probe(struct pci_device *pd)
         return -1;
 
     struct nvme *n = kmalloc(sizeof(*n));
-    *n = (struct nvme){ .dev = { .lock = SPINLOCK_INIT, .read = nvme_read, .write = nvme_write }, .regs = regs };
+    *n = (struct nvme){ .dev = { .lock = SPINLOCK_INIT, .read = nvme_read, .write = nvme_write, .health = nvme_health, .flush = nvme_flush }, .regs = regs };
     uint64_t cap = REG64(n, R_CAP);
     if (((cap >> 48) & 0xF) != 0 || (cap & 0xFFFF) + 1 < QSIZE) // needs 4 KiB pages and 16-entry queues
         goto fail;

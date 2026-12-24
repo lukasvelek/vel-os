@@ -13,12 +13,14 @@
 #include <stdbool.h>
 #include "fs/ext2.h"
 #include "fs/pcache.h"
+#include "fs/tmpfs.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "drivers/rtc.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/pmm.h"
 
 #define EXT2_MAGIC      0xEF53
 #define ROOT_INO        2
@@ -1248,6 +1250,18 @@ static int truncate_locked(struct ext2_node *n, uint64_t size)
 
 // called with the lock held when the last reference goes
 static void put_locked(struct ext2_node *n);
+static void xa_drop(struct ext2_node *n);
+static void xa_write(struct ext2_fs *fs, uint32_t blk, uint8_t *b) // an attribute block, its checksum made
+{
+    if (fs->csum)
+    {
+        uint8_t no[8] = { 0 };
+        wr32(no, blk);
+        wr32(b + 16, 0);
+        wr32(b + 16, crc32c(crc32c(fs->seed, no, 8), b, fs->bs));
+    }
+    put_bytes(fs, (uint64_t)blk * fs->bs, b, fs->bs);
+}
 
 // The orphan list (ext3's): an inode unlinked while still open is chained from the superblock's
 // s_last_orphan through its dtime, in the same transaction as the unlink, and comes off it when it is
@@ -1287,6 +1301,251 @@ static void orphan_remove(struct ext2_node *n)
     }
 }
 
+// ---- extended attributes (M54b) ----
+//
+// ext2 keeps them in a block of the file's (i_file_acl), ext4 also behind the inode's own fields. Both are a list of entries
+// from the front, closed by 4 zero bytes, with the values at the end. We read both and write all of them to the block.
+// Linux may let files with the same attributes share a block (its reference count): changing one takes a new block then.
+#define XA_MAGIC 0xEA020000u
+#define XA_HEAD  32     // the block's: magic, refcount, blocks, hash, checksum
+#define XA_ENTRY 16     // name length, namespace, value's offset (2), its inode (4), size (4), hash (4), then the name
+#define XA_MAX   64     // attributes of one file we handle
+struct xa { uint8_t space, nlen; const uint8_t *name, *value; uint32_t size; };
+struct xa_all { uint8_t *inode, *block; int n; struct xa a[XA_MAX]; };
+
+static const struct { uint8_t space; const char *prefix; } xa_spaces[] = { { 1, "user." }, { 4, "trusted." }, { 6, "security." } };
+
+static bool xa_parse(struct xa_all *all, const uint8_t *at, const uint8_t *base, const uint8_t *end)
+{
+    while (end - at >= 4 && rd32(at) != 0)
+    {
+        if (end - at < XA_ENTRY || end - at < XA_ENTRY + at[0] || all->n == XA_MAX)
+            return false;
+        struct xa *x = &all->a[all->n++];
+        *x = (struct xa){ .space = at[1], .nlen = at[0], .name = at + XA_ENTRY, .size = rd32(at + 8), .value = base + rd16(at + 2) };
+        if (rd32(at + 4) != 0 || x->size > (uint64_t)(end - base) || rd16(at + 2) > (uint64_t)(end - base) - x->size)
+            return false; // a value in an inode of its own (ea_inode), or nonsense
+        at += (XA_ENTRY + at[0] + 3) & ~3u;
+    }
+    return true;
+}
+
+static void xa_free(struct xa_all *all)
+{
+    kfree(all->inode);
+    kfree(all->block);
+    kfree(all);
+}
+
+static struct xa_all *xa_load(struct ext2_node *n, int64_t *err) // free it with xa_free
+{
+    struct ext2_fs *fs = n->fs;
+    struct xa_all *all = kmalloc(sizeof(*all));
+    *all = (struct xa_all){ .inode = kmalloc(fs->inode_size), .block = n->in.file_acl != 0 ? kmalloc(fs->bs) : NULL };
+    bool ok = disk_rw(fs, inode_off(fs, n->ino), all->inode, fs->inode_size, false) == 0;
+    uint32_t at = fs->inode_size > 128 + 4 ? 128 + rd16(all->inode + I_EXTRA_ISIZE) : fs->inode_size;
+    if (ok && at + 4 < fs->inode_size && rd32(all->inode + at) == XA_MAGIC)
+        ok = xa_parse(all, all->inode + at + 4, all->inode + at + 4, all->inode + fs->inode_size);
+    if (ok && all->block != NULL)
+        ok = n->in.file_acl < fs->blocks_count && disk_rw(fs, (uint64_t)n->in.file_acl * fs->bs, all->block, fs->bs, false) == 0
+             && rd32(all->block) == XA_MAGIC && rd32(all->block + 8) == 1 && xa_parse(all, all->block + XA_HEAD, all->block, all->block + fs->bs);
+    if (ok)
+        return all;
+    xa_free(all);
+    *err = -EIO;
+    return NULL;
+}
+
+// this file's attribute block is no longer its own; the caller writes the inode
+static void xa_drop(struct ext2_node *n)
+{
+    struct ext2_fs *fs = n->fs;
+    uint8_t *b = kmalloc(fs->bs);
+    if (disk_rw(fs, (uint64_t)n->in.file_acl * fs->bs, b, fs->bs, false) == 0 && rd32(b) == XA_MAGIC)
+    {
+        if (rd32(b + 4) > 1)
+        {
+            wr32(b + 4, rd32(b + 4) - 1);
+            xa_write(fs, n->in.file_acl, b);
+        }
+        else
+            free_block(fs, n->in.file_acl);
+    }
+    kfree(b);
+    n->in.file_acl = 0;
+    n->in.blocks -= fs->bs / 512;
+}
+
+static int xa_order(const struct xa *a, const struct xa *b) // the block's entries are sorted so
+{
+    return a->space != b->space ? a->space - b->space : a->nlen != b->nlen ? a->nlen - b->nlen : memcmp(a->name, b->name, a->nlen);
+}
+
+static int64_t xa_store(struct ext2_node *n, struct xa_all *all)
+{
+    struct ext2_fs *fs = n->fs;
+    uint8_t *b = kmalloc(fs->bs);
+    memset(b, 0, fs->bs);
+    uint32_t at = XA_HEAD, end = fs->bs, whole = 0;
+    bool hashed = true;
+    for (int i = 1; i < all->n; i++) // few of them
+        for (int k = i; k > 0 && xa_order(&all->a[k], &all->a[k - 1]) < 0; k--)
+        {
+            struct xa t = all->a[k];
+            all->a[k] = all->a[k - 1];
+            all->a[k - 1] = t;
+        }
+    for (int i = 0; i < all->n; i++)
+    {
+        const struct xa *x = &all->a[i];
+        uint32_t esize = (XA_ENTRY + x->nlen + 3) & ~3u, vsize = (x->size + 3) & ~3u;
+        if ((uint64_t)at + esize + 4 + vsize > end)
+        {
+            kfree(b);
+            return -ENOSPC;
+        }
+        uint8_t *e = b + at;
+        e[0] = x->nlen;
+        e[1] = x->space;
+        memcpy(e + XA_ENTRY, x->name, x->nlen);
+        wr32(e + 8, x->size);
+        uint32_t h = 0;
+        for (int k = 0; k < x->nlen; k++)
+            h = (h << 5) ^ (h >> 27) ^ x->name[k];
+        if (x->size != 0)
+        {
+            end -= vsize;
+            memcpy(b + end, x->value, x->size);
+            wr16(e + 2, (uint16_t)end);
+            for (uint32_t k = 0; k < vsize; k += 4)
+                h = (h << 16) ^ (h >> 16) ^ rd32(b + end + k);
+        }
+        wr32(e + 12, h);
+        hashed &= h != 0;
+        whole = (whole << 16) ^ (whole >> 16) ^ h;
+        at += esize;
+    }
+    if (n->in.file_acl != 0 && (all->n == 0 || rd32(all->block + 4) > 1))
+        xa_drop(n);
+    if (all->n > 0 && n->in.file_acl == 0)
+    {
+        n->in.file_acl = alloc_block(fs, (n->ino - 1) / fs->inodes_per_group);
+        if (n->in.file_acl == 0)
+        {
+            write_inode(n);
+            kfree(b);
+            return -ENOSPC;
+        }
+        n->in.blocks += fs->bs / 512;
+    }
+    if (all->n > 0)
+    {
+        wr32(b, XA_MAGIC);
+        wr32(b + 4, 1);
+        wr32(b + 8, 1);
+        wr32(b + 12, hashed ? whole : 0);
+        xa_write(fs, n->in.file_acl, b);
+    }
+    kfree(b);
+    uint32_t in = fs->inode_size > 128 + 4 ? 128 + rd16(all->inode + I_EXTRA_ISIZE) : fs->inode_size;
+    if (in + 4 < fs->inode_size && rd32(all->inode + in) == XA_MAGIC) // those behind the inode are in the block now
+        put_bytes(fs, inode_off(fs, n->ino) + in, fs->zero, fs->inode_size - in);
+    n->in.ctime = now();
+    write_inode(n);
+    return 0;
+}
+
+// name's place in all, or -1; the namespace and what follows it into *key. -2: no such namespace
+static int xa_find(const struct xa_all *all, const char *name, struct xa *key)
+{
+    *key = (struct xa){ 0 };
+    for (size_t i = 0; i < sizeof(xa_spaces) / sizeof(xa_spaces[0]); i++)
+    {
+        size_t len = strlen(xa_spaces[i].prefix), all_len = strlen(name);
+        if (strncmp(name, xa_spaces[i].prefix, len) == 0 && all_len > len && all_len - len <= 255)
+            *key = (struct xa){ .space = xa_spaces[i].space, .nlen = (uint8_t)(all_len - len), .name = (const uint8_t *)name + len };
+    }
+    for (int i = 0; i < all->n && key->space != 0; i++)
+        if (xa_order(&all->a[i], key) == 0)
+            return i;
+    return key->space != 0 ? -1 : -2;
+}
+
+static int64_t ext2_getxattr(struct vnode *vn, const char *name, void *buf, uint64_t size)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    int64_t r = 0;
+    mutex_lock(&n->fs->lock);
+    struct xa_all *all = xa_load(n, &r);
+    struct xa key;
+    int i = all == NULL || name == NULL ? 0 : xa_find(all, name, &key);
+    if (all != NULL && name != NULL)
+    {
+        r = i == -2 ? -EOPNOTSUPP : i < 0 ? -ENODATA : (int64_t)all->a[i].size;
+        if (r > 0 && size != 0 && (uint64_t)r > size)
+            r = -ERANGE;
+        if (r > 0 && size != 0)
+            memcpy(buf, all->a[i].value, (size_t)r);
+    }
+    for (int k = 0; all != NULL && name == NULL && k < all->n && r >= 0; k++)
+        for (size_t s = 0; s < sizeof(xa_spaces) / sizeof(xa_spaces[0]); s++)
+            if (all->a[k].space == xa_spaces[s].space)
+            {
+                size_t len = strlen(xa_spaces[s].prefix), total = len + all->a[k].nlen + 1;
+                if (size != 0 && (uint64_t)r + total > size)
+                {
+                    r = -ERANGE;
+                    break;
+                }
+                if (size != 0)
+                {
+                    char *out = (char *)buf + r;
+                    memcpy(out, xa_spaces[s].prefix, len);
+                    memcpy(out + len, all->a[k].name, all->a[k].nlen);
+                    out[total - 1] = '\0';
+                }
+                r += (int64_t)total;
+            }
+    if (all != NULL)
+        xa_free(all);
+    fs_unlock(n->fs);
+    return r;
+}
+
+static int64_t ext2_setxattr(struct vnode *vn, const char *name, const void *buf, uint64_t size, uint32_t flags)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    int64_t r = 0;
+    mutex_lock(&n->fs->lock);
+    struct xa_all *all = n->fs->readonly ? (r = -EROFS, NULL) : xa_load(n, &r);
+    if (all != NULL)
+    {
+        struct xa key;
+        int i = xa_find(all, name, &key);
+        key.value = buf;
+        key.size = (uint32_t)size;
+        if (i == -2)
+            r = -EOPNOTSUPP;
+        else if (i < 0 && (buf == NULL || (flags & 2)))
+            r = -ENODATA;
+        else if (i >= 0 && buf != NULL && (flags & 1))
+            r = -EEXIST;
+        else if (i < 0 && all->n == XA_MAX)
+            r = -ENOSPC;
+        else
+        {
+            if (buf == NULL)
+                all->a[i] = all->a[--all->n];
+            else
+                all->a[i < 0 ? all->n++ : i] = key;
+            r = xa_store(n, all);
+        }
+        xa_free(all);
+    }
+    fs_unlock(n->fs);
+    return r;
+}
+
 static void put_locked(struct ext2_node *n)
 {
     if (__atomic_sub_fetch(&n->vn.refs, 1, __ATOMIC_ACQ_REL) != 0)
@@ -1304,6 +1563,8 @@ static void put_locked(struct ext2_node *n)
         // keep no blocks (i_blocks 0), so their i_block is not read as block numbers.
         if (n->orphan)
             orphan_remove(n);
+        if (n->in.file_acl != 0)
+            xa_drop(n);
         if (n->in.blocks != 0)
             truncate_locked(n, 0);
         n->in.dtime = now();
@@ -1654,11 +1915,42 @@ static int64_t write_locked(struct ext2_node *n, uint64_t off, const void *buf, 
     return done > 0 ? (int64_t)done : err;
 }
 
+static int64_t ext2_swap_file(struct vnode *vn, struct block_dev **dev, uint64_t *sectors, uint64_t count)
+{
+    struct ext2_node *n = (struct ext2_node *)vn;
+    struct ext2_fs *fs = n->fs;
+    int64_t err = 0;
+    mutex_lock(&fs->lock);
+    if (dev == NULL)
+        vn->seals = 0;
+    else if (fs->readonly || vn->seals != 0 || __atomic_load_n(&vn->writers, __ATOMIC_SEQ_CST) > 0)
+        err = fs->readonly ? -EROFS : -EBUSY;
+    else
+    {
+        uint64_t per = PAGE_SIZE / fs->bs, ss = fs->dev->sector_size;
+        for (uint64_t i = 0; i < count * per && err == 0; i++)
+        {
+            int64_t blk = bmap(n, i, false);
+            if (blk <= 0 || (i % per != 0 && (uint64_t)blk * (fs->bs / ss) != sectors[i / per] + i % per * (fs->bs / ss)))
+                err = blk < 0 ? blk : -EINVAL;
+            else if (i % per == 0)
+                sectors[i / per] = (uint64_t)blk * (fs->bs / ss);
+        }
+        if (err == 0)
+        {
+            *dev = fs->dev;
+            __atomic_store_n(&vn->seals, SEAL_WRITE | SEAL_SHRINK | SEAL_GROW, __ATOMIC_SEQ_CST); // mmap looks at them too
+        }
+    }
+    fs_unlock(fs);
+    return err;
+}
+
 static int64_t ext2_write(struct vnode *vn, uint64_t off, const void *buf, uint64_t len)
 {
     struct ext2_node *n = (struct ext2_node *)vn;
     mutex_lock(&n->fs->lock);
-    int64_t r = n->fs->readonly ? -EROFS : write_locked(n, off, buf, len);
+    int64_t r = n->fs->readonly ? -EROFS : vn->seals ? -ETXTBSY : write_locked(n, off, buf, len);
     fs_unlock(n->fs);
     return r;
 }
@@ -1667,7 +1959,7 @@ static int ext2_truncate(struct vnode *vn, uint64_t size)
 {
     struct ext2_node *n = (struct ext2_node *)vn;
     mutex_lock(&n->fs->lock);
-    int err = n->fs->readonly ? -EROFS : truncate_locked(n, size);
+    int err = n->fs->readonly ? -EROFS : vn->seals ? -ETXTBSY : truncate_locked(n, size);
     fs_unlock(n->fs);
     return err;
 }
@@ -2125,6 +2417,9 @@ static void ext2_space(struct vnode *node, struct vfs_space *out)
 
 static const struct vnode_ops ext2_ops = {
     .space = ext2_space,
+    .swap_file = ext2_swap_file,
+    .getxattr = ext2_getxattr,
+    .setxattr = ext2_setxattr,
     .read = ext2_read,
     .write = ext2_write,
     .truncate = ext2_truncate,

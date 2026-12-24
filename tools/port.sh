@@ -44,6 +44,9 @@ if type build 2>/dev/null | grep -q function; then
 	mkdir -p $dir/build $dir/bin $dir/recipe
 	cp -p tools/velos-cc tools/velos-c++ $dir/bin/ # -p: an unchanged file must not look new to make or ninja
 	chmod +x $dir/bin/velos-cc $dir/bin/velos-c++ # git has them as plain files
+	if [ "${VELOS_ARCH:-x86_64}" != x86_64 ]; then # the host's strip knows its own cpu only: velos-cc links without symbols instead
+		printf '#!/bin/sh\n[ "$1" = -o ] && exec cp -f "$3" "$2"\nexit 0\n' > $dir/bin/strip && chmod +x $dir/bin/strip
+	fi
 	cp -Rp ports/$name/. $dir/recipe/
 	ports=$(cd $dir/recipe && pwd)
 	export VELOS_REPO=$(pwd) DESTDIR=$out PATH="$(cd $dir/bin && pwd):$PATH" JOBS=$(nproc)

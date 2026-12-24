@@ -8,3 +8,4 @@
 
 .vscode/
 *.wad
+__pycache__/

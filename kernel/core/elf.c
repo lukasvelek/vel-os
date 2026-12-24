@@ -37,6 +37,14 @@ struct elf32_phdr {
 #define ET_DYN     3
 #define EM_386     3
 #define EM_X86_64  62
+#define EM_AARCH64 183
+#ifdef __x86_64__
+#define EM_NATIVE EM_X86_64
+#define EM_NARROW EM_386
+#else
+#define EM_NATIVE EM_AARCH64
+#define EM_NARROW 0xFFFF // no 32-bit programs
+#endif
 #define PT_LOAD    1
 #define PT_INTERP  3
 #define PT_NOTE    4
@@ -67,7 +75,7 @@ static bool read_header(const void *head, size_t head_len, struct elf64_ehdr *eh
         return false;
     bool narrow = elf_is_32bit(head);
     return (narrow || eh->ident[4] == 2) && eh->ident[5] == 1 // little endian
-        && (eh->type == ET_EXEC || eh->type == ET_DYN) && eh->machine == (narrow ? EM_386 : EM_X86_64)
+        && (eh->type == ET_EXEC || eh->type == ET_DYN) && eh->machine == (narrow ? EM_NARROW : EM_NATIVE)
         && eh->phentsize == (narrow ? sizeof(struct elf32_phdr) : sizeof(struct elf64_phdr))
         && eh->phoff <= head_len && (uint64_t)eh->phnum * eh->phentsize <= head_len - eh->phoff;
 }

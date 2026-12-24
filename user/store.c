@@ -30,11 +30,15 @@ static const char *system_line(char *buf, size_t size)
     char line[64] = "";
     FILE *f = fopen("/var/cache/vupdate-check/result", "r");
     if (f == NULL || fgets(line, sizeof(line), f) == NULL)
-        snprintf(buf, size, "System: not checked yet");
+        snprintf(buf, size, "%s", _("System: not checked yet"));
     else
     {
         line[strcspn(line, "\n")] = '\0';
-        snprintf(buf, size, "System: %s", line);
+        int version = 0;
+        if (sscanf(line, "update available: %d", &version) == 1)
+            snprintf(buf, size, _("System: version %d is available"), version);
+        else
+            snprintf(buf, size, "%s", strncmp(line, "up to date", 10) == 0 ? _("System: up to date") : line);
     }
     if (f)
         fclose(f);
@@ -76,7 +80,7 @@ static void refresh(vui_window *win, void *ctx)
         fclose(f);
     if (keep >= 0 && keep < n)
         vui_list_select(list, keep);
-    vui_label_set_text(status, n ? "[x] installed" : "No index yet: Update Index fetches it.");
+    vui_label_set_text(status, n ? _("[x] installed") : _("No index yet: Update Index fetches it."));
     char sys[80];
     vui_label_set_text(system_status, system_line(sys, sizeof(sys)));
 }
@@ -113,16 +117,16 @@ static void on_install(vui_widget *w, void *remove)
 
 int main(void)
 {
-    vui_window *win = vui_window_new("Store", 480, 0);
+    vui_window *win = vui_window_new(_("Store"), 480, 0);
     if (win == NULL)
         return 1;
     vui_widget *root = vui_root(win);
     list = vui_list(root, 14, NULL, NULL);
     vui_widget *bar = vui_hbox(root);
-    vui_button(bar, "Install", on_install, NULL);
-    vui_button(bar, "Remove", on_install, (void *)1);
-    vui_button(bar, "Update Index", on_update, NULL);
-    vui_button(bar, "System Update", on_system_update, NULL);
+    vui_button(bar, _("Install"), on_install, NULL);
+    vui_button(bar, _("Remove"), on_install, (void *)1);
+    vui_button(bar, _("Update Index"), on_update, NULL);
+    vui_button(bar, _("System Update"), on_system_update, NULL);
     status = vui_label(root, "");
     system_status = vui_label(root, "");
     refresh(win, NULL);

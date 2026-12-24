@@ -9,15 +9,19 @@
 #include "lwip/ethip6.h"
 #include "lwip/ip6_addr.h"
 #include "lwip/dns.h"
+#include "lwip/priv/tcp_priv.h"
+#include "net/hooks.h"
 #include "net/net.h"
 #include "net/firewall.h"
+#include "net/nat.h"
+#include "drivers/timer.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h" // errno values
 #include "lib/string.h"
 #include "mm/heap.h"
 
-#define CARDS_MAX 8
+#define CARDS_MAX (8 + TAPS_MAX)
 
 struct card {
     struct netif netif;
@@ -30,6 +34,7 @@ static struct card *cards[CARDS_MAX]; // guarded by lwIP's core lock once net_in
 static int ncards;
 static int configured;
 static bool started;
+static int ntaps;
 static void card_up(struct card *c);
 
 void net_register(struct nic *nic)
@@ -213,7 +218,7 @@ static err_t card_init(struct netif *n)
 static void card_status(struct netif *n)
 {
     struct card *c = n->state;
-    if (ip4_addr_isany_val(*netif_ip4_addr(n)))
+    if (ip4_addr_isany_val(*netif_ip4_addr(n)) || c->nic->tap)
         return;
 
     char addr[16], gw[16];
@@ -235,13 +240,15 @@ static void card_down(struct card *c)
 {
     LOCK_TCPIP_CORE();
     kprintf("net: %c%c%u (%s) is gone\n", c->netif.name[0], c->netif.name[1], c->netif.num, c->nic->driver);
+    if (c->nic->tap)
+        nat_forget(c->nic->tap), __atomic_fetch_sub(&ntaps, 1, __ATOMIC_RELAXED);
     dhcp_stop(&c->netif);
     dhcp_cleanup(&c->netif);
     netif_remove(&c->netif);
     struct nic *nic = c->nic;
     c->nic = NULL;
     for (int i = 0; i < ncards && netif_default == NULL; i++) // another card carries the traffic now
-        if (cards[i]->nic != NULL && !ip4_addr_isany_val(*netif_ip4_addr(&cards[i]->netif)))
+        if (cards[i]->nic != NULL && !cards[i]->nic->tap && !ip4_addr_isany_val(*netif_ip4_addr(&cards[i]->netif)))
             netif_set_default(&cards[i]->netif);
     if (netif_default != NULL && dhcp_supplied_address(netif_default)) // the name servers may be the lost card's: ask for ours again
     {
@@ -252,6 +259,90 @@ static void card_down(struct card *c)
     UNLOCK_TCPIP_CORE();
     if (nic->release != NULL)
         nic->release(nic);
+}
+
+#define TAP_NET(n) PP_HTONL(0x0A4D0000u | (uint32_t)(n) << 8) // 10.77.n.0
+
+// M56: a frame between a tap's network and the world is translated and sent on here; true: it was one (p is still the caller's)
+static bool translate(struct card *c, struct pbuf *p, size_t len)
+{
+    uint8_t *f = p->payload;
+    if (__atomic_load_n(&ntaps, __ATOMIC_RELAXED) == 0 || len < 34 || f[12] != 8 || f[13] != 0 || (f[0] & 1))
+        return false;
+    uint32_t dst, src;
+    memcpy(&src, f + 26, 4);
+    memcpy(&dst, f + 30, 4);
+    bool to_tap = (dst & PP_HTONL(0xFFFF0000u)) == TAP_NET(0), sent = false;
+    struct netif *out = NULL;
+    LOCK_TCPIP_CORE();
+    bool ours = false; // an address of this machine, on whichever card
+    for (int i = 0; i < ncards; i++)
+        ours |= cards[i]->nic != NULL && dst == ip4_addr_get_u32(netif_ip4_addr(&cards[i]->netif));
+    if (c->nic->tap)
+    {
+        if ((dst & PP_HTONL(0xFFFFFF00u)) == TAP_NET(c->nic->tap))
+        {
+            UNLOCK_TCPIP_CORE();
+            return false; // for this machine
+        }
+        sent = true; // or dropped
+        struct netif *up = netif_default;
+        if (to_tap) // M51b: another machine's network, as it is, if the same user runs both; never what has our own address there
+        {
+            for (int i = 0; i < ncards && f[33] != 1; i++)
+                if (cards[i]->nic != NULL && cards[i]->nic->tap == f[32] && cards[i]->nic->uid == c->nic->uid
+                    && (src & PP_HTONL(0xFFFFFF00u)) == TAP_NET(c->nic->tap))
+                    out = &cards[i]->netif;
+        }
+        else if (up != NULL && (src & PP_HTONL(0xFFFFFF00u)) == TAP_NET(c->nic->tap) && f[30] != 127 && f[30] != 0 && f[30] < 224
+            && !ours && firewall_out(c->nic->uid, c->nic->exe, false, f + 30)
+            && nat_out(f + 14, len - 14, c->nic->tap, ip4_addr_get_u32(netif_ip4_addr(up)), timer_ns()))
+            out = up;
+    }
+    else
+    {
+        int tap = nat_in(f + 14, len - 14, ip4_addr_get_u32(netif_ip4_addr(&c->netif)), timer_ns());
+        sent = tap > 0;
+        for (int i = 0; i < ncards && sent; i++)
+            if (cards[i]->nic != NULL && cards[i]->nic->tap == tap)
+                out = &cards[i]->netif;
+    }
+    if (out != NULL)
+    {
+        pbuf_realloc(p, (u16_t)len);
+        pbuf_remove_header(p, 14);
+        LWIP_ASSERT("a frame in one piece", p->next == NULL);
+        ip4_addr_t to;
+        memcpy(&to.addr, f + 30, 4);
+        out->output(out, p, &to); // resolves the address, or the gateway's
+    }
+    UNLOCK_TCPIP_CORE();
+    return sent;
+}
+
+// M51b: a new connection may reuse the port of one that ended a moment ago (many clients behind one address do); lwIP would
+// refuse it for two minutes. A SYN past the old connection's data ends its TIME_WAIT (RFC 6191).
+// shortcut: IPv4 only; the same for IPv6 once such clients come that way
+int lwip_port_ip4_input(struct pbuf *p)
+{
+    const uint8_t *h = p->payload;
+    size_t hl = p->len >= 20 ? (h[0] & 15) * 4u : 0;
+    if (tcp_tw_pcbs == NULL || hl < 20 || p->len < hl + 20 || h[9] != 6 || (h[6] & 0x3F) != 0 || h[7] != 0 || (h[hl + 13] & 0x12) != 0x02)
+        return 0;
+    const uint8_t *t = h + hl;
+    uint16_t from = (uint16_t)(t[0] << 8 | t[1]), to = (uint16_t)(t[2] << 8 | t[3]);
+    uint32_t src, dst, seq = (uint32_t)t[4] << 24 | t[5] << 16 | t[6] << 8 | t[7];
+    memcpy(&src, h + 12, 4);
+    memcpy(&dst, h + 16, 4);
+    for (struct tcp_pcb *pcb = tcp_tw_pcbs; pcb != NULL; pcb = pcb->next)
+        if (pcb->remote_port == from && pcb->local_port == to && IP_IS_V4_VAL(pcb->remote_ip) && ip4_addr_get_u32(ip_2_ip4(&pcb->remote_ip)) == src
+            && ip4_addr_get_u32(ip_2_ip4(&pcb->local_ip)) == dst)
+        {
+            if ((int32_t)(seq - pcb->rcv_nxt) > 0)
+                tcp_abort(pcb); // frees it; in this state nothing is sent
+            break;
+        }
+    return 0;
 }
 
 static void rx_thread(void *arg)
@@ -272,7 +363,7 @@ static void rx_thread(void *arg)
             card_down(c);
             return;
         }
-        if (!firewall_in(p->payload, len))
+        if (translate(c, p, len) || !firewall_in(p->payload, len))
         {
             pbuf_free(p);
             continue;
@@ -286,6 +377,16 @@ static void rx_thread(void *arg)
 static void card_up(struct card *c) // under lwIP's core lock
 {
     struct netif *n = &c->netif;
+    if (c->nic->tap)
+    {
+        ip4_addr_t self = { TAP_NET(c->nic->tap) | PP_HTONL(1) }, mask = { PP_HTONL(0xFFFFFF00u) };
+        netif_add(n, &self, &mask, NULL, c, card_init, tcpip_input);
+        netif_set_up(n);
+        netif_set_link_up(n);
+        __atomic_fetch_add(&ntaps, 1, __ATOMIC_RELAXED);
+        thread_create("net-rx", rx_thread, c, 0);
+        return;
+    }
     netif_add(n, NULL, NULL, NULL, c, card_init, tcpip_input);
     netif_set_status_callback(n, card_status);
     netif_set_up(n);

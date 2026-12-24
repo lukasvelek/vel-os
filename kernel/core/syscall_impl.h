@@ -27,7 +27,13 @@ struct linux_stat {
     int64_t unused[3];
 };
 _Static_assert(sizeof(struct linux_stat) == 144, "Linux's struct stat");
+int64_t sys_sigaltstack(uint64_t user_new, uint64_t user_old, uint64_t sp); // linux.c; sp: the caller's
 bool linux_restartable(uint64_t nr); // SA_RESTART resumes it
+int64_t linux_itimer(uint64_t user_new, uint64_t user_old); // SYS_ITIMER
+int64_t linux_timerfd(uint64_t clock, uint64_t flags); // SYS_TIMERFD and the two after it
+int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old);
+int64_t linux_timerfd_get(int64_t fd, uint64_t out);
+int64_t linux_statfs(uint64_t path, int64_t fd, uint64_t out); // SYS_STATFS too; path 0: fd
 // path, absolute and canonical, becomes the one under /compat/linux (inside the process's root) if there is something there
 void linux_path(char *path, size_t root_len);
 

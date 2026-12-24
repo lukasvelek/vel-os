@@ -1,6 +1,6 @@
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/fpu.h"
+#include "arch/percpu.h"
+#include "arch/cpu.h"
+#include "arch/fpu.h"
 
 #define MSR_EFER           0xC0000080
 #define MSR_GS_BASE        0xC0000101
@@ -91,4 +91,21 @@ void cpu_init(struct cpu *cpu, uint32_t id)
 void cpu_init_bsp(void)
 {
     cpu_init(&bsp, 0);
+}
+
+void machine_reset(void)
+{
+    // the keyboard controller's reset line, then a triple fault
+    outb(0x64, 0xFE);
+    for (int i = 0; i < 100000; i++) // about a microsecond each
+        io_wait();
+    cli();
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) empty = { 0, 0 };
+    __asm__ volatile ("lidt %0; int3" : : "m"(empty));
+    halt();
+}
+
+void machine_test_exit(bool pass)
+{
+    outb(0xF4, pass ? 0 : 1); // QEMU exits with (value << 1) | 1
 }

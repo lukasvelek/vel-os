@@ -13,6 +13,7 @@
 #include <sys/epoll.h>
 #include <sys/file.h>
 #include <sys/eventfd.h>
+#include <sys/timerfd.h>
 #include <sys/inotify.h>
 #include <sys/ptrace.h>
 #include <sys/user.h>
@@ -30,6 +31,8 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/statvfs.h>
+#include <sys/xattr.h>
 #include <sys/reboot.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -39,6 +42,7 @@
 #include <grp.h>
 #include "crypt.h"
 #include <velos/settings.h>
+#include "regs.h"
 #include <velos/theme.h>
 #include <locale.h>
 #include <wchar.h>
@@ -47,9 +51,12 @@
 #include "raw_syscall.h"
 #include "png.h"
 #include "session.h"
+#include "vui/files.h"
+static int sh(const char *command);
 #include "sound.h"
 #include "trash.h"
 #include "wm.h"
+#include "efiboot.h"
 #include <velos/vui.h>
 
 static int failures;
@@ -215,6 +222,21 @@ static char pipe_buf[64] = "orig";
 
 static void test_pipes(void)
 {
+    char *args[] = { "x", "word", "-ab", "-o", "-k 1", "-cv", "end", NULL }, got[64] = "";
+    optind = 0;
+    for (int c; (c = getopt(7, args, "abo:c:")) != -1; )
+        snprintf(got + strlen(got), sizeof(got) - strlen(got), "%c%s,", c, c == 'o' || c == 'c' ? optarg : "");
+    check(strcmp(got, "a,b,o-k 1,cv,") == 0 && strcmp(args[optind], "word") == 0, "getopt: grouped options, and an argument that starts with -");
+    int in[2];
+    if (pipe(in) == 0 && write(in[1], "abc", 3) == 3)
+    {
+        FILE *f = fdopen(in[0], "r");
+        int a = getc(f);
+        fflush(NULL);
+        check(a == 'a' && getc(f) == 'b' && getc(f) == 'c', "fflush(NULL) keeps what was read from a pipe and not used yet");
+        fclose(f);
+        close(in[1]);
+    }
     int fds[2];
     check(pipe(fds) == 0, "pipe");
     check((fcntl(fds[0], F_GETFL) & O_ACCMODE) == O_RDONLY && (fcntl(fds[1], F_GETFL) & O_ACCMODE) == O_WRONLY, "a pipe's ends say which they are");
@@ -312,6 +334,32 @@ static long read_file(const char *path, char *buf, size_t size)
     close(fd);
     buf[len] = '\0';
     return len;
+}
+
+static long mem_available(void) // kB
+{
+    char text[512];
+    const char *at = read_file("/proc/meminfo", text, sizeof(text)) > 0 ? strstr(text, "MemAvailable:") : NULL;
+    return at ? atol(at + 13) : 0;
+}
+
+// what the kernel keeps of a program goes when its parent has its status
+static void fork_leaves_nothing(void)
+{
+    long before = 0;
+    for (int i = 0; i < 2200; i++)
+    {
+        if (i == 200) // the first ones may grow the kernel's heap
+            before = mem_available();
+        int pid = fork();
+        if (pid == 0)
+            _exit(0);
+        waitpid(pid, NULL, 0);
+    }
+    long kept = before - mem_available();
+    check(kept < 400, "2000 processes that ended leave no memory behind"); // 576 bytes each would be 1100 kB
+    if (kept >= 400)
+        printf("test: %ld kB\n", kept);
 }
 
 static int write_file(const char *path, const char *text)
@@ -599,6 +647,22 @@ static int as_user(void)
     check(reboot(RB_POWER_OFF) == -1 && errno == EPERM, "user: can't power off");
     check(socket(AF_INET, SOCK_RAW, IPPROTO_ICMP) == -1 && errno == EPERM, "user: can't open a raw socket");
 
+    uint64_t sets[2] = { 1ull << 5, 0x5a5a5a5a5a5a5a5a }; // a set of one word, as Swift's Foundation passes
+    struct timeval none = { 0, 0 };
+    char tname[16] = "";
+    select(6, NULL, (fd_set *)sets, NULL, &none);
+    check(sets[1] == 0x5a5a5a5a5a5a5a5a, "select: leaves what follows a short set alone");
+    check(pthread_setname_np(pthread_self(), "tester") == 0 && pthread_getname_np(pthread_self(), tname, sizeof(tname)) == 0
+          && strcmp(tname, "tester") == 0, "a thread's name");
+    struct timespec res;
+    char temp[] = "/tmp/mk-XXXXXX";
+    check(clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_sec == 0 && res.tv_nsec == 1 && mktemp(temp)[0] == '/'
+          && strcmp(temp, "/tmp/mk-XXXXXX") != 0 && access(temp, F_OK) < 0, "clock_getres, mktemp");
+    int own = open("/tmp/chown-own", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    check(fchown(own, getuid(), getgid()) == 0 && fchown(own, (uid_t)-1, 0) == -1 && errno == EPERM && fchown(own, 0, (gid_t)-1) == -1
+          && errno == EPERM, "user: may chown their own file to themself, not to another");
+    close(own);
+    unlink("/tmp/chown-own");
     int fd = open("/tmp/mine", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     check(fd >= 0 && fstat(fd, &st) == 0 && st.st_uid == 1000 && st.st_gid == 1000 && (st.st_mode & 07777) == 0600,
           "user: a new file is the user's, with the mode asked for");
@@ -722,7 +786,8 @@ static void test_devices(void)
         count += d->d_type == DT_CHR;
         disks += d->d_type == DT_BLK;
     }
-    check(count == 13 && disks > 0, "readdir /dev lists 13 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg)
+    check(count == 16 && disks > 0, "readdir /dev lists 16 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg; M52b: kvm; M40a: gpu)
+    check(open("/dev/gpu", O_RDWR) == -1 && errno == ENODEV, "/dev/gpu without a 3D device is ENODEV"); // with one: make test-gpu
     if (dir)
         closedir(dir);
     dir = NULL;
@@ -999,6 +1064,25 @@ static int wm_victim_client(void)
     return 0;
 }
 
+// test --wm-child, run by wm: a program it starts, as a shell in a terminal does, has a window of its own and not this one's
+static int wm_child(bool child)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL)
+        return printf("wm-child: no window\n"), 1;
+    px[0] = child ? 0x00123456 : 0x00654321;
+    wm_present(64, 16);
+    if (child)
+        return 0;
+    char *argv[] = { "/bin/test", "--wm-child2", NULL };
+    char out[128];
+    int status = run_capture(argv, out, sizeof(out));
+    bool own = px[0] == 0x00654321;
+    printf(exited_with(status, 0) && own ? "wm-child: ok\n" : "wm-child: status %x, %s\n%s", status, own ? "its own window" : "it drew into this one", out);
+    return !own;
+}
+
 // test --qt-panel, run by wm with qttest --selftest (M41): this is the panel. The Qt window's menus arrive here
 // (WM_MENU); picking Edit > Copy puts its line on libvui's clipboard file, then Edit > Paste takes back what this
 // wrote there, and qttest prints it
@@ -1079,7 +1163,7 @@ static void ime_tap(int code)
 static void ime_tick(vui_window *w, void *ctx)
 {
     (void)ctx;
-    static const int keys[] = { -1, 49, 23, 35, 30, 24, 57, 22, 5, 18, 3, 32, 57, -1, 30, 0, 0, 0 };
+    static const int keys[] = { -1, 49, 23, 35, 30, 24, 57, 22, 5, 18, 3, 32, 57, 0, 0, 0, 0, 0, -1, 30, 0, 0, 0 };
     int k = keys[ime_at++];
     if (k == -1) // Ctrl+Space
     {
@@ -2157,6 +2241,11 @@ static void test_graphics(void)
     char *twoin[] = { "/bin/wm", "/bin/test", "--wm-two", NULL };
     status = run_capture(twoin, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-two: ok\n") == 0, "wm: a program opens a second window (descriptors over AF_UNIX)");
+    char *childwm[] = { "/bin/wm", "/bin/test", "--wm-child", NULL };
+    status = run_capture(childwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-child: ok\n") == 0, "wm: a program started from a terminal gets its own window, not the terminal's");
+    if (strcmp(out, "wm-child: ok\n") != 0)
+        printf("%s", out);
     char *killwm[] = { "/bin/wm", "/bin/test", "--wm-kill", NULL };
     status = run_capture(killwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
@@ -2321,16 +2410,45 @@ static void test_graphics(void)
         run_capture(cpimg, out, sizeof(out));
         write_file("/tmp/thumbs/bad.png", "this is not a png at all");
         write_file("/tmp/thumbs/\u65e5\u672c\u8a9e.txt", "M39a\n");
+        sh("mkdir -p /tmp/thumbs/.config/vsvc /tmp/thumbs-backup/2027-01-15-080000 && echo back > /tmp/thumbs-backup/2027-01-15-080000/lost.txt");
+        write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup");
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
         printf("%s", out);
     }
     char *qtwm[] = { "/bin/wm", "/bin/test", "--qt-panel", "+", "qttest", "--selftest", NULL };
+    mkdir("/tmp/qtsay", 0700); // M64: what the screen reader hears of Qt
+    const char *run_dir = getenv("XDG_RUNTIME_DIR");
+    char kept_dir[128];
+    snprintf(kept_dir, sizeof(kept_dir), "%s", run_dir ? run_dir : "");
+    setenv("XDG_RUNTIME_DIR", "/tmp/qtsay", 1);
+    pid_t hears = fork();
+    if (hears == 0)
+    {
+        dup2(open("/tmp/qtsay/said", O_WRONLY | O_CREAT | O_TRUNC, 0600), STDOUT_FILENO);
+        execl("/bin/reader", "reader", "--print", (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 50 && access("/tmp/qtsay/reader", F_OK) < 0; i++)
+        usleep(100000);
     status = run_capture(qtwm, out, sizeof(out));
+    kill(hears, SIGTERM);
+    waitpid(hears, NULL, 0);
+    if (run_dir)
+        setenv("XDG_RUNTIME_DIR", kept_dir, 1);
+    else
+        unsetenv("XDG_RUNTIME_DIR");
+    static char said[4096];
+    said[0] = '\0';
+    read_file("/tmp/qtsay/said", said, sizeof(said));
+    check(strstr(said, "Qt test\n") && strstr(said, "text field, from qt\n"), "screen reader: a Qt window's title, and the field with the keys");
+    if (strstr(said, "text field, from qt\n") == NULL)
+        printf("test: the reader heard: %s\n", said);
+    sh("rm -rf /tmp/qtsay");
     check(exited_with(status, 0) && strstr(out, "qttest: themed\n") && strstr(out, "qttest: pasted from vel\n")
           && strstr(out, "qt-panel: ok\n"), "Qt: a Widgets window in the theme's colours, its menus in the panel, text copied both ways with libvui's clipboard");
     printf("%s", out);
@@ -2684,7 +2802,7 @@ static int handler_interrupts_read(void)
 
 static void *segv_page;
 static volatile int segv_seen;
-static volatile uint64_t segv_rip;
+static volatile uint64_t segv_pc;
 
 // SIGSEGV with SA_SIGINFO: checks the address, makes the page writable and returns, so the write is retried
 static void on_segv(int sig, siginfo_t *info, void *ctx)
@@ -2693,7 +2811,7 @@ static void on_segv(int sig, siginfo_t *info, void *ctx)
     if (sig == SIGSEGV && info->si_addr == segv_page && uc != NULL)
     {
         segv_seen++;
-        segv_rip = uc->uc_mcontext.gregs[REG_RIP];
+        segv_pc = UC_PC(uc);
         mprotect(segv_page, 4096, PROT_READ | PROT_WRITE);
     }
 }
@@ -2705,7 +2823,7 @@ static void test_fault_handlers(void)
     struct sigaction sa = { .sa_sigaction = on_segv, .sa_flags = SA_SIGINFO };
     sigaction(SIGSEGV, &sa, NULL);
     *(volatile int *)segv_page = 42; // faults once; the handler fixes it
-    check(segv_seen == 1 && *(volatile int *)segv_page == 42 && segv_rip != 0,
+    check(segv_seen == 1 && *(volatile int *)segv_page == 42 && segv_pc != 0,
           "a SIGSEGV handler gets si_addr and a ucontext, and the faulting write goes on after it");
     signal(SIGSEGV, SIG_DFL);
     munmap(segv_page, 4096);
@@ -2822,10 +2940,16 @@ static int stack_code(void)
     return 0;
 }
 
+#ifdef __aarch64__
+static const unsigned char ret_code[] = { 0xC0, 0x03, 0x5F, 0xD6 };
+#else
+static const unsigned char ret_code[] = { 0xC3 };
+#endif
+
 static int mmap_code(void)
 {
     unsigned char *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    code[0] = 0xC3; // ret
+    memcpy(code, ret_code, sizeof(ret_code));
     ((void (*)(void))code)();
     return 0;
 }
@@ -2856,7 +2980,7 @@ static int cow_prot_page(void)
 static int mprotect_code(void)
 {
     unsigned char *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    code[0] = 0xC3; // ret
+    memcpy(code, ret_code, sizeof(ret_code));
     if (mprotect(code, 4096, PROT_READ | PROT_EXEC) != 0)
         return 1;
     ((void (*)(void))code)();
@@ -2929,6 +3053,7 @@ static int tls_child(void)
 
 static void test_memory(void)
 {
+    fork_leaves_nothing();
     // SSE registers are per process: two computing at once both get exact results
     double expect = spin_math(3);
     int pid = fork();
@@ -3004,8 +3129,33 @@ static int handler_interrupts_nanosleep(void)
     return r == -1 && errno == EINTR && got_signal == SIGINT && left.tv_sec == 1 ? 0 : 1;
 }
 
+static volatile sig_atomic_t alarms;
+static void count_alarm(int sig) { alarms += sig == SIGALRM; }
+
+static void test_timers(void)
+{
+    struct sigaction old, act = { .sa_handler = count_alarm };
+    struct itimerval every = { { 0, 20000 }, { 0, 20000 } }, left;
+    sigaction(SIGALRM, &act, &old);
+    alarms = 0;
+    check(setitimer(ITIMER_REAL, &every, NULL) == 0 && getitimer(ITIMER_REAL, &left) == 0 && left.it_interval.tv_usec == 20000
+          && left.it_value.tv_sec == 0 && left.it_value.tv_usec <= 20000, "setitimer and getitimer");
+    for (int i = 0; i < 100 && alarms < 3; i++)
+        usleep(20000);
+    memset(&every, 0, sizeof(every));
+    check(alarms >= 3 && setitimer(ITIMER_REAL, &every, NULL) == 0, "the timer's signal comes again and again");
+    check(alarm(100) == 0 && alarm(0) >= 99, "alarm says how long was left");
+    check(setitimer(ITIMER_VIRTUAL, &every, NULL) == -1 && errno == EINVAL, "no timer counts processor time");
+    sigaction(SIGALRM, &old, NULL);
+    write_file("/tmp/shorter", "hello");
+    char text[16];
+    check(truncate("/tmp/shorter", 2) == 0 && read_file("/tmp/shorter", text, sizeof(text)) == 2 && truncate("/tmp/none", 2) == -1 && errno == ENOENT, "truncate");
+    unlink("/tmp/shorter");
+}
+
 static void test_time(void)
 {
+    test_timers();
     struct timespec real, a, b;
     check(clock_gettime(CLOCK_REALTIME, &real) == 0 && real.tv_sec > 1735689600, // 2025-01-01
           "CLOCK_REALTIME comes from the RTC");
@@ -3970,6 +4120,13 @@ static void test_net(void)
 
 // ---- system services (M26f) ----
 
+static void *stat_sleeper(void *tid)
+{
+    *(volatile int *)tid = gettid();
+    sleep(30);
+    return NULL;
+}
+
 static void test_services(void)
 {
     // /proc and ps
@@ -3991,6 +4148,24 @@ static void test_services(void)
     check(read_file(path, out, sizeof(out)) > 0 && strstr(out, "Name:\ttest\n") != NULL && strstr(out, pidline) != NULL
           && read_file("/proc/self/status", out, sizeof(out)) > 0 && strstr(out, pidline) != NULL,
           "/proc/<pid>/status and /proc/self");
+    { // a thread that sleeps, and this one, which runs
+        pthread_t sleeper;
+        volatile int tid = 0;
+        long number = 0;
+        char state = 0, own = 0;
+        check(pthread_create(&sleeper, NULL, stat_sleeper, (void *)&tid) == 0, "/proc/TID/stat: a thread");
+        for (int i = 0; i < 100 && state != 'S'; i++)
+        {
+            usleep(10000);
+            snprintf(path, sizeof(path), "/proc/%d/stat", tid);
+            if (tid == 0 || read_file(path, out, sizeof(out)) <= 0 || sscanf(out, "%ld (%*[^)]) %c", &number, &state) != 2)
+                state = 0;
+        }
+        check(state == 'S' && number == tid && read_file("/proc/self/stat", out, sizeof(out)) > 0 && sscanf(out, "%ld (%*[^)]) %c", &number, &own) == 2
+              && number == getpid() && own == 'R', "/proc/TID/stat: asleep or running");
+        pthread_cancel(sleeper);
+        pthread_join(sleeper, NULL);
+    }
     int pfd = open("/proc/meminfo", O_WRONLY); // root may open it, but nothing writes it
     check(open("/proc/99999/status", O_RDONLY) == -1 && errno == ENOENT && pfd >= 0 && write(pfd, "x", 1) == -1
           && errno == EROFS, "/proc: a missing pid; read only");
@@ -4241,6 +4416,7 @@ static void sign_update(const char *dir, const uint8_t secret[64], const char *v
 static void test_vupdate(void)
 {
     char out[256], text[64];
+    sh("rm -rf /tmp/vu"); // the suite runs twice
     uint8_t seed[32] = { 7 }, secret[64], pub[32];
     crypto_ed25519_key_pair(secret, pub, seed);
     mkdir("/tmp/vu", 0755);
@@ -4301,6 +4477,46 @@ static void test_vupdate(void)
     run_capture(state, out, sizeof(out));
     check(exited_with(status, 0) && exited_with(confirmed, 0) && strcmp(out, "version 2\n") == 0
           && access("/tmp/vu/boot/trying", F_OK) != 0, "vupdate confirm ends the trial and keeps the new kernel");
+    // M36f: a machine with Secure Boot takes signed sets only, each in a folder of its own
+    static const char *const files[] = { "limine.efi", "limine.conf", "kernel", "vboot.efi" };
+    char manifest[1200] = "version 3\n", path[128], hex[129];
+    uint8_t hash[64], sig[64];
+    mkdir("/tmp/vu/EFI", 0755), mkdir("/tmp/vu/EFI/BOOT", 0755), mkdir("/tmp/vu/EFI/vel", 0755), mkdir("/tmp/vu/EFI/vel/v2", 0755), mkdir("/tmp/vu/u3", 0755);
+    write_file("/tmp/vu/EFI/vel/current", "v2");
+    write_file("/tmp/vu/EFI/BOOT/BOOTX64.EFI", "OLDVBOOT");
+    sign_update("/tmp/vu/u4", secret, "4", "NEWKERNEL", 0);
+    char *plain[] = { "/bin/vupdate", "install", "/tmp/vu/u4", NULL }, *set[] = { "/bin/vupdate", "install", "/tmp/vu/u3", NULL };
+    status = run_capture(plain, out, sizeof(out));
+    read_file("/tmp/vu/EFI/vel/current", text, sizeof(text));
+    check(exited_with(status, 1) && strcmp(text, "v2") == 0, "vupdate: with Secure Boot an update without a signed set is refused");
+    for (int i = 0; i < 4; i++)
+    {
+        snprintf(path, sizeof(path), "/tmp/vu/u3/set-3-%s", files[i]);
+        write_file(path, files[i]);
+        crypto_sha512(hash, (const uint8_t *)files[i], strlen(files[i]));
+        for (int k = 0; k < 64; k++)
+            sprintf(hex + 2 * k, "%02x", hash[k]);
+        snprintf(manifest + strlen(manifest), sizeof(manifest) - strlen(manifest), "set %s %s\n", files[i], hex);
+    }
+    crypto_ed25519_sign(sig, secret, (const uint8_t *)manifest, strlen(manifest));
+    write_file("/tmp/vu/u3/manifest", manifest);
+    int fd = open("/tmp/vu/u3/manifest.sig", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    write(fd, sig, 64);
+    close(fd);
+    write_file("/tmp/vu/u3/set-3-vboot.efi", "SWAPPED");
+    status = run_capture(set, out, sizeof(out));
+    read_file("/tmp/vu/EFI/vel/current", text, sizeof(text));
+    check(exited_with(status, 1) && strcmp(text, "v2") == 0 && access("/tmp/vu/EFI/vel/v3", F_OK) != 0, "vupdate: a set with one other file is refused and leaves nothing");
+    write_file("/tmp/vu/u3/set-3-vboot.efi", "vboot.efi");
+    status = run_capture(set, out, sizeof(out));
+    read_file("/tmp/vu/EFI/vel/current", text, sizeof(text));
+    read_file("/tmp/vu/EFI/vel/previous", old, sizeof(old));
+    read_file("/tmp/vu/EFI/BOOT/BOOTX64.EFI", limine, sizeof(limine));
+    check(exited_with(status, 0) && strcmp(text, "v3") == 0 && strcmp(old, "v2") == 0 && access("/tmp/vu/EFI/vel/v3/kernel", F_OK) == 0 && access("/tmp/vu/boot/trying", F_OK) == 0
+          && strcmp(limine, "OLDVBOOT") == 0, "vupdate: a signed set gets its own folder and is on trial; the firmware's file waits");
+    confirmed = run_capture(confirm, out, sizeof(out));
+    read_file("/tmp/vu/EFI/BOOT/BOOTX64.EFI", limine, sizeof(limine));
+    check(exited_with(confirmed, 0) && strcmp(limine, "vboot.efi") == 0, "vupdate confirm then renews the file the firmware starts");
     unsetenv("VUPDATE_BOOT");
     unsetenv("VUPDATE_KEY");
 }
@@ -4322,7 +4538,7 @@ static void use_repo(const char *name)
 
 static void test_vpkg(void)
 {
-    char out[1024], conf[256], motd[512], motd_after[512];
+    char out[4096], conf[256], motd[512], motd_after[512];
     struct stat st;
     read_file("/etc/vpkg.conf", conf, sizeof(conf));
 
@@ -4447,6 +4663,40 @@ static void test_key_revocation(void)
     write_file("/etc/vpkg.conf", conf);
 }
 
+// a network with two printers, on the socket s: "Office 2.OG" (its address only when asked for) and "Old", which takes no PDF
+static void mdns_printers(int s)
+{
+    static const uint8_t list[] =
+        "\0\0\x84\0\0\0\0\2\0\0\0\2"
+        "\4_ipp\4_tcp\5local\0" "\0\x0c\0\1\0\0\0\x78\0\x0e" "\x0bOffice 2.OG\xc0\x0c"          // at 12: PTR; its name at 39
+        "\xc0\x0c" "\0\x0c\0\1\0\0\0\x78\0\6" "\3Old\xc0\x0c"                                       // PTR; its name at 65
+        "\xc0\x27" "\0\x21\0\1\0\0\0\x78\0\x10" "\0\0\0\0\2\x77" "\7printer\xc0\x16"               // SRV: port 631, printer.local
+        "\xc0\x27" "\0\x10\0\1\0\0\0\x78\0\x30" "\x0crp=ipp/print" "\x22pdl=image/urf,application/pdf,x/yy";
+    static const uint8_t old[] =
+        "\0\0\x84\0\0\0\0\3\0\0\0\0"
+        "\3Old\4_ipp\4_tcp\5local\0" "\0\x21\0\1\0\0\0\x78\0\x0b" "\0\0\0\0\2\x77" "\2o1\xc0\x1a"  // SRV: o1.local
+        "\xc0\x0c" "\0\x10\0\1\0\0\0\x78\0\x0e" "\x0dpdl=image/urf"
+        "\2o1\xc0\x1a" "\0\1\0\1\0\0\0\x78\0\4" "\x0a\1\1\1";
+    static const uint8_t address[] = "\0\0\x84\0\0\0\0\1\0\0\0\0" "\7printer\5local\0" "\0\1\0\1\0\0\0\x78\0\4" "\xc0\xa8\7\x09";
+    for (uint8_t q[512];;)
+    {
+        struct sockaddr_in from;
+        socklen_t len = sizeof(from);
+        ssize_t n = recvfrom(s, q, sizeof(q), 0, (struct sockaddr *)&from, &len);
+        if (n < 13)
+            continue;
+#define SAY(m) sendto(s, m, sizeof(m) - 1, 0, (struct sockaddr *)&from, len)
+        sendto(s, "\0\0\x84\0\0\0\xff\xff\0\0\0\0\xc0\x0c", 14, 0, (struct sockaddr *)&from, len); // a name that is itself
+        if (q[12] == 4)
+            SAY(list);
+        else if (q[12] == 3)
+            SAY(old);
+        else if (q[12] == 7)
+            SAY(address);
+#undef SAY
+    }
+}
+
 // M43: printing to make test's IPP printer (tools/ipp-printer.py at 10.0.2.101:631): lp and lpstat, and Edit and the image
 // viewer printing as their Print commands do. The printer keeps a job "processing" for 3 s; make test checks the PDFs after
 static void test_print(void)
@@ -4470,6 +4720,23 @@ static void test_print(void)
     char *view[] = { "/bin/view", "--print", (char *)printer, "/usr/share/images/gradient.png", NULL };
     status = run_capture(view, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "view: printed job ") != NULL, "view: Ctrl+P sends the picture");
+    // printers found: two answer, as real ones do (compressed names, the address asked for apart), one of them can't take a PDF; and rubbish
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in me = { .sin_family = AF_INET, .sin_port = htons(5354), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    bool bound = bind(s, (struct sockaddr *)&me, sizeof(me)) == 0;
+    pid_t responder = fork();
+    if (responder == 0)
+        mdns_printers(s);
+    close(s);
+    setenv("MDNS_SERVER", "127.0.0.1:5354", 1);
+    char *lpfind[] = { "/bin/lpfind", NULL };
+    status = run_capture(lpfind, out, sizeof(out));
+    unsetenv("MDNS_SERVER");
+    kill(responder, SIGKILL);
+    waitpid(responder, NULL, 0);
+    check(bound && exited_with(status, 0) && strcmp(out, "ipp://192.168.7.9:631/ipp/print\tOffice 2.OG\n") == 0, "lpfind: finds the network's printer that takes PDF");
+    if (!exited_with(status, 0) || strncmp(out, "ipp://192.168.7.9:631/", 22) != 0)
+        printf("test: lpfind said: %s\n", out);
     char *nowhere[] = { "/bin/lp", "-d", "ipp://10.0.2.2:9/ipp/print", "/etc/motd", NULL };
     check(exited_with(run_capture(nowhere, out, sizeof(out)), 1), "lp: a printer that does not answer is an error");
 }
@@ -4615,6 +4882,92 @@ static void test_userland(void)
 }
 
 // M47b: projects build on VEL OS itself, with its own cc, from their usual one-line recipes
+static int works(const char *script);
+
+// M51c, M35b: nginx serves a page over TLS with a certificate openssl made, python fetches it and checks the certificate
+static void test_web_server(void)
+{
+    check(works("set -e; rm -rf /tmp/web; mkdir -p /tmp/web/html /tmp/web/logs; cd /tmp/web; echo 'a page over https' > html/index.html\n"
+                "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=localhost"
+                " -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem\n"
+                "openssl verify -CAfile cert.pem cert.pem"), "openssl makes a key and a certificate");
+    write_file("/tmp/web/nginx.conf", "pid /tmp/web/nginx.pid;\nerror_log /tmp/web/error.log;\nworker_processes 2;\nevents { worker_connections 64; }\n"
+               "http {\n access_log /tmp/web/access.log;\n client_body_temp_path /tmp/web/body;\n proxy_temp_path /tmp/web/proxy;\n gzip on;\n"
+               " server {\n  listen 127.0.0.1:8443 ssl;\n  ssl_certificate /tmp/web/cert.pem;\n  ssl_certificate_key /tmp/web/key.pem;\n"
+               "  location / { root /tmp/web/html; }\n }\n}\n");
+    check(works("/usr/sbin/nginx -c /tmp/web/nginx.conf && sleep 1 && kill -0 $(cat /tmp/web/nginx.pid) || { cat /tmp/web/error.log; exit 1; }"), "nginx starts, with two workers");
+    check(works("cd /tmp/web && python3 -c \"\nimport ssl, urllib.request\nc = ssl.create_default_context(cafile='cert.pem')\n"
+                "assert urllib.request.urlopen('https://localhost:8443/', context=c).read() == b'a page over https\\n'\n"
+                "try:\n    urllib.request.urlopen('https://localhost:8443/')\n    raise SystemExit('an unknown certificate was taken')\n"
+                "except urllib.error.URLError: pass\n\""), "python fetches a page over https from it, and not without knowing the certificate");
+    check(works("kill -QUIT $(cat /tmp/web/nginx.pid); i=0; while [ -e /tmp/web/nginx.pid ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ ! -e /tmp/web/nginx.pid ]"),
+          "nginx ends when told to");
+    sh("rm -rf /tmp/web");
+}
+
+// M51c: Redis, and PostgreSQL as an ordinary user (it refuses root): shared memory, semaphores, many processes
+static void test_databases(void)
+{
+    check(works("set -e; mkdir -p /tmp/rd; cd /tmp/rd; redis-server --port 6390 --dir /tmp/rd --save '' --daemonize yes --logfile /tmp/rd/log\n"
+                "i=0; until redis-cli -p 6390 ping 2>/dev/null | grep -q PONG || [ $i -gt 50 ]; do sleep 0.1; i=$((i+1)); done\n"
+                "redis-cli -p 6390 set colour green; [ \"$(redis-cli -p 6390 get colour)\" = green ]\n"
+                "redis-cli -p 6390 save; [ -s /tmp/rd/dump.rdb ]\n"
+                "redis-cli -p 6390 shutdown nosave; sleep 1; rm -rf /tmp/rd"), "redis keeps a value, saves its data and shuts down");
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (setgid(1000) != 0 || setuid(1000) != 0)
+            _exit(1);
+        setenv("HOME", "/tmp", 1), setenv("PATH", "/usr/bin:/bin", 1), setenv("PGDATA", "/tmp/pg", 1), setenv("PGHOST", "/tmp", 1), setenv("PGPORT", "5439", 1);
+        _exit(works("set -e; initdb -A trust -U me --locale=C -E UTF8 > /tmp/pg.log 2>&1 || { grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 20; exit 1; }\n"
+                    "pg_ctl -w -t 60 -l /tmp/pg.log -o '-k /tmp -c listen_addresses=127.0.0.1' start || { grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 20; exit 1; }\n"
+                    "psql -U me -d postgres -v ON_ERROR_STOP=1 -c 'create table t (n int primary key, s text)'"
+                    " -c \"insert into t select i, 'row ' || i from generate_series(1, 5000) i\"\n"
+                    "[ \"$(psql -U me -d postgres -Atc \"select count(*), max(s) from t where n % 2 = 0\")\" = '2500|row 998' ]\n"
+                    "pg_ctl -w -m immediate stop; pg_ctl -w -l /tmp/pg.log -o '-k /tmp' start\n" // a crash: the journal must bring it back
+                    "[ \"$(psql -U me -h 127.0.0.1 -d postgres -Atc 'select sum(n) from t')\" = 12502500 ]\n"
+                    "pg_ctl -w -m fast stop; rm -rf /tmp/pg /tmp/pg.log") ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "postgresql: a table, an index and a query, also after a crash");
+    if (!exited_with(status, 0))
+        works("grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 30; exit 1"), sh("kill $(head -n 1 /tmp/pg/postmaster.pid); sleep 2; rm -rf /tmp/pg /tmp/pg.log");
+}
+
+// M35a, M35c, M35d
+static void test_media_ports(void)
+{
+    check(works("set -e; mkdir -p /tmp/mp; cd /tmp/mp\n"
+                "ffmpeg -v error -f lavfi -i testsrc=duration=1:size=160x120:rate=10 -f lavfi -i sine=440:duration=1 -c:v mpeg4 -c:a aac -y v.mp4\n"
+                "[ \"$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 v.mp4 | tr '\\n' ' ')\" = 'mpeg4 aac ' ]\n"
+                "ffmpeg -v error -ss 0.5 -i v.mp4 -frames:v 1 -y f.png; file f.png | grep -q '160 x 120'"),
+          "ffmpeg writes a film with sound, and takes a picture out of it");
+    write_file("/tmp/mp/page", "%%MediaBox 0 0 200 100\n%%Font F Helvetica\nBT /F 20 Tf 10 40 Td (Hello page) Tj ET\n");
+    check(works("set -e; cd /tmp/mp; mutool create -o a.pdf page page; mutool draw -F txt a.pdf | grep -q 'Hello page'; mutool draw -r 72 -o p.png a.pdf; file p.png | grep -q '200 x 100'"),
+          "mutool makes a PDF, reads its text and draws it");
+    check(works("cd /tmp/mp; [ \"$(view --page a.pdf 1)\" = 'view: 2 pages, 720x360, with text' ] || { view --page a.pdf 1; exit 1; }; ! view --page a.pdf 3"),
+          "view draws a PDF's page");
+    sh("rm -rf /tmp/mp");
+    check(works("htop --version | grep -q 3.4.1; TERM=xterm htop --no-colour -d 5 < /dev/null > /tmp/ht & sleep 2; kill $!; grep -q 'Tasks' /tmp/ht; r=$?; rm -f /tmp/ht; exit $r"),
+          "htop shows the tasks");
+    struct rusage before, after;
+    getrusage(RUSAGE_SELF, &before);
+    clock_t c = clock();
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    do
+        clock_gettime(CLOCK_MONOTONIC, &t);
+    while ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 < 200);
+    sleep(1);
+    getrusage(RUSAGE_SELF, &after);
+    long ms = (after.ru_utime.tv_sec - before.ru_utime.tv_sec) * 1000 + (after.ru_utime.tv_usec - before.ru_utime.tv_usec) / 1000;
+    long cms = (long)(clock() - c) * 1000 / CLOCKS_PER_SEC;
+    check(ms >= 50 && ms <= 400 && cms >= 50 && cms <= 400, "getrusage and clock count time on the cpu, not asleep");
+    if (ms < 50 || ms > 400 || cms < 50 || cms > 400)
+        printf("test: %ld and %ld ms\n", ms, cms);
+}
+
 static void test_build_tools(void)
 {
     // minutes of Perl, Python and compiling: the first run only (the second checks for leaks; /tmp keeps the mark)
@@ -4707,6 +5060,14 @@ static void test_media(void)
         char back[64] = { 0 };
         check(write_file(path, "written by VEL OS") == 0 && read_file(path, back, sizeof(back)) > 0
               && strcmp(back, "written by VEL OS") == 0, what);
+
+        if (v == 0) // M54b: Linux put one into the inode; the second makes us move both to a block with a checksum
+        {
+            char value[32];
+            check(getxattr("/media/vdc1/from-linux", "user.zone", value, sizeof(value)) == 16 && memcmp(value, "written-by-Linux", 16) == 0
+                  && setxattr("/media/vdc1/from-linux", "user.velos", "written by VEL OS", 17, 0) == 0
+                  && getxattr("/media/vdc1/from-linux", "user.zone", value, sizeof(value)) == 16, "ext4: Linux's extended attribute, and one of ours");
+        }
 
         // a big file written in scattered pieces: many extents (past what the inode holds), then cut
         snprintf(path, sizeof(path), "%s/big", vols[v]);
@@ -4834,7 +5195,7 @@ static bool search_until(const char *text, bool want)
     char *argv[] = { "/bin/search", (char *)text, NULL };
     bool found = false;
     for (int i = 0; i < 50; i++, usleep(100000))
-        if ((found = exited_with(run_capture(argv, out, sizeof(out)), 0) && strstr(out, text) != NULL) == want)
+        if ((found = exited_with(run_capture(argv, out, sizeof(out)), 0)) == want)
             break;
     return found;
 }
@@ -4862,6 +5223,16 @@ static void test_search_backup(void)
     check(search_until("fresh-note", true), "search: a file saved a moment ago is found");
     sh("mkdir /tmp/sb-home/Documents/Trip && echo x > /tmp/sb-home/Documents/Trip/map.txt");
     check(search_until("map.txt", true), "search: a file in a new folder is found");
+    // the text in documents: any case, all the words, an OpenDocument file (a zip), markup; and what is gone from the text
+    write_file("/tmp/sb-home/Documents/plan.txt", "Meeting about the ZEBRA crossing.\nP\u0158\u00cdLI\u0160 \u017dlu\u0165ou\u010dk\u00fd k\u016f\u0148\n");
+    write_file("/tmp/sb-home/Documents/page.html", "<p class=\"okapi\">An aard<b>vark</b> &amp; friends</p>");
+    sh("mkdir /tmp/odt && echo '<text:p>Quagga<text:span>s</text:span> graze</text:p><text:p>here</text:p>' > /tmp/odt/content.xml"
+       " && cd /tmp/odt && python3 -c 'import zipfile; zipfile.ZipFile(\"/tmp/sb-home/Documents/letter.odt\", \"w\", zipfile.ZIP_DEFLATED).write(\"content.xml\")'; rm -rf /tmp/odt");
+    check(search_until("zebra meet", true) && search_until("\u017elu\u0165ou\u010dk\u00dd p\u0159\u00cdli", true) && search_until("aardvark", true) && !search_until("okapi", false)
+              && !search_until("zebra quagga", false), "search: words in documents, in any case and with accents, not a tag's");
+    check(search_until("quaggas graze", true), "search: words in an OpenDocument file");
+    write_file("/tmp/sb-home/Documents/plan.txt", "Cancelled.\n");
+    check(!search_until("zebra", false) && search_until("cancelled", true), "search: a changed document is read again");
     unlink("/tmp/sb-home/Documents/fresh-note.txt");
     check(!search_until("fresh-note", false), "search: a deleted file is gone from the results");
     kill(vsvc, SIGTERM);
@@ -5023,6 +5394,24 @@ static void test_velimg(void)
               && exited_with(velimg("install /tmp/vi/plain.velimg /tmp/vi/other --accept", out, sizeof(out)), 0)
               && stat("/tmp/vi/other/Hello.app/bin/hello", &st) == 0,
           "velimg: an unsigned image installs only when the user accepts it");
+    // the window: the icon out of the image, dragged onto the folder; where a downloaded image is from goes with the app (ext2: /tmp has no attributes)
+    sh("rm -rf /root/vih; mkdir -p /root/vih/Applications; cp -r /Applications/Hello.app /tmp/vi/Hello.app; mkdir -p /tmp/vi/Hello.app/share;"
+       " cp /usr/share/images/gradient.png /tmp/vi/Hello.app/share/icon.png; cp /usr/share/images/gradient.png /tmp/vi/Hello.app/share/background.png");
+    bool made = exited_with(velimg("make /root/vih/Hello.velimg /tmp/vi/Hello.app /tmp/vi/seed", out, sizeof(out)), 0)
+                && setxattr("/root/vih/Hello.velimg", "user.xdg.origin.url", "http://example.org/Hello.velimg", 31, 0) == 0;
+    setenv("HOME", "/root/vih", 1);
+    char *drag[] = { "/bin/wm", "/bin/velimg", "--selftest", "/root/vih/Hello.velimg", NULL }, from[64] = "";
+    int status = run_capture(drag, out, sizeof(out));
+    check(made && exited_with(status, 0) && getxattr("/root/vih/Applications/Hello.app", "user.xdg.origin.url", from, sizeof(from)) == 31
+              && memcmp(from, "http://example.org/", 19) == 0, "velimg: the icon dragged onto the folder installs the app, marked as downloaded");
+    if (!exited_with(status, 0))
+        printf("test: velimg said: %s\n", out);
+    int iw, ih;
+    uint32_t *icon = vui_thumbnail("/usr/share/images/gradient.png", 32, &iw, &ih);
+    check(icon != NULL && (iw == 32 || ih == 32) && icon[0] >> 24 == 255 && vui_thumbnail("/etc/passwd", 32, &iw, &ih) == NULL, "an app's icon is decoded in the sandbox");
+    free(icon);
+    setenv("HOME", "/tmp/vi/home", 1);
+    sh("rm -rf /root/vih");
     // a tar whose file reaches out of its app
     static unsigned char tar[2048];
     memset(tar, 0, sizeof(tar));
@@ -5095,16 +5484,21 @@ static void test_app_updates(void)
     run_capture(appupdate, out, sizeof(out));
     check(v1 && !updated_to_2(), "app updates: one signed by another key is refused");
     write_file("/tmp/au/feed", "2.0 /tmp/au/v2.velimg\n");
+    int held[2];
+    pipe(held);
     int open_app = fork();
     if (open_app == 0)
     {
-        execl("/tmp/au/home/Applications/Hello.app/bin/shell", "shell", "-c", "sleep 5; true", (char *)NULL);
+        dup2(held[0], STDIN_FILENO); // it waits here; a sleep would be left behind when the shell is killed
+        execl("/tmp/au/home/Applications/Hello.app/bin/shell", "shell", "-c", "read x", (char *)NULL);
         _exit(127);
     }
     usleep(300000);
     run_capture(appupdate, out, sizeof(out));
     check(!updated_to_2() && strstr(out, "waits until it is closed") != NULL, "app updates: an open app keeps its update");
     kill(open_app, SIGKILL);
+    close(held[0]);
+    close(held[1]);
     waitpid(open_app, NULL, 0);
     int status = run_capture(appupdate, out, sizeof(out));
     check(exited_with(status, 0) && updated_to_2() && stat("/tmp/au/home/Applications/Hello.app/Signer", &st) == 0,
@@ -5123,10 +5517,25 @@ static void test_app_updates(void)
               && stat("/tmp/au/home/.config/org.velos.probe", &st) == 0,
           "app permissions: a bundle without the network permission cannot open a socket");
     mkdir("/tmp/au/home/.config/vel", 0755);
-    app_network("org.velos.netprobe", 0);
+    app_allowed("network", "org.velos.netprobe", 0);
     int refused = exited_with(run_capture(netprobe, out, sizeof(out)), 1);
-    app_network("org.velos.netprobe", 1);
+    app_allowed("network", "org.velos.netprobe", 1);
     check(refused && exited_with(run_capture(netprobe, out, sizeof(out)), 0), "app permissions: the network permission can be taken back and given again");
+    // files: only its own folders, what it was started with, and what the person picks (/bin/test --files-probe, below)
+    write_file("/tmp/au/secret", "secret"), write_file("/tmp/au/given", "given"), write_file("/tmp/au/picked", "picked");
+    setenv("VELRUN_PICK", "/tmp/au/picked", 1);
+    char *filesprobe[] = { "/bin/velrun", "/tmp/au/home/Applications/Probe.app", "--files-probe", "/tmp/au/given", NULL };
+    status = run_capture(filesprobe, out, sizeof(out));
+    unsetenv("VELRUN_PICK");
+    check(exited_with(status, 0), "app permissions: without the files permission only its own files, the given and the picked one are there");
+    if (!exited_with(status, 0))
+        printf("test: the probe said: %s\n", out);
+    write_file("/tmp/au/home/Applications/NetProbe.app/Info", "id=org.velos.netprobe\nexec=bin/probe\npermissions=network files\n");
+    filesprobe[1] = "/tmp/au/home/Applications/NetProbe.app", filesprobe[2] = "--files-seen", filesprobe[3] = "/tmp/au/secret";
+    bool seen = exited_with(run_capture(filesprobe, out, sizeof(out)), 0);
+    app_allowed("files", "org.velos.netprobe", 0);
+    filesprobe[3] = "/tmp/au/home";
+    check(seen && exited_with(run_capture(filesprobe, out, sizeof(out)), 1), "app permissions: with it they are, until it is taken back");
     char *outside[] = { "/bin/velrun", "/tmp/au/src/Hello.app", NULL };
     check(exited_with(run_capture(outside, out, sizeof(out)), 127), "app permissions: velrun runs only installed bundles");
     if (old_home != NULL)
@@ -5134,6 +5543,49 @@ static void test_app_updates(void)
     else
         unsetenv("HOME");
     sh("rm -rf /tmp/au");
+}
+
+// inside Probe.app, which has no files permission: 0, or says what it could do
+static int files_probe(const char *self, const char *given)
+{
+    char own[PATH_MAX], info[PATH_MAX], bundle[PATH_MAX], link_[PATH_MAX], text[64];
+    int bad = 0, fd;
+#define MUST(cond) do { if (!(cond)) { printf("%s (errno %d); ", #cond, errno); bad = 1; } } while (0)
+    snprintf(own, sizeof(own), "%s/.config/org.velos.probe/mine", getenv("HOME"));
+    snprintf(link_, sizeof(link_), "%s/.config/org.velos.probe/link", getenv("HOME"));
+    snprintf(bundle, sizeof(bundle), "%s", self);
+    *strstr(bundle, "/bin/probe") = '\0';
+    snprintf(info, sizeof(info), "%s/Info", bundle);
+    MUST(open("/tmp/au/secret", O_RDONLY) < 0 && errno == ENOENT);
+    MUST(open("/tmp/au/new", O_WRONLY | O_CREAT, 0600) < 0);
+    MUST(opendir("/tmp") == NULL && opendir(getenv("HOME")) == NULL && opendir("/run") == NULL);
+    MUST(rename(given, "/tmp/au/moved") < 0 && unlink(given) < 0);
+    MUST((fd = open(own, O_RDWR | O_CREAT, 0600)) >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+    MUST(symlink("/tmp/au/secret", link_) == 0 && open(link_, O_RDONLY) < 0 && unlink(link_) == 0);
+    // the bundle can be read, and not changed: it says what the app may do
+    MUST((fd = open(info, O_RDONLY)) >= 0 && close(fd) == 0);
+    MUST(open(info, O_WRONLY) < 0 && open(info, O_RDONLY | O_TRUNC) < 0 && unlink(info) < 0 && chmod(info, 0666) < 0);
+    MUST(link(info, link_) < 0 && rename(info, link_) < 0 && rename(own, info) < 0 && setxattr(info, "user.x", "1", 1, 0) < 0);
+    MUST(symlink(info, link_) == 0 && open(link_, O_WRONLY) < 0 && unlink(link_) == 0);
+    MUST(kill(getppid(), 0) < 0);
+    MUST((fd = open(given, O_RDWR)) >= 0 && read(fd, text, 5) == 5 && close(fd) == 0);
+    // the file dialog outside
+    struct files_ask ask = { .title = "Open" };
+    struct files_answer a = { 0 };
+    struct iovec iov = { &a, sizeof(a) };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof(u.buf) };
+    int out = getenv("VEL_FILES") ? atoi(getenv("VEL_FILES")) : -1;
+    MUST(open("/tmp/au/picked", O_RDONLY) < 0);
+    MUST(write(out, &ask, sizeof(ask)) == sizeof(ask) && recvmsg(out, &msg, 0) == sizeof(a) && a.ok && strcmp(a.path, "/tmp/au/picked") == 0);
+    fd = -1;
+    if (a.ok && CMSG_FIRSTHDR(&msg) != NULL)
+        memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&msg)), sizeof(fd));
+    MUST(RAW1(SYS_PATHS_ADD, fd) == 0 && (fd = open(a.path, O_RDWR)) >= 0 && read(fd, text, 6) == 6 && memcmp(text, "picked", 6) == 0);
+    struct sys_paths again = { .nopen = 1, .path = { "/tmp" } };
+    MUST(RAW1(SYS_PATHS, &again) < 0);
+#undef MUST
+    return bad;
 }
 
 // M55a: login sessions (SYS_LOGIN) end every process of a login, and /proc shows a user only their own processes
@@ -5418,6 +5870,7 @@ static void test_remote_login(void)
           "turning remote login off closes the port");
     kill(vsvc, SIGTERM);
     waitpid(vsvc, NULL, 0);
+    works("kill $(ps | sed -n 's/^ *\\([0-9]*\\) .*fetch$/\\1/p') 2>/dev/null; sleep 1"); // a service's look for updates: it would still run when make test counts the memory
 }
 
 static volatile int chld_code, chld_pid, chld_status;
@@ -5459,6 +5912,57 @@ static int disk_as_user(void)
     return open("/dev/vda", O_RDONLY) >= 0 || RAW2(SYS_UMOUNT, "/tmp/m1", 0) != -EPERM ? 2 : 0;
 }
 
+// M61a: the firmware's boot menu. The machine's own entries are as they were afterwards
+static void test_efi(void)
+{
+    uint16_t before[64], now[64];
+    int n = efi_order(before, 64), k;
+    if (n == 0 && errno == ENODEV)
+    {
+        printf("test: efi: this machine did not start with UEFI\n");
+        return;
+    }
+    uint8_t guid[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    struct efi_entry e = { 0 };
+    bool added = efi_entry_add("VEL test", "\\EFI\\BOOT\\BOOTX64.EFI", 1, 2048, 1048576, guid);
+    k = efi_order(now, 64);
+    check(added && k == n + 1 && memcmp(now + 1, before, (size_t)n * 2) == 0 && efi_entry_read(now[0], &e) && strcmp(e.label, "VEL test") == 0
+          && memcmp(e.partition, guid, 16) == 0, "efi: a boot entry is made and tried first");
+    check(efi_entry_add("VEL test", "\\EFI\\BOOT\\BOOTX64.EFI", 1, 2048, 1048576, guid) && efi_order(now, 64) == n + 1, "efi: the same entry again replaces it");
+    check(works("efiboot | grep 'VEL test'"), "efiboot lists it");
+    check(efi_entry_delete(now[0]) && efi_order(now, 64) == n && memcmp(now, before, (size_t)n * 2) == 0, "efi: deleted, the order is as before");
+    char big[4096];
+    check(efi_get("NoSuchVariable", big, sizeof(big)) < 0 && errno == ENOENT, "efi: a variable that is not there");
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(setuid(1000) < 0 || efi_get("BootOrder", big, sizeof(big)) >= 0 || errno != EPERM);
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "efi: only root reads or writes them");
+}
+
+// M59a, M61a: Disk utility and the Installer, and what they get from vpart
+static void test_disk_apps(void)
+{
+    char out[4096];
+    char *disks[] = { "/bin/wm", "/bin/disks", "--selftest", NULL }, *inst[] = { "/bin/wm", "/bin/installer", "--selftest", NULL };
+    int status = run_capture(disks, out, sizeof(out));
+    fputs(out, stdout);
+    check(exited_with(status, 0) && strstr(out, "disks-selftest: ok\n") != NULL, "Disk utility: reads the disks, quotes what it runs, no text cut off");
+    status = run_capture(inst, out, sizeof(out));
+    fputs(out, stdout);
+    check(exited_with(status, 0) && strstr(out, "installer-selftest: ok\n") != NULL, "Installer: the ways to install, its answers, no text cut off");
+#ifdef __x86_64__ // the qemu port isn't in the ARM image
+    char *vms[] = { "/bin/wm", "/bin/vms", "--selftest", NULL };
+    status = run_capture(vms, out, sizeof(out));
+    fputs(out, stdout);
+    check(exited_with(status, 0) && strstr(out, "vms-selftest: ok\n") != NULL, "Virtual machines: makes one, starts QEMU with its settings, deletes it");
+#endif
+    check(works("vpart raw | grep ' / '"), "vpart raw has the root and where it is mounted");
+    if (access("/dev/nvme0n1", F_OK) == 0)
+        check(works("vpart health /dev/nvme0n1 | grep 'Health: good'; vpart health /dev/sda | grep 'Health: good'"), "an NVMe and a SATA disk report their health");
+}
+
 static void test_partitions(void)
 {
     char disk[32] = "";
@@ -5497,6 +6001,28 @@ static void test_partitions(void)
     check(works("set -e; mkfs.ext2 -q -F ${D}1; mount ${D}1 /tmp/m1; cp /bin/vsvc /tmp/m1/; umount /tmp/m1; printf '\\0\\0' | dd of=${D}1 bs=1 seek=1082 conv=notrunc 2>/dev/null;"
                 " printf '\\1' | dd of=${D}1 bs=1 seek=1036 conv=notrunc 2>/dev/null; mount ${D}1 /tmp/m1; /usr/libexec/disk-check; cmp /bin/vsvc /tmp/m1/vsvc; umount /tmp/m1; e2fsck -f -n ${D}1"),
           "a damaged filesystem is repaired at boot and mounted again");
+    // M51c: a mirror of two partitions, each of which is lost in turn
+    setenv("W", "i=0; while mirror | grep -q copying; do i=$((i+1)); test $i -lt 300; sleep 0.2; done", 1);
+    check(works("set -e; vpart new $D --yes; vpart add $D 40M linux one; vpart add $D 44M linux two; mkfs.ext2 -q ${D}1; M=$(mirror create ${D}1 ${D}2 --yes); test -b $M; mount ${D}1 /tmp/m1 2>/dev/null && exit 1;"
+                " mkfs.ext4 -q $M; mount $M /tmp/m1; cp -r /usr/include /tmp/m1/; sync; eval \"$W\"; mirror | grep 'md. 39 MiB .*1: good, .*2: good'"),
+          "mirror makes one disk of two partitions and copies while it is written to");
+    check(works("mirror stop md0 2>/dev/null && exit 1; mirror create ${D}1 ${D}2 --yes 2>/dev/null && exit 1; vpart delete $D 1 --yes && exit 1; dd if=/dev/zero of=${D}1 bs=4096 count=1 2>/dev/null && exit 1; mirror"),
+          "while it is in use nobody stops it or writes to one of the two");
+    check(works("set -e; mirror remove md0 ${D}1; mirror remove md0 ${D}2 2>/dev/null && exit 1; mirror > /dev/null && exit 1; echo later > /tmp/m1/later; mirror add md0 ${D}1 --yes; echo more >> /tmp/m1/later; eval \"$W\"; mirror;"
+                " mirror remove md0 ${D}2; sync; umount /tmp/m1; mirror stop md0; test ! -e /dev/md0; mirror start $D; mount /dev/md0 /tmp/m1;"
+                " diff -r /usr/include /tmp/m1/include; test \"$(cat /tmp/m1/later)\" = \"later\nmore\"; umount /tmp/m1; e2fsck -f -n /dev/md0"),
+          "it goes on without either half, and the new copy has everything");
+    check(works("set -e; mirror stop md0; mirror start ${D}2; mirror | grep good; eval \"$W\"; mirror; mirror stop md0; A=$(dd if=${D}1 bs=65536 skip=1 count=639 2>/dev/null | sha256sum); B=$(dd if=${D}2 bs=65536 skip=1 count=639 2>/dev/null | sha256sum); test \"$A\" = \"$B\"; vpart new $D --yes; vpart add $D 200M linux files; mkfs.ext4 -q ${D}1"),
+          "started again, the half that was away gets a new copy: both are equal");
+    // M36g: an encrypted partition, beside whatever else is unlocked
+    check(works("set -e; vpart add $D 60M linux secret; dd if=/dev/zero of=${D}2 bs=4096 count=1 2>/dev/null; vcrypt check ${D}2 && exit 1; printf 'one two\\none two\\n' | vcrypt format ${D}2 --yes; vcrypt check ${D}2;"
+                " echo wrong | vcrypt open ${D}2 && exit 1; echo 'one two' | vcrypt open ${D}2; mkfs.ext4 -q ${D}2c; mount ${D}2c /tmp/m2; echo VEL-CRYPT-SECRET > /tmp/m2/note"),
+          "vcrypt encrypts a partition; the right passphrase opens it");
+    check(works("vcrypt close ${D}2 && exit 1; vpart delete $D 2 --yes && exit 1; dd if=/dev/zero of=${D}2 bs=4096 seek=1 count=1 2>/dev/null && exit 1; vpart new $D --yes && exit 1; grep SECRET /tmp/m2/note"),
+          "while it is mounted nobody closes, deletes or writes over it");
+    check(works("set -e; printf 'one two\\nthree\\nthree\\n' | vcrypt passwd ${D}2; umount /tmp/m2; vcrypt close ${D}2; test ! -e ${D}2c; sync; ! grep -a -q VEL-CRYPT-SECRET ${D}2;"
+                " echo 'one two' | vcrypt open ${D}2 && exit 1; echo three | vcrypt open ${D}2; mount ${D}2c /tmp/m2; grep SECRET /tmp/m2/note; umount /tmp/m2; e2fsck -f -n ${D}2c; vcrypt close ${D}2"),
+          "the passphrase changes while it is in use; the disk shows no plain text");
     char mounts[1024] = "", root[32] = "", cmd[128];
     read_file("/proc/mounts", mounts, sizeof(mounts));
     sscanf(mounts, "%31[a-z]", root); // "vdb2 / ext2 ...": the first line is the root's
@@ -5558,9 +6084,10 @@ static int trace_refused(void) // as user: another user's process, and what a tr
         _exit(127);
     }
     usleep(300000);
-    if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) != -1 || errno != EPERM)
-        return 7;
-    return 0;
+    bool refused = ptrace(PTRACE_ATTACH, pid, NULL, NULL) == -1 && errno == EPERM;
+    kill(pid, SIGKILL); // allowed: its real user is still ours
+    waitpid(pid, &status, 0);
+    return refused ? 0 : 7;
 }
 
 // M65: more memory than the machine has (tools/swap-test.sh: 512 MiB and a swap partition, /dev/vdb1)
@@ -5573,6 +6100,13 @@ static long swap_kb(const char *key)
 
 static bool swap_page_ok(const uint64_t *p, uint64_t i)
 {
+    uint64_t x = i + 1;
+    for (int k = 128; k < 511 && i % 3 != 0; k++)
+    {
+        x = x * 6364136223846793005ull + 1442695040888963407ull;
+        if (p[k] != (x ^ x >> 29))
+            return false;
+    }
     return p[0] == i * 0x9E3779B97F4A7C15ull && memcmp(p + 1, "VEL-SWAP-SECRET", 15) == 0 && p[511] == ~i;
 }
 
@@ -5592,6 +6126,9 @@ static uint64_t *swap_fill(uint64_t pages)
         mem[i * 512] = i * 0x9E3779B97F4A7C15ull;
         memcpy(&mem[i * 512 + 1], "VEL-SWAP-SECRET", 15);
         mem[i * 512 + 511] = ~i;
+        uint64_t x = i + 1;
+        for (int k = 128; k < 511 && i % 3 != 0; k++) // two of three don't compress, so the disk gets something to do
+            mem[i * 512 + k] = x = x * 6364136223846793005ull + 1442695040888963407ull, mem[i * 512 + k] ^= x >> 29;
     }
     return mem;
 }
@@ -5646,6 +6183,34 @@ static void test_linux(void)
         snprintf(name, sizeof(name), "a Linux program: %s %s", runs[i][0], runs[i][1] != NULL ? runs[i][1] : "");
         check(exited_with(status, 0) && (strcmp(runs[i][0], "/bin/wm") != 0 || strstr(out, "linux: display: 0 failed\n") != NULL), name); // wm's status isn't its program's
     }
+}
+
+// a program that fills this much memory once *go is written to. Forked before the caller fills its own: what two processes
+// share after a fork is never written out
+static pid_t swap_presser(int mib, int *go)
+{
+    int p[2];
+    char c;
+    if (pipe(p) < 0)
+        return -1;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        close(p[1]);
+        _exit(read(p[0], &c, 1) != 1 || swap_fill(mib * 256ull) == MAP_FAILED);
+    }
+    close(p[0]);
+    *go = p[1];
+    return pid;
+}
+
+static int swap_press(pid_t pid, int go) // its wait status
+{
+    int status = -1;
+    write(go, "x", 1);
+    close(go);
+    waitpid(pid, &status, 0);
+    return status;
 }
 
 static void test_swap(void)
@@ -5725,19 +6290,431 @@ static void test_swap(void)
     check(exited_with(status, 0), "with swap it finishes with the right contents, after a fork too");
     check(worst < 2000, "other programs answer meanwhile");
 
+    int go;
+    pid = swap_presser(400, &go);
     uint64_t *mem = swap_fill(100 * 256); // out, then back at swapoff
-    pid = fork();
-    if (pid == 0)
-        _exit(swap_fill(400 * 256) == MAP_FAILED);
-    waitpid(pid, &status, 0);
+    swap_press(pid, go);
     long before = swap_kb("SwapTotal: ") - swap_kb("SwapFree: ");
     status = run_capture(off, out, sizeof(out));
     printf("test: swap: %ld MiB came back at swapoff\n", before / 1024);
     check(before > 10 * 1024 && exited_with(status, 0) && swap_kb("SwapTotal: ") == 0 && swap_all_ok(mem, 100 * 256), "swapoff brings everything back");
     munmap(mem, 100 * 4096 * 256);
+
+    // locked memory stays, whatever another program needs
+    check(exited_with(run_capture(on, out, sizeof(out)), 0), "swapon again");
+    pid = swap_presser(400, &go);
+    mem = swap_fill(100 * 256);
+    bool locked = mlock(mem, 100 << 20) == 0;
+    swap_press(pid, go);
+    before = swap_kb("SwapTotal: ") - swap_kb("SwapFree: ");
+    printf("test: swap: %ld MiB were out beside 100 MiB of locked memory\n", before / 1024);
+    check(locked && before < 40 * 1024 && munlock(mem, 100 << 20) == 0, "mlock keeps memory out of swap");
+    munmap(mem, 100 << 20);
+    run_capture(off, out, sizeof(out));
+
+    // a file, and memory alone
+    char *make[] = { "/bin/swapon", "-c", "/var/swaptest", "200", NULL }, *onfile[] = { "/bin/swapon", "/var/swaptest", NULL }, *onram[] = { "/bin/swapon", "ram", NULL };
+    unlink("/var/swaptest"), unlink("/var/hole");
+    int fd = open("/var/hole", O_RDWR | O_CREAT, 0600);
+    char *onhole[] = { "/bin/swapon", "/var/hole", NULL };
+    check(fd >= 0 && ftruncate(fd, 1 << 20) == 0 && !exited_with(run_capture(onhole, out, sizeof(out)), 0), "a file with holes is no swap file");
+    close(fd), unlink("/var/hole");
+    check(exited_with(run_capture(make, out, sizeof(out)), 0) && exited_with(run_capture(onfile, out, sizeof(out)), 0) && swap_kb("SwapTotal: ") > 190 * 1024, "swapon with a file");
+    fd = open("/var/swaptest", O_RDWR);
+    check(fd >= 0 && write(fd, "x", 1) < 0 && errno == ETXTBSY && ftruncate(fd, 0) < 0 && errno == ETXTBSY
+          && mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED, "nobody writes to it meanwhile");
+    unlink("/var/swaptest"); // it lives on until swapoff
+    pid = fork();
+    if (pid == 0)
+    {
+        mem = swap_fill(500 * 256);
+        _exit(mem == MAP_FAILED || !swap_all_ok(mem, 500 * 256) || swap_kb("Zswapped: ") <= 0);
+    }
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "500 MiB with a swap file: the right contents");
+    check(exited_with(run_capture(off, out, sizeof(out)), 0) && write(fd, "x", 1) == 1, "swapoff gives the file back");
+    close(fd);
+
+    check(exited_with(run_capture(onram, out, sizeof(out)), 0), "swapon ram");
+    pid = fork();
+    if (pid == 0)
+    {
+        uint64_t n = 550 * 256;
+        mem = mmap(NULL, n * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (uint64_t i = 0; i < n * 512; i += 8) // text, more or less
+            mem[i] = i / 64 % 1000, mem[i + 1] = i;
+        printf("test: swap: %ld MiB compressed take %ld\n", swap_kb("Zswapped: ") / 1024, swap_kb("Zswap: ") / 1024);
+        fflush(stdout);
+        for (uint64_t i = 0; i < n * 512; i += 8)
+            if (mem[i] != i / 64 % 1000 || mem[i + 1] != i)
+                _exit(1);
+        _exit(0);
+    }
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0) && exited_with(run_capture(off, out, sizeof(out)), 0), "550 MiB in 512, compressed in memory alone");
     close(in[1]);
     waitpid(echo, NULL, 0);
     close(in[0]), close(back[0]), close(back[1]);
+}
+
+// M57a: tools/cluster-test.sh starts five of these machines on one network, "cluster=N" on the command line. 1 gives out work, 2 to 4
+// joined it and it them; 5 did not let it in. The lines machines join with go over plain TCP here, instead of by hand
+static void test_cluster(void)
+{
+    static char out[8192], line[1300], theirs[1300], cmdline[512];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    const char *at = strstr(cmdline, "cluster=");
+    if (at == NULL)
+        return;
+    int me = atoi(at + 8), nodes = 5;
+    snprintf(line, sizeof(line), "en1 10.7.0.%d/24 10.7.0.1", me);
+    check(write_file("/proc/net/config", line) == 0 && fw_rule("allow tcp/7000") == 0 && fw_rule("allow tcp/22") == 0, "cluster: an address, and the ports open");
+    snprintf(line, sizeof(line), "vcluster init node%d 10.7.0.%d 2>/tmp/init.err > /tmp/invite; echo node%d > /tmp/node; chmod 644 /tmp/node", me, me, me);
+    bool made = sh(line) == 0 && read_file("/tmp/invite", line, sizeof(line)) > 100;
+    check(made, "vcluster init makes this machine a node");
+    if (!made)
+    {
+        read_file("/tmp/init.err", out, sizeof(out));
+        printf("test: cluster: %s\n", out);
+        return;
+    }
+    pid_t ssh = fork();
+    if (ssh == 0)
+    {
+        execl("/usr/libexec/ssh-server", "ssh-server", (char *)NULL);
+        _exit(127);
+    }
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7000), .sin_addr.s_addr = htonl(0x0A070001) };
+    int peers[5] = { 0 }, one = 1;
+    char *join[] = { "/bin/vcluster", "join", theirs, NULL };
+    if (me != 1)
+    {
+        int s = -1;
+        for (int i = 0; i < 300 && (s < 0 || connect(s, (struct sockaddr *)&a, sizeof(a)) < 0); i++)
+            close(s), usleep(500000), s = socket(AF_INET, SOCK_STREAM, 0);
+        write(s, line, strlen(line));
+        ssize_t n = read(s, theirs, sizeof(theirs) - 1);
+        theirs[n > 0 ? n : 0] = '\0';
+        check(me == 5 || exited_with(run_capture(join, out, sizeof(out)), 0), "vcluster join lets the first machine in");
+        write(s, "!", 1);
+        while (read(s, out, sizeof(out)) > 0) // until it has no more work
+            ;
+        close(s);
+        kill(ssh, SIGTERM);
+        waitpid(ssh, NULL, 0);
+        return;
+    }
+    int l = socket(AF_INET, SOCK_STREAM, 0), joined = 0;
+    a.sin_addr.s_addr = 0;
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    bind(l, (struct sockaddr *)&a, sizeof(a)), listen(l, 8);
+    for (int i = 1; i < nodes; i++)
+    {
+        struct pollfd p = { .fd = l, .events = POLLIN };
+        if (poll(&p, 1, 200000) <= 0)
+            break;
+        peers[i] = accept4(l, NULL, NULL, SOCK_CLOEXEC);
+        ssize_t n = read(peers[i], theirs, sizeof(theirs) - 1);
+        theirs[n > 0 ? n : 0] = '\0';
+        write(peers[i], line, strlen(line));
+        joined += exited_with(run_capture(join, out, sizeof(out)), 0) && read(peers[i], out, 1) == 1;
+    }
+    check(joined == 4, "vcluster join adds the other machines");
+    int status = sh("vcluster nodes > /tmp/nodes");
+    read_file("/tmp/nodes", out, sizeof(out));
+    int up = 0;
+    for (const char *p = out; (p = strstr(p, "x86_64")) != NULL; p++)
+        up++;
+    check(exited_with(status, 0) && up == 4 && strstr(out, "node5            10.7.0.5             does not answer") != NULL,
+          "vcluster nodes: four with their processors and memory; the one that did not let this machine in refuses it");
+    printf("%s", out);
+    mkdir("/tmp/cl", 0755);
+    status = sh("cd /tmp/cl; i=0; v=; while [ $i -lt 100 ]; do i=$((i + 1)); echo $i > in$i; v=\"$v $i\"; done;"
+                "vcluster run -i 'in{}' -o 'o{}' dash -c 'read n < /tmp/node; read x < in{}; sleep 1; echo $((x * x)) $n > o{}' -- $v > said 2>&1");
+    int right = 0, by[6] = { 0 };
+    for (int i = 1; i <= 100; i++)
+    {
+        int square = 0, node = 0;
+        snprintf(line, sizeof(line), "/tmp/cl/o%d", i);
+        read_file(line, out, sizeof(out));
+        right += sscanf(out, "%d node%d", &square, &node) == 2 && square == i * i && node >= 1 && node <= 5;
+        by[node >= 1 && node <= 5 ? node : 0]++;
+    }
+    check(exited_with(status, 0) && right == 100 && by[1] > 9 && by[2] > 9 && by[3] > 9 && by[4] > 9 && by[5] == 0, "vcluster run: 100 jobs, spread over four machines, each with its result");
+    printf("test: cluster: %d right; %d %d %d %d jobs on the nodes\n", right, by[1], by[2], by[3], by[4]);
+    if (right != 100)
+        read_file("/tmp/cl/said", out, sizeof(out)), printf("%s", out);
+    printf("test: cluster: pull node3\n"); // cluster-test.sh ends that machine a moment later
+    status = sh("cd /tmp/cl; vcluster run -o 'p{}' dash -c 'sleep 4; echo {} > p{}' -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 > said 2>&1");
+    read_file("/tmp/cl/said", out, sizeof(out));
+    right = 0;
+    for (int i = 1; i <= 20; i++)
+    {
+        snprintf(line, sizeof(line), "/tmp/cl/p%d", i);
+        read_file(line, theirs, sizeof(theirs));
+        right += atoi(theirs) == i;
+    }
+    check(exited_with(status, 0) && right == 20 && strstr(out, "node3 went away") != NULL, "a machine that disappears in the middle: its jobs are done by the others");
+    printf("test: cluster: %d right; %s", right, out);
+    check(sh("vcluster remove node2 && ! grep -q node2 /var/lib/vcluster/nodes /var/lib/vcluster/agent/.ssh/authorized_keys") == 0,
+          "vcluster remove: neither gives nor takes work any more");
+    for (int i = 1; i < nodes; i++)
+        close(peers[i]);
+    close(l);
+    kill(ssh, SIGTERM);
+    waitpid(ssh, NULL, 0);
+    sh("rm -rf /tmp/cl /tmp/nodes /tmp/node /tmp/invite /tmp/init.err /var/lib/vcluster");
+}
+
+// M51b: the server of make test-net-load (tools/net-load.py is the other end, over a tap). A connection starts with 8 bytes:
+// G and a number of MiB to send it, P to take what comes and answer how much it was, H to echo each byte until it closes, Q to end
+static void test_net_load(void)
+{
+    static struct load { char op; bool out; uint64_t left; } conn[65536];
+    static char buf[256 * 1024], cmdline[512];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    if (strstr(cmdline, "netload") == NULL)
+        return;
+    struct rlimit lim = { 20000, 20000 };
+    check(setrlimit(RLIMIT_NOFILE, &lim) == 0, "20000 descriptors for one process");
+    check(write_file("/proc/net/config", "en1 10.9.0.2/24 10.9.0.1") == 0 && fw_rule("allow tcp/7000") == 0, "a fixed address, and port 7000 open");
+    int l = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0), ep = epoll_create1(0), failed = 0, most = 0, open_now = 0;
+    struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(7000) };
+    struct epoll_event ev = { .events = EPOLLIN, .data.fd = l }, evs[256];
+    check(bind(l, (struct sockaddr *)&any, sizeof(any)) == 0 && listen(l, 1024) == 0 && epoll_ctl(ep, EPOLL_CTL_ADD, l, &ev) == 0, "a server on port 7000");
+    int prof = open("/proc/profile", O_WRONLY); // starts over
+    write(prof, "0", 1), close(prof);
+    printf("test: netload: ready\n");
+    for (bool done = false; !done;)
+    {
+        int n = epoll_wait(ep, evs, 256, 120000);
+        if (n <= 0)
+            break; // the other end is gone
+        for (int i = 0; i < n; i++)
+        {
+            int fd = evs[i].data.fd;
+            if (fd == l)
+            {
+                while ((fd = accept4(l, NULL, NULL, SOCK_NONBLOCK)) >= 0)
+                {
+                    conn[fd] = (struct load){ 0 };
+                    ev = (struct epoll_event){ .events = EPOLLIN, .data.fd = fd };
+                    epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
+                    most = ++open_now > most ? open_now : most;
+                }
+                if (errno != EAGAIN && failed++ < 5)
+                    printf("test: netload: accept: %s\n", strerror(errno));
+                continue;
+            }
+            struct load *c = &conn[fd];
+            ssize_t r = 1;
+            if (c->op == 0)
+            {
+                char head[9] = "";
+                r = read(fd, head, 8); // shortcut: 8 bytes sent at once come at once
+                c->op = head[0];
+                c->left = strtoull(head + 1, NULL, 10) << 20;
+                done |= c->op == 'Q';
+                if (c->op == 'G')
+                {
+                    ev = (struct epoll_event){ .events = EPOLLOUT, .data.fd = fd };
+                    epoll_ctl(ep, EPOLL_CTL_MOD, fd, &ev);
+                }
+            }
+            else if (c->op == 'G')
+            {
+                r = c->left == 0 ? 0 : write(fd, buf, c->left < sizeof(buf) ? c->left : sizeof(buf));
+                c->left -= r > 0 ? (uint64_t)r : 0;
+            }
+            else
+            {
+                r = read(fd, buf, sizeof(buf));
+                c->left += r > 0 ? (uint64_t)r : 0;
+                if (r > 0 && c->op == 'H')
+                    r = write(fd, buf, (size_t)r);
+                if (r == 0 && c->op == 'P')
+                    write(fd, buf, (size_t)snprintf(buf, sizeof(buf), "%llu\n", (unsigned long long)c->left));
+            }
+            if (r == 0 || (r < 0 && errno != EAGAIN))
+                epoll_ctl(ep, EPOLL_CTL_DEL, fd, NULL), close(fd), open_now--;
+        }
+    }
+    printf("test: netload: %d connections at the most, %d accepts failed\n", most, failed);
+    if (strstr(cmdline, "netload=profile") != NULL && read_file("/proc/profile", buf, 2500) > 0)
+        printf("%s\n", buf);
+    check(failed == 0, "no connection was refused");
+    for (int fd = 0; fd < 20000; fd++)
+        if (conn[fd].op != 0)
+            close(fd);
+    close(l), close(ep);
+    fw_rule("remove tcp/7000");
+}
+
+// M54b: extended attributes; make test has Linux's e2fsck look at what this leaves on both disks
+static void test_xattr(void)
+{
+    static char big[5000], v[5000];
+    const char *f = "/root/xattr-test", *link = "/root/xattr-link";
+    struct statvfs before, after;
+    unlink(f), unlink(link);
+    sync();
+    statvfs("/root", &before);
+    check(write_file(f, "x") == 0 && symlink(f, link) == 0 && chmod(f, 0644) == 0 && chmod("/root", 0755) == 0, "files for the attributes");
+    bool ok = getxattr(f, "user.a", v, sizeof(v)) < 0 && errno == ENODATA && listxattr(f, v, sizeof(v)) == 0;
+    ok &= setxattr(f, "user.origin", "https://example.org/", 20, 0) == 0 && setxattr(f, "user.b", "", 0, XATTR_CREATE) == 0;
+    ok &= setxattr(f, "user.b", "1", 1, XATTR_CREATE) < 0 && errno == EEXIST && setxattr(f, "user.c", "1", 1, XATTR_REPLACE) < 0 && errno == ENODATA;
+    ok &= getxattr(link, "user.origin", v, sizeof(v)) == 20 && memcmp(v, "https://example.org/", 20) == 0 && getxattr(f, "user.b", v, sizeof(v)) == 0;
+    ok &= getxattr(f, "user.origin", NULL, 0) == 20 && getxattr(f, "user.origin", v, 19) < 0 && errno == ERANGE;
+    check(ok, "extended attributes: set, get, create and replace");
+    ok = listxattr(f, v, sizeof(v)) == 19 && memmem(v, 19, "user.origin", 12) != NULL && memmem(v, 19, "user.b", 7) != NULL && listxattr(f, v, 18) < 0 && errno == ERANGE;
+    memset(big, 'q', sizeof(big));
+    ok &= setxattr(f, "user.big", big, 3000, 0) == 0 && setxattr(f, "user.big", big, 5000, 0) < 0 && errno == ENOSPC;
+    ok &= getxattr(f, "user.big", v, sizeof(v)) == 3000 && memcmp(v, big, 3000) == 0;
+    ok &= removexattr(f, "user.b") == 0 && removexattr(f, "user.b") < 0 && errno == ENODATA && setxattr(f, "nonsense", "", 0, 0) < 0 && errno == EOPNOTSUPP;
+    int fd = open(f, O_RDONLY);
+    ok &= fsetxattr(fd, "user.fd", "7", 1, 0) == 0 && fgetxattr(fd, "user.fd", v, sizeof(v)) == 1 && v[0] == '7' && setxattr("/root", "user.dir", "d", 1, 0) == 0;
+    ok &= removexattr("/root", "user.dir") == 0 && setxattr("/tmp", "user.x", "", 0, 0) < 0 && errno == EOPNOTSUPP && lsetxattr(link, "user.x", "", 0, 0) < 0 && errno == EPERM;
+    close(fd);
+    check(ok, "extended attributes: list, large values, remove, by descriptor");
+    ok = setxattr(f, "trusted.t", "r", 1, 0) == 0;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        bool mine = setuid(1000) == 0 && getxattr(f, "user.fd", v, sizeof(v)) == 1 && setxattr(f, "user.fd", "8", 1, 0) < 0 && errno == EACCES;
+        mine &= setxattr(f, "trusted.t", "8", 1, 0) < 0 && errno == EPERM && getxattr(f, "trusted.t", v, sizeof(v)) < 0 && errno == ENODATA;
+        _exit(mine ? 0 : 1);
+    }
+    int st = -1;
+    waitpid(pid, &st, 0);
+    check(ok && exited_with(st, 0), "extended attributes follow the file's permissions");
+    check(rename(f, "/root/xattr-moved") == 0 && getxattr("/root/xattr-moved", "user.big", v, sizeof(v)) == 3000 && unlink("/root/xattr-moved") == 0 && unlink(link) == 0, "and move with it");
+    for (int i = 0; i < 100; i++)
+        write_file(f, ""), setxattr(f, "user.a", big, 1000, 0), unlink(f);
+    sync();
+    ok = statvfs("/root", &after) == 0;
+    check(ok && after.f_bfree > 0 && before.f_bfree < after.f_bfree + 50, "removing the file frees them"); // logs may have grown meanwhile
+    write_file("/root/from-velos-xattr", "x");
+    setxattr("/root/from-velos-xattr", "user.zone", "written by VEL OS", 17, 0);
+    setxattr("/root/from-velos-xattr", "user.a", "1", 1, 0);
+}
+
+// M56: this program is the machine at the other end of /dev/tap, 10.77.N.2; a packet of 14 + 20 + 20 bytes at most
+static uint32_t sum16(const uint8_t *p, size_t n, uint32_t s)
+{
+    for (size_t i = 0; i + 1 < n; i += 2)
+        s += (uint32_t)(p[i] << 8 | p[i + 1]);
+    while (s >> 16)
+        s = (s & 0xFFFF) + (s >> 16);
+    return s;
+}
+
+static size_t tap_packet(uint8_t *f, int net, const uint8_t dst[4], int proto, int port, int id)
+{
+    size_t h = proto == 6 ? 20 : 8;
+    memset(f, 0, 54);
+    memcpy(f, (uint8_t[]){ 0x52, 0x56, 0x4C, 0, 0, (uint8_t)net, 2, 0, 0, 0, 0, 9, 8, 0 }, 14);
+    uint8_t *ip = f + 14, *t = ip + 20, *c = proto == 6 ? t + 16 : t + 2;
+    memcpy(ip, (uint8_t[]){ 0x45, 0, 0, (uint8_t)(20 + h), 0, 0, 0, 0, 9, (uint8_t)proto, 0, 0, 10, 77, (uint8_t)net, 2, dst[0], dst[1], dst[2], dst[3] }, 20);
+    if (proto == 6)
+        memcpy(t, (uint8_t[]){ (uint8_t)(id >> 8), (uint8_t)id, (uint8_t)(port >> 8), (uint8_t)port, 1, 2, 3, 4, 0, 0, 0, 0, 0x50, 2, 16, 0 }, 16);
+    else
+        t[0] = 8, t[4] = (uint8_t)(id >> 8), t[5] = (uint8_t)id;
+    uint32_t s = ~sum16(ip, 20, 0);
+    ip[10] = (uint8_t)(s >> 8), ip[11] = (uint8_t)s;
+    s = ~sum16(t, h, proto == 6 ? sum16(ip + 12, 8, 6 + (uint32_t)h) : 0);
+    c[0] = (uint8_t)(s >> 8), c[1] = (uint8_t)s;
+    return 34 + h;
+}
+
+// the next IPv4 packet for 10.77.N.2 within ms, into f; answers ARP meanwhile. 0: none
+static ssize_t tap_answer(int fd, int net, uint8_t *f, int ms)
+{
+    for (struct pollfd p = { fd, POLLIN, 0 }; poll(&p, 1, ms) == 1;)
+    {
+        ssize_t n = read(fd, f, 1514);
+        const uint8_t me[] = { 10, 77, (uint8_t)net, 2 };
+        if (n >= 42 && f[12] == 8 && f[13] == 6 && f[21] == 1 && memcmp(f + 38, me, 4) == 0)
+        {
+            uint8_t a[42];
+            memcpy(a, f, 42);
+            memcpy(a, f + 6, 6), memcpy(a + 6, (uint8_t[]){ 2, 0, 0, 0, 0, 9 }, 6), a[21] = 2;
+            memcpy(a + 22, a + 6, 6), memcpy(a + 28, me, 4), memcpy(a + 32, f + 22, 10);
+            write(fd, a, 42);
+        }
+        else if (n >= 34 && f[12] == 8 && f[13] == 0 && memcmp(f + 30, me, 4) == 0)
+            return n;
+    }
+    return 0;
+}
+
+static void test_nat(void)
+{
+    char status[1024];
+    if (read_file("/proc/net/status", status, sizeof(status)) <= 0 || strstr(status, "10.0.2.15") == NULL)
+    {
+        printf("test: nat: needs QEMU's network\n");
+        return;
+    }
+    static const uint8_t gateway[] = { 10, 0, 2, 2 }, own[] = { 10, 0, 2, 15 };
+    uint8_t f[1514];
+    int fd = open("/dev/tap", O_RDWR), other = open("/dev/tap", O_RDWR);
+    int net = fd < 0 ? -1 : ioctl(fd, SYS_TAP_NET, 0);
+    check(fd >= 0 && other >= 0 && net > 0 && ioctl(other, SYS_TAP_NET, 0) != net, "each /dev/tap is a network of its own");
+    if (fd < 0 || other < 0)
+        return;
+    usleep(100000);
+    write(fd, f, tap_packet(f, net, (uint8_t[]){ 10, 77, (uint8_t)net, 1 }, 1, 0, 77));
+    check(tap_answer(fd, net, f, 3000) > 0 && f[34] == 0 && f[39] == 77, "the machine answers a ping on it");
+    write(fd, f, tap_packet(f, net, gateway, 1, 0, 0x1234));
+    check(tap_answer(fd, net, f, 3000) > 0 && memcmp(f + 26, gateway, 4) == 0 && f[34] == 0 && f[38] == 0x12 && f[39] == 0x34
+          && sum16(f + 14, 20, 0) == 0xFFFF && sum16(f + 34, 8, 0) == 0xFFFF, "NAT: a ping reaches the world and comes back");
+    write(fd, f, tap_packet(f, net, gateway, 6, 1, 0x4321)); // nobody listens there: a reset
+    check(tap_answer(fd, net, f, 5000) > 0 && f[35] == 1 && f[36] == 0x43 && f[37] == 0x21 && (f[47] & 4) && sum16(f + 14, 20, 0) == 0xFFFF
+          && sum16(f + 34, 20, sum16(f + 26, 8, 26)) == 0xFFFF, "NAT: TCP too");
+    write(fd, f, tap_packet(f, net, own, 1, 0, 5));
+    write(fd, f, tap_packet(f, net, (uint8_t[]){ 10, 77, (uint8_t)ioctl(other, SYS_TAP_NET, 0), 1 }, 1, 0, 6));
+    write(fd, f, tap_packet(f, net, (uint8_t[]){ 127, 0, 0, 1 }, 1, 0, 7));
+    check(tap_answer(fd, net, f, 500) == 0, "NAT: not to the machine's other addresses");
+    pid_t boxed = fork();
+    if (boxed == 0)
+        _exit(RAW1(SYS_UNSHARE, SYS_CLONE_NEWNET) == 0 && open("/dev/tap", O_RDWR) < 0 && errno == EPERM ? 0 : 1);
+    int st = -1;
+    waitpid(boxed, &st, 0);
+    check(exited_with(st, 0), "a sandbox without a network gets none from /dev/tap");
+    int second = ioctl(other, SYS_TAP_NET, 0);
+    write(fd, f, tap_packet(f, net, (uint8_t[]){ 10, 77, (uint8_t)second, 2 }, 1, 0, 0x99));
+    check(tap_answer(other, second, f, 3000) > 0 && f[28] == net && f[32] == second && f[33] == 2 && f[39] == 0x99, "one user's machines reach each other");
+    int deny = open("/proc/net/firewall", O_WRONLY);
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        setuid(4243);
+        int mine = open("/dev/tap", O_RDWR), n = ioctl(mine, SYS_TAP_NET, 0);
+        usleep(100000);
+        write(mine, f, tap_packet(f, n, (uint8_t[]){ 10, 77, (uint8_t)second, 2 }, 1, 0, 0x98)); // another user's
+        write(mine, f, tap_packet(f, n, gateway, 1, 0, 8));
+        bool open_first = tap_answer(mine, n, f, 3000) > 0;
+        write(deny, "deny-out uid 4243", 17);
+        write(mine, f, tap_packet(f, n, gateway, 1, 0, 9));
+        _exit(open_first && tap_answer(mine, n, f, 500) == 0 ? 0 : 1);
+    }
+    st = -1;
+    waitpid(pid, &st, 0);
+    write(deny, "allow-out uid 4243", 18);
+    close(deny);
+    check(exited_with(st, 0), "NAT: the firewall's outbound rules hold");
+    check(tap_answer(other, second, f, 300) == 0, "but not another user's");
+    close(fd), close(other);
+    int again = -1;
+    for (int i = 0; i < 100 && (again < 0 || ioctl(again, SYS_TAP_NET, 0) != net); i++)
+    {
+        if (again >= 0)
+            close(again);
+        usleep(20000);
+        again = open("/dev/tap", O_RDWR);
+    }
+    check(again >= 0 && ioctl(again, SYS_TAP_NET, 0) == net, "a closed /dev/tap's network is free again");
+    close(again);
 }
 
 // M55a: limits, and users taking turns on the cpus
@@ -5796,8 +6773,12 @@ static void test_limits(void)
         if (setrlimit(RLIMIT_AS, &(struct rlimit){ 1 << 30, 1 << 30 }) < 0 || mmap(NULL, 1100UL << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED
             || errno != ENOMEM || mmap(NULL, 8 << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED)
             bad = 3;
-        if (setrlimit(RLIMIT_NPROC, &(struct rlimit){ 5, 5 }) < 0 || setuid(4242) < 0)
+        if (setrlimit(RLIMIT_NPROC, &(struct rlimit){ 5, 5 }) < 0 || setrlimit(RLIMIT_MEMLOCK, &(struct rlimit){ 1 << 20, 1 << 20 }) < 0 || setuid(4242) < 0)
             bad = 4;
+        char *few = mmap(NULL, 2 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mlock(few, 1 << 20) < 0 || mlock(few + (1 << 20), 1) == 0 || errno != ENOMEM || munlock(few + 4096, 8192) < 0 || mlock(few + (1 << 20), 8192) < 0
+            || munmap(few, 2 << 20) < 0 || mlock(few, 4096) == 0 || errno != ENOMEM || mlockall(MCL_CURRENT) == 0 || munlockall() < 0)
+            bad = 7;
         int made = 0;
         pid_t kids[16];
         for (pid_t k; made < 16 && (k = fork()) >= 0; made++)
@@ -5817,7 +6798,7 @@ static void test_limits(void)
     waitpid(pid, &status, 0);
     if (!exited_with(status, 0))
         printf("test: limits: step %d\n", WEXITSTATUS(status));
-    check(exited_with(status, 0), "setrlimit: descriptors, processes and address space, and only root raises a hard limit");
+    check(exited_with(status, 0), "setrlimit: descriptors, processes, address space and locked memory, and only root raises a hard limit");
 
     int *go = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
@@ -5874,6 +6855,148 @@ static void test_usb_net(void)
     check(dns, "USB Ethernet: and its name server too, the other card's is back");
 }
 
+// M52a: QEMU runs a guest of 512 bytes, which writes to its serial port and ends QEMU with a status of its own
+static void test_qemu(void)
+{
+    static char out[8192];
+    static const unsigned char boot[] = {
+        0x31, 0xC0, 0x8E, 0xD8, 0xBE, 0x19, 0x7C,       // ds = 0, si = message
+        0xBA, 0xF8, 0x03, 0xAC, 0x84, 0xC0, 0x74, 0x03, // dx = COM1; next: lodsb; test; jz done
+        0xEE, 0xEB, 0xF8,                               // out dx, al; jmp next
+        0xB0, 0x10, 0xE6, 0xF4, 0xF4, 0xEB, 0xFD,       // done: out 0xF4, 0x10; hlt
+        'g', 'u', 'e', 's', 't', ' ', 'r', 'a', 'n', '\n', 0 };
+    unsigned char sector[512] = { 0 };
+    memcpy(sector, boot, sizeof(boot));
+    sector[510] = 0x55, sector[511] = 0xAA;
+    int fd = open("/tmp/guest.img", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    check(write(fd, sector, sizeof(sector)) == sizeof(sector), "a disk for a virtual machine");
+    close(fd);
+    char *argv[] = { "/usr/bin/qemu-system-x86_64", "-display", "none", "-m", "64", "-drive", "file=/tmp/guest.img,format=raw", "-serial", "stdio",
+                     "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-netdev", "user,id=n", "-device", "virtio-net-pci,netdev=n", NULL };
+    int status = run_capture(argv, out, sizeof(out));
+    bool ok = exited_with(status, 0x21) && strstr(out, "guest ran");
+    check(ok, "QEMU runs a guest");
+    if (!ok)
+        printf("status %x: %s\n", status, out);
+    check(sh("cd /tmp && qemu-img create -q -f qcow2 g.qcow2 4G && qemu-img convert -O qcow2 -f raw guest.img h.qcow2 && qemu-img convert -O raw h.qcow2 h.img && cmp guest.img h.img") == 0,
+          "qemu-img makes and converts disks");
+    sh("rm -f /tmp/guest.img /tmp/g.qcow2 /tmp/h.qcow2 /tmp/h.img");
+}
+
+static volatile char *on_alt;
+static void alt_handler(int sig)
+{
+    (void)sig;
+    char here;
+    on_alt = &here;
+}
+static void *sigwait_thread(void *set)
+{
+    int sig = 0;
+    return (void *)(long)(sigwait(set, &sig) == 0 ? sig : -1);
+}
+
+// a handler's own stack, and sigwait in a thread for signals everyone blocks (QEMU needs both)
+static void test_sigwait(void)
+{
+    static char stack[32768];
+    stack_t old, ss = { .ss_sp = stack, .ss_size = sizeof(stack) };
+    struct sigaction act = { .sa_handler = alt_handler, .sa_flags = SA_ONSTACK }, before;
+    bool ok = sigaltstack(&ss, &old) == 0 && (old.ss_flags & SS_DISABLE) && sigaction(SIGUSR2, &act, &before) == 0 && raise(SIGUSR2) == 0;
+    check(ok && on_alt >= stack && on_alt < stack + sizeof(stack), "a signal handler runs on its sigaltstack");
+    sigaction(SIGUSR2, &before, NULL);
+    ss.ss_flags = SS_DISABLE;
+    sigaltstack(&ss, NULL);
+
+    sigset_t set, was;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &set, &was);
+    pthread_t t;
+    void *got = NULL;
+    pthread_create(&t, NULL, sigwait_thread, &set);
+    usleep(50000);
+    kill(getpid(), SIGUSR1);
+    pthread_join(t, &got);
+    struct timespec soon = { 0, 20000000 };
+    errno = 0;
+    check((long)got == SIGUSR1 && sigtimedwait(&set, NULL, &soon) == -1 && errno == EAGAIN, "sigwait takes a blocked signal, sigtimedwait gives up in time");
+    pthread_sigmask(SIG_SETMASK, &was, NULL);
+    // timerfd, which waits in poll with everything else (libdispatch's timers)
+    int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+    struct itimerspec every = { { 0, 20000000 }, { 0, 30000000 } }, left = { 0 };
+    struct pollfd tp = { tfd, POLLIN, 0 };
+    uint64_t times = 0;
+    check(tfd >= 0 && poll(&tp, 1, 0) == 0 && timerfd_settime(tfd, 0, &every, NULL) == 0 && timerfd_gettime(tfd, &left) == 0
+          && left.it_value.tv_nsec > 0 && left.it_interval.tv_nsec == 20000000 && poll(&tp, 1, 2000) == 1
+          && read(tfd, &times, 8) == 8 && times >= 1 && poll(&tp, 1, 2000) == 1, "timerfd runs out, and again after its interval");
+    close(tfd);
+}
+
+// M62: gdb at a threaded program built here, then attached to it while it runs
+static void test_gdb(void)
+{
+    static char out[16384];
+    write_file("/tmp/dbg.c", "#include <pthread.h>\n#include <unistd.h>\nint total;\n"
+        "int add(int a, int b)\n{\n    int sum = a + b;\n    total += sum;\n    return sum;\n}\n"
+        "void *work(void *x) { pause(); return x; }\n"
+        "int main(int argc, char **argv)\n{\n    pthread_t t;\n    pthread_create(&t, NULL, work, NULL);\n    usleep(100000);\n"
+        "    add(40, 2);\n    if (argc > 1)\n        for (;;) usleep(10000);\n    return 7;\n}\n");
+    check(sh("cc -g -O0 -o /tmp/dbg /tmp/dbg.c -lpthread") == 0, "gdb: the program to debug compiles");
+    char *argv[] = { "/usr/bin/gdb", "-nx", "-batch", "-ex", "break add", "-ex", "run", "-ex", "bt", "-ex", "info threads", "-ex", "next", "-ex", "next",
+                     "-ex", "print sum * 2", "-ex", "print total", "-ex", "continue", "/tmp/dbg", NULL };
+    run_capture(argv, out, sizeof(out));
+    bool ok = strstr(out, "add (a=40, b=2) at /tmp/dbg.c:6") && strstr(out, "in main (argc=1") && strstr(out, "= 84") && strstr(out, "$2 = 42") && strstr(out, "exited with code 07");
+    check(ok, "gdb: a breakpoint, a backtrace, steps, variables, and the program's end");
+    check(strstr(out, "work (x=0x0)") || strstr(out, "LWP"), "gdb: the program's threads");
+    if (!ok)
+        printf("%s\n", out);
+    int pid = fork();
+    if (pid == 0)
+    {
+        execl("/tmp/dbg", "dbg", "stay", (char *)NULL);
+        _exit(127);
+    }
+    usleep(500000);
+    char number[16];
+    snprintf(number, sizeof(number), "%d", pid);
+    char *attach[] = { "/usr/bin/gdb", "-nx", "-batch", "-ex", "print total", "-ex", "set var total = 5", "-ex", "thread apply all bt", "-ex", "detach", "/tmp/dbg", number, NULL };
+    run_capture(attach, out, sizeof(out));
+    int status;
+    ok = strstr(out, "$1 = 42") && strstr(out, "main (argc=2") && strstr(out, "work (x=0x0)") && waitpid(pid, &status, WNOHANG) == 0;
+    check(ok, "gdb: attached to a running program, all its threads, and it goes on afterwards");
+    if (!ok)
+        printf("%s\n", out);
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+
+    // a core dump, only when asked for
+    sh("mkdir -p /var/crash/core && chmod 1777 /var/crash/core");
+    write_file("/tmp/dbg.c", "#include <stdlib.h>\nstatic char *kept;\nvoid fall(int *p)\n{\n    *p = 1;\n}\n"
+        "int main(void)\n{\n    kept = malloc(100);\n    __builtin_strcpy(kept, \"on the heap\");\n    fall(NULL);\n}\n");
+    sh("cc -g -O0 -o /tmp/dbg /tmp/dbg.c && chmod 755 /tmp/dbg");
+    capture_uid = 1000;
+    char *plain[] = { "/bin/dash", "-c", "/tmp/dbg; ulimit -c unlimited; /tmp/dbg; ls -l /var/crash/core", NULL };
+    run_capture(plain, out, sizeof(out));
+    char *core = strstr(out, "dbg-"), *mode = strstr(out, "-rw-------");
+    ok = core != NULL && mode != NULL && strstr(core + 1, "dbg-") == NULL;
+    check(ok, "a core dump, its user's alone, and none without ulimit -c");
+    if (ok)
+    {
+        char file[300];
+        core[strcspn(core, "\n")] = '\0';
+        snprintf(file, sizeof(file), "/var/crash/core/%s", core);
+        char *look[] = { "/usr/bin/gdb", "-nx", "-batch", "-ex", "bt", "-ex", "print kept", "/tmp/dbg", file, NULL };
+        run_capture(look, out, sizeof(out));
+        ok = strstr(out, "fall (p=0x0) at /tmp/dbg.c:5") && strstr(out, "main () at /tmp/dbg.c:11") && strstr(out, "\"on the heap\"");
+        check(ok, "gdb reads the core dump: where it fell and what the heap held");
+    }
+    capture_uid = -1;
+    if (!ok)
+        printf("%s\n", out);
+    sh("rm -f /tmp/dbg /tmp/dbg.c /var/crash/core/dbg-*");
+}
+
 static void test_ptrace(void)
 {
     struct user_regs_struct r;
@@ -5887,7 +7010,7 @@ static void test_ptrace(void)
         long made_up = getppid(); // the tracer changes the result
         _exit(got == 42 && traced_word == 7 && made_up == 4242 ? 0 : 1);
     }
-    check(trace_wait(pid) == SIGSTOP && ptrace(PTRACE_GETREGS, pid, NULL, &r) == 0 && r.rip != 0 && r.rsp != 0,
+    check(trace_wait(pid) == SIGSTOP && ptrace(PTRACE_GETREGS, pid, NULL, &r) == 0 && r.R_PC != 0 && r.R_SP != 0,
           "ptrace: a child asks to be traced and stops, and its registers can be read");
     errno = 0;
     check(ptrace(PTRACE_PEEKDATA, pid, (void *)&traced_word, NULL) == 1 && errno == 0
@@ -5897,23 +7020,23 @@ static void test_ptrace(void)
     check(ptrace(PTRACE_PEEKDATA, pid, (void *)16, NULL) == -1 && errno == EIO
               && ptrace(PTRACE_POKEDATA, pid, (void *)0xffffffff80000000, NULL) == -1 && errno == EIO,
           "ptrace: an unmapped or kernel address gives EIO");
-    r.rip = 0xffffffff80000000;
+    r.R_PC = 0xffffffff80000000;
     check(ptrace(PTRACE_SETREGS, pid, NULL, &r) == -1, "ptrace: the program can't be sent into the kernel");
 
     // a breakpoint in code both processes map: only the child's copy gets it
     long at = (long)traced_function, word = ptrace(PTRACE_PEEKTEXT, pid, (void *)at, NULL);
-    ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)((word & ~0xffl) | 0xcc));
+    ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)WITH_BREAKPOINT(word));
     ptrace(PTRACE_CONT, pid, NULL, NULL);
     int sig = trace_wait(pid);
     ptrace(PTRACE_GETREGS, pid, NULL, &r);
-    check(sig == SIGTRAP && r.rip == (unsigned long)at + 1 && r.rdi == 41 && traced_function(1) == 2, "ptrace: a breakpoint stops the child, and only it");
+    check(sig == SIGTRAP && r.R_PC == (unsigned long)at + BREAKPOINT_SIZE && r.R_ARG0 == 41 && traced_function(1) == 2, "ptrace: a breakpoint stops the child, and only it");
     ptrace(PTRACE_POKETEXT, pid, (void *)at, (void *)word);
-    r.rip = (unsigned long)at;
+    r.R_PC = (unsigned long)at;
     ptrace(PTRACE_SETREGS, pid, NULL, &r);
     ptrace(PTRACE_SINGLESTEP, pid, NULL, NULL);
     sig = trace_wait(pid);
     ptrace(PTRACE_GETREGS, pid, NULL, &r);
-    check(sig == SIGTRAP && r.rip > (unsigned long)at && r.rip < (unsigned long)at + 16, "ptrace: a single step runs one instruction");
+    check(sig == SIGTRAP && r.R_PC > (unsigned long)at && r.R_PC < (unsigned long)at + 16, "ptrace: a single step runs one instruction");
 
     // system calls: stop at entry and exit, change a result
     ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)PTRACE_O_TRACESYSGOOD);
@@ -5924,10 +7047,10 @@ static void test_ptrace(void)
         if (trace_wait(pid) != (SIGTRAP | 0x80))
             break;
         ptrace(PTRACE_GETREGS, pid, NULL, &r);
-        if (!entry && r.orig_rax == 28 /* SYS_GETPPID */)
+        if (!entry && r.R_NR == 28 /* SYS_GETPPID */)
         {
-            found = r.rax == (unsigned long)getpid();
-            r.rax = 4242;
+            found = r.R_RESULT == (unsigned long)getpid();
+            r.R_RESULT = 4242;
             ptrace(PTRACE_SETREGS, pid, NULL, &r);
         }
     }
@@ -5977,6 +7100,8 @@ static void test_ptrace(void)
     read_file("/tmp/strace-out", trace, 262144);
     bool listed = strstr(trace, "open(\"/etc/motd\", 0x0") != NULL && strstr(trace, "fork(") != NULL && strstr(trace, "execve(\"/bin/cat\"") != NULL;
     check(exited_with(status, 3) && listed && strstr(trace, "+++ exited with 3 +++") != NULL, "strace -f lists the calls of a shell and its child");
+    if (!listed)
+        printf("test: strace: %.1500s\n", strstr(trace, "motd") != NULL ? strstr(trace, "motd") - 6 : trace);
     if (!exited_with(status, 3) || !listed)
         printf("test: strace gave %x and: %.1500s\n", status, trace);
     free(trace);
@@ -6036,8 +7161,8 @@ static void test_desktop_agents(void)
         execl("/bin/wm", "wm", "/bin/vauth", "/bin/dash", "-c", "id > /tmp/vauth-out", (char *)NULL);
         _exit(127);
     }
-    lock_input = open("/dev/input", O_WRONLY);
     sleep(5); // the window is up and has the keys (a busy host is slow to start wm and vauth)
+    lock_input = open("/dev/input", O_WRONLY); // after the chown, which ends what was open before (M55a)
     static const int keys[] = { 22, 31, 18, 19, 28 }; // u s e r Enter
     for (int i = 0; i < 5; i++)
         lock_tap(keys[i]);
@@ -6673,6 +7798,40 @@ static void test_fuzz(void)
     check(exited_with(status, 0) && strncmp(out, "fuzz: 64 children", 17) == 0,
           "the kernel survives 32000 garbage system calls from an unprivileged user");
     printf("%s", out);
+    // System V segments outlive the programs that made them, so the garbage calls' would look like a leak. An id is a number
+    // that counts up, times 256, and the segment's place in the table (sysvshm.c)
+    int gone = 0;
+    for (int id = 1; id < 4096 * 256; id += (id & 255) == 128 ? 129 : 1)
+    {
+        struct shmid_ds ds;
+        gone += shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_perm.uid == 1000 && shmctl(id, IPC_RMID, NULL) == 0;
+    }
+    printf("test: fuzz: %d shared memory segments removed\n", gone);
+}
+
+// M46a, make test-fuzz: the kernel that notes its coverage, for fuzzsecs= seconds
+static void test_guided_fuzz(void)
+{
+    char line[512], secs[16] = "60", seed[24] = "", *at, *fuzz[] = { "/bin/fuzz", "-c", secs, NULL, NULL };
+    if (access("/dev/kcov", F_OK) < 0)
+    {
+        printf("test: guided_fuzz: only in make test-fuzz's machine\n");
+        return;
+    }
+    read_file("/proc/cmdline", line, sizeof(line));
+    if ((at = strstr(line, "fuzzsecs=")) != NULL)
+        sscanf(at, "fuzzsecs=%15[0-9]", secs);
+    if ((at = strstr(line, "fuzzseed=")) != NULL && sscanf(at, "fuzzseed=%23[0-9]", seed) == 1)
+        fuzz[3] = seed;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execv(fuzz[0], fuzz);
+        _exit(127);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(exited_with(status, 0), "the kernel survives system calls chosen by what they reach");
 }
 
 // make test-powercut (M45c): --powercut writes, renames and removes files in /root/powercut until
@@ -6736,8 +7895,11 @@ static uint64_t open_fds(void)
     return set;
 }
 
-static void check_fds(const char *group, uint64_t before)
+static void check_fds(const char *group, uint64_t before, long memory)
 {
+    usleep(20000); // threads that ended are freed at the next switch
+    if (memory - mem_available() > 4096) // not a failure by itself: the kernel's heap grows; make test's second run tells
+        printf("test: %s kept %ld kB\n", group, memory - mem_available());
     uint64_t extra = open_fds() & ~before;
     char what[96];
     snprintf(what, sizeof(what), "%s leaves no file descriptor open", group);
@@ -6745,6 +7907,12 @@ static void check_fds(const char *group, uint64_t before)
     if (extra != 0)
         printf("test: %s left fd %d open\n", group, __builtin_ctzll(extra));
 }
+
+#ifdef __x86_64__
+#include "kvmtest.h"
+#else
+static void test_kvm(void) {} // no /dev/kvm on this cpu
+#endif
 
 static const char *only; // the groups to run, comma separated and without test_, or NULL for all
 
@@ -6757,7 +7925,7 @@ static bool wanted(const char *group)
     return only == NULL;
 }
 
-#define GROUP(fn) do { if (!wanted(#fn)) break; uint64_t fds_ = open_fds(); fn(); check_fds(#fn, fds_); } while (0)
+#define GROUP(fn) do { if (!wanted(#fn)) break; uint64_t fds_ = open_fds(); long mem_ = mem_available(); fn(); check_fds(#fn, fds_, mem_); } while (0)
 
 int main(int argc, char **argv)
 {
@@ -6784,6 +7952,10 @@ int main(int argc, char **argv)
         close(c);
         return 0;
     }
+    if (argc == 3 && strcmp(argv[1], "--files-seen") == 0) // test_app_updates: is this there for the program
+        return access(argv[2], F_OK) == 0 ? 0 : 1;
+    if (argc == 3 && strcmp(argv[1], "--files-probe") == 0)
+        return files_probe(argv[0], argv[2]);
     if (argc == 2 && strcmp(argv[1], "--socket") == 0) // test_app_updates: may this program open a socket
         return socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 0 : 1;
     if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes
@@ -6795,7 +7967,7 @@ int main(int argc, char **argv)
         char *names = strstr(cmdline, "testonly=");
         if (names != NULL)
             names[strcspn(names, " \n")] = '\0';
-        only = names != NULL ? names + 9 : "userland,ptrace,sigchld,partitions,firewall,remote_login,sandbox,vsvc,session_items,desktop_agents,search_backup,bundles,velimg,app_updates,logins,build_tools";
+        only = names != NULL ? names + 9 : "userland,ptrace,sigchld,partitions,firewall,nat,limits,xattr,remote_login,sandbox,vsvc,session_items,desktop_agents,search_backup,bundles,velimg,app_updates,logins,build_tools";
         unlink("/tmp/build-tools-tested");
     }
     if (argc == 2 && strcmp(argv[1], "--pty-child") == 0)
@@ -6833,6 +8005,8 @@ int main(int argc, char **argv)
         return wm_two_client();
     if (argc == 2 && strcmp(argv[1], "--wm-browser") == 0)
         return wm_browser_client();
+    if (argc == 2 && strncmp(argv[1], "--wm-child", 10) == 0)
+        return wm_child(argv[1][10] != '\0');
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
     if (argc == 2 && strcmp(argv[1], "--wm-victim") == 0)
@@ -6895,6 +8069,9 @@ int main(int argc, char **argv)
     GROUP(test_memory_pressure);
     GROUP(test_userland);
     GROUP(test_ptrace);
+    GROUP(test_gdb);
+    GROUP(test_sigwait);
+    GROUP(test_qemu);
     GROUP(test_swap);
     GROUP(test_linux);
     GROUP(test_nofollow);
@@ -6902,7 +8079,14 @@ int main(int argc, char **argv)
     GROUP(test_limits);
     GROUP(test_sigchld);
     GROUP(test_partitions);
+    GROUP(test_efi);
+    GROUP(test_disk_apps);
     GROUP(test_firewall);
+    GROUP(test_nat);
+    GROUP(test_kvm);
+    GROUP(test_xattr);
+    GROUP(test_net_load);
+    GROUP(test_cluster);
     GROUP(test_remote_login);
     GROUP(test_settings);
     GROUP(test_sandbox);
@@ -6915,8 +8099,12 @@ int main(int argc, char **argv)
     GROUP(test_velimg);
     GROUP(test_app_updates);
     GROUP(test_logins);
+    GROUP(test_web_server);
+    GROUP(test_databases);
+    GROUP(test_media_ports);
     GROUP(test_build_tools);
     GROUP(test_fuzz);
+    GROUP(test_guided_fuzz);
 
     while (waitpid(-1, NULL, WNOHANG) > 0) // children another program left us (a daemon's first fork exits): zombies keep page tables
         ;

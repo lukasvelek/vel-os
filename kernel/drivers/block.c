@@ -173,29 +173,75 @@ static uint32_t take_run(struct block_dev *d, uint64_t lba, uint32_t max, bool s
 }
 
 // --- M36g: an encrypted range of one disk. The cache holds its sectors in plain text; they are decrypted as they come
-// in from the driver and encrypted on their way out. One range (the root volume). shortcut: a second encrypted
-// volume needs a list here.
-static struct { struct block_dev *disk; uint64_t first, count; struct xts xts; } crypt_range;
+// in from the driver and encrypted on their way out.
+#define CRYPT_RANGES 8
+static struct crypt_range { struct block_dev *disk; uint64_t first, count; struct xts xts; } crypt_ranges[CRYPT_RANGES]; // disk NULL: free
+static struct mutex crypt_lock = MUTEX_INIT;
 
-void block_crypt_range(struct block_dev *disk, uint64_t first, uint64_t count, const uint8_t key[64])
+// waits until nothing of the sectors is on its way to the disk, and drops them from the cache
+static void forget(struct block_dev *disk, uint64_t first, uint64_t count)
 {
-    xts_set_key(&crypt_range.xts, key, 32);
-    crypt_range.first = first;
-    crypt_range.count = count;
-    crypt_range.disk = disk;
+    block_sync();
+    for (int i = 0; i < CACHE_SIZE; i++)
+    {
+        struct centry *e = &cache[i];
+        uint64_t flags = spin_lock_irqsave(&cache_lock);
+        while (e->dev == disk && e->lba >= first && e->lba - first < count)
+        {
+            if (!e->busy && !e->dirty)
+            {
+                unchain(e);
+                e->dev = NULL;
+                break;
+            }
+            wait_on(&cache_wq, &cache_lock); // the flusher is a second away at most
+        }
+        spin_unlock_irqrestore(&cache_lock, flags);
+    }
 }
 
-static bool in_crypt_range(struct block_dev *d, uint64_t lba)
+void block_forget(struct block_dev *d)
 {
-    return d == crypt_range.disk && lba >= crypt_range.first && lba - crypt_range.first < crypt_range.count;
+    forget(d->parent != NULL ? d->parent : d, d->start, d->sectors);
+}
+
+bool block_crypt_range(struct block_dev *disk, uint64_t first, uint64_t count, const uint8_t key[64])
+{
+    struct crypt_range *r = NULL;
+    mutex_lock(&crypt_lock);
+    for (int i = 0; i < CRYPT_RANGES; i++)
+        if (key == NULL ? crypt_ranges[i].disk == disk && crypt_ranges[i].first == first : crypt_ranges[i].disk == NULL)
+        {
+            r = &crypt_ranges[i];
+            break;
+        }
+    if (r != NULL && key != NULL)
+    {
+        xts_set_key(&r->xts, key, 32);
+        r->first = first;
+        r->count = count;
+        block_sync(); // what was written to it before stays as it is
+        __atomic_store_n(&r->disk, disk, __ATOMIC_RELEASE);
+        forget(disk, first, count);
+    }
+    else if (r != NULL)
+    {
+        forget(disk, first, count);
+        __atomic_store_n(&r->disk, NULL, __ATOMIC_RELEASE);
+        memset(&r->xts, 0, sizeof(r->xts));
+    }
+    mutex_unlock(&crypt_lock);
+    return r != NULL;
 }
 
 // en- or decrypts the n sectors at lba in data (in place)
 static void crypt_sectors(struct block_dev *d, uint64_t lba, uint32_t n, uint8_t *data, bool decrypt)
 {
-    for (uint32_t k = 0; k < n; k++)
-        if (in_crypt_range(d, lba + k))
-            xts_crypt(&crypt_range.xts, lba + k - crypt_range.first, data + (uint64_t)k * d->sector_size, d->sector_size, decrypt);
+    for (struct crypt_range *r = crypt_ranges; r < crypt_ranges + CRYPT_RANGES; r++)
+        if (__atomic_load_n(&r->disk, __ATOMIC_ACQUIRE) == d)
+            for (uint32_t k = 0; k < n; k++)
+                if (lba + k >= r->first && lba + k - r->first < r->count)
+                    xts_crypt(&r->xts, lba + k - r->first, data + (uint64_t)k * d->sector_size, d->sector_size, decrypt);
 }
 
 #define RUN_MAX (PAGE_SIZE / 512) // sectors in one driver command (the drivers take a page)
@@ -224,7 +270,7 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
         // a miss: the missing sectors after it come in the same command, into run[0]'s page
         uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, true, run);
         bool ok = d->read(d, lba + i, n, run[0]->data) == 0;
-        if (ok && crypt_range.disk != NULL)
+        if (ok)
             crypt_sectors(d, lba + i, n, run[0]->data, true);
         for (uint32_t k = 0; k < n; k++)
         {
@@ -298,9 +344,9 @@ static void write_out(struct centry *e)
 
     for (uint32_t k = 0; k < n; k++)
         memcpy(staging + (uint64_t)k * ss, run[k]->data, ss);
-    if (crypt_range.disk != NULL)
-        crypt_sectors(d, e->lba, n, staging, false); // the cache keeps the plain text
+    crypt_sectors(d, e->lba, n, staging, false); // the cache keeps the plain text
     bool ok = d->write(d, e->lba, n, staging) == 0;
+    d->unflushed = true; // only with sync_lock held
     if (!ok)
         kprintf("block: %s: writing sector %lu failed\n", d->name, e->lba);
     for (uint32_t k = 0; k < n; k++)
@@ -327,27 +373,50 @@ static void flush(void)
 
 static struct mutex sync_lock = MUTEX_INIT; // one flush at a time, so block_sync waits for a running one
 
-void block_sync(void)
+static bool behind; // written, but maybe only as far as the disks' own caches. sync_lock held to change it
+
+static void write_back(bool through) // through: past the disks' own caches too
 {
     mutex_lock(&sync_lock);
     flush();
+    behind = !through;
+    for (struct block_dev *d = devices; through && d != NULL; d = d->next)
+        if (d->unflushed)
+        {
+            d->unflushed = false;
+            if (d->flush != NULL && d->flush(d) != 0)
+            {
+                d->unflushed = true;
+                kprintf("block: %s: flushing its cache failed\n", d->name);
+            }
+        }
     mutex_unlock(&sync_lock);
+}
+
+void block_sync(void)
+{
+    write_back(true);
 }
 
 static void flush_thread(void *arg)
 {
     (void)arg;
+    uint64_t flushed = 0; // when the disks' caches were
     for (;;)
     {
         uint64_t flags = spin_lock_irqsave(&cache_lock);
-        while (dirty_count == 0)
+        while (dirty_count == 0 && !behind)
             wait_on(&flush_wq, &cache_lock);
         // a second after the first write, or at once when half the cache is dirty
         uint64_t deadline = timer_ns() + FLUSH_MS * 1000000ULL;
         while (dirty_count < CACHE_SIZE / 2 && timer_ns() < deadline)
             wait_on_until(&flush_wq, &cache_lock, deadline);
+        // making room for more is not a reason to flush the disks' caches, which takes many milliseconds each time
+        bool through = dirty_count < CACHE_SIZE / 2 || timer_ns() - flushed > FLUSH_MS * 1000000ULL;
         spin_unlock_irqrestore(&cache_lock, flags);
-        block_sync();
+        write_back(through);
+        if (through)
+            flushed = timer_ns();
     }
 }
 
@@ -384,7 +453,7 @@ void block_end(struct block_dev *d)
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
-static uint32_t crc32(const uint8_t *p, size_t n)
+uint32_t block_crc32(const uint8_t *p, size_t n)
 {
     uint32_t c = 0xFFFFFFFF;
     while (n--)
@@ -435,7 +504,7 @@ static void partition_name(char *out, const char *disk, uint32_t n)
 
 #define GPT_MAX_ENTRY_BYTES (64 * 1024) // the usual table is 128 entries of 128 bytes
 
-struct part { uint32_t n; uint64_t first, last; uint8_t guid[16]; };
+struct part { uint32_t n; uint64_t first, last; uint8_t guid[16]; char label[37]; };
 
 // the primary GPT only. shortcut: the backup header at the end of the disk is never read.
 // -> the partitions (kmalloc'd) and how many, or NULL and why not
@@ -460,7 +529,7 @@ static struct part *read_gpt(struct block_dev *d, uint32_t *found, const char **
     uint64_t entries_lba = rd64(hdr + 72);
     uint32_t count = rd32(hdr + 80), esize = rd32(hdr + 84), ecrc = rd32(hdr + 88);
     memset(hdr + 16, 0, 4); // the CRC covers the header with its own CRC field zeroed
-    if (hsize < 92 || hsize > ss || crc32(hdr, hsize) != hcrc)
+    if (hsize < 92 || hsize > ss || block_crc32(hdr, hsize) != hcrc)
     {
         *why = "bad GPT header";
         goto out;
@@ -473,7 +542,7 @@ static struct part *read_gpt(struct block_dev *d, uint32_t *found, const char **
 
     uint32_t bytes = count * esize, secs = (bytes + ss - 1) / ss;
     entries = kmalloc((uint64_t)secs * ss);
-    if (block_read(d, entries_lba, secs, entries) < 0 || crc32(entries, bytes) != ecrc)
+    if (block_read(d, entries_lba, secs, entries) < 0 || block_crc32(entries, bytes) != ecrc)
     {
         *why = "bad GPT entry table";
         goto out;
@@ -494,6 +563,8 @@ static struct part *read_gpt(struct block_dev *d, uint32_t *found, const char **
             continue;
         }
         memcpy(p.guid, e + 16, 16);
+        for (int k = 0; k < 36 && (e[56 + 2 * k] | e[57 + 2 * k]) != 0; k++)
+            p.label[k] = e[57 + 2 * k] == 0 && e[56 + 2 * k] < 128 ? (char)e[56 + 2 * k] : '?';
         parts[(*found)++] = p;
     }
 out:
@@ -515,7 +586,7 @@ int block_rescan(struct block_dev *disk)
     int err = 0;
     for (struct block_dev *d = devices; d != NULL && err == 0; d = d->next)
     {
-        if (d->parent != disk || !d->mounted)
+        if (d->parent != disk || d->sealed != NULL || !(d->mounted || d->plain != NULL)) // an unlocked volume: its partition counts
             continue;
         err = -EBUSY;
         for (uint32_t i = 0; i < n; i++)
@@ -530,7 +601,7 @@ int block_rescan(struct block_dev *disk)
     if (err == 0)
     {
         for (struct block_dev *d = devices; d != NULL; d = d->next)
-            if (d->parent == disk && !d->mounted)
+            if (d->parent == disk && !d->mounted && d->plain == NULL && d->sealed == NULL)
                 d->sectors = 0; // whoever has it open gets errors
         for (uint32_t i = 0; i < n; i++)
         {
@@ -546,6 +617,7 @@ int block_rescan(struct block_dev *disk)
             }
             p->start = parts[i].first;
             memcpy(p->guid, parts[i].guid, 16);
+            memcpy(p->label, parts[i].label, sizeof(p->label));
             __atomic_store_n(&p->sectors, parts[i].last - parts[i].first + 1, __ATOMIC_RELEASE);
             kprintf("%s: sectors %lu-%lu\n", p->name, parts[i].first, parts[i].last);
         }
@@ -569,12 +641,71 @@ bool block_mounted(struct block_dev *d)
 
 bool block_writable(struct block_dev *d, uint64_t off, uint64_t len)
 {
-    if (d->mounted || (d->parent != NULL && d->parent->mounted))
-        return false;
+    struct block_dev *disk = d->parent != NULL ? d->parent : d;
+    off += d->start * d->sector_size;
     for (struct block_dev *p = devices; p != NULL; p = p->next)
-        if (p->parent == d && p->mounted && off < (p->start + p->sectors) * d->sector_size && off + len > p->start * d->sector_size)
+        if (p->mounted && (p == disk || p->parent == disk) && off < (p->start + p->sectors) * d->sector_size && off + len > p->start * d->sector_size)
             return false;
     return true;
+}
+
+// the plain text of an encrypted partition: "vda2c" is all of "vda2" but its header
+int block_unlock(struct block_dev *part, uint32_t header_bytes, const uint8_t key[64], struct block_dev **plain)
+{
+    uint32_t skip = header_bytes / part->sector_size;
+    if (part->parent == NULL || part->sealed != NULL || part->sectors <= skip)
+        return -EINVAL;
+    mutex_lock(&rescan_lock);
+    int err = 0;
+    struct block_dev *d = NULL;
+    char name[16];
+    size_t n = strlen(part->name);
+    if (n + 2 > sizeof(name))
+        err = -EINVAL;
+    else if (part->plain != NULL || block_mounted(part))
+        err = -EBUSY;
+    else
+    {
+        memcpy(name, part->name, n);
+        memcpy(name + n, "c", 2);
+        if ((d = block_find_any(name)) == NULL) // else one closed before
+        {
+            d = kmalloc(sizeof(*d));
+            *d = (struct block_dev){ .lock = SPINLOCK_INIT, .parent = part->parent };
+            memcpy(d->name, name, n + 2);
+            add(d);
+        }
+        d->sector_size = part->sector_size;
+        d->start = part->start + skip;
+        d->sealed = part;
+        if (!block_crypt_range(part->parent, d->start, part->sectors - skip, key))
+            err = -ENOSPC;
+        else
+        {
+            part->plain = d;
+            __atomic_store_n(&d->sectors, part->sectors - skip, __ATOMIC_RELEASE);
+        }
+    }
+    mutex_unlock(&rescan_lock);
+    if (err == 0 && plain != NULL)
+        *plain = d;
+    return err;
+}
+
+int block_lock(struct block_dev *part)
+{
+    mutex_lock(&rescan_lock);
+    struct block_dev *d = part->plain;
+    int err = d == NULL ? -EINVAL : d->mounted ? -EBUSY : 0;
+    if (err == 0)
+    {
+        uint64_t sectors = d->sectors;
+        __atomic_store_n(&d->sectors, 0, __ATOMIC_RELEASE);
+        block_crypt_range(part->parent, d->start, sectors, NULL);
+        part->plain = NULL;
+    }
+    mutex_unlock(&rescan_lock);
+    return err;
 }
 
 // ---- a disk in memory ----
@@ -664,4 +795,16 @@ int block_access(struct block_dev *d, uint64_t off, void *buf, uint64_t len, boo
     }
     kfree(sec);
     return err;
+}
+
+void block_text(char *out, const uint8_t *in, uint32_t n, uint32_t swap)
+{
+    uint32_t len = 0, start = 0;
+    while (start < n && in[start ^ swap] == ' ')
+        start++;
+    for (uint32_t i = start; i < n; i++)
+        out[len++] = in[i ^ swap] >= 32 && in[i ^ swap] < 127 ? (char)in[i ^ swap] : ' ';
+    while (len > 0 && out[len - 1] == ' ')
+        len--;
+    out[len] = '\0';
 }

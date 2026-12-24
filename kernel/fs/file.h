@@ -30,14 +30,24 @@ struct file {
     char *path;         // a directory's canonical path (kmalloc'd), for the *at calls (SYS_FDPATH)
     bool written;       // inotify's IN_CLOSE_WRITE: something was written through this open
     bool flocked;       // flock was called on it: the last close drops its lock
+    struct entry *watchers; // the epoll entries for it (epoll.c)
 };
 
 // poll(2)'s sleeping: poll_wait sleeps until the next poll_notify (or the deadline), unless
 // one came since poll_generation returned generation.
-// shortcut: one wait queue for everything, so every change wakes every poll; fine for a few pollers
 uint64_t poll_generation(void);
 void poll_wait(uint64_t generation, uint64_t deadline_ns);
 void poll_notify(void); // any context, interrupts too
+
+// The same for who watches many files (poll, epoll): between poll_begin and poll_end, poll_sleep returns after a notice
+// about something in mask that came since it last returned. Bit 0: poll_notify's, the others: sockets, by number
+// (net/socket.c). So a busy connection does not wake every program that waits for something else.
+struct poller { uint64_t mask; const void *key; bool told; struct waitq wq; struct poller *next, **at; };
+void poll_begin(struct poller *p, uint64_t mask, const void *key); // key: poll_notify_key's, or NULL
+void poll_notify_key(const void *key);
+void poll_sleep(struct poller *p, uint64_t deadline_ns);
+void poll_end(struct poller *p);
+void poll_notify_mask(uint64_t mask);
 
 // timerfd (M50c, for Linux programs): readable once its time (timer_ns) has come; a read gives how many times it did
 struct file *timerfd_new(void);
@@ -48,6 +58,7 @@ void timerfd_get(struct file *f, uint64_t *left, uint64_t *interval);
 
 struct file *file_alloc(const struct file_ops *ops, uint32_t type);
 void file_ref(struct file *f);
+bool file_tryref(struct file *f); // false: its last reference is gone, it is being closed
 void file_unref(struct file *f); // closes it when the last reference goes
 
 // open(2): flags are O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW (others are

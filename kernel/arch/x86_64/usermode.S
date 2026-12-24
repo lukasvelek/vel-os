@@ -1,6 +1,6 @@
 // Entering and leaving user mode. Both directions go through a struct interrupt_frame
 // (idt.h), the same one interrupts use, and leave through isr_return (isr.S) with iretq.
-#include "arch/x86_64/percpu.h"
+#include "arch/percpu.h"
 
 #define USER_CS 0x23 // user code selector (0x20) | ring 3
 #define USER_SS 0x1B // user data selector (0x18) | ring 3

@@ -1,11 +1,23 @@
-// M44 part 1: the exception vector table. Every entry saves x0-x30, ELR, SPSR and ESR into a frame on the stack and
-// calls exception(kind, frame): kind 0 synchronous, 1 IRQ, 2 FIQ, 3 SError. Only the current EL with SP_ELx is used.
+// The aarch64 kernel's way in and out: exceptions and interrupts save a struct interrupt_frame (arch/trap.h) on the
+// thread's kernel stack and call trap_handler(frame, kind); kind: 0 synchronous, 1 IRQ, 2 FIQ, 3 SError, + 4 from user mode.
+#include "arch/percpu.h"
+#include "arch/trap.h"
 
-.macro entry kind
+.macro kernel_entry kind
     .balign 0x80
-    sub sp, sp, #(34 * 8)
-    stp x0, x1, [sp, #0]
-    mov x0, #\kind
+    .if \kind == 0 // a fault in the kernel: maybe the stack's guard page, where nothing can be saved
+        msr tpidrro_el0, x0 // nobody else uses it; back to 0 below, as programs can read it
+        sub x0, sp, #FRAME_SIZE
+        at s1e1w, x0
+        isb
+        mrs x0, par_el1
+        tbnz x0, #0, stack_overflow
+        mrs x0, tpidrro_el0
+        msr tpidrro_el0, xzr
+    .endif
+    sub sp, sp, #FRAME_SIZE
+    stp x0, x1, [sp]
+    mov x1, #\kind
     b save
 .endm
 
@@ -13,25 +25,24 @@
 .balign 2048
 .global vectors
 vectors:
-    entry 0 // current EL, SP_EL0
-    entry 1
-    entry 2
-    entry 3
-    entry 0 // current EL, SP_ELx
-    entry 1
-    entry 2
-    entry 3
-    entry 0 // lower EL, aarch64
-    entry 1
-    entry 2
-    entry 3
-    entry 0 // lower EL, aarch32
-    entry 1
-    entry 2
-    entry 3
+    kernel_entry 3 // on SP_EL0: we never run on it
+    kernel_entry 3
+    kernel_entry 3
+    kernel_entry 3
+    kernel_entry 0
+    kernel_entry 1
+    kernel_entry 2
+    kernel_entry 3
+    kernel_entry 4
+    kernel_entry 5
+    kernel_entry 6
+    kernel_entry 7
+    kernel_entry 7 // 32-bit programs: none
+    kernel_entry 7
+    kernel_entry 7
+    kernel_entry 7
 
 save:
-    // x0 holds kind now; x0 and x1 are already saved at [sp]
     stp x2, x3, [sp, #16]
     stp x4, x5, [sp, #32]
     stp x6, x7, [sp, #48]
@@ -46,18 +57,33 @@ save:
     stp x24, x25, [sp, #192]
     stp x26, x27, [sp, #208]
     stp x28, x29, [sp, #224]
-    mrs x9, elr_el1
-    mrs x10, spsr_el1
-    mrs x11, esr_el1
-    stp x30, x9, [sp, #240]
+    mrs x10, elr_el1
+    mrs x11, spsr_el1
+    mrs x12, esr_el1
+    tbz x1, #2, 1f
+    mrs x9, sp_el0          // the user's stack pointer; in the kernel the register holds the thread
+    mrs x13, tpidr_el1
+    ldr x13, [x13, #CPU_CURRENT]
+    msr sp_el0, x13
+    b 2f
+1:  add x9, sp, #FRAME_SIZE
+2:  stp x30, x9, [sp, #240]
     stp x10, x11, [sp, #256]
-    mov x1, sp
-    bl exception
-    ldp x30, x9, [sp, #240]
+    stp x12, x0, [sp, #272]
+    mov x0, sp
+    bl trap_handler         // returns with interrupts off
+    // falls through
+
+// back to where the frame on the stack says
+trap_return:
     ldp x10, x11, [sp, #256]
-    msr elr_el1, x9
-    msr spsr_el1, x10
-    ldp x0, x1, [sp, #0]
+    msr elr_el1, x10
+    msr spsr_el1, x11
+    ldp x30, x9, [sp, #240]
+    tst x11, #15
+    b.ne 1f
+    msr sp_el0, x9
+1:  ldp x0, x1, [sp]
     ldp x2, x3, [sp, #16]
     ldp x4, x5, [sp, #32]
     ldp x6, x7, [sp, #48]
@@ -72,5 +98,60 @@ save:
     ldp x24, x25, [sp, #192]
     ldp x26, x27, [sp, #208]
     ldp x28, x29, [sp, #224]
-    add sp, sp, #(34 * 8)
+    add sp, sp, #FRAME_SIZE
     eret
+    dsb nsh                 // no speculation past eret
+    isb
+
+stack_overflow:
+    msr tpidrro_el0, xzr
+    mrs x0, tpidr_el1
+    ldr x0, [x0, #CPU_EMERGENCY_TOP]
+    mov sp, x0
+    mrs x0, far_el1
+    mrs x1, elr_el1
+    mrs x2, esr_el1
+    b trap_stack_overflow
+
+// void enter_user_frame(struct interrupt_frame *f): to user mode with the registers in f, which lies on this thread's
+// kernel stack. It is moved to the stack's top first: what is above it is abandoned. Never returns.
+.global enter_user_frame
+enter_user_frame:
+    msr daifset, #2
+    mrs x1, tpidr_el1
+    ldr x1, [x1, #CPU_KERNEL_STACK_TOP]
+    mov x2, #FRAME_SIZE
+    add x3, x0, #FRAME_SIZE
+1:  ldp x4, x5, [x3, #-16]! // from the end down: the two may overlap
+    stp x4, x5, [x1, #-16]!
+    subs x2, x2, #16
+    b.ne 1b
+    mov sp, x1
+    b trap_return
+
+// Limine jumps here on SP_EL0, with SP_EL1 pointing nowhere: we run on SP_EL1 always, as exceptions do
+.global _start
+_start:
+    msr daifset, #15
+    msr spsel, #1
+    adrp x0, boot_stack_top
+    add x0, x0, :lo12:boot_stack_top
+    mov sp, x0
+    mov x29, xzr
+    mov x30, xzr
+    b kmain
+
+.global ap_start // the other cpus: x0 is the struct limine_mp_info
+ap_start:
+    msr daifset, #15
+    mov x1, sp
+    msr spsel, #1
+    mov sp, x1
+    mov x29, xzr
+    mov x30, xzr
+    b ap_main
+
+.section .bss
+.balign 16
+    .space 65536
+boot_stack_top:

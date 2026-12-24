@@ -9,21 +9,38 @@
 #include "drivers/console.h"
 #include "drivers/audio.h"
 #include "core/kprintf.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/cpu.h"
+#include "arch/kvm.h"
+#include "drivers/virtio_gpu.h"
 #include "drivers/pty.h"
+#include "net/net.h"
+#include "core/kcov.h"
 #include "drivers/block.h"
+#include "drivers/mirror.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "drivers/tty.h"
 #include "core/process.h"
 #include "mm/uspace.h"
+#include "core/syscall_impl.h"
+#include "lib/vcrypt.h"
+#include "lib/monocypher/monocypher.h"
 
 struct dev_node {
     struct vnode vn;    // first, so a vnode * is a dev_node *
     const char *name;
     const struct file_ops *ops; // NULL: the console
     uint32_t mode;              // at boot; login gives the screen and input devices to its user
+    bool seat;                  // the screen's and the keyboard's: a new owner (chown) ends what was open before (M55a)
+    uint32_t owners;            // how many it has had
 };
+
+// M55a: opened by an earlier owner: that user's programs must not see the screen or the keys of the one who has them now
+static bool revoked(struct file *f)
+{
+    struct dev_node *n = (struct dev_node *)f->vnode;
+    return n->seat && (uint32_t)(uintptr_t)f->priv != __atomic_load_n(&n->owners, __ATOMIC_ACQUIRE);
+}
 
 static uint8_t *fb_bytes;
 
@@ -55,6 +72,8 @@ static uint64_t fb_span(struct file *f, uint64_t len)
 
 static int64_t fb_read(struct file *f, void *buf, uint64_t len)
 {
+    if (revoked(f))
+        return -EIO;
     len = fb_span(f, len);
     memcpy(buf, fb_bytes + f->offset, len);
     f->offset += len;
@@ -66,6 +85,8 @@ static uint32_t full_w, full_h; // the boot mode: fb_info.width and height may b
 
 static int64_t fb_write(struct file *f, const void *buf, uint64_t len)
 {
+    if (revoked(f))
+        return -EIO;
     uint64_t n = fb_span(f, len);
     if (n == 0 && len > 0)
         return -ENOSPC;
@@ -78,7 +99,8 @@ static int64_t fb_write(struct file *f, const void *buf, uint64_t len)
 // while fb0 is open, its owner has the screen: the kernel console stops drawing on it
 static void fb_close(struct file *f)
 {
-    (void)f;
+    if (revoked(f)) // it is somebody else's screen by now
+        return;
     console_pause(false);
     screen_cursor_move(0, 0, false); // the console has no pointer
     if (fb_info.width != full_w || fb_info.height != full_h) // the mode lasts as long as the screen is a program's
@@ -128,8 +150,7 @@ static int64_t fbinfo_read(struct file *f, void *buf, uint64_t len)
 
 static int64_t input_dev_read(struct file *f, void *buf, uint64_t len)
 {
-    (void)f;
-    return input_read(buf, len);
+    return revoked(f) ? -EIO : input_read(buf, len);
 }
 
 static void input_dev_close(struct file *f)
@@ -156,7 +177,8 @@ static int64_t fbmode_read(struct file *f, void *buf, uint64_t len)
 
 static int64_t fbmode_write(struct file *f, const void *buf, uint64_t len)
 {
-    (void)f;
+    if (revoked(f))
+        return -EIO;
     char text[24];
     if (len == 0 || len >= sizeof(text))
         return -EINVAL;
@@ -182,7 +204,8 @@ static int64_t fbmode_write(struct file *f, const void *buf, uint64_t len)
 // {int32 hot_x, hot_y; uint32 pixels[64 * 64]} give it an image (ARGB)
 static int64_t fbcursor_write(struct file *f, const void *buf, uint64_t len)
 {
-    (void)f;
+    if (revoked(f))
+        return -EIO;
     const int32_t *v = buf;
     int r;
     if (len == 12)
@@ -213,7 +236,8 @@ static const struct file_ops fbmode_ops = { .read = fbmode_read, .write = fbmode
 static const struct file_ops fbcursor_ops = { .read = null_read, .write = fbcursor_write };
 static int16_t input_dev_poll(struct file *f, int16_t events)
 {
-    (void)f;
+    if (revoked(f))
+        return SYS_POLLERR;
     return (input_pending() ? events & SYS_POLLIN : 0) | (events & SYS_POLLOUT);
 }
 
@@ -233,8 +257,7 @@ static int64_t input_dev_ioctl(struct file *f, uint64_t request, uint64_t arg)
 
 static int64_t input_dev_write(struct file *f, const void *buf, uint64_t len)
 {
-    (void)f;
-    return input_inject(buf, len);
+    return revoked(f) ? -EIO : input_inject(buf, len);
 }
 
 static const struct file_ops input_ops = { .read = input_dev_read, .write = input_dev_write, .close = input_dev_close,
@@ -314,6 +337,38 @@ static int64_t disk_ioctl(struct file *f, uint64_t request, uint64_t arg)
     struct block_dev *d = disk_of(f);
     if (request == SYS_BLKRRPART)
         return current_cred()->euid == 0 ? block_rescan(d) : -EPERM;
+    if (request == SYS_CRYPT_OPEN || request == SYS_CRYPT_CLOSE)
+    {
+        uint8_t key[64];
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        if (request == SYS_CRYPT_CLOSE)
+            return block_lock(d);
+        if (copy_from_user(key, arg, sizeof(key)) < 0)
+            return -EFAULT;
+        int err = block_unlock(d, VCRYPT_HEADER_BYTES, key, NULL);
+        crypto_wipe(key, sizeof(key));
+        return err;
+    }
+    if (request == SYS_DISK_HEALTH)
+    {
+        struct sys_disk_health h;
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        if (d->health == NULL)
+            return -ENOTTY;
+        memset(&h, 0xFF, sizeof(h));
+        h.model[0] = h.serial[0] = '\0';
+        int err = d->health(d, &h);
+        return err < 0 ? err : copy_to_user(arg, &h, sizeof(h));
+    }
+    if (request == SYS_MIRROR)
+    {
+        struct sys_mirror what;
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        return copy_from_user(&what, arg, sizeof(what)) < 0 ? -EFAULT : mirror_control(d, &what);
+    }
     if (request == SYS_BLKFLSBUF)
     {
         block_sync();
@@ -339,18 +394,25 @@ static void disk_close(struct file *f)
 static const struct file_ops disk_ops = { .read = disk_read, .write = disk_write, .ioctl = disk_ioctl, .close = disk_close };
 
 static const struct file_ops ptmx_ops; // a marker: /dev/ptmx makes a pty (pty.h)
+static const struct file_ops tap_marker, kvm_marker, gpu_marker;
 
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
     { .name = "zero", .ops = &zero_ops, .mode = 0666 },
     { .name = "tty",  .ops = NULL, .mode = 0666 },          // the caller's controlling terminal
     { .name = "ptmx", .ops = &ptmx_ops, .mode = 0666 },     // a new pty's master
-    { .name = "fb0",  .ops = &fb_ops, .mode = 0600 },       // the screen: only its owner reads it
+#ifdef KCOV
+    { .name = "kcov", .ops = &kcov_ops, .mode = 0600 },     // the fuzzer's
+#endif
+    { .name = "tap", .ops = &tap_marker, .mode = 0666 },    // a network of its own behind NAT (net/tap.c)
+    { .name = "kvm", .ops = &kvm_marker, .mode = 0666 },    // virtual machines (arch/x86_64/kvm.c)
+    { .name = "gpu", .ops = &gpu_marker, .mode = 0666 },    // 3D for programs (drivers/gpu.h)
+    { .name = "fb0",  .ops = &fb_ops, .mode = 0600, .seat = true },       // the screen: only its owner reads it
     { .name = "fbinfo", .ops = &fbinfo_ops, .mode = 0644 },
-    { .name = "input", .ops = &input_ops, .mode = 0600 },   // every key typed: no keyloggers
+    { .name = "input", .ops = &input_ops, .mode = 0600, .seat = true },   // every key typed: no keyloggers
     { .name = "dsp", .ops = &dsp_ops, .mode = 0600 },       // the sound: the console's user's
-    { .name = "fbmode", .ops = &fbmode_ops, .mode = 0600 }, // the screen's resolution and pointer: its owner's
-    { .name = "fbcursor", .ops = &fbcursor_ops, .mode = 0600 },
+    { .name = "fbmode", .ops = &fbmode_ops, .mode = 0600, .seat = true }, // the screen's resolution and pointer: its owner's
+    { .name = "fbcursor", .ops = &fbcursor_ops, .mode = 0600, .seat = true },
     { .name = "urandom", .ops = &random_ops, .mode = 0666 },
     { .name = "random", .ops = &random_ops, .mode = 0666 },
     { .name = "kmsg", .ops = &kmsg_ops, .mode = 0600 },     // the kernel log (M37f); root only, as Linux with dmesg_restrict (M46a)
@@ -437,9 +499,15 @@ static const struct vnode_ops dir_ops = { .lookup = devfs_lookup, .readdir = dev
 // chmod and chown change a device until the next boot
 static int devfs_setattr(struct vnode *node, uint32_t mode, uint32_t uid, uint32_t gid)
 {
+    bool other = node->uid != uid;
     node->mode = mode;
     node->uid = uid;
     node->gid = gid;
+    if (other && !pty_is_slave(node) && ((struct dev_node *)node)->seat)
+    {
+        __atomic_add_fetch(&((struct dev_node *)node)->owners, 1, __ATOMIC_RELEASE);
+        poll_notify();
+    }
     return 0;
 }
 
@@ -459,8 +527,7 @@ struct vnode *devfs_init(void *fb, uint32_t width, uint32_t height, uint32_t pit
     full_h = height;
     for (size_t i = 0; i < NODE_COUNT; i++)
         nodes[i].vn = (struct vnode){ .type = VFS_DEV, .ops = &dev_ops, .mode = nodes[i].mode, .dev = devno,
-                                      .ino = i + 2, .nlink = 1 };
-    nodes[4].vn.size = (uint64_t)pitch * height; // fb0
+                                      .ino = i + 2, .nlink = 1, .size = nodes[i].ops == &fb_ops ? (uint64_t)pitch * height : 0 };
     pty_init(devno);
     return &dir;
 }
@@ -480,6 +547,12 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
     }
     if (n->ops == &ptmx_ops)
         return pty_open_master(err);
+    if (n->ops == &tap_marker)
+        return tap_open(err);
+    if (n->ops == &kvm_marker)
+        return kvm_open(err);
+    if (n->ops == &gpu_marker)
+        return gpu_open(err);
     if ((n->ops == &dsp_ops && audio_devices() == NULL) || (n->ops == &fb_ops && fb_bytes == NULL))
     {
         *err = -ENXIO; // no sound card, or no screen
@@ -488,6 +561,8 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
 
     struct file *f = file_alloc(n->ops, n->ops == &disk_ops ? SYS_STAT_BLK : SYS_STAT_CHR);
     f->vnode = dev;
+    if (n->seat)
+        f->priv = (void *)(uintptr_t)n->owners;
     f->flags = flags & (O_ACCMODE | (n->ops == &disk_ops ? 0 : O_NONBLOCK)); // only /dev/dsp can block; /dev/input reads give 0 bytes when empty, not EAGAIN
     if (n->ops == &input_ops)
         input_open();

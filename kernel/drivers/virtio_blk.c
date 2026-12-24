@@ -18,6 +18,8 @@
 
 #define REQ_IN          0       // read
 #define REQ_OUT         1       // write
+#define REQ_FLUSH       4
+#define F_FLUSH         (1u << 9) // the feature: it has a cache, and REQ_FLUSH
 
 struct req  { uint32_t type, reserved; uint64_t sector; };
 
@@ -53,18 +55,18 @@ static void vblk_irq(void)
     }
 }
 
-static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf, bool write)
+static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf, bool write) // count 0: flush the disk's cache
 {
     struct vblk *v = (struct vblk *)d;
     uint32_t bytes = count * d->sector_size;
-    kassert(bytes > 0 && bytes <= PAGES * PAGE_SIZE);
+    kassert(bytes <= PAGES * PAGE_SIZE);
 
     block_begin(d);
     for (uint32_t at = 0; write && at < bytes; at += PAGE_SIZE)
         memcpy(PHYS_TO_VIRT(v->bounce_phys[at / PAGE_SIZE]), (uint8_t *)buf + at, bytes - at < PAGE_SIZE ? bytes - at : PAGE_SIZE);
 
     struct req *r = (struct req *)(v->ring + OFF_REQ);
-    *r = (struct req){ .type = write ? REQ_OUT : REQ_IN, .sector = lba };
+    *r = (struct req){ .type = count == 0 ? REQ_FLUSH : write ? REQ_OUT : REQ_IN, .sector = lba };
     volatile uint8_t *status = v->ring + OFF_STATUS;
     *status = 0xFF;
 
@@ -103,18 +105,25 @@ static int vblk_write(struct block_dev *d, uint64_t lba, uint32_t count, const v
     return vblk_rw(d, lba, count, (void *)buf, true);
 }
 
+static int vblk_flush(struct block_dev *d)
+{
+    return vblk_rw(d, 0, 0, NULL, true);
+}
+
 static int vblk_probe(struct pci_device *pd)
 {
     struct virtio vio;
-    if (ndevs == MAX_DEVS || virtio_start(pd, &vio, 0) < 0) // the irq handler serves MAX_DEVS
+    // F_FLUSH: without it QEMU must assume that nobody flushes and syncs its file after every single write (20 ms each)
+    bool cached = ndevs < MAX_DEVS && virtio_start(pd, &vio, F_FLUSH) == 0;
+    if (ndevs == MAX_DEVS || (!cached && virtio_start(pd, &vio, 0) < 0)) // the irq handler serves MAX_DEVS
         return -1;
     if (pci_enable_irq(pd, vblk_irq) < 0)
         return -1;
 
     struct vblk *v = kmalloc(sizeof(*v));
-    *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write, .max_write = BLOCK_WRITE_MAX } };
+    *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write, .max_write = BLOCK_WRITE_MAX, .flush = cached ? vblk_flush : NULL } };
     v->ring_phys = pmm_alloc();
-    for (int i = 0; i < PAGES; i++)
+    for (uint64_t i = 0; i < PAGES; i++)
         v->bounce_phys[i] = pmm_alloc();
     v->ring = PHYS_TO_VIRT(v->ring_phys);
     v->dev.sectors = *(volatile uint64_t *)vio.device; // capacity, always in 512-byte sectors

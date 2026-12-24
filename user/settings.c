@@ -7,7 +7,9 @@
 #define _DEFAULT_SOURCE
 #include "session.h"
 #include "sound.h"
+#ifdef __x86_64__
 #include <cpuid.h>
+#endif
 #include <ctype.h>
 #include <limits.h>
 #include <pwd.h>
@@ -196,7 +198,7 @@ static void on_password(vui_widget *w, void *ctx)
 }
 
 // Sharing (M55d, M56): remote login is the service "ssh", whose port the firewall opens while it runs
-static vui_widget *sharing_login, *sharing_key, *sharing_firewall, *sharing_ports; // NULL: not on the page
+static vui_widget *sharing_login, *sharing_desktop, *sharing_key, *sharing_firewall, *sharing_ports, *sharing_rdp, *sharing_cert; // NULL: not on the page
 
 static void first_line(const char *path, const char *start, char *out, size_t size) // the lines beginning with start, joined; a long list goes on in the next line
 {
@@ -224,6 +226,20 @@ static void sharing_refresh(vui_window *win, void *ctx)
     char ports[256], more[128], text[400];
     if (sharing_login)
         vui_checkbox_set(sharing_login, access("/etc/vsvc/ssh", F_OK) == 0);
+    if (sharing_desktop)
+        vui_checkbox_set(sharing_desktop, access("/etc/vsvc/vnc", F_OK) == 0);
+    if (sharing_rdp)
+        vui_checkbox_set(sharing_rdp, access("/etc/vsvc/rdp", F_OK) == 0);
+    if (sharing_cert)
+    {
+        first_line("/run/rdp-fingerprint", "", text, sizeof(text));
+        if (strlen(text) == 40) // two lines
+        {
+            memmove(text + 21, text + 20, 21);
+            text[20] = '\n';
+        }
+        vui_label_set_text(sharing_cert, text[0] ? text : _("made when remote desktop is first turned on"));
+    }
     if (sharing_key)
     {
         first_line("/run/ssh-fingerprint", "Fingerprint: ", text, sizeof(text));
@@ -253,6 +269,18 @@ static void on_remote_login(vui_widget *w, void *ctx)
 {
     (void)ctx;
     wm_spawn(vui_checkbox_checked(w) ? "vauth /usr/bin/mv /etc/vsvc/ssh.off /etc/vsvc/ssh" : "vauth /usr/bin/mv /etc/vsvc/ssh /etc/vsvc/ssh.off");
+}
+
+static void on_remote_desktop(vui_widget *w, void *ctx) // M55b
+{
+    (void)ctx;
+    wm_spawn(vui_checkbox_checked(w) ? "vauth /usr/bin/mv /etc/vsvc/vnc.off /etc/vsvc/vnc" : "vauth /usr/bin/mv /etc/vsvc/vnc /etc/vsvc/vnc.off");
+}
+
+static void on_rdp(vui_widget *w, void *ctx) // M55c
+{
+    (void)ctx;
+    wm_spawn(vui_checkbox_checked(w) ? "vauth /usr/bin/mv /etc/vsvc/rdp.off /etc/vsvc/rdp" : "vauth /usr/bin/mv /etc/vsvc/rdp /etc/vsvc/rdp.off");
 }
 
 static void on_firewall(vui_widget *w, void *ctx)
@@ -569,6 +597,9 @@ static void row_net_status(vui_widget *r)
     net_refresh();
 }
 
+static void row_remote_desktop(vui_widget *r) { sharing_desktop = vui_checkbox(r, "", access("/etc/vsvc/vnc", F_OK) == 0, on_remote_desktop, NULL); }
+static void row_rdp(vui_widget *r) { sharing_rdp = vui_checkbox(r, "", access("/etc/vsvc/rdp", F_OK) == 0, on_rdp, NULL); }
+static void row_certificate(vui_widget *r) { sharing_cert = vui_label(r, ""); }
 static void row_remote_login(vui_widget *r) { sharing_login = vui_checkbox(r, "", access("/etc/vsvc/ssh", F_OK) == 0, on_remote_login, NULL); }
 static void row_fingerprint(vui_widget *r) { sharing_key = vui_label(r, ""); }
 static void row_firewall(vui_widget *r) { sharing_firewall = vui_checkbox(r, "", true, on_firewall, NULL); }
@@ -653,6 +684,7 @@ static void row_zone(vui_widget *r) { option_row(r, "timezone"); }
 
 static void row_cpu(vui_widget *r)
 {
+#ifdef __x86_64__
     unsigned regs[12] = { 0 };
     char text[49];
     for (unsigned i = 0; i < 3; i++)
@@ -660,6 +692,9 @@ static void row_cpu(vui_widget *r)
     snprintf(text, sizeof(text), "%.48s", (char *)regs);
     char *name = text + strspn(text, " ");
     vui_label(r, name[0] ? name : "?");
+#else
+    vui_label(r, "64-bit ARM"); // no program may read its name
+#endif
 }
 
 static void row_disk(vui_widget *r)
@@ -732,34 +767,39 @@ static void row_background(vui_widget *r)
         vui_label(list, _("None"));
 }
 
-// M54c: the installed apps that declare the network permission; without it velrun refuses them sockets from their next start
+// M54c: the installed apps that declare a permission; velrun starts them without it from their next start on
 static struct vui_bundle apps[32];
+static const char *const permissions[] = { "network", "files" };
 
-static void on_app_network(vui_widget *w, void *ctx)
+static void on_app_permission(vui_widget *w, void *ctx) // ctx: the app * 2 + the permission
 {
-    const char *id = apps[(long)ctx].id;
-    app_network(id, !app_network(id, -1));
+    const char *id = apps[(long)ctx / 2].id, *what = permissions[(long)ctx % 2];
+    app_allowed(what, id, !app_allowed(what, id, -1));
     vui_timer(w->win, 1, false, reshow, NULL);
 }
 
-static void row_app_network(vui_widget *r)
+static void app_permission(vui_widget *r, long what)
 {
     vui_widget *list = vui_vbox(r);
     int n = vui_bundles(apps, 32), shown = 0;
     for (long i = 0; i < n; i++)
     {
-        char words[132];
+        char words[132], word[16];
         snprintf(words, sizeof(words), " %s ", apps[i].permissions);
-        if (strstr(words, " network ") == NULL)
+        snprintf(word, sizeof(word), " %s ", permissions[what]);
+        if (strstr(words, word) == NULL)
             continue;
         vui_widget *item = vui_hbox(list);
         vui_expand(vui_label(item, apps[i].name));
-        vui_name(vui_checkbox(item, "", app_network(apps[i].id, -1), on_app_network, (void *)i), apps[i].name);
+        vui_name(vui_checkbox(item, "", app_allowed(permissions[what], apps[i].id, -1), on_app_permission, (void *)(i * 2 + what)), apps[i].name);
         shown++;
     }
     if (shown == 0)
         vui_label(list, _("None"));
 }
+
+static void row_app_network(vui_widget *r) { app_permission(r, 0); }
+static void row_app_files(vui_widget *r)   { app_permission(r, 1); }
 
 static const struct row {
     int section;
@@ -777,11 +817,14 @@ static const struct row {
     { SOUND, N_("Volume"), row_volume }, { SOUND, N_("Output device"), row_device },
     { NETWORK, N_("Status"), row_net_status }, { NETWORK, N_("Card and address/prefix"), row_net_address },
     { NETWORK, N_("Gateway and DNS"), row_net_gateway }, { NETWORK, N_("Apply"), row_net_buttons },
-    { SHARING, N_("Remote login (SSH, keys only)"), row_remote_login }, { SHARING, N_("Host key"), row_fingerprint },
+    { SHARING, N_("Remote login (SSH, keys only)"), row_remote_login }, { SHARING, N_("Remote desktop (VNC, through SSH)"), row_remote_desktop },
+    { SHARING, N_("Host key"), row_fingerprint },
+    { SHARING, N_("Remote desktop (Windows, RDP)"), row_rdp }, { SHARING, N_("Certificate of remote desktop"), row_certificate },
     { SHARING, N_("Firewall"), row_firewall }, { SHARING, N_("Ports open to others"), row_ports },
     { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
     { LOGIN, N_("Open at login"), row_login_items }, { LOGIN, N_("Add a program"), row_login_add },
     { LOGIN, N_("Allow in background"), row_background }, { LOGIN, N_("Apps that may use the network"), row_app_network },
+    { LOGIN, N_("Apps that may use your files"), row_app_files },
     { ABOUT, N_("System"), row_system }, { ABOUT, N_("Kernel"), row_kernel }, { ABOUT, N_("Processor"), row_cpu },
     { ABOUT, N_("Memory"), row_memory }, { ABOUT, N_("Disk"), row_disk },
     { ABOUT, N_("Time zone"), row_zone },
@@ -825,7 +868,7 @@ static void show(void)
     const char *filter = vui_textbox_text(search);
     while (content->first)
         vui_destroy(content->first);
-    sharing_login = sharing_key = sharing_firewall = sharing_ports = NULL;
+    sharing_login = sharing_desktop = sharing_key = sharing_firewall = sharing_ports = sharing_rdp = sharing_cert = NULL;
     int section = -1;
     bool flash = false;
     for (int i = 0; i < NROWS; i++)

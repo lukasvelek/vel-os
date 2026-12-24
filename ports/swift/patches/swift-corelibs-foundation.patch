@@ -1,0 +1,39 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -123,7 +123,9 @@
+ 
+ if(CMAKE_SYSTEM_NAME STREQUAL Linux)
+   check_symbol_exists(sched_getaffinity "sched.h" HAVE_SCHED_GETAFFINITY)
+-  add_compile_definitions($<$<COMPILE_LANGUAGE:C>:HAVE_SCHED_GETAFFINITY>)
++  if(HAVE_SCHED_GETAFFINITY)
++    add_compile_definitions($<$<COMPILE_LANGUAGE:C>:HAVE_SCHED_GETAFFINITY>)
++  endif()
+ 
+   # Pass -fno-omit-frame-pointer while compiling for better backtraces
+   add_compile_options(
+@@ -168,7 +170,7 @@
+   # flag on Android.
+   set(CMAKE_HAVE_LIBC_PTHREAD YES)
+ endif()
+-find_package(LibXml2 REQUIRED)
++#find_package(LibXml2 REQUIRED)
+ if(FOUNDATION_BUILD_NETWORKING)
+     find_package(CURL REQUIRED)
+ endif()
+--- a/Sources/CMakeLists.txt
++++ b/Sources/CMakeLists.txt
+@@ -13,12 +13,12 @@
+ ##===----------------------------------------------------------------------===##
+ 
+ add_subdirectory(CoreFoundation)
+-add_subdirectory(_CFXMLInterface)
++#add_subdirectory(_CFXMLInterface)
+ if(FOUNDATION_BUILD_NETWORKING)
+     add_subdirectory(_CFURLSessionInterface)
+ endif()
+ add_subdirectory(Foundation)
+-add_subdirectory(FoundationXML)
++#add_subdirectory(FoundationXML)
+ if(FOUNDATION_BUILD_NETWORKING)
+     add_subdirectory(FoundationNetworking)
+ endif()

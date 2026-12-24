@@ -1,0 +1,15 @@
+# PCRE2 (M52a): regular expressions, for glib. /usr/lib/libpcre2-8.a (static), without the just-in-time compiler.
+version=10.46-1
+desc="PCRE2, the regular expression library (static)"
+url=https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.46/pcre2-10.46.tar.bz2
+sha256=15fbc5aba6beee0b17aecb04602ae39432393aba1ebd8e39b7cabf7db883299f
+
+build() {
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --with-pic --disable-jit"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CFLAGS="-O2 -w" $tree/configure $args > configure.out && echo "$args" > configured; }
+	make -j$JOBS libpcre2-8.la libpcre2-8.pc > /dev/null
+	mkdir -p $DESTDIR/usr/lib/pkgconfig $DESTDIR/usr/include
+	cp .libs/libpcre2-8.a $DESTDIR/usr/lib/
+	cp libpcre2-8.pc $DESTDIR/usr/lib/pkgconfig/
+	cp src/pcre2.h $DESTDIR/usr/include/
+}

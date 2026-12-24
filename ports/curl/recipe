@@ -10,7 +10,7 @@ sha256=c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56
 build() {
 	mb=$DESTDIR/../../mbedtls/root/usr
 	z=$DESTDIR/../../zlib/root/usr
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --with-mbedtls=$mb --with-zlib=$z
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --with-mbedtls=$mb --with-zlib=$z
 		--with-ca-bundle=/etc/ssl/certs/ca-certificates.crt --without-libpsl --without-brotli --without-zstd
 		--without-nghttp2 --without-libidn2 --without-openssl --disable-ldap --disable-ldaps --disable-rtsp --disable-dict
 		--disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smtp --disable-gopher --disable-mqtt

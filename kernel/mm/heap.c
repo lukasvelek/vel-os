@@ -11,7 +11,7 @@
 
 // Two allocators share the heap's pages (M45b). Up to SMALL_MAX bytes: slabs, a free list per
 // power-of-two size class, O(1) both ways; a class takes a page (or a few) at a time and keeps it.
-// Bigger: a first-fit list of blocks in address order, O(n), merged when freed. The 8 bytes before
+// Bigger: first fit among the free blocks; a freed one merges with its neighbours, O(1). The 8 bytes before
 // every payload say which it came from (and catch double frees).
 // shortcut: one lock for both and slab pages never go back to the big blocks; per-cpu caches and
 // freeing empty slabs if a profile or a long uptime shows the need
@@ -29,13 +29,16 @@ struct small {                  // before every small payload
 
 struct block {                  // before every big payload
     size_t size;                // payload bytes after this header
-    struct block *next;         // next block in address order
-    uint64_t free;
+    struct block *next, *prev;  // in address order
+    struct block *free_next, *free_prev; // if free
+    uint64_t free, pad;
     uint64_t tag;               // TAG_BIG: last, right before the payload, as in struct small
 };
 
+_Static_assert(sizeof(struct block) % 16 == 0, "payloads are 16-byte aligned");
+
 static spinlock_t heap_lock = SPINLOCK_INIT_LEVEL(LOCK_HEAP);
-static struct block *head;
+static struct block *tail, *free_blocks;
 static uint64_t heap_end = HEAP_START;
 static struct small *free_list[CLASSES]; // a free object's payload holds the next free object's header
 
@@ -49,21 +52,56 @@ static void *map_pages(uint64_t bytes)
     return at;
 }
 
-// joins neighboring free blocks that touch: slab pages may lie between two blocks
-static void merge_free(void)
+static void set_free(struct block *b, bool on)
 {
-    for (struct block *b = head; b != NULL && b->next != NULL;)
+    b->free = on;
+    if (on)
     {
-        if (b->free && b->next->free && (uint8_t *)(b + 1) + b->size == (uint8_t *)b->next)
-        {
-            b->size += sizeof(struct block) + b->next->size;
-            b->next = b->next->next;
-        }
-        else
-        {
-            b = b->next;
-        }
+        b->free_prev = NULL;
+        b->free_next = free_blocks;
+        if (free_blocks != NULL)
+            free_blocks->free_prev = b;
+        free_blocks = b;
+        return;
     }
+    *(b->free_prev != NULL ? &b->free_prev->free_next : &free_blocks) = b->free_next;
+    if (b->free_next != NULL)
+        b->free_next->free_prev = b->free_prev;
+}
+
+// puts b after prev in address order (NULL: first)
+static void link_after(struct block *b, struct block *prev)
+{
+    b->prev = prev;
+    b->next = prev != NULL ? prev->next : NULL;
+    if (prev != NULL)
+        prev->next = b;
+    if (b->next != NULL)
+        b->next->prev = b;
+    else
+        tail = b;
+}
+
+// b and the block after it become one if both are free and touch: slab pages may lie between two blocks
+static void merge_next(struct block *b)
+{
+    struct block *n = b != NULL ? b->next : NULL;
+    if (n == NULL || !b->free || !n->free || (uint8_t *)(b + 1) + b->size != (uint8_t *)n)
+        return;
+    set_free(n, false);
+    b->size += sizeof(struct block) + n->size;
+    b->next = n->next;
+    if (n->next != NULL)
+        n->next->prev = b;
+    else
+        tail = b;
+}
+
+static void release(struct block *b)
+{
+    set_free(b, true);
+    merge_next(b);
+    merge_next(b->prev);
 }
 
 // appends new pages as one free block
@@ -71,39 +109,29 @@ static void grow(size_t payload)
 {
     uint64_t bytes = ALIGN_UP(payload + sizeof(struct block), PAGE_SIZE);
     struct block *b = map_pages(bytes);
-    *b = (struct block){ .size = bytes - sizeof(struct block), .free = true, .tag = TAG_BIG };
-    if (head == NULL)
-    {
-        head = b;
-    }
-    else
-    {
-        struct block *last = head;
-        while (last->next != NULL)
-            last = last->next;
-        last->next = b;
-    }
-    merge_free();
+    *b = (struct block){ .size = bytes - sizeof(struct block), .tag = TAG_BIG };
+    link_after(b, tail);
+    release(b);
 }
 
 static void *big_alloc(size_t size)
 {
     for (;;)
     {
-        for (struct block *b = head; b != NULL; b = b->next)
+        for (struct block *b = free_blocks; b != NULL; b = b->free_next)
         {
-            if (!b->free || b->size < size)
+            if (b->size < size)
                 continue;
+            set_free(b, false);
             // splits off the rest if it can hold another block
             if (b->size >= size + sizeof(struct block) + 16)
             {
                 struct block *rest = (struct block *)((uint8_t *)(b + 1) + size);
-                *rest = (struct block){ .size = b->size - size - sizeof(struct block), .next = b->next,
-                                        .free = true, .tag = TAG_BIG };
+                *rest = (struct block){ .size = b->size - size - sizeof(struct block), .tag = TAG_BIG };
                 b->size = size;
-                b->next = rest;
+                link_after(rest, b);
+                set_free(rest, true);
             }
-            b->free = false;
             return b + 1;
         }
         grow(size);
@@ -170,8 +198,7 @@ void kfree(void *ptr)
     {
         struct block *b = (struct block *)ptr - 1;
         kassert(tag == TAG_BIG && !b->free); // catches double frees and pointers not from kmalloc
-        b->free = true;
-        merge_free();
+        release(b);
     }
     spin_unlock_irqrestore(&heap_lock, flags);
 }

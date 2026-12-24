@@ -1,0 +1,25 @@
+# GLib (M52a), on the libffi, pcre2, libiconv and zlib ports, for QEMU and libslirp: /usr/lib/libglib-2.0.a and its companions (static). Without GIO.
+# proxy-libintl, a libintl without translations, is fetched beside it.
+version=2.86.0-1
+desc="GLib, the core library of GNOME's programs (static)"
+url=https://download.gnome.org/sources/glib/2.86/glib-2.86.0.tar.xz
+sha256=b5739972d737cfb0d6fd1e7f163dfe650e2e03740bb3b8d408e4d1faea580d6d
+intl=https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz
+intl_sha256=f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303
+
+build() {
+	[ -f intl.tar.gz ] || curl -fL -o intl.tar.gz $intl
+	echo "$intl_sha256  intl.tar.gz" | sha256sum -c --quiet
+	[ -d $tree/subprojects/proxy-libintl ] || { mkdir -p $tree/subprojects/proxy-libintl && tar -xf intl.tar.gz -C $tree/subprojects/proxy-libintl --strip-components=1; }
+	mkdir -p zlibpc && printf 'prefix=%s\nName: zlib\nDescription: zlib\nVersion: 1.3.1\nLibs: -L${prefix}/lib -lz\nCflags: -I${prefix}/include\n' \
+		$PWD/../../zlib/root/usr > zlibpc/zlib.pc
+	sh $VELOS_REPO/tools/meson-cross.sh cross $PWD/../.. libffi pcre2 libiconv
+	sed -i "s|^pkg_config_libdir = '|&$PWD/zlibpc:|" cross
+	sed -i "s/^subdir('\(gio\|girepository\|fuzzing\)')/#&/" $tree/meson.build # GIO wants a list of mounts in each system's own way
+	[ -e out/build.ninja ] || meson setup out $tree --cross-file cross --prefix /usr --libdir lib --buildtype release -Ddefault_library=static --wrap-mode nodownload \
+		-Dtests=false -Dintrospection=disabled -Dselinux=disabled -Dlibmount=disabled -Dnls=disabled -Dman-pages=disabled -Ddocumentation=false \
+		-Dsysprof=disabled -Ddtrace=disabled -Dsystemtap=disabled -Dxattr=false -Dglib_debug=disabled -Dbsymbolic_functions=false > configure.out || { tail -20 configure.out; exit 1; }
+	ninja -C out > make.log || { grep -m30 "error" make.log; exit 1; }
+	meson install -C out --quiet
+	rm -rf $DESTDIR/usr/share $DESTDIR/usr/bin $DESTDIR/usr/libexec
+}

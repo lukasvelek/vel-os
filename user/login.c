@@ -4,12 +4,13 @@
 #include <grp.h>
 #include <pwd.h>
 #include "auth.h"
+#include "keyring.h"
 
 int main(void)
 {
     // the console's user gets the screen, the raw input devices and the sound (root's, 0600, at boot)
     static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input", "/dev/dsp" };
-    char name[64], password[128];
+    char name[64], password[128], again[128];
     struct passwd *pw;
 
     for (;;)
@@ -17,9 +18,13 @@ int main(void)
         ask("login: ", name, sizeof(name), 1);
         ask("password: ", password, sizeof(password), 0);
 
+        memcpy(again, password, sizeof(again)); // for the keyring (M53c)
         long wait = 0;
         int ok = auth_check("login", name, password, &wait); // wipes password
         pw = getpwnam(name);
+        if (ok == 1 && pw != NULL)
+            keyring_tell("unlock", pw->pw_uid, again, NULL);
+        explicit_bzero(again, sizeof(again));
         if (ok == 1 && pw != NULL)
             break;
         if (ok < 0)

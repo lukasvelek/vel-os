@@ -7,8 +7,12 @@
 // \boot\kernel (and version.old over version) and removes the marker. Then it starts Limine, which Makefile keeps as
 // \EFI\vel\limine.efi.
 //
-// shortcut: only the kernel is rolled back (Secure Boot's signed set of files, M36f, needs more), and any error
-// reading or writing the ESP is ignored: Limine starts regardless, so a bug here cannot stop the machine booting.
+// With Secure Boot (M36f) an update is a signed set of files, each in a folder of its own: \EFI\vel\current names the one to
+// start (\EFI\vel\NAME\limine.efi, with its limine.conf and kernel) and \EFI\vel\previous the one before it, which the third
+// unconfirmed boot goes back to. Without \EFI\vel\current there are no sets and the kernel is what is rolled back.
+//
+// shortcut: any error reading or writing the ESP is ignored: Limine starts regardless, so a bug here cannot stop the
+// machine booting.
 //
 // Freestanding: the UEFI structures are declared here, only as far as used (the UEFI specification's layouts).
 #include <stdint.h>
@@ -169,6 +173,29 @@ static void restore(const CHAR16 *old, const CHAR16 *name)
     }
 }
 
+static const CHAR16 current[] = L"\\EFI\\vel\\current", previous[] = L"\\EFI\\vel\\previous";
+
+// the path of the Limine in the set that file names, or 0
+static int set_path(const CHAR16 *file, CHAR16 *out)
+{
+    static const CHAR16 before[] = L"\\EFI\\vel\\", after[] = L"\\limine.efi";
+    UINTN size = 0, n = 0, at = 0;
+    uint8_t *name = read_all(file, &size, 64);
+    for (; name && n < size && n < 32; n++)
+        if (!((name[n] >= 'a' && name[n] <= 'z') || (name[n] >= '0' && name[n] <= '9') || name[n] == '-'))
+            break;
+    if (n == 0)
+        return 0;
+    for (const CHAR16 *c = before; *c; c++)
+        out[at++] = *c;
+    for (UINTN i = 0; i < n; i++)
+        out[at++] = name[i];
+    for (const CHAR16 *c = after; *c; c++)
+        out[at++] = *c;
+    out[at] = 0;
+    return 1;
+}
+
 static void count_boot(void)
 {
     static const CHAR16 trying[] = L"\\boot\\trying";
@@ -183,15 +210,18 @@ static void count_boot(void)
         write_all(trying, text, 4);
         return;
     }
-    restore(L"\\boot\\kernel.old", L"\\boot\\kernel");
+    CHAR16 path[64];
+    if (set_path(current, path))
+        restore(previous, current);
+    else
+        restore(L"\\boot\\kernel.old", L"\\boot\\kernel");
     restore(L"\\boot\\version.old", L"\\boot\\version");
     remove_file(trying);
     remove_file(L"\\boot\\version.old");
 }
 
-static EFI_STATUS start_limine(EFI_HANDLE image, EFI_HANDLE device)
+static EFI_STATUS start_limine(EFI_HANDLE image, EFI_HANDLE device, const CHAR16 *path)
 {
-    static const CHAR16 path[] = L"\\EFI\\vel\\limine.efi";
     EFI_DEVICE_PATH *base = 0;
     EFI_STATUS s = bs->HandleProtocol(device, &device_path_guid, (void **)&base);
     if (s != 0)
@@ -199,7 +229,9 @@ static EFI_STATUS start_limine(EFI_HANDLE image, EFI_HANDLE device)
     UINTN base_len = 0;
     for (EFI_DEVICE_PATH *n = base; !(n->Type == 0x7f && n->SubType == 0xff); n = (EFI_DEVICE_PATH *)((uint8_t *)n + (n->Length[0] | n->Length[1] << 8)))
         base_len += n->Length[0] | n->Length[1] << 8;
-    UINTN name_bytes = sizeof(path); // with the terminating zero
+    UINTN name_bytes = sizeof(CHAR16); // with the terminating zero
+    for (const CHAR16 *c = path; *c; c++)
+        name_bytes += sizeof(CHAR16);
     UINTN file_node = 4 + name_bytes;
     uint8_t *full = 0;
     s = bs->AllocatePool(2, base_len + file_node + 4, (void **)&full);
@@ -232,6 +264,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         return 1;
     EFI_SIMPLE_FILE_SYSTEM *fs = 0;
     if (bs->HandleProtocol(li->DeviceHandle, &file_system_guid, (void **)&fs) == 0 && fs->OpenVolume(fs, &root) == 0)
+    {
+        CHAR16 path[64];
         count_boot();
-    return start_limine(image, li->DeviceHandle);
+        if (set_path(current, path))
+            start_limine(image, li->DeviceHandle, path); // returns only if there is none, or the firmware refuses its signature
+        if (set_path(previous, path))
+            start_limine(image, li->DeviceHandle, path);
+    }
+    return start_limine(image, li->DeviceHandle, L"\\EFI\\vel\\limine.efi");
 }

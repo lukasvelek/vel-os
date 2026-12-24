@@ -1,11 +1,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/fpu.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/smp.h"
+#include "arch/cpu.h"
+#include "arch/fpu.h"
+#include "arch/percpu.h"
+#include "arch/switch.h"
+#include "arch/smp.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
@@ -20,11 +20,12 @@
 // of a stack faults on the guard page and the double fault handler panics (sched_is_stack_guard).
 #define STACKS_START 0xffffe00000000000ULL
 #define STACK_SLOT (PAGE_SIZE + STACK_SIZE)
-#define MSR_FS_BASE 0xC0000100
+#ifdef __x86_64__
 #define MSR_KERNEL_GS_BASE 0xC0000102 // the user's gs base while we are in the kernel
+#endif
 
 struct thread {
-    uint64_t rsp;           // saved stack pointer while the thread is not running
+    uint64_t rsp;           // (sp) saved stack pointer while the thread is not running
     struct thread *next;    // next thread in the run queue or the zombie list
     const char *name;
     bool dead;
@@ -48,6 +49,7 @@ struct thread {
     struct fpu_state fpu;  // user x87/SSE registers while the thread is switched out
 };
 
+#ifdef __x86_64__
 // the registers still hold the user's: the kernel doesn't use them, but for gs, whose selector it leaves alone
 static void save_segs(struct thread_segs *s)
 {
@@ -79,13 +81,20 @@ static void load_segs(struct cpu *cpu, const struct thread *t)
         wrmsr(MSR_KERNEL_GS_BASE, 0);
 }
 
+#else // no other cpu we run on has segments
+static void save_segs(struct thread_segs *s) { (void)s; }
+static void load_segs(struct cpu *cpu, const struct thread *t) { (void)cpu, (void)t; }
+#endif
+
+bool thread_asleep(const struct thread *t)
+{
+    return __atomic_load_n(&t->blocked, __ATOMIC_RELAXED);
+}
+
 struct thread_user *thread_user(struct thread *t)
 {
     return &t->user;
 }
-
-void switch_context(uint64_t *old_rsp, uint64_t new_rsp); // switch.S
-void thread_trampoline(void);                             // switch.S
 
 // One run queue per CPU, each behind its own lock. A CPU runs its own queue round robin; when it
 // is empty it takes a thread from another CPU's queue (only with spin_trylock, so two CPUs never
@@ -102,6 +111,8 @@ struct runq {
     uint32_t len;
     uint32_t last_uid;            // whose thread ran last
     struct thread *zombies;       // exited on this cpu, waiting to be freed
+    uint64_t since;               // when the last schedule() here was (timer_ns), 0: none yet
+    uint64_t busy_ns, idle_ns;    // before that
 };
 static struct runq rqs[MAX_CPUS];
 static spinlock_t waitq_lock = SPINLOCK_INIT_LEVEL(LOCK_WAITQ);
@@ -160,6 +171,36 @@ bool sched_is_stack_guard(uint64_t addr)
 uint64_t sched_stack_pages(void)
 {
     return __atomic_load_n(&stack_slots, __ATOMIC_RELAXED) * (STACK_SIZE / PAGE_SIZE);
+}
+
+uint64_t sched_running_ns(void)
+{
+    uint64_t flags = irq_save(); // stay on this cpu
+    uint64_t ns = timer_ns() - rqs[this_cpu()->id].since;
+    irq_restore(flags);
+    return ns;
+}
+
+size_t sched_format_stat(char *buf, size_t size)
+{
+    uint64_t sum[2] = { 0 }, all[MAX_CPUS][2], now = timer_ns();
+    for (uint32_t c = 0; c < MAX_CPUS; c++)
+    {
+        struct runq *rq = &rqs[c];
+        uint64_t flags = spin_lock_irqsave(&rq->lock);
+        bool idle = __atomic_load_n(&idle_cpus, __ATOMIC_RELAXED) >> c & 1;
+        uint64_t rest = rq->since != 0 && now > rq->since ? now - rq->since : 0; // an idle cpu may sleep for long
+        all[c][0] = rq->busy_ns + (idle ? 0 : rest);
+        all[c][1] = rq->idle_ns + (idle ? rest : 0);
+        spin_unlock_irqrestore(&rq->lock, flags);
+        sum[0] += all[c][0], sum[1] += all[c][1];
+    }
+    const uint64_t tick = 10000000; // Linux's 1/100 s
+    size_t n = ksnprintf(buf, size, "cpu  %lu 0 0 %lu 0 0 0 0 0 0\n", sum[0] / tick, sum[1] / tick);
+    for (uint32_t c = 0; c < MAX_CPUS; c++)
+        if (__atomic_load_n(&online_cpus, __ATOMIC_RELAXED) >> c & 1 && n < size)
+            n += ksnprintf(buf + n, size - n, "cpu%u %lu 0 0 %lu 0 0 0 0 0 0\n", c, all[c][0] / tick, all[c][1] / tick);
+    return n;
 }
 
 uint32_t sched_cpus(void)
@@ -252,17 +293,7 @@ static struct thread *thread_alloc(const char *name, void (*entry)(void *), void
     *t = (struct thread){ .name = name, .uid = UINT32_MAX, .cr3 = cr3 != 0 ? cr3 : vmm_kernel_pml4(), .stack = stack_alloc() };
     t->fpu = fpu_default;
 
-    // Build the stack switch_context expects: RFLAGS, 6 saved registers, then the return address.
-    uint64_t *sp = (uint64_t *)((uint8_t *)t->stack + STACK_SIZE);
-    *--sp = (uint64_t)thread_trampoline; // switch_context "returns" here
-    *--sp = 0;                           // rbp
-    *--sp = 0;                           // rbx
-    *--sp = (uint64_t)entry;             // r12
-    *--sp = (uint64_t)arg;               // r13
-    *--sp = 0;                           // r14
-    *--sp = 0;                           // r15
-    *--sp = 0x2;                         // rflags: interrupts off (thread_trampoline turns them on), AC clear
-    t->rsp = (uint64_t)sp;
+    t->rsp = switch_first_stack((uint8_t *)t->stack + STACK_SIZE, entry, arg);
     return t;
 }
 
@@ -270,10 +301,10 @@ void sched_idle(void)
 {
     for (;;) {
         // a thread that an interrupt woke on this cpu, which may not get a reschedule IPI (before
-        // smp_init) nor, tickless, a timer interrupt (M26b). sti; hlt: no interrupt slips in between
+        // smp_init) nor, tickless, a timer interrupt (M26b). No interrupt slips in between
         cli();
         schedule();
-        __asm__ volatile ("sti; hlt");
+        irq_wait();
     }
 }
 
@@ -293,7 +324,7 @@ void sched_init(void)
     boot_thread.running = true;
     for (uint32_t i = 0; i < MAX_CPUS; i++)
         rqs[i].lock = (spinlock_t)SPINLOCK_INIT_LEVEL(LOCK_RUNQ);
-    cpu->current = &boot_thread;
+    cpu_set_current(cpu, &boot_thread);
     cpu->idle = thread_alloc("idle", idle_loop, NULL, 0);   // never in the queue
     cpu->idle->cpu = cpu->id;
     __atomic_fetch_or(&online_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
@@ -309,7 +340,7 @@ void sched_init_ap(void)
     struct cpu *cpu = this_cpu();
     t->cpu = cpu->id;
     t->running = true;
-    cpu->current = t;
+    cpu_set_current(cpu, t);
     cpu->idle = t;
 
     __atomic_fetch_or(&idle_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
@@ -386,6 +417,18 @@ static void reap_zombies(struct runq *rq)
     }
 }
 
+// Frees what ended threads left on every cpu: an idle one does it only when it next has work. A cpu holds its queue's
+// lock until it has switched away from a dead thread, so none of these is still in use.
+void sched_reap_all(void)
+{
+    for (int i = 0; i < MAX_CPUS; i++)
+    {
+        uint64_t flags = spin_lock_irqsave(&rqs[i].lock);
+        reap_zombies(&rqs[i]);
+        spin_unlock_irqrestore(&rqs[i].lock, flags);
+    }
+}
+
 // The body of schedule(), entered with this cpu's queue lock held. Releases it before returning.
 static void schedule_locked(void)
 {
@@ -398,6 +441,19 @@ static void schedule_locked(void)
         panic("schedule() in thread %s with a spinlock held", old->name);
 
     reap_zombies(rq);
+
+    uint64_t now = timer_ns();
+    if (rq->since == 0)
+        ;
+    else if (old == cpu->idle)
+        rq->idle_ns += now - rq->since;
+    else
+    {
+        rq->busy_ns += now - rq->since;
+        if (!old->dead && old->process != NULL) // a dead thread's process may be gone
+            process_charge(old->process, now - rq->since);
+    }
+    rq->since = now;
 
     if (!old->dead)
         old->uid = old->process != NULL ? process_uid(old->process) : UINT32_MAX;
@@ -455,17 +511,19 @@ static void schedule_locked(void)
 
     fpu_save(&old->fpu);
     fpu_restore(&next->fpu);
+    if (TLS_SET_BY_USER)
+        old->fs_base = tls_get();
     if (old->segs.compat)
         save_segs(&old->segs);
     if (old->segs.compat || next->segs.compat)
         load_segs(cpu, next);
     else if (next->fs_base != old->fs_base)
-        wrmsr(MSR_FS_BASE, next->fs_base);
-    cpu->current = next;
+        tls_set(next->fs_base);
+    cpu_set_current(cpu, next);
     if (next->stack != NULL)
-        gdt_set_kernel_stack((uint64_t)next->stack + STACK_SIZE);
+        cpu_set_kernel_stack((uint64_t)next->stack + STACK_SIZE);
     if (next->cr3 != old->cr3)
-        __asm__ volatile ("mov %0, %%cr3" : : "r"(next->cr3) : "memory");
+        page_table_load(next->cr3);
 
     switch_context(&old->rsp, next->rsp);
 
@@ -525,7 +583,7 @@ void thread_set_cr3(uint64_t cr3)
 {
     uint64_t flags = irq_save(); // stay on this cpu while cr3 and the field disagree
     cpu_current()->cr3 = cr3;
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    page_table_load(cr3);
     irq_restore(flags);
 }
 
@@ -667,13 +725,13 @@ void thread_set_fs_base(uint64_t base)
 {
     uint64_t flags = irq_save(); // the field and the msr must agree when we're switched out
     cpu_current()->fs_base = base;
-    wrmsr(MSR_FS_BASE, base);
+    tls_set(base);
     irq_restore(flags);
 }
 
 uint64_t thread_fs_base(void)
 {
-    return cpu_current()->fs_base;
+    return TLS_SET_BY_USER ? tls_get() : cpu_current()->fs_base;
 }
 
 void mutex_lock(struct mutex *m)

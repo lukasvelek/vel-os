@@ -76,7 +76,7 @@ static void node_free(struct tnode *n)
 // lock held: one reference less, freed when it has neither references nor names
 static void put_locked(struct tnode *n)
 {
-    if (--n->vn.refs == 0 && n->vn.nlink == 0)
+    if (__atomic_sub_fetch(&n->vn.refs, 1, __ATOMIC_ACQ_REL) == 0 && n->vn.nlink == 0) // vfs_ref counts without the lock
         node_free(n);
 }
 
@@ -197,7 +197,7 @@ static struct vnode *t_lookup(struct vnode *dir, const char *name, size_t len)
     if (e != NULL)
     {
         v = &e->node->vn;
-        v->refs++;
+        vfs_ref(v);
     }
     mutex_unlock(&lock);
     return v;
@@ -343,7 +343,7 @@ static int t_rename(struct vnode *odir_vn, const char *oname, size_t olen, struc
     if (err == 0)
     {
         struct tnode *n = (*from)->node;
-        n->vn.refs++; // kept while its old entry goes
+        vfs_ref(&n->vn); // kept while its old entry goes
         if (*to != NULL)
             remove_entry(ndir, to);
         struct tdirent *e = *find(odir, oname, olen); // removing may have moved the list
@@ -357,7 +357,7 @@ static int t_rename(struct vnode *odir_vn, const char *oname, size_t olen, struc
             n->parent = ndir;
         }
         odir->vn.mtime = odir->vn.ctime = n->vn.ctime = now();
-        n->vn.refs--;
+        __atomic_fetch_sub(&n->vn.refs, 1, __ATOMIC_RELAXED);
     }
     mutex_unlock(&lock);
     return err;

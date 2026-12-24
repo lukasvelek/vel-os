@@ -6,6 +6,7 @@
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "syscall.hpp"
 
 extern "C" long ptrace(int op, ...) {
 	va_list ap;
@@ -17,9 +18,7 @@ extern "C" long ptrace(int op, ...) {
 
 	long word = 0; // the PEEK requests return what they read: the kernel stores it
 	bool peek = op >= PTRACE_PEEKTEXT && op <= PTRACE_PEEKUSER;
-	register void *r10 asm("r10") = peek ? &word : data;
-	long ret;
-	asm volatile("syscall" : "=a"(ret) : "a"(SYS_PTRACE), "D"((long)op), "S"(pid), "d"(addr), "r"(r10) : "rcx", "r11", "memory");
+	long ret = syscall6(SYS_PTRACE, op, pid, (long)addr, (long)(peek ? &word : data));
 	if (ret < 0) {
 		errno = (int)-ret;
 		return -1;

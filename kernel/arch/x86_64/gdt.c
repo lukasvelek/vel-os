@@ -1,6 +1,6 @@
 #include <stdint.h>
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/gdt.h"
+#include "arch/percpu.h"
 
 struct gdtr {
     uint16_t limit;
@@ -16,7 +16,7 @@ static const uint64_t gdt_template[5] = {
     0x00AFFA000000FFFF,     // 0x20 user code:   present, ring 3, executable, long mode
 };
 
-void gdt_set_kernel_stack(uint64_t top)
+void cpu_set_kernel_stack(uint64_t top)
 {
     struct cpu *cpu = this_cpu();
     cpu->tss.rsp[0] = top;          // used by the CPU for interrupts from ring 3

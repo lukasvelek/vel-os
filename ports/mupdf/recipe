@@ -1,0 +1,17 @@
+# MuPDF: mutool (draw, convert, text, info for PDF, XPS, EPUB and CBZ) and its libraries for a viewer. With the libraries it
+# bundles; no JavaScript in forms, no OCR, no barcodes, no curl.
+version=1.26.10-1
+desc="MuPDF, PDF and e-book tools and library"
+url=https://mupdf.com/downloads/archive/mupdf-1.26.10-source.tar.gz
+sha256=1653f35bd8fbd970f05523efdc7f86e41e9728e2564a3295296e03cf59a51437
+
+build() {
+	export VELOS_CXX_ROOT=$(cd ../../llvm/build/cxx && pwd) # libc++ headers, for HarfBuzz inside it
+	make -j$JOBS -C $tree OUT=$PWD/out OS=velos CC=velos-cc CXX=velos-c++ LD=ld AR=ar build=release shared=no \
+		HAVE_X11=no HAVE_GLUT=no HAVE_CURL=no HAVE_OBJCOPY=no mujs=no tesseract=no barcode=no brotli=no \
+		XCFLAGS="-I$PWD/../../llvm/recipe/include -w -fPIE -DFZ_ENABLE_JS=0 -DTOFU_CJK_EXT" libs tools > make.log 2>&1 || { grep -m20 "error" make.log; exit 1; }
+	mkdir -p $DESTDIR/usr/bin $DESTDIR/usr/lib $DESTDIR/usr/include
+	strip -o $DESTDIR/usr/bin/mutool out/mutool
+	cp out/libmupdf.a out/libmupdf-third.a $DESTDIR/usr/lib/
+	cp -R $tree/include/mupdf $DESTDIR/usr/include/
+}

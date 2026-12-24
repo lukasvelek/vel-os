@@ -7,26 +7,33 @@
 set -u
 limit=${1:-18000}
 common=$(git ls-files -s tools/port.sh tools/velos-cc tools/velos-c++ | sha256sum)
-ports=$(ls -d ports/*/recipe | cut -d/ -f2)
-# base: a port that needs llvm belongs in this list; one missing here builds llvm a second time
+# not the ones the image leaves out (hours each, or their own compilers)
+extra=$(sed -n 's/^EXTRA_PORTS := //p' Makefile | tr ' ' '|')
+ports=$(ls -d ports/*/recipe | cut -d/ -f2 | grep -vxE "${extra:-none}")
+cxx='cmake|gdb|harfbuzz|mupdf|ninja|qt' # those that need llvm's libc++
+# base: a port that needs llvm belongs in cxx; one missing there builds llvm a second time
 case ${2:-} in
 llvm) want=llvm ;;
-base) want=$(echo "$ports" | grep -vxE "llvm|cmake|harfbuzz|netsurf|ninja|qt") ;;
+base) want=$(echo "$ports" | grep -vxE "llvm|netsurf|$cxx") ;;
 "") want=$ports ;;
 *) echo "ci-ports: unknown part $2" >&2; exit 2 ;;
 esac
-hash_of() { { echo "$common"; git ls-files -s "ports/$1"; } | sha256sum | cut -d' ' -f1; }
+# VEL OS's own headers that a port is rebuilt for (the Makefile's rules for sdl2 and qt)
+headers_of() { case $1 in sdl2) echo user/wm.h user/egl_window.h ;; qt) echo user/vui/reader.h user/vui/settings.h user/vui/theme.h user/wm.h ;; esac; }
+# shellcheck disable=SC2046
+hash_of() { { echo "$common"; git ls-files -s "ports/$1" $(headers_of "$1"); } | sha256sum | cut -d' ' -f1; }
 for p in $ports; do
 	d=build/ports/$p
 	[ -d "$d" ] || continue
 	if [ "$(cat "$d/ci-hash" 2> /dev/null)" = "$(hash_of "$p")" ]; then
-		find "ports/$p" tools/port.sh tools/velos-cc tools/velos-c++ -exec touch -d 2000-01-01 {} +
+		# shellcheck disable=SC2046
+		find "ports/$p" $(headers_of "$p") tools/port.sh tools/velos-cc tools/velos-c++ -exec touch -d 2000-01-01 {} +
 	else
 		rm -f "$d/installed"
 	fi
 done
 # a cache from before the cleanup below kept cxx and host-m4: build them again once a port that reads them has to be built
-for p in cmake harfbuzz ninja qt; do
+for p in $(echo "$cxx" | tr '|' ' '); do
 	[ -e "build/ports/$p/installed" ] || [ -d build/ports/llvm/build/cxx ] || rm -f build/ports/llvm/installed
 done
 [ -e build/ports/libtool/installed ] || [ -d build/ports/autoconf/build/host-m4 ] || rm -f build/ports/autoconf/installed
@@ -34,6 +41,8 @@ stamps=$(for p in $want; do echo "build/ports/$p/installed"; done)
 for p in $ports; do [ -d "build/ports/$p" ] || mkdir -p "build/ports/$p"; hash_of "$p" > "build/ports/$p/ci-hash"; done
 # a port still to build gets a stamp older than its recipe: with none, make may take those built on it as up to date
 for p in $ports; do [ -e "build/ports/$p/installed" ] || touch -d 1990-01-01 "build/ports/$p/installed"; done
+# first, on their own: make rebuilds what depends on a file that was missing when it started, whatever the date it gets
+for h in $(headers_of sdl2) $(headers_of qt); do echo "build/sysroot/include/velos/${h##*/}"; done | sort -u | xargs make || exit 1
 # shellcheck disable=SC2086
 timeout "$limit" make -k -j"$(nproc)" $stamps
 made=$?

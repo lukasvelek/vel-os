@@ -50,6 +50,7 @@ static void human(long long n, char *out, size_t size)
     for (const char *const *u = (const char *const[]){ "KB", "MB", "GB", "TB", NULL }; v >= 1024 && *u; u++)
         v /= 1024, unit = *u;
     snprintf(out, size, unit[0] == 'B' ? "%.0f %s" : "%.1f %s", v, unit);
+    vui_decimal(out);
 }
 
 static void scan(void)
@@ -132,11 +133,11 @@ int main(int argc, char **argv)
         printf(ok ? "diskuse-selftest: ok\n" : "diskuse-selftest: %d entries, first %s\n", nentries, nentries ? entries[0].name : "-");
         return !ok;
     }
-    vui_window *win = vui_window_new("Disk usage", 520, 0);
+    vui_window *win = vui_window_new(_("Disk usage"), 520, 0);
     if (win == NULL)
         return 1;
     vui_widget *bar = vui_hbox(vui_root(win));
-    vui_button(bar, "Up", on_up, NULL);
+    vui_button(bar, _("Up"), on_up, NULL);
     path_label = vui_label(bar, "");
     list = vui_list(vui_root(win), 18, NULL, NULL);
     vui_list_on_activate(list, on_open, NULL);

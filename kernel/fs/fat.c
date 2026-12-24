@@ -33,6 +33,8 @@ struct fat_fs {
     uint64_t fat, fat_bytes, data;      // byte offsets: first FAT, its size, cluster 2
     uint32_t fats, root_cluster, next_free;
     bool readonly;
+    bool written;                       // since it was mounted
+    uint64_t info;                      // FSInfo's offset, 0: none
     uint8_t *zero;                      // a cluster of zeros
     struct fat_node *nodes;             // the vnodes in use
     uint32_t devno;                     // st_dev (vfs_new_dev)
@@ -59,8 +61,25 @@ static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | 
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 static void wr32(uint8_t *p, uint32_t v) { wr16(p, v); wr16(p + 2, v >> 16); }
 
+// The first write marks the volume: the "dirty" flag in the boot sector, which Linux sets while mounted, and FSInfo's free count as
+// unknown, since it goes stale. Not before: mounting another system's partition only to look must not change it
+static void first_write(struct fat_fs *fs)
+{
+    uint8_t unknown[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, b;
+    fs->written = true;
+    if (fs->info != 0)
+        block_access(fs->dev, fs->info + 488, unknown, 8, true);
+    if (block_access(fs->dev, 0x41, &b, 1, false) >= 0)
+    {
+        b |= 1;
+        block_access(fs->dev, 0x41, &b, 1, true);
+    }
+}
+
 static int disk_rw(struct fat_fs *fs, uint64_t off, void *buf, uint64_t len, bool write)
 {
+    if (write && !fs->written)
+        first_write(fs);
     return block_access(fs->dev, off, buf, len, write) < 0 ? -EIO : 0;
 }
 
@@ -860,16 +879,6 @@ static void fat_put(struct vnode *vn)
     mutex_unlock(&n->fs->lock);
 }
 
-// the "volume dirty" flag in the boot sector, which Linux sets while mounted
-static void set_dirty(struct fat_fs *fs, bool dirty)
-{
-    uint8_t b = 0;
-    if (disk_rw(fs, 0x41, &b, 1, false) == 0)
-    {
-        b = dirty ? b | 1 : b & ~1;
-        disk_rw(fs, 0x41, &b, 1, true);
-    }
-}
 
 static void fat_unmount(struct vnode *root)
 {
@@ -877,7 +886,12 @@ static void fat_unmount(struct vnode *root)
     mutex_lock(&fs->lock);
     if (!fs->readonly)
     {
-        set_dirty(fs, false);
+        uint8_t b;
+        if (fs->written && disk_rw(fs, 0x41, &b, 1, false) == 0)
+        {
+            b &= ~1; // clean again
+            disk_rw(fs, 0x41, &b, 1, true);
+        }
         fs->readonly = true;
         kprintf("fat: %s unmounted\n", fs->dev->name);
     }
@@ -948,15 +962,10 @@ struct vnode *fat_mount(struct block_dev *dev)
     fs->zero = kmalloc(fs->cluster_bytes);
     memset(fs->zero, 0, fs->cluster_bytes);
 
-    // FSInfo's free count would go stale as we allocate: say it is unknown instead
     uint64_t info = (uint64_t)rd16(bs + 48) * bps;
     uint8_t sig[4];
     if (rd16(bs + 48) != 0 && rd16(bs + 48) < reserved && disk_rw(fs, info, sig, 4, false) == 0 && rd32(sig) == 0x41615252)
-    {
-        uint8_t unknown[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-        disk_rw(fs, info + 488, unknown, 8, true);
-    }
-    set_dirty(fs, true);
+        fs->info = info;
 
     struct fat_node *root = kmalloc(sizeof(*root));
     fs->devno = vfs_new_dev();

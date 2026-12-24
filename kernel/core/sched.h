@@ -2,7 +2,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-#include "arch/x86_64/gdt.h"
+#ifdef __x86_64__
+#include "arch/gdt.h"
+#endif
 #include "core/spinlock.h"
 
 struct thread;
@@ -26,7 +28,9 @@ struct waitq { // see "Wait queues" below
 struct thread_user {
     int64_t tid;            // the main thread's is the pid
     uint64_t blocked;       // bit n: signal n waits; only the thread itself touches it
+    uint64_t sigwait;       // signals its sigwait waits for, blocked or not; under process_lock
     uint64_t pending;       // bit n: signal n sent to this thread (tgkill); changed with __atomic
+    int64_t trace_nr;       // any call that just returned to signal_deliver, or -1: made again if only a tracer's stop cut it short
     int64_t restart_nr;     // a restartable call that just failed with EINTR (SA_RESTART runs it again), or -1
     struct thread *next;    // in its process's list of threads
     int64_t orig_rax;       // the system call it is in, or -1 (ptrace's orig_rax: a tracer may change it at entry)
@@ -58,6 +62,7 @@ struct thread_user {
     struct sys_siginfo *trace_info;
     struct waitq trace_wait;
 };
+bool thread_asleep(const struct thread *t); // in a wait queue, as of now (/proc/TID/stat)
 struct thread_user *thread_user(struct thread *t);
 struct thread *thread_current(void);
 const char *thread_current_name(void);
@@ -70,8 +75,10 @@ void thread_set_cr3(uint64_t cr3); // switches the current thread to another add
 // none of it (compat false): theirs are null.
 struct thread_segs {
     bool compat;
+#ifdef __x86_64__
     uint16_t ds, es, fs, gs;
     uint64_t tls[GDT_TLS_COUNT];
+#endif
 };
 struct thread_segs thread_get_segs(void);          // the current thread's
 void thread_set_segs(const struct thread_segs *s); // of the current thread, at once
@@ -84,6 +91,11 @@ void schedule(void); // switch to the next thread; call with interrupts disabled
 void sched_wake_expired(uint64_t now);
 int *thread_errno(void); // the current thread's errno, for vendored code that sets one (lwIP's sockets)
 bool sched_is_stack_guard(uint64_t addr); // addr is in the guard page below a kernel thread stack
+struct process;
+void process_charge(struct process *p, uint64_t ns); // process.c: a thread of p was on a cpu that long
+uint64_t sched_running_ns(void); // how long the calling thread has been on its cpu, not charged yet
+size_t sched_format_stat(char *buf, size_t size); // /proc/stat: each cpu's busy and idle time, as Linux writes it
+void sched_reap_all(void);                // frees ended threads now, not at each cpu's next switch: for counting memory
 uint64_t sched_stack_pages(void);         // pages kernel stacks hold, in use or kept for reuse
 
 // Wait queues. A thread sleeps in one until it is woken; it then re-checks what it waits for.

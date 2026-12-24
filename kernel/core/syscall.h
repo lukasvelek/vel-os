@@ -79,7 +79,7 @@
 #define SYS_THREAD_EXIT 67 // thread_exit(): ends the calling thread; the last one's ends the process with status 0
 #define SYS_FUTEX       68 // futex(uint32_t *addr, op, val, timeout ns or UINT64_MAX): see SYS_FUTEX_*
 #define SYS_GETTID      69 // gettid() -> the calling thread's id; the first thread's is the pid
-#define SYS_TGKILL      70 // tgkill(pid, tid, sig): sig to one thread of the caller's own process
+#define SYS_TGKILL      70 // tgkill(pid, tid, sig): sig to one thread; pid -1: of whichever process it is
 #define SYS_FUTEX_WAIT  0  // sleeps while *addr == val, until a wake, the timeout (-ETIMEDOUT) or a signal (-EINTR); -EAGAIN if *addr != val. May return 0 early
 #define SYS_FUTEX_WAKE  1  // wakes the threads sleeping on addr (any process: shared memory works), up to val -> 0
 // Links (M26c). Every lookup follows symlinks (8 at most in one path), except lstat's, readlink's
@@ -138,10 +138,36 @@
 #define SYS_UMOUNT      111 // umount(directory): -EBUSY while anything in it is in use
 #define SYS_SWAP        112 // swap(device or NULL): on it, or with NULL off (everything comes back first); root only (M65)
 #define SYS_RLIMIT      113 // rlimit(resource, const uint64_t new[2] or NULL, uint64_t old[2] or NULL): the soft and the hard limit
+#define SYS_RLIMIT_CORE   4 // bytes of core dump: 0, none, unless the user says otherwise (coredump.c)
 #define SYS_RLIMIT_NPROC  6 // processes of the user; root has no such limit (Linux's numbers)
-#define SYS_RLIMIT_NOFILE 7 // file descriptors, at most 1024
+#define SYS_RLIMIT_NOFILE 7 // file descriptors: 1024 unless root says otherwise, at most 65536
+#define SYS_RLIMIT_MEMLOCK 8 // bytes a process may lock; root has no such limit
 #define SYS_RLIMIT_AS     9 // bytes of address space, checked by mmap and brk
+// extended attributes (M54b) of path, or with path NULL of the open file fd. flags: 0x100 a symlink itself
+#define SYS_GETXATTR    117 // getxattr(path, fd, name, value, size, flags) -> its length (size 0: only that); name NULL: their names
+#define SYS_SETXATTR    118 // setxattr(path, fd, name, value, size, flags): XATTR_CREATE 1, XATTR_REPLACE 2; 0x200 removes it
+#define SYS_MLOCK       116 // mlock(addr, len, how): how 0 munlock, 1 mlock; 2 is mlockall(addr = the MCL_ flags, 0: munlockall)
 #define SYS_MACHINE     114 // machine(what) -> 0: processors, 1: pages of memory, 2: free ones
+// the firmware's (UEFI's) variables, for its boot menu (M61a); root only, -ENODEV when it did not start this machine
+#define SYS_EFIVAR      119 // efivar(op, struct sys_efivar *) -> get: the length
+// file permissions (M54c), once per process, inherited and never taken back: what is in the first nclosed directories does not exist
+// for it and its children, but for the paths in them (and all below) that follow: nread to look at and run, nopen to change as well.
+// Paths that are not there are left out
+#define SYS_PATHS       120 // paths(const struct sys_paths *): after no_new_privs, or root
+#define SYS_PATHS_ADD   121 // paths_add(fd): what fd has open (somebody outside sent it) may be opened by its path too
+#define SYS_EFIVAR_GET    0
+#define SYS_EFIVAR_SET    1 // size 0 deletes it
+#define SYS_EFIVAR_NEXT   2 // name and guid become the next variable's; name "" starts, -ENOENT ends
+#define SYS_ITIMER      123 // itimer(new or NULL, old or NULL): setitimer(ITIMER_REAL), and getitimer with new NULL; struct itimerval's
+#define SYS_CPU_TIME    124 // cpu_time(who): nanoseconds on a cpu; who 0: this process, -1: the children it waited for
+#define SYS_PPOLL       125 // ppoll(fds, n, timeout ms, mask): poll with these signals blocked (bit n: signal n) while it waits
+#define SYS_MSYNC       126 // msync(addr, len): what was written to a file shared in memory is in the file when this returns
+#define SYS_SIGALTSTACK 127 // sigaltstack(const stack_t *new or NULL, stack_t *old or NULL): Linux's struct, one a thread
+#define SYS_SIGWAIT     128 // sigwait(set, ns): takes a pending signal of set (bit n: signal n), blocked or not; waits ns at most, -1: for ever
+#define SYS_TIMERFD     129 // timerfd(clock, flags: SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC) -> fd that polls readable when it ran out; 129 to 131 as Linux's
+#define SYS_TIMERFD_SET 130 // timerfd_set(fd, flags (1: a point in time), const struct itimerspec *new, struct itimerspec *old or NULL)
+#define SYS_TIMERFD_GET 131 // timerfd_get(fd, struct itimerspec *left)
+#define SYS_STATFS      122 // statfs(path or NULL, fd, int64_t out[16]): Linux's struct statfs, how full the file system is
 #define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
@@ -177,6 +203,10 @@
 #define SYS_BLKFLSBUF    0x1261
 #define SYS_BLKSSZGET    0x1268     // uint32_t *: bytes per sector
 #define SYS_BLKGETSIZE64 0x80081272 // uint64_t *: bytes
+#define SYS_CRYPT_OPEN   0x40405600 // const uint8_t [64], the volume key, on an encrypted partition: /dev/NAMEc is its plain text (M36g; root)
+#define SYS_CRYPT_CLOSE  0x5601     // it is gone again; -EBUSY while mounted
+#define SYS_MIRROR       0x40145603 // const struct sys_mirror *, on a disk or partition: RAID 1 (M51c; root)
+#define SYS_DISK_HEALTH  0x80805602 // struct sys_disk_health * on a disk: what it says of itself (S.M.A.R.T.); root, -ENOTTY if it says nothing
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise
 #define SYS_TCGETS      0x5401     // struct sys_termios *
@@ -192,6 +222,7 @@
 #define SYS_TIOCSCTTY   0x540E     // a value: the caller (a session leader) takes it as controlling terminal; 1: from another session (root)
 #define SYS_TIOCGPGRP   0x540F     // int32_t *: the foreground process group (gets Ctrl-C)
 #define SYS_TIOCSPGRP   0x5410     // int32_t *: only on the caller's controlling terminal
+#define SYS_TAP_NET    0x5480     // on /dev/tap (M56): -> N of its network 10.77.N.0/24
 #define SYS_TIOCGWINSZ  0x5413     // struct sys_winsize *
 #define SYS_TIOCSWINSZ  0x5414     // struct sys_winsize *; the foreground group gets SIGWINCH if it changed
 #define SYS_FIONREAD    0x541B     // int32_t *: bytes ready to read
@@ -295,6 +326,7 @@
 #define EINVAL  22
 #define EMFILE  24
 #define ENOTTY  25
+#define ETXTBSY 26
 #define EFBIG   27
 #define ENOSPC  28
 #define EROFS   30
@@ -304,6 +336,7 @@
 #define ENAMETOOLONG 36
 #define ENOSYS  38
 #define ERANGE  34
+#define ENODATA 61
 #define ENOTEMPTY 39
 #define ELOOP   40
 #define ENOTSOCK 88
@@ -367,11 +400,16 @@
 #define O_EXCL      0x80
 #define O_TRUNC     0x200
 #define O_APPEND    0x400
-#define O_DIRECTORY 0x10000
 #define O_NOCTTY    0x100
 #define O_NONBLOCK  0x800
 #define O_CLOEXEC   0x80000
-#define O_NOFOLLOW  0x20000 // -ELOOP if the last name is a symlink
+#ifdef __aarch64__ // Linux has other values there
+#define O_DIRECTORY 0x4000
+#define O_NOFOLLOW  0x8000 // -ELOOP if the last name is a symlink
+#else
+#define O_DIRECTORY 0x10000
+#define O_NOFOLLOW  0x20000
+#endif
 #define F_DUPFD 0
 #define F_GETFD 1
 #define F_SETFD 2
@@ -424,6 +462,29 @@
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
+enum { SYS_MIRROR_CREATE = 1, // this disk and `name` become a mirror, their contents are lost; returns N of /dev/mdN
+       SYS_MIRROR_START,      // on any disk: starts what is stopped and complete
+       SYS_MIRROR_ADD,        // on mdN: `name` gets a copy in the place of the lost one
+       SYS_MIRROR_REMOVE,     // on mdN: goes on without `name`
+       SYS_MIRROR_STOP };     // on mdN: -EBUSY while mounted
+struct sys_mirror {
+    uint32_t op;
+    char name[16]; // "vdb1"
+};
+
+struct sys_disk_health { // SYS_DISK_HEALTH, 128 bytes. All ones (-1): the disk doesn't say
+    char model[41], serial[21];
+    uint8_t failing;        // 1: the disk expects to fail, copy what is on it
+    uint8_t wear;           // per cent of a solid state disk's life used
+    int32_t celsius;
+    uint32_t pad;
+    uint64_t hours;         // switched on
+    uint64_t bad_sectors;   // replaced or waiting for it (NVMe: errors of the medium)
+    uint64_t written_mib;
+    uint64_t reserved[4];
+};
+struct sys_paths { uint32_t nclosed, nread, nopen, pad; const char *path[32]; }; // SYS_PATHS
+struct sys_efivar { char name[64]; uint8_t guid[16]; uint32_t attrs, size; uint64_t data; }; // SYS_EFIVAR
 // SYS_FILTER's allow-list. exit, thread_exit and sigreturn are always allowed
 struct sys_filter {
     uint64_t allow[2];          // bit n: system call n allowed
@@ -532,8 +593,12 @@ struct sys_pollfd {
     int16_t events, revents;
 };
 
-// Linux's struct epoll_event on x86_64 (packed): events are SYS_POLLIN, SYS_POLLOUT, SYS_POLLERR and SYS_POLLHUP
+// Linux's struct epoll_event (packed on x86_64 only): events are SYS_POLLIN, SYS_POLLOUT, SYS_POLLERR and SYS_POLLHUP
+#ifdef __x86_64__
 struct __attribute__((packed)) sys_epoll_event {
+#else
+struct sys_epoll_event {
+#endif
     uint32_t events;
     uint64_t data;
 };
@@ -575,6 +640,27 @@ struct sys_flock {
     int32_t pad1;
 };
 
+#ifdef __aarch64__
+// What a SA_SIGINFO handler's third argument points at: Linux's (and mlibc's) ucontext_t. sigreturn takes it back from here.
+struct sys_ucontext {
+    uint64_t flags, link;
+    uint64_t stack_sp;
+    int32_t stack_flags, pad0;
+    uint64_t stack_size;
+    uint64_t sigmask[16]; // only the first word counts
+    uint64_t pad1;
+    uint64_t fault_address, regs[31], sp, pc, pstate; // the machine context, 16-byte aligned
+    uint64_t pad2;
+    uint32_t fp_magic, fp_size, fpsr, fpcr; // Linux's struct fpsimd_context
+    uint64_t vregs[64];
+    uint8_t end[4096 - 528]; // zeros: no further contexts
+};
+
+// Linux's struct user_pt_regs
+struct sys_user_regs {
+    uint64_t regs[31], sp, pc, pstate;
+};
+#else
 // What a SA_SIGINFO handler's third argument points at: Linux's (and mlibc's) ucontext_t on x86_64.
 // The handler may change gregs and sigmask; sigreturn takes them from here.
 struct sys_ucontext {
@@ -595,6 +681,7 @@ struct sys_user_regs {
     uint64_t r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8, rax, rcx, rdx, rsi, rdi, orig_rax, rip, cs, eflags, rsp, ss;
     uint64_t fs_base, gs_base, ds, es, fs, gs;
 };
+#endif
 
 #ifndef VELOS_LIBC
 void syscall_init(void); // kernel only

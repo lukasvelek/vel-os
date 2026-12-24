@@ -1,6 +1,8 @@
 // vpart (M59a): lists and changes the partitions of a disk (GPT). Root only, as /dev/vda is.
 #include <sys/wait.h>
 #include "gpt.h"
+#define VELOS_LIBC
+#include <velos/syscall.h>
 
 static int fail(const char *what)
 {
@@ -43,6 +45,104 @@ static int list(const char *dev)
     return 0;
 }
 
+// what is on a partition, by its first bytes: "ext4", "ext2", "fat", "exfat", "ntfs", "encrypted", "swap" or "-"
+static const char *contents(const char *part)
+{
+    uint8_t b[4096] = { 0 };
+    int fd = open(part, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 || pread(fd, b, sizeof(b), 0) != sizeof(b))
+        b[0] = 0;
+    if (fd >= 0)
+        close(fd);
+    return memcmp(b, "VELCRYPT", 8) == 0 ? "encrypted" : b[1080] == 0x53 && b[1081] == 0xEF ? (b[1116] & 4) || (b[1120] & 0x40) ? "ext4" : "ext2"
+         : memcmp(b + 3, "EXFAT   ", 8) == 0 ? "exfat" : memcmp(b + 3, "NTFS    ", 8) == 0 ? "ntfs"
+         : memcmp(b + 82, "FAT32", 5) == 0 || memcmp(b + 54, "FAT1", 4) == 0 ? "fat" : memcmp(b + 4086, "SWAPSPACE2", 10) == 0 ? "swap" : "-";
+}
+
+static void mount_point(const char *dev, char *out, size_t size) // "-": not mounted
+{
+    char line[512], source[64], where[400];
+    FILE *f = fopen("/proc/mounts", "re");
+    snprintf(out, size, "-");
+    while (f != NULL && fgets(line, sizeof(line), f) != NULL)
+        if (sscanf(line, "%63s %399s", source, where) == 2 && strcmp(source, dev + 5) == 0)
+            snprintf(out, size, "%s", where);
+    if (f != NULL)
+        fclose(f);
+}
+
+// vpart raw, for Disk utility: everything in one go, a line each, sizes in bytes
+//   disk DEVICE BYTES gpt|none        part DEVICE NUMBER START BYTES TYPE CONTENTS MOUNTED-ON|- NAME
+//   plain DEVICE CONTENTS MOUNTED-ON|-   (the encrypted partition before it is unlocked)       free START BYTES
+static int raw(void)
+{
+    static struct gpt g;
+    char disks[32][64];
+    int n = gpt_disks(disks, 32);
+    for (int i = 0; i < n; i++)
+    {
+        if (strncmp(disks[i], "/dev/ram", 8) == 0 || !gpt_open(&g, disks[i]))
+            continue;
+        bool table = gpt_load(&g);
+        printf("disk %s %llu %s\n", disks[i], (unsigned long long)(g.sectors * g.ss), table ? "gpt" : "none");
+        for (int k = 0; k < GPT_PARTS && table; k++)
+        {
+            const struct gpt_part *p = &g.part[k];
+            char dev[80], name[37] = "", where[400];
+            const char *type = "other";
+            struct stat st;
+            if (!gpt_used(p))
+                continue;
+            for (int c = 0; c < 36 && p->name[c] != 0; c++)
+                name[c] = p->name[c] < 128 && p->name[c] >= 32 ? (char)p->name[c] : '?';
+            for (unsigned t = 0; t < GPT_NTYPES; t++)
+                if (memcmp(gpt_types[t].guid, p->type, 16) == 0)
+                    type = gpt_types[t].name;
+            gpt_part_dev(disks[i], k + 1, dev, sizeof(dev));
+            mount_point(dev, where, sizeof(where));
+            printf("part %s %d %llu %llu %s %s %s %s\n", dev, k + 1, (unsigned long long)(p->first * g.ss),
+                   (unsigned long long)((p->last - p->first + 1) * g.ss), type, contents(dev), where, name);
+            strcat(dev, "c");
+            if (stat(dev, &st) == 0)
+            {
+                mount_point(dev, where, sizeof(where));
+                printf("plain %s %s %s\n", dev, contents(dev), where);
+            }
+        }
+        uint64_t first, last;
+        for (uint64_t from = 0; table && gpt_free_run(&g, from, &first, &last); from = last + 1)
+            printf("free %llu %llu\n", (unsigned long long)(first * g.ss), (unsigned long long)((last - first + 1) * g.ss));
+        close(g.fd);
+    }
+    return 0;
+}
+
+// what the disk says of itself (S.M.A.R.T.). Exit status 0: well, 3: it expects to fail
+static int health(const char *dev)
+{
+    struct sys_disk_health h;
+    int fd = open(dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 || ioctl(fd, SYS_DISK_HEALTH, &h) < 0)
+    {
+        fprintf(stderr, "vpart: %s: %s\n", dev, errno == ENOTTY ? "this disk says nothing about its health" : strerror(errno));
+        return 1;
+    }
+    close(fd);
+    printf("%s  %s\n", h.model, h.serial);
+    printf("Health: %s\n", h.failing ? "FAILING: copy what is on it to another disk now" : "good");
+    if (h.celsius != -1)
+        printf("Temperature: %d C\n", h.celsius);
+    if (h.hours != UINT64_MAX)
+        printf("Switched on: %llu hours\n", (unsigned long long)h.hours);
+    if (h.bad_sectors != UINT64_MAX)
+        printf("Bad sectors or errors: %llu\n", (unsigned long long)h.bad_sectors);
+    if (h.wear != 0xFF)
+        printf("Worn: %u %%\n", h.wear);
+    if (h.written_mib != UINT64_MAX)
+        printf("Written: %llu GiB\n", (unsigned long long)(h.written_mib >> 10));
+    return h.failing ? 3 : 0;
+}
+
 static int run(const char *a, const char *b, const char *c, const char *d)
 {
     pid_t pid = fork();
@@ -60,6 +160,7 @@ static int run(const char *a, const char *b, const char *c, const char *d)
 static int usage(void)
 {
     fprintf(stderr, "usage: vpart list [DISK]\n"
+                    "       vpart health DISK              its own report: temperature, bad sectors, whether it is failing\n"
                     "       vpart new DISK --yes           an empty partition table; everything on the disk is lost\n"
                     "       vpart add DISK SIZE TYPE [NAME]  SIZE: 512M, 20G or max; TYPE: efi, linux, swap, data\n"
                     "       vpart delete DISK N --yes      what is on partition N is lost\n"
@@ -82,6 +183,10 @@ int main(int argc, char **argv)
             r |= list(disks[i]);
         return r;
     }
+    if (strcmp(cmd, "raw") == 0 && argc == 2)
+        return raw();
+    if (strcmp(cmd, "health") == 0 && argc == 3)
+        return health(argv[2]);
     if (argc < 4)
         return usage();
 

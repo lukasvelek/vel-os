@@ -1,10 +1,10 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/pic.h"
+#include "drivers/acpi.h"
+#include "arch/apic.h"
+#include "arch/cpu.h"
+#include "arch/trap.h"
+#include "arch/pic.h"
 #include "core/kprintf.h"
 #include "core/spinlock.h"
 #include "lib/string.h"
@@ -151,7 +151,7 @@ static struct ioapic *ioapic_for(uint32_t gsi)
     panic("no IOAPIC handles GSI %u", gsi);
 }
 
-void apic_init(void)
+void irqchip_init(void)
 {
     pic_disable();
     struct madt *madt = (struct madt *)acpi_find("APIC");
@@ -192,7 +192,7 @@ static void send_icr(uint32_t dest_lapic_id, uint32_t low)
 {
     uint64_t flags = irq_save();               // an interrupt on this cpu must not send between the two writes
     while (lapic_read(LAPIC_ICR_LOW) & ICR_PENDING)
-        __builtin_ia32_pause();
+        cpu_relax();
     lapic_write(LAPIC_ICR_HIGH, dest_lapic_id << 24);
     lapic_write(LAPIC_ICR_LOW, low);           // writing the low half sends it
     irq_restore(flags);
@@ -225,7 +225,7 @@ static uint32_t calibrate_lapic_timer(void)
     outb(0x61, gate | 0x01);
 
     while (!(inb(0x61) & 0x20))               // channel 2 output goes high when it reaches 0
-        __builtin_ia32_pause();
+        cpu_relax();
 
     uint32_t elapsed = UINT32_MAX - lapic_read(LAPIC_TIMER_CURRENT);
     lapic_write(LAPIC_TIMER_INITIAL, 0);      // stop
@@ -239,7 +239,7 @@ void lapic_timer_start(uint32_t hz)
         lapic_ticks_per_second = calibrate_lapic_timer();
 
     lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
-    lapic_write(LAPIC_LVT_TIMER, LVT_TIMER_PERIODIC | (IRQ_BASE + IRQ_LAPIC_TIMER));
+    lapic_write(LAPIC_LVT_TIMER, LVT_TIMER_PERIODIC | (IRQ_BASE + IRQ_TIMER));
     lapic_write(LAPIC_TIMER_INITIAL, lapic_ticks_per_second / hz);
 }
 
@@ -249,7 +249,7 @@ void lapic_timer_oneshot_start(bool tsc_deadline)
         lapic_ticks_per_second = calibrate_lapic_timer();
 
     lapic_write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_16);
-    lapic_write(LAPIC_LVT_TIMER, (tsc_deadline ? LVT_TIMER_TSC_DEADLINE : 0) | (IRQ_BASE + IRQ_LAPIC_TIMER));
+    lapic_write(LAPIC_LVT_TIMER, (tsc_deadline ? LVT_TIMER_TSC_DEADLINE : 0) | (IRQ_BASE + IRQ_TIMER));
     __asm__ volatile ("mfence" : : : "memory"); // the SDM: the mode change before any deadline write
 }
 
@@ -293,7 +293,7 @@ void ioapic_route(int isa_irq)
     ioapic_route_gsi(gsi, low);
 }
 
-bool ioapic_route_pci(uint32_t gsi, int irq, bool level, bool active_low)
+bool irq_route_pci(uint32_t gsi, int irq, bool level, bool active_low)
 {
     bool found = false;
     for (int i = 0; i < ioapic_count; i++)
@@ -325,8 +325,9 @@ static void ioapic_route_gsi(uint32_t gsi, uint32_t low)
     spin_unlock_irqrestore(&ioapic_lock, flags);
 }
 
-void apic_msi_message(int irq, uint64_t *addr, uint32_t *data)
+void irq_msi_message(uint32_t rid, int irq, uint64_t *addr, uint32_t *data)
 {
+    (void)rid; // the message alone says it all
     *addr = 0xFEE00000 | (uint64_t)dest_of(IRQ_BASE + irq) << 12; // fixed delivery to one cpu
     *data = IRQ_BASE + irq;                            // edge triggered
 }
@@ -337,7 +338,7 @@ void apic_msi_message(int irq, uint64_t *addr, uint32_t *data)
 void apic_spread_irqs(const uint32_t *ids, uint32_t n)
 {
     for (int irq = 0; irq < IRQ_COUNT; irq++)
-        if (irq != IRQ_LAPIC_TIMER)
+        if (irq != IRQ_TIMER)
             irq_dest[irq] = ids[irq % n] + 1;
     uint64_t flags = spin_lock_irqsave(&ioapic_lock);
     for (int i = 0; i < ioapic_count; i++)

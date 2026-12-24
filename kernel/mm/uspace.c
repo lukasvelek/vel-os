@@ -8,7 +8,7 @@
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/syscall.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/cpu.h"
 #include "fs/pcache.h"
 #include "fs/tmpfs.h"
 #include "fs/vfs.h"
@@ -66,7 +66,8 @@ static int add_area(struct uspace *us, uint64_t start, uint64_t end, uint32_t pr
     while (*link != NULL && (*link)->end <= start)
     {
         struct vm_area *a = *link;
-        if (a->end == start && a->prot == prot && a->file == NULL && file == NULL && !a->shared && !shared)
+        if (a->end == start && a->prot == prot && a->file == NULL && file == NULL && !a->shared && !shared
+            && a->locked == us->lock_future)
         {
             a->end = end;
             return 0;
@@ -78,7 +79,7 @@ static int add_area(struct uspace *us, uint64_t start, uint64_t end, uint32_t pr
         return -ENOMEM;
     struct vm_area *a = kmalloc(sizeof(*a));
     *a = (struct vm_area){ .start = start, .end = end, .prot = prot, .file = file, .offset = offset,
-                           .shared = shared, .next = *link };
+                           .shared = shared, .locked = us->lock_future, .next = *link };
     file_hold(a);
     *link = a;
     us->count++;
@@ -184,7 +185,7 @@ void uspace_free(struct uspace *us)
 void uspace_copy(struct uspace *dst, struct uspace *src)
 {
     mutex_lock(&src->lock);
-    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_bottom = src->mmap_bottom, .mmap_top = src->mmap_top, .compat = src->compat,
+    *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_bottom = src->mmap_bottom, .mmap_top = src->mmap_top, .compat = src->compat, .start_sp = src->start_sp,
                             .count = src->count, .resident = src->resident, .linux_abi = src->linux_abi, .max = { src->max[0], src->max[1] } };
     memcpy(dst->exe, src->exe, sizeof(dst->exe));
     struct vm_area **link = &dst->areas;
@@ -192,6 +193,7 @@ void uspace_copy(struct uspace *dst, struct uspace *src)
     {
         *link = kmalloc(sizeof(**link));
         **link = *a;
+        (*link)->locked = false;
         file_hold(*link);
         link = &(*link)->next;
     }
@@ -578,6 +580,82 @@ int64_t uspace_mprotect(struct uspace *us, uint64_t addr, uint64_t len, uint64_t
     int64_t r = mprotect_locked(us, addr, len, prot);
     mutex_unlock(&us->lock);
     return r;
+}
+
+// under us->lock: marks [addr, end), all of it mapped, and counts against the limit
+static int64_t set_locked(struct uspace *us, uint64_t addr, uint64_t end, bool on, uint64_t limit)
+{
+    uint64_t covered = addr, locked = 0;
+    for (struct vm_area *a = us->areas; a != NULL; a = a->next)
+    {
+        if (a->start <= covered && a->end > covered)
+            covered = a->end;
+        uint64_t from = a->start > addr ? a->start : addr, to = a->end < end ? a->end : end;
+        uint64_t inside = from < to ? to - from : 0;
+        locked += a->locked ? a->end - a->start : inside;
+    }
+    if (covered < end || (on && locked > limit) || split_at(us, addr) < 0 || split_at(us, end) < 0)
+        return -ENOMEM;
+    for (struct vm_area *a = us->areas; a != NULL && a->start < end; a = a->next)
+        if (a->start >= addr)
+            a->locked = on;
+    return 0;
+}
+
+// faults in what [addr, end) is allowed to have; writable private pages get their own copy now
+static int64_t populate(struct uspace *us, uint64_t addr, uint64_t end)
+{
+    for (uint64_t va = addr; va < end; va += PAGE_SIZE)
+    {
+        mutex_lock(&us->lock);
+        struct vm_area *a = us->areas;
+        while (a != NULL && a->end <= va)
+            a = a->next;
+        uint64_t next = a == NULL ? end : a->start;
+        bool read = a != NULL && (a->prot & PROT_READ), write = read && (a->prot & PROT_WRITE);
+        uint64_t area_end = a != NULL ? a->end : end;
+        mutex_unlock(&us->lock);
+        if (next > va)
+            va = next - PAGE_SIZE; // a hole (another thread's munmap, or between mlockall's areas)
+        else if (!read)
+            va = area_end - PAGE_SIZE;
+        else if (uspace_fault(us, va, write, false) != FAULT_OK)
+            return -ENOMEM;
+    }
+    return 0;
+}
+
+int64_t uspace_mlock(struct uspace *us, uint64_t addr, uint64_t len, bool on, uint64_t limit)
+{
+    if (addr >= USER_LIMIT || len > USER_LIMIT - addr)
+        return len == 0 ? 0 : -ENOMEM;
+    uint64_t start = ALIGN_DOWN(addr, PAGE_SIZE), end = ALIGN_UP(addr + len, PAGE_SIZE);
+    if (len == 0)
+        return 0;
+    mutex_lock(&us->lock);
+    int64_t err = set_locked(us, start, end, on, limit);
+    mutex_unlock(&us->lock);
+    return err < 0 || !on ? err : populate(us, start, end);
+}
+
+int64_t uspace_mlockall(struct uspace *us, uint64_t flags, uint64_t limit)
+{
+    if (flags > 3)
+        return -EINVAL;
+    mutex_lock(&us->lock);
+    uint64_t total = 0, end = 0;
+    for (struct vm_area *a = us->areas; a != NULL; a = a->next)
+        total += a->end - a->start, end = a->end;
+    if ((flags & 1) && total > limit)
+    {
+        mutex_unlock(&us->lock);
+        return -ENOMEM;
+    }
+    us->lock_future = (flags & 2) != 0; // shortcut: future areas are not counted against the limit; when users share a machine that swaps
+    for (struct vm_area *a = us->areas; a != NULL && (flags == 0 || (flags & 1)); a = a->next)
+        a->locked = flags != 0;
+    mutex_unlock(&us->lock);
+    return flags & 1 ? populate(us, 0, end) : 0;
 }
 
 static uint64_t brk_locked(struct uspace *us, uint64_t addr)

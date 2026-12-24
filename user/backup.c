@@ -5,7 +5,7 @@
 //   backup restore DEST PATH [SNAP] puts PATH (under $HOME) back from SNAP, or from the newest snapshot that has it
 // Run by a user vsvc timer: ~/.config/vsvc/backup with command=/bin/backup /mnt/disk and every=1h.
 // BACKUP_NOW=seconds stands in for the clock (make test).
-// shortcut: restore is a command, not the file manager's; and no setup window for the disk and timer yet
+// The file manager shows the snapshots and puts things back (Actions). shortcut: no setup window for the disk and timer yet
 #define _DEFAULT_SOURCE
 #include <dirent.h>
 #include <fcntl.h>

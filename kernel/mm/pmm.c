@@ -114,6 +114,27 @@ uint64_t pmm_alloc(void)
     panic("pmm: out of physical memory");
 }
 
+uint64_t pmm_alloc_run(uint64_t pages)
+{
+    uint64_t flags = spin_lock_irqsave(&pmm_lock), start = 0, found = 0;
+    for (uint64_t page = 0; page < total_pages && found < pages; page++)
+        if (is_used(page))
+            found = 0;
+        else if (found++ == 0)
+            start = page;
+    if (found == pages)
+        for (uint64_t page = start; page < start + pages; page++, free_pages--)
+        {
+            set_used(page);
+            refs[page] = 1;
+        }
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    if (found < pages)
+        return 0;
+    memset(PHYS_TO_VIRT(start * PAGE_SIZE), 0, pages * PAGE_SIZE);
+    return start * PAGE_SIZE;
+}
+
 void pmm_free(uint64_t phys)
 {
     uint64_t page = phys / PAGE_SIZE;

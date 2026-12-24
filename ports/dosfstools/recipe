@@ -5,7 +5,7 @@ url=https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4
 sha256=64926eebf90092dca21b14259a5301b7b98e7b1943e8a201c7d726084809b527
 
 build() {
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --without-udev --without-iconv"
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --without-udev --without-iconv"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
 	make -C src -j$JOBS mkfs.fat fsck.fat
 	mkdir -p $DESTDIR/usr/bin

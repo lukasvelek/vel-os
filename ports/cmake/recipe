@@ -19,7 +19,7 @@ build() {
 	# UV_VELOS in C and C++ alike: it adds fields to uv_loop_t, which C++ allocates and C clears
 	cc=$(command -v velos-cc)
 	grep -qsx "CMAKE_C_COMPILER:[A-Z]*=$cc" CMakeCache.txt || rm -f CMakeCache.txt
-	cmake -S $tree -B . -G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DVELOS=ON \
+	cmake -S $tree -B . -G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${VELOS_ARCH:-x86_64} -DVELOS=ON \
 		-DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=$cc -DCMAKE_CXX_COMPILER="$(command -v velos-c++)" \
 		-DCMAKE_C_FLAGS="-D_DEFAULT_SOURCE -DUV_VELOS -include grp.h -I$ports/include" -DCMAKE_INSTALL_PREFIX=/usr \
 		-DCMAKE_CXX_FLAGS="-D_DEFAULT_SOURCE -DUV_VELOS -I$ports/include -I$ports/../../llvm/recipe/include" \

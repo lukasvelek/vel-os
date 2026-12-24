@@ -5,7 +5,7 @@ url=https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz
 sha256=3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8
 
 build() {
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --disable-nls"
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --disable-shared --enable-static --disable-nls"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
 	make -j$JOBS -C libcharset
 	cp libcharset/include/localcharset.h lib/

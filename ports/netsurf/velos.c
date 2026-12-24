@@ -180,7 +180,7 @@ static int velos_finalise(nsfb_t *nsfb)
 
 static bool velos_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 {
-    struct pollfd p = { .fd = WM_FD_EVENTS, .events = POLLIN };
+    struct pollfd p = { .fd = wm_first().events, .events = POLLIN }; /* wm.h: not always the ones it started with */
     struct wm_event e;
 
     if (qhead == qtail && dirty0 < dirty1) {

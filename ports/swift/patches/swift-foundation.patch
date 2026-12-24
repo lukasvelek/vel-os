@@ -1,0 +1,13 @@
+--- a/Sources/FoundationEssentials/FileManager/FileOperations+Enumeration.swift
++++ b/Sources/FoundationEssentials/FileManager/FileOperations+Enumeration.swift
+@@ -333,7 +333,9 @@
+ struct _POSIXDirectoryContentsSequence: Sequence {
+     #if canImport(Darwin)
+     typealias DirectoryEntryPtr = UnsafeMutablePointer<DIR>
+-    #elseif canImport(Android) || canImport(Glibc) || canImport(Musl) || os(WASI)
++    #elseif canImport(Musl) // mlibc shows what a DIR is
++    typealias DirectoryEntryPtr = UnsafeMutablePointer<DIR>
++    #elseif canImport(Android) || canImport(Glibc) || os(WASI)
+     typealias DirectoryEntryPtr = OpaquePointer
+     #endif
+     

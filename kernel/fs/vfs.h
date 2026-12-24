@@ -29,6 +29,15 @@ bool vfs_linux_shared(const char *path); // but these are the system's, whatever
 
 struct vnode;
 
+// M54c: what a process may not find (SYS_PATHS). The vnodes keep a reference, so none of their inode numbers is used again
+#define PATHS_CLOSED 32
+#define PATHS_OPEN   256 // the first nread of them can't be changed
+struct pathrules { uint32_t nclosed, nread, nopen; struct vnode *closed[PATHS_CLOSED], *open[PATHS_OPEN]; };
+struct pathrules *pathrules_copy(const struct pathrules *r); // NULL for NULL
+void pathrules_free(struct pathrules *r);
+bool vfs_changeable(const char *path); // false: the running process may only look at what is there (or not even that)
+int pathrules_add(struct pathrules *r, struct vnode *v); // to open; takes a reference of its own. -ENOSPC
+
 struct vfs_dirent {
     char name[VFS_NAME_MAX + 1];
     uint32_t type;
@@ -39,6 +48,7 @@ struct vfs_dirent {
 // leaves the write half NULL and the VFS returns -EROFS. Errors are -errno.
 struct vfs_space { uint64_t block, blocks, free, files, files_free; }; // block: bytes
 
+struct block_dev;
 struct vnode_ops {
     // bytes read, 0 at or past the end
     int64_t (*read)(struct vnode *node, uint64_t offset, void *buf, uint64_t len);
@@ -83,6 +93,14 @@ struct vnode_ops {
     int64_t (*readlink)(struct vnode *node, char *buf, uint64_t size);
     // statfs (M50b): the size of the filesystem node is on. NULL: it has none (devfs, /proc)
     void (*space)(struct vnode *node, struct vfs_space *out);
+    // extended attributes (M54b), names with their namespace ("user.x"). get and list: the length, copied to buf if size is
+    // enough (-ERANGE) and not 0; list gives names, each with its NUL. set: value buf (flags XATTR_CREATE 1, XATTR_REPLACE 2),
+    // remove (buf NULL). -ENODATA: there is none, -ENOSPC. NULL: the filesystem has none (-EOPNOTSUPP)
+    int64_t (*getxattr)(struct vnode *node, const char *name, void *buf, uint64_t size); // name NULL: list
+    int64_t (*setxattr)(struct vnode *node, const char *name, const void *buf, uint64_t size, uint32_t flags);
+    // a swap file (M65): *dev and the sector there of each of the file's first count pages, which nobody may write to or
+    // free until it is called with dev NULL. -EINVAL: a hole, or a page in pieces. NULL: no swap files here
+    int64_t (*swap_file)(struct vnode *node, struct block_dev **dev, uint64_t *sectors, uint64_t count);
 };
 
 struct vnode {
@@ -139,7 +157,13 @@ int vfs_rename(const char *old_path, const char *new_path); // both canonical (v
 int vfs_create(const char *path, uint32_t type, uint32_t mode, struct vnode **out);
 int vfs_unlink(const char *path, bool dir); // dir: rmdir, otherwise unlink
 int vfs_chmod(const char *path, uint32_t mode); // the owner or root
-int vfs_chown(const char *path, uint32_t uid, uint32_t gid); // root only; UINT32_MAX keeps that id
+// with the caller's permissions: user. attributes as the file's contents are, trusted. and security. only root's to set.
+// For the ops' name, buf, size and flags, kernel memory; path only for inotify, or NULL
+int64_t vfs_getxattr(struct vnode *v, const char *name, void *buf, uint64_t size);
+int64_t vfs_setxattr(struct vnode *v, const char *path, const char *name, const void *buf, uint64_t size, uint32_t flags);
+#define XATTR_NAME_MAX 255
+#define XATTR_SIZE_MAX 65536
+int vfs_chown(const char *path, uint32_t uid, uint32_t gid); // UINT32_MAX keeps that id; who is not root: only their file's group, to one of theirs
 int vfs_utimens(const char *path, int64_t atime, int64_t mtime); // owner or root; SYS_UTIME_NOW, SYS_UTIME_OMIT (M37f)
 
 int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len);

@@ -133,12 +133,12 @@ static inline int background_item_is_new(const char *name)
     return 1;
 }
 
-// M54c: the apps whose use of the network the user took back: ~/.config/vel/no-network, an id a line, read by velrun.
-// shortcut: an app may write files in the home folder, this one too, until bundles have file permissions
-static inline int app_network(const char *id, int set) // set: 1 allow, 0 take back, -1 only ask; -> whether it is allowed
+// M54c: the apps a permission ("network", "files") was taken back from: ~/.config/vel/no-PERMISSION, an id a line, read by velrun.
+static inline int app_allowed(const char *permission, const char *id, int set) // set: 1 allow, 0 take back, -1 only ask; -> whether it is allowed
 {
-    char path[256], tmp[264], line[80];
-    if (session_path(path, sizeof(path), ".config/vel/no-network") == NULL)
+    char path[256], tmp[264], line[80], rest[64];
+    snprintf(rest, sizeof(rest), ".config/vel/no-%s", permission);
+    if (session_path(path, sizeof(path), rest) == NULL)
         return 1;
     snprintf(tmp, sizeof(tmp), "%s.new", path);
     int denied = 0;

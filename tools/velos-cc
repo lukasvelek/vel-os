@@ -5,6 +5,7 @@
 # VELOS_SYSROOT is mlibc's sysroot (the Makefile's build/sysroot); C++ also needs VELOS_CXX_ROOT,
 # where libc++ is installed (its include/c++/v1 and lib).
 root=${VELOS_SYSROOT:?velos-cc: set VELOS_SYSROOT}
+arch=${VELOS_ARCH:-x86_64} # aarch64 (M44) also needs VELOS_BUILTINS, compiler-rt's archive for it
 
 link=1 program=1
 for a; do
@@ -14,8 +15,9 @@ for a; do
 	esac
 done
 
-# x86_64-linux-musl for the driver's unix defaults (__unix__, PIE, how it links), then not Linux
-set -- --target=x86_64-linux-musl -U__linux__ -U__linux -Ulinux -U__gnu_linux__ \
+# <arch>-linux-musl for the driver's unix defaults (__unix__, PIE, how it links), then not Linux
+[ $arch != aarch64 ] || set -- -mno-outline-atomics -mno-omit-leaf-frame-pointer "$@"
+set -- --target=$arch-linux-musl -U__linux__ -U__linux -Ulinux -U__gnu_linux__ \
 	-nostdlibinc -isystem "$root/include" -fno-omit-frame-pointer "$@" # frame pointers: a crash report walks them (M62)
 case ${VELOS_CXX:-} in
 1)
@@ -27,5 +29,6 @@ case ${VELOS_CXX:-} in
 esac
 [ -z "$link" ] || set -- -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -nostartfiles -L"$root/lib" \
 	-Wl,--dynamic-linker=/lib/ld.so -Wl,-z,max-page-size=0x1000 "$@"
+[ -z "$link" ] || [ -z "${VELOS_BUILTINS:-}" ] || set -- "$@" -Wl,-s -nodefaultlibs -lc "$VELOS_BUILTINS"
 [ -z "$link" ] || [ -z "$program" ] || set -- "$root/lib/crt1.o" "$@"
 exec $cc "$@"

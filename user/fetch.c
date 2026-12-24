@@ -1,4 +1,5 @@
-// fetch URL: gets the page over HTTP/1.0 and writes its body to stdout. Exits 0 if the server answered 2xx.
+// fetch URL: gets the page over HTTP/1.0 and writes its body to stdout. Exits 0 if the server answered 2xx. A file it writes to is
+// marked as downloaded (user.xdg.origin.url).
 //   fetch http://host[:port]/path
 //   fetch https://host[:port]/path   TLS (Mbed TLS, M31a): the certificate must chain to a root in
 //                                    /etc/ssl/certs/ca-certificates.crt (or the file $FETCH_CA names), be valid now and
@@ -8,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
@@ -191,6 +194,9 @@ int main(int argc, char **argv)
         return 1;
     }
     body += 4;
+    struct stat st;
+    if (fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode)) // M54b: where the file is from, without a name and password or a query
+        fsetxattr(STDOUT_FILENO, "user.xdg.origin.url", url, strcspn(url, "?#@"), 0);
     write_all(STDOUT_FILENO, body, len - (body - buf));
     while ((got = conn_read(buf, sizeof(buf))) > 0)
         write_all(STDOUT_FILENO, buf, got);

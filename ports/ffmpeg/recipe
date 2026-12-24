@@ -1,0 +1,28 @@
+# FFmpeg 7.1 (LGPL parts): ffmpeg, ffprobe, and ffplay on the sdl2 port, the player; static libraries for others. No assembler
+# (it wants nasm), so large videos are slow.
+version=7.1.2-1
+desc="FFmpeg, audio and video tools and player"
+url=https://ffmpeg.org/releases/ffmpeg-7.1.2.tar.xz
+sha256=089bc60fb59d6aecc5d994ff530fd0dcb3ee39aa55867849a2bbc4e555f9c304
+
+build() {
+	r=$(cd $DESTDIR/../.. && pwd)
+	cat > pkg-config <<PC
+#!/bin/sh
+# what configure asks for sdl2 and zlib
+case "\$*" in
+*sdl2*) case "\$*" in *--cflags*) echo "-I$r/sdl2/root/usr/include/SDL2";; *--libs*) echo "-L$r/sdl2/root/usr/lib -lSDL2 -lm";; *--modversion*) echo 2.30.0;; esac ;;
+*--version*) echo 2.5 ;;
+*) exit 1 ;;
+esac
+PC
+	chmod +x pkg-config
+	args="--prefix=/usr --enable-cross-compile --target-os=none --arch=x86_64 --cc=velos-cc --ld=velos-cc --ar=ar --ranlib=ranlib --nm=nm
+		--strip=strip --pkg-config=$PWD/pkg-config --disable-x86asm --disable-inline-asm --disable-doc --disable-debug --enable-pic
+		--enable-pthreads --enable-ffplay --enable-sdl2 --enable-zlib --disable-vulkan --disable-iconv --disable-autodetect"
+	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args --extra-cflags="-D_GNU_SOURCE -w -I$r/zlib/root/usr/include" \
+		--extra-ldflags="-L$r/zlib/root/usr/lib" > configure.log && echo "$args" > configured; } || { tail -5 configure.log ffbuild/config.log; exit 1; }
+	make -j$JOBS > make.log 2>&1 || { grep -m20 "error" make.log; exit 1; }
+	make install DESTDIR=$DESTDIR > /dev/null
+	rm -rf $DESTDIR/usr/share/ffmpeg/examples
+}

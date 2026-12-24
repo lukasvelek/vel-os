@@ -7,11 +7,13 @@
 #include <QtCore/QFile>
 #include <QtCore/QMimeData>
 #include <QtCore/QSocketNotifier>
+#include <QtGui/QAccessible>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtGui/QWindow>
+#include <QtGui/qpa/qplatformaccessibility.h>
 #include <QtGui/qpa/qplatformbackingstore.h>
 #include <QtGui/qpa/qplatformclipboard.h>
 #include <QtGui/qpa/qplatformintegration.h>
@@ -27,6 +29,7 @@
 #include <unistd.h>
 
 extern "C" {
+#include <velos/reader.h>
 #include <velos/settings.h>
 #include <velos/theme.h>
 #include <velos/wm.h>
@@ -75,6 +78,82 @@ static int qt_key(int code, const QString &text)
 }
 
 // ---- the screen ----
+// ---- the screen reader (M64) ----
+// Qt's widgets tell what they are through QAccessible; the reader hears it as it hears libvui's (vui_describe).
+// shortcut: the roles are in English; a catalogue in the Qt programs when one of ours is written with Qt
+static bool reader_typed; // this key's character was said: not the one the cursor moved to as well
+static bool reader_title; // the window's title was just said: its focus comes after, not instead
+
+class VelosAccessibility : public QPlatformAccessibility
+{
+public:
+    VelosAccessibility() { setActive(true); }
+    static QString describe(QAccessibleInterface *i)
+    {
+        const QAccessible::State s = i->state();
+        QString role, value = s.passwordEdit ? QString() : i->text(QAccessible::Value);
+        switch (i->role()) {
+        case QAccessible::Button: role = QStringLiteral("button"); break;
+        case QAccessible::CheckBox: role = QStringLiteral("switch"); break;
+        case QAccessible::RadioButton: role = QStringLiteral("choice"); break;
+        case QAccessible::EditableText: role = s.passwordEdit ? QStringLiteral("password field") : QStringLiteral("text field"); break;
+        case QAccessible::Slider: case QAccessible::SpinBox: case QAccessible::Dial: role = QStringLiteral("slider"); break;
+        case QAccessible::ComboBox: case QAccessible::List: case QAccessible::Tree: case QAccessible::Table: role = QStringLiteral("list"); break;
+        case QAccessible::PageTab: role = QStringLiteral("tab"); break;
+        case QAccessible::MenuItem: case QAccessible::ButtonMenu: role = QStringLiteral("menu"); break;
+        default: break;
+        }
+        if (s.checkable)
+            value = s.checked ? QStringLiteral("On") : QStringLiteral("Off");
+        QStringList parts { i->text(QAccessible::Name), role, value };
+        parts.removeAll(QString());
+        return parts.join(QStringLiteral(", "));
+    }
+    void notifyAccessibilityUpdate(QAccessibleEvent *e) override
+    {
+        QAccessibleInterface *i = e->accessibleInterface();
+        if (!i || !i->isValid() || (e->type() != QAccessible::Focus && !i->state().focused))
+            return;
+        const bool secret = i->state().passwordEdit, text = i->role() == QAccessible::EditableText;
+        QString say;
+        char how = READER_NOW;
+        switch (e->type()) {
+        case QAccessible::Focus:
+            say = describe(i);
+            how = reader_title ? READER_THEN : READER_NOW;
+            reader_title = false;
+            break;
+        case QAccessible::TextInserted:
+            say = secret ? QStringLiteral("star") : character(static_cast<QAccessibleTextInsertEvent *>(e)->textInserted());
+            reader_typed = true;
+            break;
+        case QAccessible::TextRemoved:
+            say = secret ? QStringLiteral("star") : character(static_cast<QAccessibleTextRemoveEvent *>(e)->textRemoved());
+            reader_typed = true;
+            break;
+        case QAccessible::TextCaretMoved:
+            if (QAccessibleTextInterface *t = i->textInterface(); t && !reader_typed) {
+                const int at = t->cursorPosition();
+                say = secret ? QStringLiteral("star") : character(at < t->characterCount() ? t->text(at, at + 1) : QString());
+            }
+            break;
+        case QAccessible::ValueChanged: case QAccessible::StateChanged:
+            if (!text)
+                say = describe(i);
+            break;
+        default: break;
+        }
+        if (!say.isEmpty())
+            reader_send(how, say.toUtf8().constData());
+    }
+
+private:
+    static QString character(const QString &s)
+    {
+        return s.isEmpty() ? QStringLiteral("empty") : s == QLatin1String(" ") ? QStringLiteral("space") : s == QLatin1String("\n") ? QStringLiteral("new line") : s;
+    }
+};
+
 class VelosScreen : public QPlatformScreen
 {
 public:
@@ -340,6 +419,8 @@ void VelosWindow::read_events()
         e.text[sizeof(e.text) - 1] = 0;
         switch (e.type) {
         case WM_KEY: {
+            if (e.b) // the screen reader (below): a key stops what it says
+                reader_send(READER_STOP, ""), reader_typed = false;
             QString text = e.c == 1 ? QString::fromUtf8(e.text) : QString();
             Qt::KeyboardModifier m = Qt::NoModifier;
             if (e.a == 29 || e.a == 97)
@@ -392,6 +473,8 @@ void VelosWindow::read_events()
             break;
         }
         case WM_FOCUS:
+            if (e.a && w->type() != Qt::Popup)
+                reader_send(READER_NOW, w->title().toUtf8().constData()), reader_title = true;
             if (w->type() != Qt::Popup)
                 QWindowSystemInterface::handleFocusWindowChanged(e.a ? w : nullptr, Qt::ActiveWindowFocusReason);
             if (!e.a)
@@ -539,11 +622,13 @@ public:
     QAbstractEventDispatcher *createEventDispatcher() const override { return createUnixEventDispatcher(); }
     QPlatformFontDatabase *fontDatabase() const override { return &fonts; }
     QPlatformClipboard *clipboard() const override { return &clip; }
+    QPlatformAccessibility *accessibility() const override { return &reader; }
     QStringList themeNames() const override { return { QStringLiteral("velos") }; }
     QPlatformTheme *createPlatformTheme(const QString &) const override { return new VelosTheme; }
     VelosScreen *screen;
     mutable QFreeTypeFontDatabase fonts;
     mutable VelosClipboard clip;
+    mutable VelosAccessibility reader;
 };
 
 class VelosIntegrationPlugin : public QPlatformIntegrationPlugin

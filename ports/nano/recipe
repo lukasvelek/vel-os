@@ -6,7 +6,7 @@ sha256=551b717b2e28f7e90f749323686a1b5bbbd84cfa1390604d854a3ca3778f111e
 
 build() {
 	nc=$DESTDIR/../../ncurses/root/usr
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-nls --disable-libmagic --disable-speller
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --disable-nls --disable-libmagic --disable-speller
 		--disable-browser --disable-mouse --disable-glibtest NCURSESW_CFLAGS=-I$nc/include NCURSESW_LIBS=-L$nc/lib\ -lncursesw
 		CPPFLAGS=-I$nc/include"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { eval $tree/configure $args && echo "$args" > configured; }

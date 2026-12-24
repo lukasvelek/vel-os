@@ -10,9 +10,11 @@
 // all physical memory is mapped at hhdm_offset (higher half direct map)
 extern uint64_t hhdm_offset;
 #define PHYS_TO_VIRT(phys) ((void *)((uint64_t)(phys) + hhdm_offset))
+#define DIRECT_TO_PHYS(virt) ((uint64_t)(virt) - hhdm_offset) // of an address PHYS_TO_VIRT gave
 
 void pmm_init(struct limine_memmap_response *memmap, uint64_t hhdm);
 uint64_t pmm_alloc(void); // zeroed, with a reference count of 1
+uint64_t pmm_alloc_run(uint64_t pages); // the same for pages next to each other; 0 if there are none. Early at boot: later memory is in pieces
 // For memory user programs ask for: 0 once free memory is down to a reserve kept for the
 // kernel (page tables, heap), so a greedy program fails instead of panicking the kernel.
 uint64_t pmm_alloc_user(void);

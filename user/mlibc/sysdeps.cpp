@@ -8,20 +8,25 @@
 #include <signal.h>
 #include <poll.h>
 #include <sys/select.h>
+#include <sched.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/shm.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/uio.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <termios.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
+#include <mlibc/tcb.hpp>
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "syscall.hpp"
 
 #ifndef TIOCGPGRP // termios.h defines these only for some option sets; Linux values
 #define TIOCGPGRP 0x540F
@@ -29,18 +34,6 @@
 #endif
 
 namespace {
-
-long syscall6(long n, long a = 0, long b = 0, long c = 0, long d = 0, long e = 0, long f = 0) {
-	long ret;
-	register long r10 asm("r10") = d;
-	register long r8 asm("r8") = e;
-	register long r9 asm("r9") = f;
-	asm volatile("syscall"
-		: "=a"(ret)
-		: "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
-		: "rcx", "r11", "memory");
-	return ret;
-}
 
 template<typename... Args>
 long sc(long n, Args... args) {
@@ -112,7 +105,13 @@ void Sysdeps<Exit>::operator()(int status) {
 }
 
 int Sysdeps<TcbSet>::operator()(void *pointer) {
+#ifdef __aarch64__
+	// variant 1 TLS: the thread pointer is 16 bytes before the variables, which follow the Tcb
+	asm volatile("msr tpidr_el0, %0" :: "r"((uintptr_t)pointer + sizeof(Tcb) - TP_TCB_OFFSET));
+	return 0;
+#else
 	return err(sc(SYS_SET_FS_BASE, pointer));
+#endif
 }
 
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
@@ -161,6 +160,22 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 
 int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
 	return err(sc(SYS_MPROTECT, pointer, size, prot));
+}
+
+int Sysdeps<Mlock>::operator()(const void *pointer, size_t size) {
+	return err(sc(SYS_MLOCK, pointer, size, 1));
+}
+
+int Sysdeps<Munlock>::operator()(const void *pointer, size_t size) {
+	return err(sc(SYS_MLOCK, pointer, size, 0));
+}
+
+int Sysdeps<Mlockall>::operator()(int flags) {
+	return flags == 0 ? EINVAL : err(sc(SYS_MLOCK, flags, 0, 2));
+}
+
+int Sysdeps<Munlockall>::operator()() {
+	return err(sc(SYS_MLOCK, 0, 0, 2));
 }
 
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
@@ -273,6 +288,51 @@ int Sysdeps<Fsync>::operator()(int fd) {
 	struct sys_stat st;
 	long r = sc(SYS_FSTAT, fd, &st);
 	return err(r < 0 ? r : sc(SYS_SYNC));
+}
+
+int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
+	long fd = sc(SYS_OPEN, path, O_WRONLY, 0);
+	if (fd < 0)
+		return (int)-fd;
+	int e = err(sc(SYS_FTRUNCATE, fd, length));
+	sc(SYS_CLOSE, fd);
+	return e;
+}
+
+int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *value, struct itimerval *old) {
+	return which != ITIMER_REAL ? EINVAL : err(sc(SYS_ITIMER, value, old)); // the others count processor time
+}
+
+int Sysdeps<GetItimer>::operator()(int which, struct itimerval *value) {
+	return which != ITIMER_REAL ? EINVAL : err(sc(SYS_ITIMER, nullptr, value));
+}
+
+void Sysdeps<Sync>::operator()() {
+	sc(SYS_SYNC);
+}
+
+static int space(const char *path, int fd, struct statvfs *out) {
+	int64_t s[16]; // Linux's struct statfs: type, block, blocks, free, free to users, files, files free, id, name's length, fragment, flags
+	if (long r = sc(SYS_STATFS, path, fd, s); r < 0)
+		return (int)-r;
+	memset(out, 0, sizeof(*out));
+	out->f_bsize = s[1];
+	out->f_blocks = s[2];
+	out->f_bfree = s[3];
+	out->f_bavail = s[4];
+	out->f_files = s[5];
+	out->f_ffree = out->f_favail = s[6];
+	out->f_namemax = s[8];
+	out->f_frsize = s[9];
+	return 0;
+}
+
+int Sysdeps<Statvfs>::operator()(const char *path, struct statvfs *out) {
+	return path == nullptr ? EFAULT : space(path, -1, out);
+}
+
+int Sysdeps<Fstatvfs>::operator()(int fd, struct statvfs *out) {
+	return space(nullptr, fd, out);
 }
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
@@ -584,8 +644,18 @@ int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off, ss
 	return 0;
 }
 
+int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
+	time_t now;
+	long part;
+	if (int e = sysdep<ClockGet>(clock, &now, &part); e) // no such clock
+		return e;
+	*secs = 0;
+	*nanos = 1;
+	return 0;
+}
+
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
-	long ns = sc(SYS_CLOCK_GET, clock == CLOCK_REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC);
+	long ns = clock == CLOCK_PROCESS_CPUTIME_ID ? sc(SYS_CPU_TIME, 0) : sc(SYS_CLOCK_GET, clock == CLOCK_REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC);
 	if (ns < 0)
 		return (int)-ns;
 	*secs = ns / 1000000000;
@@ -805,17 +875,20 @@ int Sysdeps<Sigpending>::operator()(sigset_t *set) {
 	return 0;
 }
 
-// shortcut: the alternate signal stack is remembered and reported, but the kernel runs every handler on the
-// normal stack (clang and others only set one up for a stack overflow); M30c makes the kernel switch to it
 int Sysdeps<Sigaltstack>::operator()(const stack_t *ss, stack_t *oss) {
-	static stack_t current = { nullptr, SS_DISABLE, 0 };
-	if (oss != nullptr)
-		*oss = current;
-	if (ss != nullptr) {
-		if (!(ss->ss_flags & SS_DISABLE) && ss->ss_size < MINSIGSTKSZ)
-			return ENOMEM;
-		current = *ss;
+	return err(sc(SYS_SIGALTSTACK, (long)ss, (long)oss));
+}
+
+// shortcut: of the siginfo only si_signo is filled in; the kernel keeps one bit a signal
+int Sysdeps<Sigtimedwait>::operator()(const sigset_t *__restrict set, siginfo_t *__restrict info, const struct timespec *__restrict timeout, int *out) {
+	long r = sc(SYS_SIGWAIT, to_kernel_mask(set), timeout ? timeout->tv_sec * 1000000000L + timeout->tv_nsec : -1L);
+	if (r < 0)
+		return (int)-r;
+	if (info != nullptr) {
+		memset(info, 0, sizeof(*info));
+		info->si_signo = (int)r;
 	}
+	*out = (int)r;
 	return 0;
 }
 
@@ -833,6 +906,29 @@ int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *__restrict set, si
 	if (retrieve != nullptr)
 		from_kernel_mask(k_old, retrieve);
 	return 0;
+}
+
+int Sysdeps<Sigsuspend>::operator()(const sigset_t *set) {
+	return (int)-sc(SYS_PPOLL, 0, 0, -1, to_kernel_mask(set)); // EINTR once a handler ran
+}
+
+int Sysdeps<Fdatasync>::operator()(int fd) {
+	return sysdep<Fsync>(fd);
+}
+
+int Sysdeps<Msync>::operator()(void *addr, size_t length, int) {
+	return err(sc(SYS_MSYNC, addr, length));
+}
+
+// shortcut: checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it
+int Sysdeps<GetSchedparam>::operator()(void *, int *policy, struct sched_param *param) {
+	*policy = SCHED_OTHER; // the only one
+	param->sched_priority = 0;
+	return 0;
+}
+
+int Sysdeps<Fadvise>::operator()(int, off_t, off_t, int) {
+	return 0; // advice, which may be ignored
 }
 
 // Sockets: mlibc's sockaddr_in, pollfd, flags and socket types have Linux's layout and values,
@@ -883,17 +979,22 @@ int Sysdeps<Flock>::operator()(int fd, int op) {
 	return r < 0 ? -r : 0;
 }
 
-// shortcut: only the kernel's three limits count (descriptors, processes, address space); others are accepted and ignored
+// shortcut: only the kernel's five limits count (descriptors, processes, address space, locked memory, core dumps); others are accepted and ignored
 int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
-	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS)
+	if (resource != RLIMIT_NOFILE && resource != RLIMIT_NPROC && resource != RLIMIT_AS && resource != RLIMIT_MEMLOCK && resource != RLIMIT_CORE)
 		return 0;
 	long r = sc(SYS_RLIMIT, resource, (long)limit, 0);
 	return r < 0 ? -r : 0;
 }
 
-// shortcut: no resource accounting, so everything reads zero
-int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
+// shortcut: only time is counted, all of it as user time; count the kernel's apart when a profile needs it
+int Sysdeps<GetRusage>::operator()(int who, struct rusage *usage) {
 	memset(usage, 0, sizeof(*usage));
+	long ns = sc(SYS_CPU_TIME, who == RUSAGE_CHILDREN ? -1 : 0);
+	if (ns < 0)
+		return (int)-ns;
+	usage->ru_utime.tv_sec = ns / 1000000000;
+	usage->ru_utime.tv_usec = ns % 1000000000 / 1000;
 	return 0;
 }
 
@@ -920,12 +1021,34 @@ int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event
 
 // shortcut: the signal mask argument is ignored (a signal still ends the wait with EINTR)
 int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int timeout, const sigset_t *sigmask, int *raised) {
-	(void)sigmask;
+	if (sigmask != nullptr) { // wait with the mask until there is something, then take it
+		struct pollfd p = { .fd = epfd, .events = POLLIN, .revents = 0 };
+		long ready = sc(SYS_PPOLL, &p, 1, timeout, to_kernel_mask(sigmask));
+		if (ready < 0)
+			return (int)-ready;
+		timeout = 0;
+	}
 	long r = sc(SYS_EPOLL_WAIT, epfd, ev, n, timeout);
 	if (r < 0)
 		return (int)-r;
 	*raised = (int)r;
 	return 0;
+}
+
+int Sysdeps<TimerfdCreate>::operator()(int clockid, int flags, int *fd) {
+	long r = sc(SYS_TIMERFD, clockid, flags);
+	if (r < 0)
+		return (int)-r;
+	*fd = (int)r;
+	return 0;
+}
+
+int Sysdeps<TimerfdSettime>::operator()(int fd, int flags, const struct itimerspec *value, struct itimerspec *old) {
+	return err(sc(SYS_TIMERFD_SET, fd, flags, (long)value, (long)old));
+}
+
+int Sysdeps<TimerfdGettime>::operator()(int fd, struct itimerspec *left) {
+	return err(sc(SYS_TIMERFD_GET, fd, (long)left));
 }
 
 int Sysdeps<EventfdCreate>::operator()(unsigned int initval, int flags, int *fd) {
@@ -1007,7 +1130,7 @@ static void sel_set(fd_set *s, int fd) {
 }
 
 int Sysdeps<Pselect>::operator()(int nfds, fd_set *rs, fd_set *ws, fd_set *es, const struct timespec *timeout,
-                                 const sigset_t *, int *num_events) {
+                                 const sigset_t *mask, int *num_events) {
 	if (nfds < 0 || nfds > FD_SETSIZE)
 		return EINVAL;
 	struct pollfd fds[FD_SETSIZE];
@@ -1018,12 +1141,14 @@ int Sysdeps<Pselect>::operator()(int nfds, fd_set *rs, fd_set *ws, fd_set *es, c
 			fds[n++] = (struct pollfd){ .fd = fd, .events = ev, .revents = 0 };
 	}
 	long ms = timeout == nullptr ? -1 : timeout->tv_sec * 1000 + (timeout->tv_nsec + 999999) / 1000000;
-	long r = sc(SYS_POLL, fds, n, ms);
+	long r = mask != nullptr ? sc(SYS_PPOLL, fds, n, ms, to_kernel_mask(mask)) : sc(SYS_POLL, fds, n, ms);
 	if (r < 0)
 		return (int)-r;
-	if (rs) memset(rs, 0, sizeof(fd_set));
-	if (ws) memset(ws, 0, sizeof(fd_set));
-	if (es) memset(es, 0, sizeof(fd_set));
+	// only the words nfds reaches, as on Linux: Swift's Foundation passes sets that end there
+	size_t used = (size_t)(nfds + 63) / 64 * 8;
+	if (rs) memset(rs, 0, used);
+	if (ws) memset(ws, 0, used);
+	if (es) memset(es, 0, used);
 	int count = 0;
 	for (int i = 0; i < n; i++) {
 		if (rs && (fds[i].events & POLLIN) && (fds[i].revents & (POLLIN | POLLHUP | POLLERR))) {

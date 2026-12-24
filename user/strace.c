@@ -13,6 +13,7 @@
 
 #define VELOS_LIBC
 #include <velos/syscall.h>
+#include "regs.h"
 
 #define TEXT_SHOWN 48 // characters of a string or buffer
 
@@ -40,6 +41,10 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_UMASK] = { "umask", "o" }, [SYS_TTY_ECHO] = { "tty_echo", "d" }, [SYS_MPROTECT] = { "mprotect", "pxx" },
     [SYS_CHDIR] = { "chdir", "s" }, [SYS_GETCWD] = { "getcwd", "rd" }, [SYS_RENAME] = { "rename", "ss" },
     [SYS_ACCESS] = { "access", "sx" }, [SYS_FCNTL] = { "fcntl", "ddx" }, [SYS_PREAD] = { "pread", "drdd" },
+    [SYS_PATHS] = { "paths", "p" },
+    [SYS_PATHS_ADD] = { "paths_add", "d" },
+    [SYS_CPU_TIME] = { "cpu_time", "d" }, [SYS_PPOLL] = { "ppoll", "pddx" }, [SYS_MSYNC] = { "msync", "px" },
+    [SYS_ITIMER] = { "itimer", "pp" }, [SYS_STATFS] = { "statfs", "sdp" },
     [SYS_MOUNT] = { "mount", "ss" }, [SYS_UMOUNT] = { "umount", "s" },
     [SYS_PWRITE] = { "pwrite", "dbdd" }, [SYS_GETRANDOM] = { "getrandom", "pd" }, [SYS_SHM] = { "shm", "d" },
     [SYS_CLONE] = { "clone", "pp" }, [SYS_THREAD_EXIT] = { "thread_exit", "" }, [SYS_FUTEX] = { "futex", "pddd" },
@@ -57,7 +62,11 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_UTIMENS] = { "utimens", "sdd" }, [SYS_INOTIFY_INIT] = { "inotify_init", "x" }, [SYS_INOTIFY_ADD] = { "inotify_add", "dsx" },
     [SYS_INOTIFY_RM] = { "inotify_rm", "dd" }, [SYS_UNSHARE] = { "unshare", "x" }, [SYS_PIVOT_ROOT] = { "pivot_root", "sx" },
     [SYS_LOGIN] = { "login", "ddd" }, [SYS_PTRACE] = { "ptrace", "ddpp" },
+    [SYS_SIGALTSTACK] = { "sigaltstack", "pp" }, [SYS_SIGWAIT] = { "sigwait", "xd" },
+    [SYS_TIMERFD] = { "timerfd", "dx" }, [SYS_TIMERFD_SET] = { "timerfd_set", "dxpp" }, [SYS_TIMERFD_GET] = { "timerfd_get", "dp" },
     [SYS_FLOCK] = { "flock", "dx" },
+    [SYS_MLOCK] = { "mlock", "pxd" },
+    [SYS_GETXATTR] = { "getxattr", "sdspxx" }, [SYS_SETXATTR] = { "setxattr", "sdspxx" },
 };
 #define NCALLS (sizeof(calls) / sizeof(calls[0]))
 
@@ -183,8 +192,8 @@ static const char *name_of(long nr)
 static void print_args(struct task *t, bool entry, long result)
 {
     const struct user_regs_struct *r = &t->entry;
-    unsigned long a[6] = { r->rdi, r->rsi, r->rdx, r->r10, r->r8, r->r9 };
-    long nr = (long)r->orig_rax;
+    unsigned long a[6] = R_ARGS(r);
+    long nr = (long)r->R_NR;
     const char *args = nr >= 0 && (unsigned long)nr < NCALLS && calls[nr].name != NULL ? calls[nr].args : "xxxxxx";
     for (int i = t->shown; args[i] != '\0'; i++)
     {
@@ -226,23 +235,23 @@ static void on_call(struct task *t)
         t->entry = r;
         t->shown = 0;
         line(t);
-        fprintf(out, "%s(", name_of((long)r.orig_rax));
+        fprintf(out, "%s(", name_of((long)r.R_NR));
         print_args(t, true, 0);
         open_line = t;
     }
     else
     {
-        long result = (long)r.rax;
+        long result = (long)r.R_RESULT;
         t->in_call = false;
         if (open_line != t)
         {
             line(t);
-            fprintf(out, "<... %s resumed>", name_of((long)t->entry.orig_rax));
+            fprintf(out, "<... %s resumed>", name_of((long)t->entry.R_NR));
         }
         print_args(t, false, result);
         if (result < 0 && result > -4096)
             fprintf(out, ") = -1 (%s)\n", strerror((int)-result));
-        else if (t->entry.orig_rax == SYS_MMAP || t->entry.orig_rax == SYS_BRK || t->entry.orig_rax == SYS_SHMAT)
+        else if (t->entry.R_NR == SYS_MMAP || t->entry.R_NR == SYS_BRK || t->entry.R_NR == SYS_SHMAT)
             fprintf(out, ") = 0x%lx\n", result);
         else
             fprintf(out, ") = %ld\n", result);

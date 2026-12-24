@@ -48,18 +48,34 @@ void *lwip_port_calloc(size_t count, size_t size);
 #define LWIP_SOCKET_POLL            1
 #define LWIP_PROVIDE_ERRNO          1 // Linux's errno numbers, the same as syscall.h
 #define SO_REUSE                    1
-#define MEMP_NUM_NETCONN            128 // also the number of sockets the whole system can have open
+#define MEMP_NUM_NETCONN            16384 // also the number of sockets the whole system can have open (M51b)
 
+#define LWIP_TCPIP_CORE_LOCKING_INPUT 1 // a card's receive thread takes the packets through the stack itself
 #define TCPIP_MBOX_SIZE             128
 #define DEFAULT_RAW_RECVMBOX_SIZE   32
-#define DEFAULT_UDP_RECVMBOX_SIZE   32
-#define DEFAULT_TCP_RECVMBOX_SIZE   64
-#define DEFAULT_ACCEPTMBOX_SIZE     16
+#define DEFAULT_UDP_RECVMBOX_SIZE   128
+#define DEFAULT_TCP_RECVMBOX_SIZE   240 // more than TCP_WND / TCP_MSS: a full one loses what the peer was told arrived
+#define DEFAULT_ACCEPTMBOX_SIZE     255 // lwIP keeps the backlog in a byte
+#define TCP_LISTEN_BACKLOG          1   // a full queue leaves the SYN unanswered (the peer asks again); without it, a reset
 
+// M51b: 256 KiB under way, enough for 1 Gbit/s at 2 ms
+#define LWIP_WND_SCALE              1
+#define TCP_RCV_SCALE               3
 #define TCP_MSS                     1460
-#define TCP_WND                     (16 * TCP_MSS)
-#define TCP_SND_BUF                 (16 * TCP_MSS)
+#define TCP_WND                     (180 * TCP_MSS)
+#define TCP_SND_BUF                 (180 * TCP_MSS)
 #define TCP_SND_QUEUELEN            (4 * TCP_SND_BUF / TCP_MSS)
+#define TCP_SNDLOWAT                (32 * TCP_MSS) // lwIP keeps it in 16 bits
 #define MEMP_NUM_TCP_SEG            TCP_SND_QUEUELEN
+#define LWIP_TCP_SACK_OUT           1
 
 #define LWIP_STATS                  0
+
+// calls lwIP makes on the way (net/net.c)
+#define LWIP_HOOK_FILENAME          "net/hooks.h"
+#define LWIP_HOOK_IP4_INPUT(p, in)  lwip_port_ip4_input(p)
+
+// eight bytes at a time (sys_arch.c); lwIP's own takes two
+#include <stdint.h>
+uint16_t lwip_port_chksum(const void *data, int len);
+#define LWIP_CHKSUM                 lwip_port_chksum

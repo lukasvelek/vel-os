@@ -106,7 +106,12 @@ static bool gpt_mounted(const char *dev)
     const char *name = strncmp(dev, "/dev/", 5) == 0 ? dev + 5 : dev;
     while (f != NULL && fgets(line, sizeof(line), f) != NULL)
         if (sscanf(line, "%63s", source) == 1)
+        {
+            size_t n = strlen(source);
             found |= strcmp(source, name) == 0;
+            if (n > 1 && source[n - 1] == 'c' && isdigit((unsigned char)source[n - 2])) // vda2c: vda2, unlocked (M36g)
+                source[n - 1] = '\0', found |= strcmp(source, name) == 0;
+        }
     if (f != NULL)
         fclose(f);
     return found;

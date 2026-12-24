@@ -33,7 +33,7 @@
 
 #define COLS 80 // the first size
 #define ROWS 24
-#define CELL_W 8
+#define CELL_W 9 // the font's 8 pixels and the one between that new_screen asks Flanterm for
 #define CELL_H 16
 #define HISTORY 65536
 
@@ -48,6 +48,7 @@ struct term {
     // it again (Flanterm cannot change size); the text reflows, but it is not a real scrollback
     char *history;
     size_t hlen;
+    struct speech { int state; char number[8]; bool full; } speech; // M64: where the output is, for the screen reader
     int pid;
     bool ended;
     uint32_t bg, fg; // Flanterm's
@@ -60,6 +61,44 @@ struct term {
     void (*clear_orig)(struct flanterm_context *, bool);
     void (*move_orig)(struct flanterm_context *, size_t, size_t, size_t, size_t);
 };
+
+// M64: what of the output is words, for the screen reader: escape sequences go, a line's end is a space's worth of pause.
+// The echo of what is typed comes this way too. s keeps an escape sequence that the next piece ends.
+// shortcut: quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it
+static size_t spoken(struct speech *s, const char *buf, size_t n, char *out, size_t size)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned char c = (unsigned char)buf[i];
+        size_t have = strlen(s->number);
+        if (s->state == 0 && c == 27)
+            s->state = 1, s->number[0] = '\0';
+        else if (s->state == 1)
+            s->state = c == '[' ? 2 : c == ']' ? 3 : c == '(' || c == ')' ? 4 : 0;
+        else if (s->state == 2 && c >= 0x40 && c < 0x7F) // the end of ESC [ ... : ?1049h and l are the whole screen
+        {
+            if ((c == 'h' || c == 'l') && (strcmp(s->number, "?1049") == 0 || strcmp(s->number, "?47") == 0 || strcmp(s->number, "?1047") == 0))
+                s->full = c == 'h';
+            s->state = 0;
+        }
+        else if (s->state == 2 && have + 1 < sizeof(s->number))
+            s->number[have] = (char)c, s->number[have + 1] = '\0';
+        else if (s->state == 3 && (c == 7 || c == 27)) // a title: up to BEL or ESC backslash
+            s->state = c == 27 ? 4 : 0;
+        else if (s->state == 4)
+            s->state = 0;
+        else if (s->state == 0 && !s->full && o + 2 < size)
+        {
+            if (c >= ' ' && c != 127)
+                out[o++] = (char)c;
+            else if (c == '\n' && o > 0 && out[o - 1] != '\n')
+                out[o++] = '\n';
+        }
+    }
+    out[o] = '\0';
+    return o;
+}
 
 static struct term *term_of(struct flanterm_context *ft);
 
@@ -326,6 +365,12 @@ static void on_master(vui_window *win, int fd, void *ctx)
             break;
         }
         flanterm_write(t->ft, buf, n);
+        char say[4096 + 2];
+        spoken(&t->speech, buf, n, say, sizeof(say));
+        char *rest = say;
+        for (char *text; (text = strsep(&rest, "\n")) != NULL;)
+            if (text[strspn(text, " -=_*#|+.")] != '\0' || (text[0] > ' ' && text[1] == '\0')) // not a ruler
+                vui_say_more(&t->base, text);
         if (t->hlen + n > HISTORY)
         {
             size_t drop = t->hlen + n - HISTORY;
@@ -397,7 +442,7 @@ static struct term *open_tab(void)
     if (nterms == MAX_TERMS)
         return NULL;
     char name[16];
-    snprintf(name, sizeof(name), "Tab %d", nterms + 1);
+    snprintf(name, sizeof(name), _("Tab %d"), nterms + 1);
     vui_widget *page = vui_tabs_add(tabs, name);
     struct term *t = calloc(1, sizeof(*t));
     t->history = malloc(HISTORY);
@@ -457,7 +502,7 @@ static void on_find(vui_widget *w, void *ctx)
         return;
     char line[128], text[200];
     int n = find_text(terms[i], vui_textbox_text(w), line, sizeof(line));
-    snprintf(text, sizeof(text), n ? "%d found, the last: %s" : "Not found", n, line);
+    snprintf(text, sizeof(text), n ? _("%d found, the last: %s") : _("Not found"), n, line);
     vui_label_set_text(find_result, text);
 }
 
@@ -524,11 +569,11 @@ int main(int argc, char **argv)
     tabs = vui_tabs(root);
     vui_expand(tabs);
     find_bar = vui_hbox(root);
-    vui_label(find_bar, "Find:");
+    vui_label(find_bar, _("Find:"));
     find_box = vui_textbox(find_bar, 20);
     vui_textbox_on_enter(find_box, on_find, NULL);
     find_result = vui_label(find_bar, "");
-    vui_button(find_bar, "Done", on_find_done, NULL);
+    vui_button(find_bar, _("Done"), on_find_done, NULL);
     find_bar->flags |= VUI_HIDDEN;
 
     char *shell[] = { getenv("SHELL") ? getenv("SHELL") : "/bin/sh", NULL };
@@ -547,9 +592,15 @@ int main(int argc, char **argv)
         char line[128];
         profile = 1; // Light: its background is painted at once
         struct term probe = { 0 };
+        struct speech s = { 0 };
+        char said[64], more[64];
+        spoken(&s, "\033]0;title\007\033[1;32mfile\033[0m one\r\n\r\ntwo\033[", 38, said, sizeof(said));
+        spoken(&s, "0m x\033[?1049hvim\033[?1049l y", 25, more, sizeof(more));
+        if (strcmp(said, "file one\ntwo") != 0 || strcmp(more, " x y") != 0)
+            printf("term-selftest: said '%s', '%s'\n", said, more), rc = 1;
         bool ok = rc == 0 && nterms == 2 && find_text(terms[0], "first-tab", line, sizeof(line)) == 1
                   && find_text(terms[1], "first-tab", line, sizeof(line)) == 0 && find_text(terms[1], "second-tab", line, sizeof(line)) == 1
-                  && strcmp(line, "second-tab") == 0 && has_wide(terms[0], 0x65E5) && new_screen(&probe, 10, 3) && (flanterm_flush(probe.ft), probe.px[0] == 0xF7F8FA);
+                  && strcmp(line, "second-tab") == 0 && has_wide(terms[0], 0x65E5) && new_screen(&probe, 10, 3) && probe.ft->cols == 10 && (flanterm_flush(probe.ft), probe.px[10 * CELL_W * 3 * CELL_H - 1] == 0xF7F8FA);
         printf(ok ? "term-selftest: ok\n" : "term-selftest: rc %d, %d tabs\n", rc, nterms);
         return !ok;
     }

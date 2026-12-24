@@ -1,0 +1,4 @@
+# remote desktop for Windows' own client and others that speak RDP (M55c), off until Settings -> Sharing or
+# `sudo mv /etc/vsvc/rdp.off /etc/vsvc/rdp`
+command=/bin/vncd --rdp
+listen=tcp/3389

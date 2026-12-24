@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
-#include "arch/x86_64/fpu.h"
+#include "arch/fpu.h"
 
 #define CR0_MP (1ULL << 1)
 #define CR0_EM (1ULL << 2)

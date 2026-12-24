@@ -1,6 +1,6 @@
 # CPython 3.12, static, extension modules built in (no dlopen). The build needs a native python of the same version:
-# it is built first, next to the cross build. No ssl and no sqlite/ctypes/readline yet (left in DESIGN.md, M35b).
-version=3.12.3-1
+# it is built first, next to the cross build. ssl is the openssl port. No sqlite/ctypes/readline yet (left in DESIGN.md, M35b).
+version=3.12.3-2
 desc="Python 3.12"
 url=https://www.python.org/ftp/python/3.12.3/Python-3.12.3.tar.xz
 sha256=56bfef1fdfc1221ce6720e43a661e3eb41785dd914ce99698d8c7896af4bdaa1
@@ -20,7 +20,7 @@ ac_cv_file__dev_ptc=no
 ac_cv_buggy_getaddrinfo=no
 CONF
 	args="--build=x86_64-linux-gnu --host=x86_64-pc-linux-gnu --prefix=/usr CC=velos-cc --with-build-python=$here/native/python
-		--disable-ipv6 ZLIB_CFLAGS=-I$z/include ZLIB_LIBS=\"-L$z/lib -lz\" --without-ensurepip --disable-test-modules"
+		--disable-ipv6 --with-openssl=$DESTDIR/../../openssl/root/usr ZLIB_CFLAGS=-I$z/include ZLIB_LIBS=\"-L$z/lib -lz\" --without-ensurepip --disable-test-modules"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { export CONFIG_SITE=$PWD/config.site; eval $tree/configure $args && echo "$args" > configured; }
 	# no dlopen: the modules configure found go into the binary (the *shared* section of its Setup.stdlib becomes *static*)
 	sed -i "s/^\*shared\*/*static*/" Modules/Setup.stdlib

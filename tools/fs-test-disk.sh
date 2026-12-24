@@ -18,6 +18,8 @@ if [ "$1" = check ]; then
 	e2fsck -fn "$tmp/ext4" > "$tmp/e2fsck.log" 2>&1 || { cat "$tmp/e2fsck.log"; echo "fs-test-disk: e2fsck found errors in the ext4 partition"; exit 1; }
 	[ "$(debugfs -R 'cat /from-velos.txt' "$tmp/ext4" 2>/dev/null)" = "written by VEL OS" ] \
 		|| { echo "fs-test-disk: Linux (debugfs) cannot read /from-velos.txt on ext4"; exit 1; }
+	[ "$(debugfs -R 'ea_get -V /from-linux user.velos' "$tmp/ext4" 2>/dev/null)$(debugfs -R 'ea_get -V /from-linux user.zone' "$tmp/ext4" 2>/dev/null)" = "written by VEL OSwritten-by-Linux" ] \
+		|| { echo "fs-test-disk: Linux does not find the extended attributes on ext4"; exit 1; }
 	python3 -I tools/mkexfat.py check "$tmp/exfat" /from-velos.txt "written by VEL OS" \
 		|| { echo "fs-test-disk: the exFAT partition is not right"; exit 1; }
 	if [ -n "$exfatprogs" ]; then
@@ -35,6 +37,9 @@ truncate -s $((1 + EXT4_MB + EXFAT_MB + 1))M "$img"
 sgdisk -n 1:2048:+${EXT4_MB}M -c 1:velos-ext4 -n 2:0:+${EXFAT_MB}M -c 2:velos-exfat "$img" > /dev/null
 truncate -s ${EXT4_MB}M "$tmp/ext4"
 mkfs.ext4 -q -F "$tmp/ext4"
+echo linux > "$tmp/from-linux" # M54b: a file whose attribute sits in the inode itself, as Linux puts small ones
+debugfs -w -R "write $tmp/from-linux from-linux" "$tmp/ext4" > /dev/null 2>&1
+debugfs -w -R "ea_set /from-linux user.zone written-by-Linux" "$tmp/ext4" > /dev/null 2>&1
 if [ -n "$exfatprogs" ]; then
 	truncate -s ${EXFAT_MB}M "$tmp/exfat"
 	mkfs.exfat -q "$tmp/exfat" > /dev/null

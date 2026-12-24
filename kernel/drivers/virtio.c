@@ -86,13 +86,18 @@ int virtio_start(struct pci_device *pd, struct virtio *v, uint32_t features)
 volatile uint16_t *virtio_queue(struct virtio *v, uint16_t q, uint16_t size, uint64_t ring_phys)
 {
     kassert(size <= VIRTQ_MAX);
+    return virtio_queue_at(v, q, size, ring_phys, ring_phys + VIRTQ_AVAIL, ring_phys + VIRTQ_USED);
+}
+
+volatile uint16_t *virtio_queue_at(struct virtio *v, uint16_t q, uint16_t size, uint64_t desc, uint64_t avail, uint64_t used)
+{
     reg16(v, C_Q_SELECT) = q;
     if (reg16(v, C_Q_SIZE) < size)
         return NULL; // the largest queue it offers; QEMU offers 256
     reg16(v, C_Q_SIZE) = size;
-    reg64(v, C_Q_DESC) = ring_phys;
-    reg64(v, C_Q_DRIVER) = ring_phys + VIRTQ_AVAIL;
-    reg64(v, C_Q_DEVICE) = ring_phys + VIRTQ_USED;
+    reg64(v, C_Q_DESC) = desc;
+    reg64(v, C_Q_DRIVER) = avail;
+    reg64(v, C_Q_DEVICE) = used;
     reg16(v, C_Q_MSIX) = 0; // MSI-X table entry 0, which pci_enable_irq set up
     if (reg16(v, C_Q_MSIX) != 0)
     {

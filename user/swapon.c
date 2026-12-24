@@ -1,6 +1,8 @@
 // swapon (M65): "swapon /dev/vdb2" puts swap on a partition of type swap, whose contents are lost; "swapon -a" on the ones
 // that /etc/swap names (the installer writes it; a partition's GUID a line, since device names move), at boot; alone it
 // tells how much is used. "swapon -d" turns it off (swapoff). The kernel encrypts it with a new key every time.
+// "swapon /var/swap" uses a file, which "swapon -c /var/swap 2048" makes (MiB); "swapon ram" only compresses, in memory.
+// Both may stand in /etc/swap too.
 #include "gpt.h"
 #include "raw_syscall.h"
 
@@ -20,6 +22,28 @@ static bool wanted(const struct gpt *g, int n, const char *dev, const char *guid
     for (int i = 0; i < 16; i++)
         snprintf(hex + 2 * i, 3, "%02x", g->part[n].guid[i]);
     return dev ? strcmp(dev, name) == 0 : strcmp(guid, hex) == 0;
+}
+
+static int make_file(const char *path, long mib)
+{
+    static char zeros[1 << 20];
+    int fd = mib < 1 ? -1 : open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    bool ok = fd >= 0;
+    for (long i = 0; ok && i < mib; i++) // written out: a hole has no place on the disk
+        ok = write(fd, zeros, sizeof(zeros)) == (ssize_t)sizeof(zeros);
+    ok = ok && fsync(fd) == 0;
+    if (!ok)
+        fprintf(stderr, "swapon: cannot make %s: %s\n", path, mib < 1 ? "how many MiB?" : strerror(errno));
+    if (fd >= 0)
+        close(fd);
+    if (fd >= 0 && !ok)
+        unlink(path);
+    return !ok;
+}
+
+static bool is_place(const char *s) // not a partition
+{
+    return strcmp(s, "ram") == 0 || (s[0] == '/' && strncmp(s, "/dev/", 5) != 0);
 }
 
 static int find_and_on(const char *dev, const char *guid)
@@ -75,11 +99,13 @@ int main(int argc, char **argv)
         {
             line[strcspn(line, " \r\n")] = '\0';
             if (line[0] && line[0] != '#')
-                bad |= find_and_on(NULL, line);
+                bad |= is_place(line) ? on(line) : find_and_on(NULL, line);
         }
         return bad;
     }
+    if (argc == 4 && strcmp(argv[1], "-c") == 0)
+        return make_file(argv[2], atol(argv[3]));
     if (argc != 2 || argv[1][0] == '-')
-        return fprintf(stderr, "usage: swapon [PARTITION | -a | -d]\n"), 2;
-    return find_and_on(argv[1], NULL);
+        return fprintf(stderr, "usage: swapon [PARTITION | FILE | ram | -a | -d | -c FILE MIB]\n"), 2;
+    return is_place(argv[1]) ? on(argv[1]) : find_and_on(argv[1], NULL);
 }

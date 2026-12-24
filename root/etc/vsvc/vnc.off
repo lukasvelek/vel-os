@@ -1,0 +1,3 @@
+# remote desktop (M55b), off until Settings -> Sharing or `sudo mv /etc/vsvc/vnc.off /etc/vsvc/vnc`. For this machine
+# only: a VNC client reaches it through `ssh -L 5900:127.0.0.1:5900 user@machine`
+command=/bin/vncd

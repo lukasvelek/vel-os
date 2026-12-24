@@ -1,12 +1,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limine.h>
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/smp.h"
+#include "drivers/efi.h"
+#include "arch/cpu.h"
+#include "drivers/acpi.h"
+#include "arch/percpu.h"
+#include "arch/trap.h"
+#include "arch/smp.h"
 #include "core/kprintf.h"
 #include "core/sched.h"
 #include "core/syscall.h"
@@ -19,6 +19,7 @@
 #include "drivers/pci.h"
 #include "drivers/block.h"
 #include "drivers/crypt.h"
+#include "drivers/mirror.h"
 #include "drivers/tty.h"
 #include "drivers/usb.h"
 #include "drivers/audio.h"
@@ -37,7 +38,12 @@
 #include "mm/heap.h"
 
 __attribute__((used, section(".limine_requests")))
-static volatile uint64_t limine_base_revision[] = LIMINE_BASE_REVISION(4);
+static volatile uint64_t limine_base_revision[] =
+#ifdef __x86_64__
+    LIMINE_BASE_REVISION(4);
+#else
+    LIMINE_BASE_REVISION(6); // Limine 12 has nothing older for aarch64
+#endif
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_framebuffer_request framebuffer_request = {
@@ -90,6 +96,18 @@ static volatile struct limine_module_request module_request = { // the live syst
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_file_request executable_file_request = {
     .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_efi_system_table_request efi_system_table_request = {
+    .id = LIMINE_EFI_SYSTEM_TABLE_REQUEST_ID,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_efi_memmap_request efi_memmap_request = {
+    .id = LIMINE_EFI_MEMMAP_REQUEST_ID,
     .revision = 0
 };
 
@@ -213,12 +231,26 @@ static void smp_stress_test(uint32_t cpu_count)
 
 // The disk Limine loaded the kernel from holds the filesystems: the kernel's own partition is
 // the ESP (FAT32, mounted on /boot), and the first ext2 partition on that disk is the root.
+// a root on a mirror (M51c), of which the partition on this disk is one half
+static struct vnode *ext2_mount_mirrored(struct block_dev *d, struct block_dev **dev)
+{
+    struct block_dev *md = mirror_of(d);
+    struct vnode *root = md != NULL ? ext2_mount(md) : NULL;
+    if (root != NULL)
+        *dev = md;
+    return root;
+}
+
 // a root on an encrypted partition (M36g): unlock it, mount what is inside
-static struct vnode *ext2_mount_unlocked(struct block_dev *d)
+static struct vnode *ext2_mount_unlocked(struct block_dev *d, struct block_dev **dev)
 {
     struct block_dev *plain = crypt_unlock(d);
-    return plain != NULL ? ext2_mount(plain) : NULL;
+    struct vnode *root = plain != NULL ? ext2_mount(plain) : NULL;
+    if (root != NULL)
+        *dev = plain;
+    return root;
 }
+
 
 static void mount_filesystems(struct limine_framebuffer *fb)
 {
@@ -230,6 +262,15 @@ static void mount_filesystems(struct limine_framebuffer *fb)
     struct block_dev *esp = NULL;
     struct vnode *root = NULL;
     struct block_dev *root_dev = NULL;
+    // vinstall calls its partitions "VEL OS" and "VEL OS recovery" (the second is a whole system to repair the first with,
+    // started with "recovery" on the command line): another system's root may be on the disk as well (M61a). On a disk
+    // without them the first ext2 partition is the root
+    const char *want = cmdline_has("recovery") ? "VEL OS recovery" : "VEL OS";
+    bool named = false;
+    for (struct block_dev *d = block_devices(); d != NULL; d = d->next)
+        named |= d->parent != NULL && memcmp(d->parent->guid, disk, 16) == 0 && d->sectors != 0 && strcmp(d->label, want) == 0;
+    if (!named && cmdline_has("recovery"))
+        panic("this disk has no recovery system");
     bool live = module_request.response != NULL && module_request.response->module_count > 0;
     if (live) // a whole ext2 filesystem that the boot loader read into memory: the disks stay untouched
     {
@@ -246,10 +287,11 @@ static void mount_filesystems(struct limine_framebuffer *fb)
             break;
         if (memcmp(d->guid, part, 16) == 0)
             esp = d;
-        else if (root == NULL && ((root = ext2_mount(d)) != NULL || (root = ext2_mount_unlocked(d)) != NULL))
+        else if (root == NULL && d->sectors != 0 && d->sealed == NULL && (!named || strcmp(d->label, want) == 0))
         {
             root_dev = d;
-            kprintf("%s mounted as /\n", d->name);
+            if ((root = ext2_mount(d)) != NULL || (root = ext2_mount_mirrored(d, &root_dev)) != NULL || (root = ext2_mount_unlocked(d, &root_dev)) != NULL)
+                kprintf("%s mounted as /\n", root_dev->name);
         }
     }
     if (root == NULL)
@@ -371,7 +413,7 @@ static void vfs_selftest(void)
 }
 
 // true if the kernel command line (limine.conf's cmdline) contains the word
-static bool cmdline_has(const char *word)
+bool cmdline_has(const char *word)
 {
     const char *s = kernel_cmdline();
     size_t len = strlen(word);
@@ -514,9 +556,27 @@ static bool audio_selftest(void)
 // make test: runs the user-space test suite (/bin/test) twice, then exits QEMU with the
 // result through its isa-debug-exit device. If exited processes give back all their memory,
 // the free page count after both runs is the same.
+// free pages, after a run of the tests
+static uint64_t pages_left(void)
+{
+    timer_sleep_ms(100); // the last threads end
+    sched_reap_all();
+    // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
+    // many depends on how many threads happened to overlap; so do cached file pages, which
+    // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
+    uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages() };
+    kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files\n",
+            kept[0], kept[1], kept[2], kept[3], kept[4]);
+    static struct process_info all[64];
+    int n = process_snapshot(all, 64);
+    for (int i = 0; i < n; i++) // it has memory that comes back later: the count would be wrong
+        kprintf("make test: still running: %ld %s (%c)\n", all[i].pid, all[i].name, all[i].state);
+    return kept[0] + kept[1] + kept[2] + kept[3] + kept[4];
+}
+
 static void run_tests(bool aml)
 {
-    char *argv[] = { "/bin/test", NULL };
+    char *argv[] = { "/bin/test", cmdline_has("only") ? "--late" : NULL, NULL }; // make test ONLY=net,print
     uint64_t free_after[2];
     bool ok = true;
 
@@ -568,14 +628,7 @@ static void run_tests(bool aml)
             ok = false;
         }
 
-        timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
-        // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
-        // many depends on how many threads happened to overlap; so do cached file pages, which
-        // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
-        uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages() };
-        free_after[run] = kept[0] + kept[1] + kept[2] + kept[3] + kept[4];
-        kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files\n",
-                kept[0], kept[1], kept[2], kept[3], kept[4]);
+        free_after[run] = pages_left();
     }
 
     if (free_after[0] != free_after[1])
@@ -653,7 +706,7 @@ __attribute__((no_stack_protector)) void kmain(void)
     else
         kprintf("no screen: the console is on the serial line\n");
     
-    idt_init();
+    trap_init();
     kprintf("GDT and IDT loaded\n");
 
     if (memmap_request.response == NULL || hhdm_request.response == NULL || executable_address_request.response == NULL)
@@ -666,6 +719,13 @@ __attribute__((no_stack_protector)) void kmain(void)
 
     mm_selftest();
 
+    if (efi_system_table_request.response != NULL && efi_memmap_request.response != NULL)
+    {
+        uint64_t table = (uint64_t)efi_system_table_request.response->address;
+        efi_init(table >= hhdm_offset ? table - hhdm_offset : table, efi_memmap_request.response->memmap,
+                 efi_memmap_request.response->memmap_size, efi_memmap_request.response->desc_size);
+    }
+
     sched_init();
     
     if (rsdp_request.response == NULL)
@@ -677,7 +737,7 @@ __attribute__((no_stack_protector)) void kmain(void)
         rsdp -= hhdm_offset; // limine versions differ on whether this is physical or in the hhdm
 
     acpi_init(rsdp);
-    apic_init();
+    irqchip_init();
     timer_init(100); // 100 ticks per second
     rtc_init();
 
@@ -700,7 +760,8 @@ __attribute__((no_stack_protector)) void kmain(void)
     bool aml = acpi_aml_init(); // after pci_init: AML may touch PCI config space
     pci_route_intx();           // the _PRT says where the devices without MSI raise their interrupts
     net_init();                 // after pci_init: the network card drivers registered their cards
-    mount_filesystems(fb);      // after pci_init: needs the disk drivers
+    mirror_scan();              // after pci_init: every disk is known
+    mount_filesystems(console_framebuffer() != NULL ? console_framebuffer() : fb); // after pci_init: needs the disk drivers, and virtio-gpu may have made a screen
     vfs_selftest();
 
     uint32_t cpu_count = smp_init(mp_request.response);
@@ -730,8 +791,17 @@ __attribute__((no_stack_protector)) void kmain(void)
     if (cmdline_has("testlate")) // make test-late: only the slow groups at the end of /bin/test, to debug them quickly
     {
         char *argv[] = { "/bin/test", "--late", NULL };
-        int64_t pid = process_spawn(argv[0], argv);
-        int status = pid < 0 ? -1 : process_wait(pid);
+        int status = 0;
+        uint64_t before = 0;
+        for (int run = cmdline_has("testtwice") ? 0 : 1; run < 2; run++) // TWICE=1: does the second run leak
+        {
+            int64_t pid = process_spawn(argv[0], argv);
+            status |= pid < 0 ? -1 : process_wait(pid);
+            uint64_t left = pages_left();
+            if (before != 0)
+                kprintf("make test-late: %ld pages leaked by the second run\n", (int64_t)(before - left));
+            before = left;
+        }
         kprintf("make test-late: %s\n", status == 0 ? "passed" : "FAILED");
         vfs_unmount_all();
         qemu_exit(status == 0);

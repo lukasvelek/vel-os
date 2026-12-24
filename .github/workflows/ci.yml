@@ -12,7 +12,7 @@ permissions:
 env:
   PACKAGES: >-
     clang libclang-rt-dev lld llvm gcc gcc-multilib g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
-    mtools e2fsprogs openssl tzdata python3 perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client
+    mtools e2fsprogs openssl tzdata python3 python3-packaging perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client
 jobs:
   # LLVM and the ports that do not need it, side by side if there are two runners. Each hands its part of build/ports to the
   # job below, which builds the rest and whatever these did not finish: so only that one decides whether the run failed.
@@ -73,6 +73,23 @@ jobs:
       - uses: actions/cache/save@v4
         if: always() && steps.build.outcome != 'skipped'
         with: { path: build/ports, key: 'ports-${{ github.run_id }}-${{ github.run_attempt }}' }
+  fuzz: # M46a: every night an hour of coverage-guided fuzzing; the log of a panic ends with the program to give "fuzz -r"
+    if: github.event_name != 'push'
+    needs: ports
+    runs-on: [self-hosted, linux]
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/cache/restore@v4
+        with: { path: build/ports, key: ports-none, restore-keys: ports- }
+      - run: make -j"$(nproc)"
+      - run: make test-fuzz FUZZSECS=3600 MACHINES=4 FUZZSEED="$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: fuzz-logs, path: 'build/fuzz-*.log' }
   test:
     if: github.event_name == 'push'
     runs-on: [self-hosted, linux] # container jobs do not run on Windows
@@ -90,6 +107,9 @@ jobs:
       - run: make test
       - run: make test-linux
       - run: make test-headless
+      - run: make test-vnc
+      - run: make test-rdp
+      - run: make test-seat
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: logs, path: 'build/*.log' }

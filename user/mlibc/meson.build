@@ -8,6 +8,7 @@ sysdep_supported_options = {
 	'linux-reboot': true, # reboot(RB_POWER_OFF) for /bin/shutdown
 	'linux-epoll': true, # M30b
 	'linux-eventfd': true,
+	'linux-timerfd': true,
 }
 
 # ld.so reserves each library's address range with mmap, so libraries land at random places (ASLR),
@@ -30,6 +31,7 @@ libc_sources += files(
 	'thread.S',
 	'ptrace.cpp', # ptrace (M62)
 	'inotify.cpp', # inotify (M50a's, pulled forward): mlibc's comes with its whole Linux option
+	'xattr.cpp', # extended attributes (M54b)
 )
 
 if not no_headers
@@ -49,7 +51,7 @@ if not no_headers
 	endforeach
 	install_headers(abi_files, subdir: 'abi-bits', follow_symlinks: true)
 	install_headers('include/velos/syscall.h', subdir: 'velos')
-	install_headers('include/sys/inotify.h', 'include/sys/ptrace.h', 'include/sys/sysmacros.h', subdir: 'sys')
+	install_headers('include/sys/inotify.h', 'include/sys/xattr.h', 'include/sys/ptrace.h', 'include/sys/sysmacros.h', subdir: 'sys')
 endif
 
 if not headers_only

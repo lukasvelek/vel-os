@@ -33,14 +33,29 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`); then boots the disk again with cmdline `overflow`, where a kernel stack overflow must panic cleanly (M26a). About 15 minutes (UBSan, M26a, about doubles it; the build-tool checks of M47b run in the first pass only); times out after 1500 s. The serial output of the last boot is in `build/serial.log` |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
 | `make test-powercut` | M45c: boots `build/vel-os.img` with `powercut` (`/bin/test --powercut` writes, renames and removes files in `/root/powercut`), kills QEMU after 5 s of it, boots again with `powercheck`: the root must mount with its journal (replayed if a transaction was cut) and no complaint, the files must read back, and Linux's `e2fsck -fn` must find the root clean (tools/powercut-test.sh) |
+| `make test-aarch64`, `make run-aarch64` | builds everything for 64-bit ARM under `build/aarch64` and tests it, or opens it in a window, on QEMU's `virt` machine (needs `qemu-system-arm` and `qemu-efi-aarch64`; the llvm port's sources must be there). `make ARCH=aarch64 <target>` builds any one file |
+| `make test-rust` | M35b: builds the rust port (hours the first time) and has rustc and cargo compile programs on VEL OS, on a copy of the image with a larger root |
+| `make test-gpu` | M40a: builds the mesa port (about 10 minutes the first time; needs `python3-mako` and `python3-yaml`) and runs OpenGL programs on VEL OS, on the host's OpenGL and on llvmpipe |
+| `make run GL=1` | `make run` with 3D for VEL OS's programs, on the host's OpenGL |
+| `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the Swift calculator, and runs them on VEL OS |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
-| `make iso` | M61a: `build/vel-os.iso`, the live system with the installer (`sudo vinstall`), for a CD or a USB stick, BIOS and UEFI. `ANSWERS=file` makes one that installs by itself: **it erases the disk the file names** |
+| `make test-vnc` | M55b: logs in to the desktop over VNC through an SSH tunnel, types, resizes, reconnects, logs out (tools/vnc-test.sh). Pictures in `build/vnc.d`. Two minutes without KVM; needs OpenSSH's clients and Python |
+| `make test-rdp` | M55c: the same over Remote Desktop's protocol, with sound (tools/rdp-test.sh). Pictures in `build/rdp.d` |
+| `make test-seat` | M55a, M53c: two users take turns at the screen, and the keyring (tools/seat-test.sh). Pictures in `build/seat.d`. Two minutes without KVM; needs the same |
+| `make iso` | M61a: `build/vel-os.iso`, the live system with the Installer (in a terminal `sudo vinstall`), for a CD or a USB stick, BIOS and UEFI. `ANSWERS=file` makes one that installs by itself: **it erases the disk the file names** |
 | `make test-linux` | M50a: this machine's own glibc, python3, bash, coreutils, tar and git run in VEL OS, and a client for the display and sound servers of `/bin/linux` (M50c) (tools/linux-test.sh). One minute without KVM; needs a C compiler with static glibc (`libc6-dev`), and `gcc-multilib` for the 32-bit programs (M50b), which are left out without it (`CC32=` another compiler) |
 | `sh tools/linux-apps.sh DIR PACKAGE...` | M50c: a tree for `/compat/linux` with desktop programs from Ubuntu's or Debian's packages, e.g. `mousepad xwayland x11-apps dbus-daemon`; downloads them. A browser (M34b-0): add `epiphany-browser ca-certificates glib-networking gstreamer1.0-alsa libasound2-plugins`; it has **no sandbox** here, so no sites you do not trust |
-| `make test-swap` | M65: a 512 MiB machine with a swap partition runs a program that needs 600 MiB (tools/swap-test.sh). Four minutes without KVM |
-| `make test-install` | M61a: installs from such an ISO to an empty disk in QEMU, checks the disk with Linux's tools and boots it (tools/install-test.sh). About ten minutes without KVM |
+| `make test-swap` | M65: a 512 MiB machine with a swap partition runs a program that needs 600 MiB (tools/swap-test.sh). Four minutes without KVM. `NOZSWAP=1` runs it without compression, to compare |
+| `make test-fuzz` | M46a: the coverage-guided fuzzer on two machines for a minute (tools/fuzz-test.sh); `FUZZSECS=3600 MACHINES=4 FUZZSEED=n` for more. A panic leaves the program that did it in `build/fuzz-N.log`; `fuzz -r PROGRAM` runs it again |
+| `make test-net-load` | M51b: speed and 10 000 connections over a tap in a network namespace (tools/net-load-test.sh), two minutes without KVM. `CONNECTIONS=100` for less, `PROFILE=1` prints where the kernel spent its time, `KERNEL=file` tries another kernel |
+| `make test-install` | M61a: installs from such ISOs in two machines at once, onto an empty disk (then breaks and repairs that system) and encrypted beside another system; checks the disks with Linux's tools and boots them (tools/install-test.sh). About ten minutes without KVM |
+| `sh tools/bootset.sh OUT VERSION KERNEL VBOOT LIMINE` | M36f: a signed set for Secure Boot (`SBSIGN=`, `KEY=`, `CERT=`); `SET=OUT sh tools/update.sh ...` puts it into an update, `SET=OUT sh tools/iso.sh ...` on an installation disk |
 | `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make repo CLUSTER=1` | M57b: the ports are built by the machines of a cluster (`vcluster nodes`) and kept in `~/.cache/velos-ports` (`CLUSTER_CACHE=`). `CLUSTER_LOCAL=1` too: on this machine alone, with the same cache |
+| `make test-cluster`, `make test-cluster-local` | M57: five virtual machines share 100 jobs and one is pulled; the scheduler and the ports' builds on this machine |
+| `make test-mirror` | M51c: one of two mirrored disks is pulled while it is written to, then the power goes and the disk comes back |
+| `make test ONLY=net,print` | those test groups only, on the full test machine; `TWICE=1 TESTS="fork swap" make test-late`: each word in a machine of its own, twice, to find leaks |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is
@@ -115,9 +130,11 @@ kernel/
   arch/x86_64/            GDT/TSS, IDT + ISR stubs, per-CPU data, PIC, LAPIC/IOAPIC,
                           SMP (AP start, IPIs, TLB shootdown), user-mode entry/exit,
                           cpu.h (port I/O, MSRs, rdtsc, cli/sti, irq_save/irq_restore),
-                          acpi.c (static tables), uacpi_port.c (uACPI's kernel API; power off/reboot)
+                          serial, PS/2 keyboard, CMOS clock, TSC timer. Shared code includes "arch/x.h"
+  arch/aarch64/           the same interface for 64-bit ARM (M44): vectors.S, trap.c, irq.c (GICv3), psci.c
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
-  drivers/                serial, framebuffer console, PS/2 keyboard, tty (line editing, Ctrl-C),
+  drivers/                acpi.c (static tables), uacpi_port.c (uACPI's kernel API), efi.c,
+                          framebuffer console, tty (line editing, Ctrl-C),
                           PIT, timer (ticks; TSC clock calibrated on the HPET), CMOS RTC (rtc.c),
                           PCI (pci.c) and PCI drivers, block layer + cache + GPT
                           (block.c) and the disk drivers (virtio_blk.c, ahci.c, nvme.c), virtio.c
@@ -458,6 +475,28 @@ filesystem: `/usr/bin/make`, `/bin/dash`. `tools/` is on its `PATH`, so it build
 Configure scripts take `--host=x86_64-elf`, which they don't know but accept as cross compiling.
 `PORTS_DIR=/some/linux/dir make` keeps sources and builds outside `build/` (on WSL, off `/mnt/c`:
 big ports build many times faster there).
+
+### Make an app bundle
+
+`tools/velapp STAGING OUT.app ID NAME VERSION EXEC [TYPES]` makes one from what a build installed; `velimg make OUT.velimg
+Name.app SEED` (on VEL OS) packs and signs it. In `Name.app/`:
+
+- `Info`: `id=`, `name=`, `version=`, `exec=`, `types=` (extensions it opens), `icon=` (default `share/icon.png`), `feed=` (where
+  updates are), `permissions=`: `network` (sockets) and `files` (the user's files; without it the app gets only those chosen in
+  the file dialog or opened with it). Its own files belong in `~/.config/<id>` and `~/.cache/<id>`.
+- `share/background.png` (480 x 200): behind the icon in the installer's window. `share/locale/LANG/vel.po`: its texts.
+
+### Write a program in Swift
+
+`make test-swift` builds the Swift SDK (`ports/swift`). With it, on the build host, a Swift package becomes a VEL OS program:
+
+```sh
+S=$PWD/build/ports/swift/build
+$S/tool/usr/bin/swift build --package-path user/swift/Calculator --swift-sdks-path $S/sdk --swift-sdk velos -c release
+```
+
+A program with windows depends on the package `user/swift/VelUI` (the calculator's `Package.swift` shows how). For the dock and
+the launcher, make a bundle of it as above, from a folder with the program in `bin/`, and copy that to `/Applications`.
 
 ## 7. Workflow
 

@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include "arch/frame.h"
 #include "core/syscall_impl.h"
 #include "core/process.h"
 #include "core/sched.h"
@@ -232,11 +233,12 @@ static int64_t linux_iov(struct interrupt_frame *f, int64_t fd, uint64_t iov, ui
     return done;
 }
 
+#define SELECT_MAX 1024 // descriptors in an fd_set
 static int64_t linux_select(uint64_t n, const uint64_t user[3], int64_t timeout_ms)
 {
-    if (n > FD_MAX)
-        n = FD_MAX;
-    uint64_t in[3][FD_MAX / 64] = { 0 }, out[3][FD_MAX / 64] = { 0 };
+    if (n > SELECT_MAX)
+        n = SELECT_MAX;
+    uint64_t in[3][SELECT_MAX / 64] = { 0 }, out[3][SELECT_MAX / 64] = { 0 };
     size_t bytes = (n + 63) / 64 * 8;
     for (int s = 0; s < 3; s++)
         if (user[s] != 0 && copy_from_user(in[s], user[s], bytes) < 0)
@@ -364,7 +366,7 @@ static int64_t linux_sigprocmask(int how, uint64_t user_set, uint64_t user_old, 
     return err < 0 || user_old == 0 ? err : copy_to_user(user_old, &old, 8);
 }
 
-static int64_t linux_sigaltstack(uint64_t user_new, uint64_t user_old, uint64_t rsp)
+int64_t sys_sigaltstack(uint64_t user_new, uint64_t user_old, uint64_t rsp)
 {
     struct { uint64_t sp; int32_t flags, pad; uint64_t size; } s;
     struct thread_user *u = thread_user(thread_current());
@@ -414,7 +416,7 @@ static int64_t linux_rlimit(struct interrupt_frame *f, uint64_t resource, uint64
 {
     if (resource > 15)
         return -EINVAL;
-    if (resource == SYS_RLIMIT_NPROC || resource == SYS_RLIMIT_NOFILE || resource == SYS_RLIMIT_AS)
+    if (resource == SYS_RLIMIT_NPROC || resource == SYS_RLIMIT_NOFILE || resource == SYS_RLIMIT_MEMLOCK || resource == SYS_RLIMIT_CORE || resource == SYS_RLIMIT_AS)
         return NATIVE(SYS_RLIMIT, resource, user_new, user_old);
     uint64_t l[2] = { resource == 3 ? 8 << 20 : UINT64_MAX, UINT64_MAX }; // RLIMIT_STACK; the others are accepted and ignored
     return user_old == 0 ? 0 : copy_to_user(user_old, l, sizeof(l));
@@ -534,7 +536,7 @@ static int64_t linux_close_range(struct interrupt_frame *f, uint32_t first, uint
 {
     if (first > last || (flags & ~4ULL)) // CLOSE_RANGE_CLOEXEC
         return -EINVAL;
-    for (uint64_t fd = first; fd <= last && fd < FD_MAX; fd++)
+    for (uint64_t fd = first; fd <= last && fd < (uint64_t)thread_current_process()->fd_cap; fd++)
         flags ? NATIVE(SYS_FCNTL, fd, F_SETFD, FD_CLOEXEC) : NATIVE(SYS_CLOSE, fd);
     return 0;
 }
@@ -610,7 +612,7 @@ static int64_t linux_openat2(struct interrupt_frame *f, int64_t dir, uint64_t pa
 }
 
 // 0 blocks, as for /proc on Linux, where the file system has no size (and FAT, which nobody asked yet)
-static int64_t linux_statfs(uint64_t path, int64_t fd, uint64_t out)
+int64_t linux_statfs(uint64_t path, int64_t fd, uint64_t out)
 {
     char name[VFS_PATH_MAX];
     struct vfs_space sp = { .block = 4096 };
@@ -696,7 +698,7 @@ static int64_t write_timer(uint64_t user, int64_t unit, uint64_t left, uint64_t 
     return err < 0 ? err : write_time(user + sizeof(struct timespec64), (int64_t)left, unit);
 }
 
-static int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old)
+int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old)
 {
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL || !is_timerfd(f))
@@ -727,6 +729,11 @@ static int64_t linux_timer_get(int64_t id, int64_t unit, uint64_t out)
     return err < 0 ? err : write_timer(out, unit, left, every);
 }
 
+int64_t linux_itimer(uint64_t user_new, uint64_t user_old)
+{
+    return user_new != 0 ? linux_timer_set(PTIMER_ITIMER, 1000, false, user_new, user_old) : linux_timer_get(PTIMER_ITIMER, 1000, user_old);
+}
+
 static int64_t linux_alarm(uint32_t seconds)
 {
     uint64_t left, every;
@@ -754,7 +761,7 @@ static int64_t linux_timer_create(uint64_t clock, uint64_t user_event, uint64_t 
     return -EFAULT;
 }
 
-static int64_t linux_timerfd_get(int64_t fd, uint64_t out)
+int64_t linux_timerfd_get(int64_t fd, uint64_t out)
 {
     AUTO_FILE struct file *f = fd_get(fd);
     if (f == NULL || !is_timerfd(f))
@@ -764,7 +771,7 @@ static int64_t linux_timerfd_get(int64_t fd, uint64_t out)
     return write_timer(out, 1, left, every);
 }
 
-static int64_t linux_timerfd(uint64_t clock, uint64_t flags)
+int64_t linux_timerfd(uint64_t clock, uint64_t flags)
 {
     if (clock_now(clock) < 0 || (flags & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)))
         return -EINVAL;
@@ -834,7 +841,9 @@ bool linux_restartable(uint64_t nr)
 
 int64_t syscall_linux(struct interrupt_frame *f)
 {
-    return linux_call(f, f->rax, f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    uint64_t a[6];
+    frame_args(f, a);
+    return linux_call(f, f->FRAME_NR, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
 
 int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
@@ -974,9 +983,13 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 124: return NATIVE(SYS_GETSID, (int32_t)a1);
         case 125: return linux_capget(a1, a2);
         case 130: return (err = call_mask(a1, a2)) < 0 ? err : NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0); // rt_sigsuspend
-        case 131: return linux_sigaltstack(a1, a2, f->rsp);
+        case 131: return sys_sigaltstack(a1, a2, f->FRAME_SP);
         case 137: return a1 == 0 ? -EFAULT : linux_statfs(a1, 0, a2);
         case 138: return linux_statfs(0, fd, a2);
+        case 149: case 325: return NATIVE(SYS_MLOCK, a1, a2, 1); // mlock, mlock2
+        case 150: return NATIVE(SYS_MLOCK, a1, a2, 0);
+        case 151: return NATIVE(SYS_MLOCK, a1 & 3, 0, 2); // mlockall
+        case 152: return NATIVE(SYS_MLOCK, 0, 0, 2);
         case 157: return linux_prctl(f, a1, a2);
         case 158: // arch_prctl
             if (a1 == 0x1002) // ARCH_SET_FS
@@ -984,8 +997,14 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
             return a1 == 0x1003 ? copy_to_user(a2, &(uint64_t){ thread_fs_base() }, 8) : -EINVAL;
         case 162: return NATIVE(SYS_SYNC);
         case 186: return NATIVE(SYS_GETTID);
-        case 188: case 189: case 190: case 191: case 192: case 193: case 194: case 195: case 196: case 197: case 198: case 199:
-            return -EOPNOTSUPP; // setxattr to fremovexattr: no file system here has them
+        case 188: case 189: return NATIVE(SYS_SETXATTR, a1, -1, a2, a3, a4, (a5 & 3) | (nr == 189 ? 0x100 : 0)); // setxattr, lsetxattr
+        case 190: return NATIVE(SYS_SETXATTR, 0, fd, a2, a3, a4, a5 & 3);
+        case 191: case 192: return NATIVE(SYS_GETXATTR, a1, -1, a2, a3, a4, nr == 192 ? 0x100 : 0);
+        case 193: return NATIVE(SYS_GETXATTR, 0, fd, a2, a3, a4, 0);
+        case 194: case 195: return NATIVE(SYS_GETXATTR, a1, -1, 0, a2, a3, nr == 195 ? 0x100 : 0); // listxattr, llistxattr
+        case 196: return NATIVE(SYS_GETXATTR, 0, fd, 0, a2, a3, 0);
+        case 197: case 198: return NATIVE(SYS_SETXATTR, a1, -1, a2, 0, 0, nr == 198 ? 0x300 : 0x200); // removexattr
+        case 199: return NATIVE(SYS_SETXATTR, 0, fd, a2, 0, 0, 0x200);
         case 200: return NATIVE(SYS_TGKILL, thread_current_process()->pid, (int32_t)a1, (int32_t)a2);
         case 201: { int64_t s = clock_now(0) / NSEC; return a1 != 0 && copy_to_user(a1, &s, 8) < 0 ? -EFAULT : s; }
         case 202: return linux_futex(f, a1, (uint32_t)a2, (uint32_t)a3, a4, (uint32_t)a6);

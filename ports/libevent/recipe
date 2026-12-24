@@ -5,7 +5,7 @@ url=https://github.com/libevent/libevent/releases/download/release-2.1.12-stable
 sha256=92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
 
 build() {
-	args="--host=x86_64-elf --prefix=/usr CC=velos-cc --disable-shared --disable-openssl --disable-samples
+	args="--host=${VELOS_ARCH:-x86_64}-elf --prefix=/usr CC=velos-cc --disable-shared --disable-openssl --disable-samples
 		--disable-libevent-regress --disable-debug-mode"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { $tree/configure $args && echo "$args" > configured; }
 	make -j$JOBS

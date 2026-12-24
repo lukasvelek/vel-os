@@ -121,7 +121,7 @@ static vui_window *open_ime(vui_widget *w, void *ctx) // M39b
 }
 
 // ---- the vel menu (M37b) ----
-enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
+enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_SWITCH, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
 static char updates_badge[32]; // "Update 1.2"
 
 static void quit_with(void *status)
@@ -187,6 +187,7 @@ static void on_vel(int index, void *ctx)
         vui_message_box(_("Force quit"), _("No window has the keys: click the one to quit first."));
         break;
     case VEL_LOCK: wm_lock(); break;
+    case VEL_SWITCH: wm_switch_user(); break;
     case VEL_LOG_OUT:
     case VEL_RESTART:
     case VEL_SHUT_DOWN:
@@ -211,7 +212,9 @@ static vui_window *open_vel(vui_widget *w, void *ctx)
         { .text = _("Packages\u2026"), .id = VEL_PACKAGES, .icon = "store", .badge = updates_badge[0] ? updates_badge : NULL }, { 0 },
         { .text = _("Recent apps"), .flags = n ? 0 : VUI_MENU_DISABLED, .sub = n ? recent : NULL, .nsub = n }, { 0 },
         { .text = _("Force quit\u2026"), .id = VEL_FORCE_QUIT, .keys = "Ctrl Alt Esc" }, { 0 },
-        { .text = _("Lock screen"), .id = VEL_LOCK, .keys = "Ctrl Alt L" }, { .text = log_out, .id = VEL_LOG_OUT },
+        { .text = _("Lock screen"), .id = VEL_LOCK, .keys = "Ctrl Alt L" },
+        { .text = _("Switch user"), .id = VEL_SWITCH, .flags = getenv("WM_CAN_SWITCH") ? 0 : VUI_MENU_DISABLED },
+        { .text = log_out, .id = VEL_LOG_OUT },
         { .text = _("Restart\u2026"), .id = VEL_RESTART }, { .text = _("Shut down\u2026"), .id = VEL_SHUT_DOWN },
     };
     return vui_menu_open(w->win, w->x + (vui_rtl() ? -3 : 3), 0, w->w, THEME_PANEL_H + 5, 'b', items, COUNT(items), on_vel, NULL); // at (6, 30)
@@ -444,6 +447,32 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
 static char noticed[16];
 static int warned_stale; // M46b: said once per session that the server's newest update is old
 
+// M54c: an app's update waits until it is closed (appupdate, once a day): said once, and in the vel menu while it lasts
+static void check_app_updates(void)
+{
+    static time_t seen;
+    static bool ours; // the badge is
+    char path[256], name[40] = "";
+    struct stat st;
+    if (session_path(path, sizeof(path), ".config/vel/updates-waiting") == NULL || stat(path, &st) < 0 || st.st_mtime == seen)
+        return;
+    seen = st.st_mtime;
+    FILE *f = fopen(path, "r");
+    if (f != NULL && fgets(name, sizeof(name), f) != NULL)
+        name[strcspn(name, "\n")] = '\0';
+    if (f != NULL)
+        fclose(f);
+    if (name[0])
+    {
+        char text[100];
+        snprintf(text, sizeof(text), _("Close %s to update it"), name);
+        wm_notify(text);
+    }
+    if (name[0] ? !updates_badge[0] : ours)
+        snprintf(updates_badge, sizeof(updates_badge), "%s", name[0] ? _("App update") : "");
+    ours = name[0] && strcmp(updates_badge, _("App update")) == 0;
+}
+
 static void check_updates(void)
 {
     static time_t seen;
@@ -492,6 +521,7 @@ static void tick(vui_window *w, void *ctx)
     {
         refresh();
         check_updates();
+        check_app_updates();
     }
     dock_tick();
     show_items();
@@ -543,8 +573,11 @@ static void calendar_draw(vui_widget *w)
     vui_text(w->win, w->x + (w->w - vui_text_width(text)) / 2, w->y + 2, text, vui_theme.strong);
     static const char *const names[] = { N_("Mo"), N_("Tu"), N_("We"), N_("Th"), N_("Fr"), N_("Sa"), N_("Su") };
     for (int d = 0; d < 7; d++)
-        vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(_(names[d]))) / 2, w->y + 22, _(names[d]), vui_theme.disabled);
-    int col = (tm.tm_wday + 6 + 35 - (tm.tm_mday - 1)) % 7; // the 1st's, Monday first (mlibc's mktime gives no weekday)
+    {
+        const char *name = _(names[(d + 7 - vui_week_sunday()) % 7]);
+        vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(name)) / 2, w->y + 22, name, vui_theme.disabled);
+    }
+    int col = (tm.tm_wday + 6 + vui_week_sunday() + 35 - (tm.tm_mday - 1)) % 7; // the 1st's (mlibc's mktime gives no weekday)
     for (int day = 1, row = 0; day <= days; day++)
     {
         int x = w->x + col * 28, y = w->y + 42 + row * 20;
@@ -1099,14 +1132,7 @@ static void watch_background(vui_window *w)
 
 int main(void)
 {
-    struct { uint32_t width, height, pitch, bpp; } screen;
-    int info = open("/dev/fbinfo", O_RDONLY);
-    if (info < 0 || read(info, &screen, sizeof(screen)) != sizeof(screen))
-    {
-        fprintf(stderr, "panel: no framebuffer\n");
-        return 1;
-    }
-    close(info);
+    int screen_w = getenv("WM_SCREEN") ? atoi(getenv("WM_SCREEN")) : 0; // "WIDTHxHEIGHT", from wm
     win = vui_window_new("panel", 0, THEME_PANEL_H);
     if (win == NULL)
     {
@@ -1114,7 +1140,7 @@ int main(void)
         return 1;
     }
     vui_window_panel(win);
-    vui_window_screen_width(win, (int)screen.width);
+    vui_window_screen_width(win, screen_w > 0 ? screen_w : 1024);
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *bar = vui_hbox(vui_root(win)); // 12 px at each end, 16 between items: a menu button has 8 on each side
     vui_line(vui_root(win), VUI_COLOUR(outline));

@@ -53,6 +53,10 @@ static int VELOS_OpenDevice(SDL_AudioDevice *_this, const char *devname)
     }
     // the sound server if it runs, else the card itself
     struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = "/tmp/sound" };
+    const char *own = SDL_getenv("SOUND_SOCKET"); // a session over the network has a server of its own
+    if (own != NULL && SDL_strlen(own) < sizeof(addr.sun_path)) {
+        SDL_strlcpy(addr.sun_path, own, sizeof(addr.sun_path));
+    }
     _this->hidden->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (_this->hidden->fd >= 0 && connect(_this->hidden->fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
         _this->hidden->server = 1;
