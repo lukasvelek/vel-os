@@ -644,6 +644,16 @@ int Sysdeps<Pwrite>::operator()(int fd, const void *buf, size_t n, off_t off, ss
 	return 0;
 }
 
+int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
+	time_t now;
+	long part;
+	if (int e = sysdep<ClockGet>(clock, &now, &part); e) // no such clock
+		return e;
+	*secs = 0;
+	*nanos = 1;
+	return 0;
+}
+
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 	long ns = clock == CLOCK_PROCESS_CPUTIME_ID ? sc(SYS_CPU_TIME, 0) : sc(SYS_CLOCK_GET, clock == CLOCK_REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC);
 	if (ns < 0)
@@ -911,10 +921,6 @@ int Sysdeps<Msync>::operator()(void *addr, size_t length, int) {
 }
 
 // shortcut: checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it
-int Sysdeps<ThreadSetname>::operator()(void *, const char *name) {
-	return strlen(name) > 15 ? ERANGE : 0;
-}
-
 int Sysdeps<GetSchedparam>::operator()(void *, int *policy, struct sched_param *param) {
 	*policy = SCHED_OTHER; // the only one
 	param->sched_priority = 0;
@@ -1138,9 +1144,11 @@ int Sysdeps<Pselect>::operator()(int nfds, fd_set *rs, fd_set *ws, fd_set *es, c
 	long r = mask != nullptr ? sc(SYS_PPOLL, fds, n, ms, to_kernel_mask(mask)) : sc(SYS_POLL, fds, n, ms);
 	if (r < 0)
 		return (int)-r;
-	if (rs) memset(rs, 0, sizeof(fd_set));
-	if (ws) memset(ws, 0, sizeof(fd_set));
-	if (es) memset(es, 0, sizeof(fd_set));
+	// only the words nfds reaches, as on Linux: Swift's Foundation passes sets that end there
+	size_t used = (size_t)(nfds + 63) / 64 * 8;
+	if (rs) memset(rs, 0, used);
+	if (ws) memset(ws, 0, used);
+	if (es) memset(es, 0, used);
 	int count = 0;
 	for (int i = 0; i < n; i++) {
 		if (rs && (fds[i].events & POLLIN) && (fds[i].revents & (POLLIN | POLLHUP | POLLERR))) {

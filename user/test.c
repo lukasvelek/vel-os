@@ -647,6 +647,22 @@ static int as_user(void)
     check(reboot(RB_POWER_OFF) == -1 && errno == EPERM, "user: can't power off");
     check(socket(AF_INET, SOCK_RAW, IPPROTO_ICMP) == -1 && errno == EPERM, "user: can't open a raw socket");
 
+    uint64_t sets[2] = { 1ull << 5, 0x5a5a5a5a5a5a5a5a }; // a set of one word, as Swift's Foundation passes
+    struct timeval none = { 0, 0 };
+    char tname[16] = "";
+    select(6, NULL, (fd_set *)sets, NULL, &none);
+    check(sets[1] == 0x5a5a5a5a5a5a5a5a, "select: leaves what follows a short set alone");
+    check(pthread_setname_np(pthread_self(), "tester") == 0 && pthread_getname_np(pthread_self(), tname, sizeof(tname)) == 0
+          && strcmp(tname, "tester") == 0, "a thread's name");
+    struct timespec res;
+    char temp[] = "/tmp/mk-XXXXXX";
+    check(clock_getres(CLOCK_MONOTONIC, &res) == 0 && res.tv_sec == 0 && res.tv_nsec == 1 && mktemp(temp)[0] == '/'
+          && strcmp(temp, "/tmp/mk-XXXXXX") != 0 && access(temp, F_OK) < 0, "clock_getres, mktemp");
+    int own = open("/tmp/chown-own", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    check(fchown(own, getuid(), getgid()) == 0 && fchown(own, (uid_t)-1, 0) == -1 && errno == EPERM && fchown(own, 0, (gid_t)-1) == -1
+          && errno == EPERM, "user: may chown their own file to themself, not to another");
+    close(own);
+    unlink("/tmp/chown-own");
     int fd = open("/tmp/mine", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     check(fd >= 0 && fstat(fd, &st) == 0 && st.st_uid == 1000 && st.st_gid == 1000 && (st.st_mode & 07777) == 0600,
           "user: a new file is the user's, with the mode asked for");

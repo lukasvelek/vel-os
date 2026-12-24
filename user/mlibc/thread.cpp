@@ -1,10 +1,12 @@
 // Threads (M26b): what pthread_create and pthread_exit need from the kernel. In libc only, not
 // ld.so: the clone stub (thread.S) calls back into libc.
+#include <string.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/tcb.hpp>
+#include <mlibc/thread.hpp>
 #include <mlibc/threads.hpp>
 
 #define VELOS_LIBC
@@ -65,6 +67,26 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *tid_out, void *stack) {
 void Sysdeps<ThreadExit>::operator()() {
 	syscall6(SYS_THREAD_EXIT);
 	__builtin_unreachable();
+}
+
+// shortcut: a thread knows only its own name (another's: ENOENT), and the kernel none; keep it in the kernel when a tool shows threads
+static thread_local char thread_name[16];
+
+int Sysdeps<ThreadSetname>::operator()(void *thread, const char *name) {
+	if (strlen(name) > 15)
+		return ERANGE;
+	if (thread == mlibc::get_current_tcb())
+		strcpy(thread_name, name);
+	return 0;
+}
+
+int Sysdeps<ThreadGetname>::operator()(void *thread, char *name, size_t size) {
+	if (thread != mlibc::get_current_tcb())
+		return ENOENT;
+	if (strlen(thread_name) >= size)
+		return ERANGE;
+	strcpy(name, thread_name);
+	return 0;
 }
 
 } // namespace mlibc

@@ -163,7 +163,7 @@ int64_t vfs_getxattr(struct vnode *v, const char *name, void *buf, uint64_t size
 int64_t vfs_setxattr(struct vnode *v, const char *path, const char *name, const void *buf, uint64_t size, uint32_t flags);
 #define XATTR_NAME_MAX 255
 #define XATTR_SIZE_MAX 65536
-int vfs_chown(const char *path, uint32_t uid, uint32_t gid); // root only; UINT32_MAX keeps that id
+int vfs_chown(const char *path, uint32_t uid, uint32_t gid); // UINT32_MAX keeps that id; who is not root: only their file's group, to one of theirs
 int vfs_utimens(const char *path, int64_t atime, int64_t mtime); // owner or root; SYS_UTIME_NOW, SYS_UTIME_OMIT (M37f)
 
 int64_t vfs_read(struct vnode *node, uint64_t offset, void *buf, uint64_t len);

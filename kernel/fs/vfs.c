@@ -759,8 +759,14 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid)
 
     // as on Linux, a new owner drops setuid and setgid: they were granted by the old one
     uint32_t mode = v->type == VFS_DIR ? v->mode : v->mode & ~(uint32_t)(VFS_SETUID | VFS_SETGID);
-    int err = current_cred()->euid != 0 || v->ops->setattr == NULL ? -EPERM
-            : v->ops->setattr(v, mode, uid != UINT32_MAX ? uid : v->uid, gid != UINT32_MAX ? gid : v->gid);
+    uid = uid != UINT32_MAX ? uid : v->uid;
+    gid = gid != UINT32_MAX ? gid : v->gid;
+    // root may do anything; an owner may give the file to a group they are in, and "change" nothing (what copying a file does)
+    const struct cred *cred = current_cred();
+    bool may = cred->euid == 0 || (cred->euid == v->uid && uid == v->uid && (gid == v->gid || gid == cred->egid));
+    for (uint32_t i = 0; i < cred->ngroups && cred->euid == v->uid && uid == v->uid; i++)
+        may |= cred->groups[i] == gid;
+    int err = !may || v->ops->setattr == NULL ? -EPERM : v->ops->setattr(v, mode, uid, gid);
     vfs_put(v);
     if (err == 0)
         inotify_path(path, IN_ATTRIB, 0);

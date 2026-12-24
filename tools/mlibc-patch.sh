@@ -48,5 +48,34 @@ X
 	done
 fi
 
+# mktemp ended the program; Swift's Foundation names its temporary files with it
+f=ansi/generic/stdlib.cpp
+if ! grep -q "VEL OS: mktemp" $f; then
+	sed -i '/^char \*mktemp(char \*) {/,/^}/d' $f
+	cat >> $f <<'X'
+
+// VEL OS: mktemp
+#include <string.h>
+#include <unistd.h>
+char *mktemp(char *path) {
+	size_t n = strlen(path);
+	if (n >= 6 && !memcmp(path + n - 6, "XXXXXX", 6)) {
+		for (int tries = 0; tries < 100; tries++) {
+			unsigned char random[6];
+			if (getentropy(random, sizeof(random)) < 0)
+				break;
+			for (int i = 0; i < 6; i++)
+				path[n - 6 + i] = "abcdefghijklmnopqrstuvwxyz012345"[random[i] & 31];
+			if (access(path, F_OK) < 0 && errno == ENOENT)
+				return path;
+		}
+	} else
+		errno = EINVAL;
+	*path = 0;
+	return path;
+}
+X
+fi
+
 # aarch64 (M44): lld leaves the first GOT entry empty there, so ld.so finds where it was loaded as on RISC-V
 sed -i '/^uintptr_t getLdsoBase() {/,/^}/{s/ || defined(__aarch64__)//; s/^#elif defined(__riscv)$/#elif defined(__riscv) || defined(__aarch64__)/}' rtld/generic/main.cpp
