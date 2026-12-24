@@ -409,6 +409,7 @@ static void scan(void)
             b = b->next;
         bool sa = ha.synced, sb = b != NULL && hb.synced;
         const struct header *h = &ha;
+        struct block_dev *first = a;
         if (b != NULL && ha.gen == hb.gen)
         {
             if (sa && sb && (ha.dirty || hb.dirty))
@@ -423,7 +424,7 @@ static void scan(void)
             kprintf("mirror: %s and %s were both used without the other: %s counts, mirror add gives the other one a new copy\n",
                     a->name, b->name, sa ? a->name : b->name);
             if (!sa)
-                a = b, h = &hb, sa = sb;
+                first = b, h = &hb, sa = sb;
             b = NULL;
         }
         if (!sa && !sb)
@@ -431,7 +432,7 @@ static void scan(void)
             kprintf("mirror: %s has no full copy, and the one with it is missing\n", a->name);
             continue;
         }
-        start(h, a, sa, b, sb);
+        start(h, first, sa, b, sb);
     }
 }
 
@@ -542,6 +543,7 @@ static int64_t stop(struct mirror *m)
         {
             block_set_mounted(m->member[i], false);
             m->member[i] = NULL;
+            m->live[i] = m->synced[i] = false;
         }
     mutex_unlock(&m->lock);
     for (struct block_dev *p = block_devices(); p != NULL; p = p->next)

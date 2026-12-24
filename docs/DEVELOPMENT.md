@@ -50,6 +50,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make repo CLUSTER=1` | M57b: the ports are built by the machines of a cluster (`vcluster nodes`) and kept in `~/.cache/velos-ports` (`CLUSTER_CACHE=`). `CLUSTER_LOCAL=1` too: on this machine alone, with the same cache |
 | `make test-cluster`, `make test-cluster-local` | M57: five virtual machines share 100 jobs and one is pulled; the scheduler and the ports' builds on this machine |
 | `make test-mirror` | M51c: one of two mirrored disks is pulled while it is written to, then the power goes and the disk comes back |
+| `make test ONLY=net,print` | those test groups only, on the full test machine; `TWICE=1 TESTS="fork swap" make test-late`: each word in a machine of its own, twice, to find leaks |
 | `make clean` | Deletes `build/` (Limine is downloaded again on the next build; so is the repository key made again, which images built before no longer trust) |
 
 Every `.c` and `.S` file under `kernel/` is picked up automatically; there is

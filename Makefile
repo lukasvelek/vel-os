@@ -484,6 +484,7 @@ test: build/test.img build/overflow-limine.conf $(DISKS)
 	@sh tools/fs-test-disk.sh build/fs-test.img
 	@rm -f build/blank.img && truncate -s 320M build/blank.img
 	@rm -f build/serial.log $(QMP_SOCK) build/printer/*
+	@[ -z "$(ONLY)" ] || { sed 's/^\( *cmdline: .*\)/\1 only testonly=$(ONLY)/' build/test-limine.conf > build/only.conf; mcopy -o -i $<@@1048576 build/only.conf ::/boot/limine/limine.conf; } # these groups only, on the same machine
 	@mkdir -p build/printer
 	@python3 tools/test-host.py build/serial.log $(QMP_SOCK) > build/test-host.log 2>&1 &
 	$(call run_headless,2100,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes; 1500 s ran out on a busy host

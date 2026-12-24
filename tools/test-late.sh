@@ -2,6 +2,7 @@
 # make test-late: boots build/vel-os.img with "testlate" on the kernel command line, which runs only the slow groups
 # of /bin/test (--late), and prints what they say. TESTS picks groups by name, commas between them; each word gets a
 # virtual machine of its own, all at the same time (2 GB each): TESTS="ptrace,sandbox build_tools".
+# TWICE=1 runs them twice and says how many pages the second run did not give back.
 # usage: test-late.sh <disk image> <OVMF.fd>
 set -eu
 img=$1 ovmf=$2
@@ -20,7 +21,7 @@ boot() # number, groups
 	rm -f "$log"
 	cp --sparse=always "$img" "$work"
 	mcopy -n -i "$work"@@1048576 ::/boot/limine/limine.conf "build/test-late$1.conf"
-	echo "    cmdline: testlate fwport=$((7700 + $1))${2:+ testonly=$2}" >> "build/test-late$1.conf" # the last entry is the default one
+	echo "    cmdline: testlate fwport=$((7700 + $1))${2:+ testonly=$2}${TWICE:+ testtwice}" >> "build/test-late$1.conf" # the last entry is the default one
 	mcopy -o -i "$work"@@1048576 "build/test-late$1.conf" ::/boot/limine/limine.conf
 	rm -f "build/test-late$1-blank.img" && truncate -s 320M "build/test-late$1-blank.img" # M59a: a disk to partition
 	rm -f "build/test-late$1.qmp"; python3 tools/test-host.py "$log" "build/test-late$1.qmp" > "build/test-late$1-host.log" 2>&1 &

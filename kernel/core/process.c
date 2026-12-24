@@ -577,6 +577,16 @@ int64_t process_spawn(const char *path, char *const argv[])
     return pid;
 }
 
+// what is left of a process whose status was collected; not with process_lock held: letting go of a file may sleep
+static void process_free(struct process *p)
+{
+    sysfilter_put(p->filter);
+    pathrules_free(p->paths);
+    kfree(p->fds);
+    kfree(p->cloexec);
+    kfree(p);
+}
+
 int process_wait(int64_t pid)
 {
     for (;;)
@@ -598,11 +608,7 @@ int process_wait(int64_t pid)
             if (init_process == p)
                 init_process = NULL;
             spin_unlock_irqrestore(&process_lock, flags);
-            sysfilter_put(p->filter);
-            pathrules_free(p->paths);
-            kfree(p->fds);
-            kfree(p->cloexec);
-            kfree(p);
+            process_free(p);
             return status;
         }
 
@@ -950,7 +956,7 @@ int64_t process_waitpid(int64_t pid, int *status, int options)
 
             int64_t child_pid = c->pid;
             *status = c->status;
-            kfree(c);
+            process_free(c);
             return child_pid;
         }
 
@@ -1437,7 +1443,8 @@ int64_t process_timer_delete(int64_t id)
 // M38b: a process in a pid namespace sees only that namespace's processes; the first one sees all
 static bool visible(const struct process *p)
 {
-    uint32_t ns = current()->pidns;
+    const struct process *me = current();
+    uint32_t ns = me != NULL ? me->pidns : 0; // a kernel thread sees all
     return ns == 0 || p->pidns == ns;
 }
 

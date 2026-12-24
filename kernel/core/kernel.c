@@ -552,9 +552,26 @@ static bool audio_selftest(void)
 // make test: runs the user-space test suite (/bin/test) twice, then exits QEMU with the
 // result through its isa-debug-exit device. If exited processes give back all their memory,
 // the free page count after both runs is the same.
+// free pages, after a run of the tests
+static uint64_t pages_left(void)
+{
+    timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
+    // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
+    // many depends on how many threads happened to overlap; so do cached file pages, which
+    // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
+    uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages() };
+    kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files\n",
+            kept[0], kept[1], kept[2], kept[3], kept[4]);
+    static struct process_info all[64];
+    int n = process_snapshot(all, 64);
+    for (int i = 0; i < n; i++) // it has memory that comes back later: the count would be wrong
+        kprintf("make test: still running: %ld %s (%c)\n", all[i].pid, all[i].name, all[i].state);
+    return kept[0] + kept[1] + kept[2] + kept[3] + kept[4];
+}
+
 static void run_tests(bool aml)
 {
-    char *argv[] = { "/bin/test", NULL };
+    char *argv[] = { "/bin/test", cmdline_has("only") ? "--late" : NULL, NULL }; // make test ONLY=net,print
     uint64_t free_after[2];
     bool ok = true;
 
@@ -606,14 +623,7 @@ static void run_tests(bool aml)
             ok = false;
         }
 
-        timer_sleep_ms(100); // exited threads are freed by the next schedule() on the cpu they ran on
-        // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
-        // many depends on how many threads happened to overlap; so do cached file pages, which
-        // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
-        uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages() };
-        free_after[run] = kept[0] + kept[1] + kept[2] + kept[3] + kept[4];
-        kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files\n",
-                kept[0], kept[1], kept[2], kept[3], kept[4]);
+        free_after[run] = pages_left();
     }
 
     if (free_after[0] != free_after[1])
@@ -776,8 +786,17 @@ __attribute__((no_stack_protector)) void kmain(void)
     if (cmdline_has("testlate")) // make test-late: only the slow groups at the end of /bin/test, to debug them quickly
     {
         char *argv[] = { "/bin/test", "--late", NULL };
-        int64_t pid = process_spawn(argv[0], argv);
-        int status = pid < 0 ? -1 : process_wait(pid);
+        int status = 0;
+        uint64_t before = 0;
+        for (int run = cmdline_has("testtwice") ? 0 : 1; run < 2; run++) // TWICE=1: does the second run leak
+        {
+            int64_t pid = process_spawn(argv[0], argv);
+            status |= pid < 0 ? -1 : process_wait(pid);
+            uint64_t left = pages_left();
+            if (before != 0)
+                kprintf("make test-late: %ld pages leaked by the second run\n", (int64_t)(before - left));
+            before = left;
+        }
         kprintf("make test-late: %s\n", status == 0 ? "passed" : "FAILED");
         vfs_unmount_all();
         qemu_exit(status == 0);

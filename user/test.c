@@ -319,6 +319,32 @@ static long read_file(const char *path, char *buf, size_t size)
     return len;
 }
 
+static long mem_available(void) // kB
+{
+    char text[512];
+    const char *at = read_file("/proc/meminfo", text, sizeof(text)) > 0 ? strstr(text, "MemAvailable:") : NULL;
+    return at ? atol(at + 13) : 0;
+}
+
+// what the kernel keeps of a program goes when its parent has its status
+static void fork_leaves_nothing(void)
+{
+    long before = 0;
+    for (int i = 0; i < 2200; i++)
+    {
+        if (i == 200) // the first ones may grow the kernel's heap
+            before = mem_available();
+        int pid = fork();
+        if (pid == 0)
+            _exit(0);
+        waitpid(pid, NULL, 0);
+    }
+    long kept = before - mem_available();
+    check(kept < 400, "2000 processes that ended leave no memory behind"); // 576 bytes each would be 1100 kB
+    if (kept >= 400)
+        printf("test: %ld kB\n", kept);
+}
+
 static int write_file(const char *path, const char *text)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -2987,6 +3013,7 @@ static int tls_child(void)
 
 static void test_memory(void)
 {
+    fork_leaves_nothing();
     // SSE registers are per process: two computing at once both get exact results
     double expect = spin_math(3);
     int pid = fork();
@@ -5687,6 +5714,7 @@ static void test_remote_login(void)
           "turning remote login off closes the port");
     kill(vsvc, SIGTERM);
     waitpid(vsvc, NULL, 0);
+    works("kill $(ps | sed -n 's/^ *\\([0-9]*\\) .*fetch$/\\1/p') 2>/dev/null; sleep 1"); // a service's look for updates: it would still run when make test counts the memory
 }
 
 static volatile int chld_code, chld_pid, chld_status;
@@ -7558,13 +7586,6 @@ static uint64_t open_fds(void)
         if (fcntl(fd, F_GETFD) >= 0)
             set |= 1ULL << fd;
     return set;
-}
-
-static long mem_available(void) // kB
-{
-    char text[512];
-    const char *at = read_file("/proc/meminfo", text, sizeof(text)) > 0 ? strstr(text, "MemAvailable:") : NULL;
-    return at ? atol(at + 13) : 0;
 }
 
 static void check_fds(const char *group, uint64_t before, long memory)
