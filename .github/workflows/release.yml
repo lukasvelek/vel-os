@@ -17,7 +17,7 @@ env:
   VPKG_REPO: ${{ vars.VPKG_REPO || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
   PACKAGES: >-
     clang libclang-rt-dev lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
-    mtools e2fsprogs openssl tzdata python3 python3-packaging perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client gh
+    mtools e2fsprogs openssl tzdata python3 python3-packaging python3-jsonschema python3-jinja2 patch perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client gh
 jobs:
   release:
     runs-on: ubuntu-latest
