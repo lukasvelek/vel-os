@@ -78,7 +78,8 @@ struct client {
     bool dock;          // M37c: the dock: like the panel, centred at the bottom
     bool confined;      // M54c: an app without the permission for the user's files (WM_REQ_CONFINE)
     char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
-    bool minimized, maximized;
+    bool minimized;
+    int maximized;      // FREE, or what of the screen it fills: WHOLE, or its LEFT or RIGHT half
     bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
     bool keys, tip;     // a popup that gets the keys while it is open; one that is a tooltip (only shown)
     struct anchor anchor;
@@ -95,6 +96,7 @@ struct client {
     size_t npartial;
 };
 
+enum { FREE, WHOLE, LEFT, RIGHT };
 static struct client clients[MAX_CLIENTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
@@ -140,6 +142,8 @@ static int key_level = -1;                // a keysym's own Shift and AltGr (as 
 static char key_text[8];                  // what it types if no key of the layout does
 static int px, py, buttons;               // the pointer
 static int dragging = -1, drag_dx, drag_dy; // a client whose window follows the pointer
+static int drag_x, drag_y;                 // where it was before
+static int snap;                           // what it will fill if it is let go here (FREE: nothing)
 static int sizing = -1, sizing_mode;       // a client whose window is being resized by its edges: 1 right, 2 bottom, 4 left, 8 top
 static int size_px, size_py;               // the pointer when the resize began
 static uint32_t size_w, size_h;            // and the window's size then
@@ -258,6 +262,10 @@ static bool is_shell(int idx)
 {
     return idx >= 0 && (idx == panel_idx || idx == dock_idx);
 }
+
+// where a window that fills `how` goes: its left edge and width
+static int fill_x(int how) { return how == RIGHT ? (int)screen.width / 2 : 0; }
+static int fill_w(int how) { return how == WHOLE ? (int)screen.width : how == LEFT ? (int)screen.width / 2 : (int)screen.width - (int)screen.width / 2; }
 
 // ---- drawing, clipped to the rectangle [xlo, xhi) x [lo, hi), which is inside the screen ----
 
@@ -657,6 +665,14 @@ static void compose(void)
         fill_round(x, y, x + w, y + SC(26), SC(THEME_RADIUS_MENU) - 1, true, true, theme->menu);
         draw_title(x + SC(12), y + SC(6), note, sizeof(note), theme->text, theme->menu);
     }
+    if (snap != FREE && dragging >= 0 && !locked) // what the dragged window would fill
+    {
+        int x0 = fill_x(snap), x1 = x0 + fill_w(snap), y0 = top_edge(), y1 = bottom_edge(), t = SC(3);
+        fill(x0, y0, x1, y0 + t, theme->accent);
+        fill(x0, y1 - t, x1, y1, theme->accent);
+        fill(x0, y0, x0 + t, y1, theme->accent);
+        fill(x1 - t, y0, x1, y1, theme->accent);
+    }
     if (drag_src >= 0 && !locked) // the label of what is being dragged, by the pointer
     {
         int w = title_width(drag_label, sizeof(drag_label)) + SC(12);
@@ -923,21 +939,22 @@ static void minimize_window(int idx)
     update_cursor();
 }
 
-// fills the screen below the panel, or goes back; the program is asked to draw at the new size
-static void maximize(int idx, bool on)
+// fills the screen between the panel and the dock, or half of it, or goes back; the program is asked to draw at the new size
+static void maximize(int idx, int how)
 {
     struct client *c = &clients[idx];
-    if (c->panel || c->w == 0 || c->maximized == on)
+    if (c->panel || c->w == 0 || c->maximized == how)
         return;
     dirty_window(c);
-    c->maximized = on;
+    if (c->maximized == FREE)
+        c->sx = c->x, c->sy = c->y, c->sw = c->w, c->sh = c->h;
+    c->maximized = how;
     c->pinned = 0;
-    if (on)
+    if (how != FREE)
     {
-        c->sx = c->x; c->sy = c->y; c->sw = c->w; c->sh = c->h;
-        c->x = 0;
+        c->x = fill_x(how);
         c->y = top_edge() + BAR;
-        tell(c, WM_RESIZE, screen.width, bottom_edge() - c->y, 0);
+        tell(c, WM_RESIZE, fill_w(how), bottom_edge() - c->y, 0);
     }
     else
     {
@@ -1300,6 +1317,8 @@ static void present(int idx, const struct wm_request *r)
             c->x = c->pin_x - (int)c->w;
         if (c->pinned & 8)
             c->y = c->pin_y - (int)c->h;
+        if (c->maximized == RIGHT) // a program that did not get as narrow stays on the screen
+            c->x = clamp((int)(screen.width - c->w), 0, fill_x(RIGHT));
         if (c->dock && !same)
         {
             place_dock(c);
@@ -1720,7 +1739,10 @@ static void screen_changed(void) // screen has a new size: everything finds its 
         else if (c->panel)
             tell(c, WM_RESIZE, screen.width, c->h, 0);
         else if (c->maximized)
-            tell(c, WM_RESIZE, screen.width, bottom_edge() - top_edge() - BAR, 0);
+        {
+            c->x = fill_x(c->maximized);
+            tell(c, WM_RESIZE, fill_w(c->maximized), bottom_edge() - top_edge() - BAR, 0);
+        }
         else
         {
             if (c->x + (int)c->w > (int)screen.width)
@@ -1786,14 +1808,36 @@ static void pointer_moved(int old_x, int old_y)
         if (c->maximized) // back to its size, with the pointer as far along the bar as it was
         {
             drag_dx = (int)((long)drag_dx * c->sw / (c->w ? c->w : 1));
-            maximize(dragging, false);
+            maximize(dragging, FREE);
         }
         dirty_window(c);
         int w = c->w == (uint32_t)screen.width ? (int)c->sw : (int)c->w;
         c->x = clamp(px - drag_dx, SC(40) - w, (int)screen.width - SC(40)); // some of the bar stays in reach
         c->y = clamp(py - drag_dy, top_edge() + BAR, (int)screen.height);   // and never under the panel
         dirty_window(c);
+        int to = px <= 1 ? LEFT : px >= (int)screen.width - 2 ? RIGHT : py <= top_edge() ? WHOLE : FREE;
+        if (to != snap)
+        {
+            dirty(top_edge(), bottom_edge()); // the outline of where it would go
+            snap = to;
+        }
     }
+}
+
+// a dragged window was let go: at the left or right edge of the screen it fills that half, at the top all of it
+static void drop_window(void)
+{
+    if (dragging >= 0 && snap != FREE)
+    {
+        struct client *c = &clients[dragging];
+        dirty_window(c);
+        dirty(top_edge(), bottom_edge());
+        c->x = drag_x; // where it goes back to
+        c->y = drag_y;
+        maximize(dragging, snap);
+    }
+    snap = FREE;
+    dragging = -1;
 }
 
 // a button went down at the pointer: the panel or a window's picture gets the pointer until it is
@@ -1838,7 +1882,7 @@ static void click(bool left)
         if (bar_click_idx == idx && now_ms() - bar_click_ms < double_click_ms)
         {
             bar_click_idx = -1;
-            maximize(idx, !c->maximized);
+            maximize(idx, c->maximized == WHOLE ? FREE : WHOLE);
         }
         else
         {
@@ -1847,6 +1891,8 @@ static void click(bool left)
             dragging = idx;
             drag_dx = px - c->x;
             drag_dy = py - c->y;
+            drag_x = c->maximized ? c->sx : c->x;
+            drag_y = c->maximized ? c->sy : c->y;
             size_px = px;
             size_py = py;
             c->pinned = 0;
@@ -1881,7 +1927,7 @@ static void release_control(void)
     else if (pressed_control == 1)
         minimize_window(idx);
     else
-        maximize(idx, !c->maximized);
+        maximize(idx, c->maximized == WHOLE ? FREE : WHOLE);
 }
 
 // the wheel turned: to the window under the pointer
@@ -2409,7 +2455,8 @@ static bool handle_input(void)
                 if (e->code == SYS_BTN_LEFT && !e->value)
                 {
                     finish_drag();
-                    dragging = sizing = -1;
+                    drop_window();
+                    sizing = -1;
                     release_control();
                 }
                 clicked = true;
@@ -2445,10 +2492,25 @@ static bool handle_input(void)
                         tell(&clients[panel_idx], WM_FORCE_QUIT, 0, 0, 0);
                     continue;
                 }
-                if ((e->code == 125 || e->code == 126 || (alt && e->code == 59)) && !locked && panel_idx >= 0)
-                {   // Super or Alt+F1: the vel menu, so the desktop works without a mouse (M37e)
-                    if (e->value == 1)
+                static bool super, super_used;
+                if (e->code == 125 || e->code == 126 || (alt && e->code == 59))
+                {   // Super (let go, with no other key in between) or Alt+F1: the vel menu, so the desktop works without a mouse (M37e)
+                    bool key = e->code != 59, open = key ? e->value == 0 && super && !super_used : e->value == 1;
+                    if (key && e->value != 2)
+                        super = e->value == 1, super_used = false;
+                    if (open && !locked && panel_idx >= 0)
                         tell(&clients[panel_idx], WM_VEL_MENU, 0, 0, 0);
+                    if (key || (!locked && panel_idx >= 0))
+                        continue;
+                }
+                super_used = true;
+                if (super && !locked && (e->code == 105 || e->code == 106 || e->code == 103 || e->code == 108))
+                {   // Super and an arrow: the window fills the left or right half, or all; down, it goes back, then away
+                    int t = top();
+                    if (e->value == 1 && t >= 0 && clients[t].maximized == FREE && e->code == 108)
+                        minimize_window(t);
+                    else if (e->value == 1 && t >= 0)
+                        maximize(t, e->code == 105 ? LEFT : e->code == 106 ? RIGHT : e->code == 103 ? WHOLE : FREE);
                     continue;
                 }
                 if (ctrl && e->code == 57 && ime_idx >= 0 && !locked) // Ctrl+Space: the input method on or off (M39b)

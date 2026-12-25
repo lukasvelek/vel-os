@@ -1521,7 +1521,32 @@ static int wm_dnd_client(void)
             closedir(d);
     }
 
-    bool ok = dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
+    // Super and an arrow: half of the screen, all of it, back; and a drag of the bar to an edge
+    bool snaps = true;
+    int half = (int)screen[0] / 2, wide[] = { half, (int)screen[0] - half, (int)screen[0], 300 };
+    dnd_abs(screen[0] / 2, screen[1] / 2 + 15); // onto the first window, which comes up
+    dnd_button(1), dnd_button(0);
+    wm_window_present_rows(&one, 300, 100, 0, 0);
+    for (int i = 0; i < 4; i++)
+    {
+        lock_key(125, 1);
+        lock_tap((int[]){ 105, 106, 103, 108 }[i]);
+        lock_key(125, 0);
+        snaps = dnd_wait(&one, WM_RESIZE, 1000, &e) && e.a == wide[i] && snaps;
+        wm_window_present_rows(&one, 300, 100, 0, 0);
+    }
+    dnd_abs(screen[0] / 2 - 16 + 200, top - 15);
+    usleep(100000);
+    dnd_button(1);
+    dnd_abs(screen[0] - 1, 300);
+    usleep(300000);
+    long outline = count_on_screen(0x8FA9C4) + count_on_screen(0x5F7D9C);
+    dnd_button(0);
+    snaps = dnd_wait(&one, WM_RESIZE, 1000, &e) && e.a == wide[1] && snaps;
+    if (!snaps)
+        printf("wm-dnd: a snap failed: last %d x %d, outline %ld\n", e.a, e.b, outline);
+
+    bool ok = snaps && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -2385,7 +2410,7 @@ static void test_graphics(void)
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window or its own; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
+    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window or its own; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
     printf("%s", out);
     char *welcome[] = { "/bin/wm", "/bin/welcome", "--selftest", NULL };
     status = run_capture(welcome, out, sizeof(out));

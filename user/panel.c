@@ -168,7 +168,7 @@ static void on_vel(int index, void *ctx)
     }
     case VEL_SHORTCUTS: // M37e
         vui_message_box(_("Keyboard shortcuts"),
-                        _("Super or Alt+F1: this menu\nAlt+Tab: the next window\nAlt+F4: close the window\nTab, Shift+Tab: the next control\n"
+                        _("Super or Alt+F1: this menu\nAlt+Tab: the next window\nSuper+arrows: half of the screen, all of it, back\nAlt+F4: close the window\nTab, Shift+Tab: the next control\n"
                         "Enter: the default button\nEsc: Cancel, or close a menu\nCtrl+Alt+L: lock the screen\n"
                         "Ctrl+Alt+Esc: force quit\nPrint Screen: a screenshot\n"
                         "In apps: Ctrl+N new, O open, S save, W close, Q quit, Z undo, Y redo,\nX cut, C copy, V paste, A all, F find, G go to line"));
