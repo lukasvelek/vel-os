@@ -30,7 +30,7 @@
 #include "raw_syscall.h"
 #include "layout.h"
 #include "png.h"
-#include "stb_image.h" // the desktop picture (M32c); the viewer's stb_image, built once (build/user/vui/stbi.o)
+#include "picture.h" // the desktop picture (M32c)
 #include "vui/font8x16.h"
 // the titles' font (M37a): stb_truetype, built once (build/user/vui/stb.o)
 // shortcut: titles are DejaVu Sans alone (no fallback fonts, shaping or right to left, M39a), so a Japanese title
@@ -2003,8 +2003,8 @@ static void load_wall(const char *path)
     free(wall_px);
     wall_px = NULL;
     snprintf(wall_path, sizeof(wall_path), "%s", path);
-    int w, h, n;
-    unsigned char *img = path[0] ? stbi_load(path, &w, &h, &n, 4) : NULL;
+    int w, h;
+    uint32_t *img = path[0] ? picture_read(path, 0, &w, &h) : NULL;
     if (img && (wall_px = malloc((size_t)screen.width * screen.height * 4)) != NULL)
     {
         // shortcut: nearest neighbour; the whole picture is decoded again only when the path changes
@@ -2013,13 +2013,9 @@ static void load_wall(const char *path)
         long ox = (w - cw) / 2, oy = (h - ch) / 2;
         for (long y = 0; y < sh; y++)
             for (long x = 0; x < sw; x++)
-            {
-                const unsigned char *p = img + 4 * ((oy + y * ch / sh) * w + ox + x * cw / sw);
-                wall_px[y * sw + x] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
-            }
+                wall_px[y * sw + x] = img[(oy + y * ch / sh) * w + ox + x * cw / sw] & 0xFFFFFF;
     }
-    if (img)
-        stbi_image_free(img);
+    free(img);
     dirty(0, screen.height);
 }
 

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE // program_invocation_short_name
 #include <dirent.h>
 #include <errno.h>
+#include "picture.h"
 #include "settings.h"
 #include "reader.h"
 #include <fcntl.h>
@@ -1284,37 +1285,9 @@ static float icon_dist(const char *path, float x, float y)
     return best;
 }
 
-uint32_t *vui_thumbnail(const char *file, int size, int *w, int *h)
+uint32_t *vui_thumbnail(const char *file, int size, int *w, int *h) // size 0: the picture as it is
 {
-    int fds[2];
-    if (size < 1 || size > 4096 || pipe2(fds, O_CLOEXEC) < 0)
-        return NULL;
-    pid_t pid = fork();
-    if (pid == 0)
-    {
-        char text[16];
-        snprintf(text, sizeof(text), "%d", size);
-        dup2(fds[1], 1);
-        execl("/bin/thumb", "thumb", file, text, "rgba", (char *)NULL);
-        _exit(127);
-    }
-    close(fds[1]);
-    size_t cap = 32 + (size_t)size * size * 4, len = 0;
-    unsigned char *data = malloc(cap);
-    for (ssize_t n; data && len < cap && (n = read(fds[0], data + len, cap - len)) > 0;)
-        len += (size_t)n;
-    close(fds[0]);
-    int st, at = 0;
-    bool ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 && data && sscanf((char *)data, "RGBA %d %d%n", w, h, &at) == 2
-              && *w > 0 && *h > 0 && *w <= size && *h <= size && (size_t)at + 1 + (size_t)*w * *h * 4 <= len;
-    uint32_t *px = ok ? malloc((size_t)*w * *h * 4) : NULL;
-    for (int i = 0; px && i < *w * *h; i++)
-    {
-        const unsigned char *p = data + at + 1 + i * 4;
-        px[i] = (uint32_t)p[3] << 24 | (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
-    }
-    free(data);
-    return px;
+    return picture_read(file, size, w, h);
 }
 
 // a bundle's icon (M54a): the image its Info names (icon=, a path in the bundle), kept until the bundle changes

@@ -1,4 +1,4 @@
-// thumb FILE SIZE (M38a): a thumbnail of an image, at most SIZE pixels on a side, as a binary PPM
+// thumb FILE SIZE (M38a): a thumbnail of an image, at most SIZE pixels on a side (0: all of it), as a binary PPM
 // on stdout, or with "rgba" as "RGBA W H\n" and four bytes a pixel, with its transparency. The decoder is where a crafted image would take over a program, so it runs under a
 // system call filter: the file is read into memory first, then all that is left is writing to
 // stdout and getting memory. A decoder that goes wrong can't open, connect or run anything.
@@ -8,9 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <unistd.h>
 #include "raw_syscall.h"
 #include "stb_image.h"
+#include "vui/picture.h"
 
 #define ALLOW(f, n) ((f).allow[(n) / 64] |= 1ull << ((n) % 64))
 
@@ -30,7 +32,7 @@ static int sandbox(void)
 int main(int argc, char **argv)
 {
     int size = argc > 2 ? atoi(argv[2]) : 0, each = argc == 4 && strcmp(argv[3], "rgba") == 0 ? 4 : 3;
-    if (argc < 3 || argc != each || size < 1 || size > 4096)
+    if (argc < 3 || argc != each || size < 0 || size > 4096)
     {
         fprintf(stderr, "usage: thumb FILE SIZE [rgba]\n");
         return 2;
@@ -58,14 +60,18 @@ int main(int argc, char **argv)
     if (probe != NULL && open(probe, O_RDONLY) >= 0)
         write(2, "thumb: opened a file from the sandbox\n", 38); // never reached: the open kills it
     int w, h, n;
-    unsigned char *img = stbi_load_from_memory(data, (int)len, &w, &h, &n, each);
+    unsigned char *img = NULL;
+    if (len <= INT_MAX && stbi_info_from_memory(data, (int)len, &w, &h, &n) && (long)w * h <= PICTURE_MAX)
+        img = stbi_load_from_memory(data, (int)len, &w, &h, &n, each);
     if (img == NULL)
     {
         write(2, "thumb: not an image\n", 20);
         return 1;
     }
     // shortcut: nearest-neighbour scaling; a box filter looks better when thumbnails are shown big
-    int tw = w >= h ? size : (w * size + h - 1) / h, th = h >= w ? size : (h * size + w - 1) / w;
+    if (size == 0)
+        size = w > h ? w : h;
+    int tw = w >= h ? size : (int)(((long)w * size + h - 1) / h), th = h >= w ? size : (int)(((long)h * size + w - 1) / w);
     if (w <= size && h <= size)
         tw = w, th = h;
     unsigned char *out = malloc(32 + (size_t)tw * th * each);

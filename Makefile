@@ -130,22 +130,18 @@ $(SYSROOT)/include/velos/reader.h: user/vui/reader.h | $(MLIBC)
 $(addprefix $(B)/user/,vinstall.o passwd.o welcome.o): user/account.h
 $(B)/user/reader.o: user/vui/reader.h user/sound.h
 $(B)/user/edit.o $(B)/user/settings.o: user/vui/round.h
-$(B)/root/bin/settings: LINK_EXTRA += $(B)/user/vui/stbi.o # the wallpaper picker
-$(B)/root/bin/settings: $(B)/user/vui/stbi.o
 $(B)/user/wm.o: user/vui/theme.h user/vui/round.h user/vui/settings.h user/vui/reader.h
 $(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
 $(VUI_BINS:%=$(B)/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=$(B)/root/bin/%): $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=$(B)/user/%.o): $(SYSROOT)/include/velos/vui.h $(SYSROOT)/include/velos/settings.h $(SYSROOT)/include/velos/theme.h
-# the image viewer: stb_image, built without warnings, into the viewer only
+# stb_image, built without warnings, only into programs that run it in a sandbox (user/vui/picture.h)
+$(B)/user/thumb.o $(B)/user/wm.o $(B)/user/vui/vui.o: user/vui/picture.h
 $(B)/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@
-$(B)/root/bin/view: LINK_EXTRA += $(B)/user/vui/stbi.o
-$(B)/root/bin/view: $(B)/user/vui/stbi.o
-$(B)/user/view.o: USER_CFLAGS += -Iuser/vui
-$(B)/root/bin/wm: LINK_EXTRA += $(B)/user/vui/stbi.o $(VUI_STB) # the desktop picture (M32c), the titles' font (M37a)
-$(B)/root/bin/wm: $(B)/user/vui/stbi.o $(VUI_STB)
+$(B)/root/bin/wm: LINK_EXTRA += $(VUI_STB) # the titles' font (M37a)
+$(B)/root/bin/wm: $(VUI_STB)
 $(B)/user/wm.o: USER_CFLAGS += -Iuser/vui
 $(B)/root/bin/doctext: LINK_EXTRA += $(B)/user/vui/stbi.o # its inflate (M53d)
 $(B)/root/bin/doctext: $(B)/user/vui/stbi.o

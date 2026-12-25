@@ -8280,6 +8280,15 @@ static void test_sandbox(void)
           "no_new_privs: a setuid program keeps the caller's uid");
     unlink("/tmp/id-suid");
 
+    // no window program has a picture decoder of its own, and what draws documents for view can only read
+    check(works("grep -qa 'bad png sig' /bin/thumb && ! grep -qa 'bad png sig' /bin/view /bin/wm /bin/settings /bin/files"), "only the sandboxed thumb decodes pictures");
+    check(works("cd /tmp; : > t.pdf; VIEW_TEST_TOOL=/bin/test view --page t.pdf 1 | grep -q 'view: 7 pages'; r=$?; rm t.pdf; [ $r = 0 ]"),
+          "view: what draws a document can't write files, connect or start others");
+    int iw = 0, ih = 0, tw = 0, th = 0;
+    uint32_t *whole = vui_thumbnail("/usr/share/images/gradient.png", 0, &iw, &ih), *small = vui_thumbnail("/usr/share/images/gradient.png", 32, &tw, &th);
+    check(whole && small && iw > 32 && ih > 0 && (tw == 32 || th == 32) && whole[0] == small[0], "a picture decoded whole in the sandbox");
+    free(whole), free(small);
+
     // the thumbnailer decodes under a filter: it makes thumbnails, and a taken-over decoder can't open files
     char *thumb[] = { "/bin/thumb", "/usr/share/images/gradient.png", "16", NULL };
     status = run_capture(thumb, out, sizeof(out));
@@ -8841,6 +8850,19 @@ int main(int argc, char **argv)
         return files_probe(argv[0], argv[2]);
     if (argc == 2 && strcmp(argv[1], "--socket") == 0) // test_app_updates: may this program open a socket
         return socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 0 : 1;
+    if (argc > 2 && strcmp(argv[1], "draw") == 0) // test_sandbox: in mutool's place for view; as many pages as things refused
+    {
+        int fd = open("/etc/passwd", O_RDONLY), no = 0;
+        no += fd >= 0; // the one that must work
+        no += open("/tmp/view-wrote", O_WRONLY | O_CREAT, 0600) < 0;
+        no += open("/tmp/t.pdf", O_RDWR) < 0;
+        no += unlink("/tmp/t.pdf") < 0;
+        no += socket(AF_INET, SOCK_STREAM, 0) < 0;
+        no += fork() < 0;
+        no += kill(getppid(), 0) < 0;
+        printf("id=\"page%d\"", no);
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes
         crash_outer();
     if (argc == 2 && strcmp(argv[1], "--late") == 0) // make test-late: the slow groups, or testonly='s

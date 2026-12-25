@@ -1,22 +1,22 @@
 #define _GNU_SOURCE // memmem
 // Image viewer (M28f): view FILE shows a PNG, JPEG, BMP or GIF, scaled down to fit the window; Ctrl+C copies it,
 // Ctrl+P prints it (M43: view --print PRINTER FILE does that without a window).
-// PDF, XPS, EPUB and CBZ files (M35d) are drawn page by page by the mupdf port's mutool; left and right turn the page.
+// Neither is read in this program (M38a): /bin/thumb decodes a picture in its sandbox (vui_thumbnail).
+// PDF, XPS, EPUB and CBZ files (M35d) are drawn page by page by the mupdf port's mutool under a system call filter; left and right turn the page.
 #include <fcntl.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <velos/vui.h>
-#include "stb_image.h"
+#include "raw_syscall.h"
 #include "ipp.h"
 #include "pdf.h"
 
 static uint32_t *shown; // the scaled pixels on the canvas
 static int shown_w, shown_h;
-static unsigned char *img; // the picture as read (RGBA bytes), what printing sends
+static uint32_t *img; // the picture as read, what printing sends
 static int img_w, img_h;
 static const char *img_name;
 
@@ -27,7 +27,7 @@ static int print_image(const char *uri)
     if (px == NULL)
         return -1;
     for (long i = 0; i < (long)img_w * img_h; i++)
-        px[i] = (uint32_t)img[4 * i] << 16 | (uint32_t)img[4 * i + 1] << 8 | img[4 * i + 2];
+        px[i] = img[i] & 0xFFFFFF;
     size_t n = 0;
     char *pdf = pdf_image(px, img_w, img_h, &n);
     free(px);
@@ -53,22 +53,38 @@ static int is_document(const char *file)
     return 0;
 }
 
+// a document that takes over mutool finds only this: read files, write what this program reads, get memory
+static void only_read(void)
+{
+    static const uint8_t calls[] = { SYS_READ, SYS_WRITE, SYS_OPEN, SYS_CLOSE, SYS_FSTAT, SYS_STAT, SYS_LSTAT, SYS_SEEK, SYS_PREAD, SYS_READDIR, SYS_ACCESS, SYS_READLINK,
+        SYS_GETCWD, SYS_MMAP, SYS_MUNMAP, SYS_MPROTECT, SYS_BRK, SYS_SET_FS_BASE, SYS_FUTEX, SYS_GETTID, SYS_GETPID, SYS_SIGACTION, SYS_SIGPROCMASK, SYS_CLOCK_GET,
+        SYS_FCNTL, SYS_GETRANDOM, SYS_EXECVE };
+    struct sys_filter f = { .action = SYS_FILTER_EPERM, .rules = SYS_FILTER_OPEN_RDONLY };
+    for (size_t i = 0; i < sizeof(calls); i++)
+        f.allow[calls[i] / 64] |= 1ull << (calls[i] % 64);
+    if (RAW0(SYS_NO_NEW_PRIVS) < 0 || RAW1(SYS_FILTER, &f) < 0)
+        _exit(126);
+}
+
 // what `mutool ARGS...` writes (*len bytes, malloc'd), or NULL
 static char *mutool(char *const argv[], size_t *len)
 {
     int p[2];
     if (pipe(p) != 0)
         return NULL;
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, p[1], 1);
-    posix_spawn_file_actions_addclose(&fa, p[0]);
-    posix_spawn_file_actions_addclose(&fa, p[1]);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0); // it warns about files it repairs
-    pid_t pid;
-    extern char **environ;
-    int failed = posix_spawn(&pid, "/usr/bin/mutool", &fa, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        const char *instead = getenv("VIEW_TEST_TOOL"); // make test: a program that tries what mutool must not
+        dup2(p[1], 1);
+        dup2(open("/dev/null", O_WRONLY), 2); // it warns about files it repairs
+        for (int fd = 3; fd < 256; fd++)
+            close(fd); // wm's channels among them
+        only_read();
+        execv(instead ? instead : "/usr/bin/mutool", argv);
+        _exit(127);
+    }
+    int failed = pid < 0;
     close(p[1]);
     char *out = NULL;
     size_t n = 0, cap = 0;
@@ -241,7 +257,7 @@ int main(int argc, char **argv)
         printf("view: %d pages, %dx%d, %s\n", pages, rgb ? w : 0, rgb ? h : 0, dark > 100 ? "with text" : "empty");
         return rgb == NULL;
     }
-    int w = 0, h = 0, n;
+    int w = 0, h = 0;
     int print = argc == 4 && strcmp(argv[1], "--print") == 0;
     const char *file = print ? argv[3] : argv[1];
     img_name = file && strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
@@ -251,7 +267,7 @@ int main(int argc, char **argv)
         if (!print)
             return document_window();
     }
-    img = argc > 1 && !doc ? stbi_load(file, &w, &h, &n, 4) : NULL;
+    img = argc > 1 && !doc ? vui_thumbnail(file, 0, &w, &h) : NULL;
     img_w = w, img_h = h;
     if (print)
     {
@@ -279,10 +295,7 @@ int main(int argc, char **argv)
     uint32_t *px = vui_canvas_pixels(canvas, &pw, &ph);
     for (int y = 0; y < ph; y++)
         for (int x = 0; x < pw; x++)
-        {
-            const unsigned char *p = img + 4 * ((size_t)(y * h / ph) * w + x * w / pw);
-            px[y * pw + x] = p[0] << 16 | p[1] << 8 | p[2]; // (alpha is ignored)
-        }
+            px[y * pw + x] = img[(size_t)((long)y * h / ph) * w + (size_t)((long)x * w / pw)] & 0xFFFFFF; // (alpha is ignored)
     shown = px, shown_w = pw, shown_h = ph;
     vui_on_key(win, on_close_key, NULL);
     return vui_run(win);

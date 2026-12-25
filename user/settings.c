@@ -26,7 +26,6 @@
 #include <velos/vui.h>
 #include <velos/wm.h>
 #include "vui/round.h"
-#include "vui/stb_image.h" // built once, in stbi.o
 
 static void keep(const char *key, const char *value) // stored, and everyone reads it again
 {
@@ -386,19 +385,16 @@ static void load_thumb(void) // wallpaper-image, scaled to cover the tile
     snprintf(thumb_of, sizeof(thumb_of), "%s", path);
     free(thumb);
     thumb = NULL;
-    int w, h, n;
-    unsigned char *img = path[0] ? stbi_load(path, &w, &h, &n, 3) : NULL;
+    int w, h;
+    uint32_t *img = path[0] ? vui_thumbnail(path, 0, &w, &h) : NULL;
     if (img && (thumb = malloc(THUMB_W * THUMB_H * 4)))
     {
         long cw = (long)w * THUMB_H > (long)h * THUMB_W ? (long)h * THUMB_W / THUMB_H : w, ch = cw * THUMB_H / THUMB_W; // the part used
         for (long y = 0; y < THUMB_H; y++)
             for (long x = 0; x < THUMB_W; x++)
-            {
-                const unsigned char *p = img + 3 * (((h - ch) / 2 + y * ch / THUMB_H) * w + (w - cw) / 2 + x * cw / THUMB_W);
-                thumb[y * THUMB_W + x] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
-            }
+                thumb[y * THUMB_W + x] = img[((h - ch) / 2 + y * ch / THUMB_H) * w + (w - cw) / 2 + x * cw / THUMB_W] & 0xFFFFFF;
     }
-    stbi_image_free(img);
+    free(img);
 }
 
 static int thumbs(void) { return COUNT(wallpapers) + (thumb ? 1 : 0) + 1; } // the last one adds
@@ -954,6 +950,18 @@ static void on_search(vui_widget *w, void *ctx)
 static int selftest(vui_window *win)
 {
     int cut = 0, found = 0;
+    const char *was = getenv("HOME");
+    char *home = strdup(was ? was : "/"); // the wallpaper tile shows the picture: in a home of its own
+    mkdir("/tmp/settings-home", 0700);
+    setenv("HOME", "/tmp/settings-home", 1);
+    vel_setting_set("wallpaper-image", "/usr/share/images/gradient.png");
+    load_thumb();
+    if (thumb == NULL || thumb[0] == thumb[THUMB_W - 1])
+        printf("settings-selftest: no picture in the wallpaper tile\n"), cut++;
+    vel_setting_set("wallpaper-image", "");
+    load_thumb();
+    setenv("HOME", home, 1);
+    free(home);
     vui_textbox_set_text(search, _("Wallpaper"));
     show();
     for (vui_widget *w = content->first; w; w = w->next)
