@@ -106,6 +106,7 @@ DOOM's game data isn't included. Put your own WAD at `root/doom/doom.wad` before
 | `make run` | Boots it in QEMU with UEFI |
 | `make run-bios` | Boots it in QEMU with legacy BIOS |
 | `make iso` | Builds the live system and installer, `build/vel-os.iso` |
+| `make iso-net` | Builds the small installer, `build/vel-os-net.iso`, which downloads the rest from a package repository |
 | `make repo` | Builds a signed package repository in `build/repo` |
 | `make test` | Boots a test image, runs the test suite, then checks the disk with Linux's tools |
 | `make test-linux` | Runs Linux programs from the build machine inside velOS |

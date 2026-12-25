@@ -1008,6 +1008,30 @@ msgstr "Vymazat"
 msgid "Close %s to update it"
 msgstr "Aplikaci %s zavřete, aby se aktualizovala"
 
+msgid "Software"
+msgstr "Programy"
+
+msgid "Minimal: the desktop and its own programs, no download"
+msgstr "Základní: plocha a její programy, nic se nestahuje"
+
+msgid "Desktop: also a browser, documents, media and tools"
+msgstr "Plocha: navíc prohlížeč, dokumenty, média a nástroje"
+
+msgid "Everything: also compilers, servers and virtual machines"
+msgstr "Vše: navíc překladače, servery a virtuální počítače"
+
+msgid "It is downloaded from the internet, about 100 or 250 MB. More can be\ninstalled later from the Store."
+msgstr "Stáhne se z internetu, asi 100 nebo 250 MB. Další programy půjde\nnainstalovat později z obchodu."
+
+msgid "Downloading software…"
+msgstr "Stahují se programy…"
+
+msgid "The connection was lost. Trying again…"
+msgstr "Spojení se přerušilo. Zkouší se to znovu…"
+
+msgid "VEL OS is installed, but not all software could be downloaded.\nInstall it later from the Store. Take the installation disk out and restart."
+msgstr "VEL OS je nainstalovaný, ale některé programy se nestáhly.\nDoinstalujte je z obchodu. Vyjměte instalační disk a restartujte."
+
 msgid "Copying the system…"
 msgstr "Kopíruje se systém…"
 

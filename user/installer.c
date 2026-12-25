@@ -21,8 +21,10 @@ static vui_widget *title, *content, *message, *back, *next, *list, *full_box, *u
 static char full[65], user[33], pass[128], again[128], secret[128], secret2[128];
 static bool oem;
 static int recovery = 1, percent;
+static bool net, incomplete; // the network installation disk; not every package came
+static const char *packages = "desktop";
 
-enum { LANGUAGE, WHERE, OPTIONS, ACCOUNT, SUMMARY, INSTALLING };
+enum { LANGUAGE, WHERE, SOFTWARE, OPTIONS, ACCOUNT, SUMMARY, INSTALLING };
 
 static void show(void);
 
@@ -117,6 +119,14 @@ static void on_layout(vui_widget *w, void *name) { (void)w; vel_setting_set("lay
 static void on_way(vui_widget *w, void *ctx) { (void)ctx; chosen = vui_list_selected(w); }
 static void on_oem(vui_widget *w, void *ctx) { (void)ctx; oem = vui_checkbox_checked(w); }
 static void on_recovery(vui_widget *w, void *ctx) { (void)ctx; recovery = vui_checkbox_checked(w); }
+static void on_software(vui_widget *w, void *ctx)
+{
+    static const char *const sets[] = { "minimal", "desktop", "all" }; // as in the list
+    (void)ctx;
+    int i = vui_list_selected(w);
+    if (i >= 0)
+        packages = sets[i];
+}
 static bool repair(void) { return chosen >= 0 && strcmp(ways[chosen].mode, "reinstall") == 0; }
 
 static void meter_measure(vui_widget *w, int *width, int *height) { (void)w; *width = 300, *height = 14; }
@@ -154,6 +164,15 @@ static void page_content(void)
             if (chosen >= 0)
                 vui_list_select(list, chosen);
             vui_label(content, !looked ? _("Looking at the disks…") : nways == 0 ? _("There is no disk of 2 GB or more to install on.") : _("Disk utility, in the menu, can delete partitions to make room."));
+            break;
+        case SOFTWARE:
+            list = vui_list(content, 3, on_software, NULL);
+            vui_name(list, _("Software"));
+            vui_list_add(list, _("Minimal: the desktop and its own programs, no download"));
+            vui_list_add(list, _("Desktop: also a browser, documents, media and tools"));
+            vui_list_add(list, _("Everything: also compilers, servers and virtual machines"));
+            vui_list_select(list, packages[0] == 'm' ? 0 : packages[0] == 'd' ? 1 : 2);
+            vui_label(content, _("It is downloaded from the internet, about 100 or 250 MB. More can be\ninstalled later from the Store."));
             break;
         case OPTIONS:
             if (repair())
@@ -193,7 +212,7 @@ static void page_content(void)
 
 static void show(void)
 {
-    static const char *const titles[] = { N_("Install VEL OS"), N_("Where to install"), N_("Encryption and recovery"), N_("Your account"), N_("Ready to install"), N_("Installing") };
+    static const char *const titles[] = { N_("Install VEL OS"), N_("Where to install"), N_("Software"), N_("Encryption and recovery"), N_("Your account"), N_("Ready to install"), N_("Installing") };
     while (content->first)
         vui_destroy(content->first);
     page_content();
@@ -220,6 +239,8 @@ static void answers(char *out, size_t size)
     add_answer(out, size, "encrypt", secret);
     if (repair())
         return;
+    if (net)
+        add_answer(out, size, "packages", packages);
     if (recovery == 0 || ways[chosen].bytes >= 8ull << 30) // on a small disk vinstall says whether there is room
         add_answer(out, size, "recovery", recovery ? "yes" : "no");
     if (vel_setting("language", word, sizeof(word), ""))
@@ -243,10 +264,14 @@ static void on_line(const char *line)
     {
         percent = n;
         vui_invalidate(meter);
-        vui_label_set_text(doing, strncmp(line, "Copying", 7) == 0 ? _("Copying the system…") : _("Checking what was copied…"));
+        vui_label_set_text(doing, strncmp(line, "Copying", 7) == 0 ? _("Copying the system…") : strncmp(line, "Downloading", 11) == 0 ? _("Downloading software…") : _("Checking what was copied…"));
     }
     else if (strncmp(line, "Partitioning", 12) == 0 || strncmp(line, "Formatting", 10) == 0)
         vui_label_set_text(doing, _("Preparing the disk…"));
+    else if (strncmp(line, "The download stopped", 20) == 0)
+        vui_label_set_text(doing, _("The connection was lost. Trying again…"));
+    else if (strncmp(line, "Not all packages", 16) == 0)
+        incomplete = true;
     else if (strncmp(line, "Installing the boot", 19) == 0)
         vui_label_set_text(doing, _("Installing the boot loader…"));
 }
@@ -260,7 +285,8 @@ static void installed(int code, const char *out, void *ctx)
     {
         percent = 100;
         vui_invalidate(meter);
-        vui_label_set_text(doing, _("VEL OS is installed. Take the installation disk out and restart."));
+        vui_label_set_text(doing, incomplete ? _("VEL OS is installed, but not all software could be downloaded.\nInstall it later from the Store. Take the installation disk out and restart.")
+                                             : _("VEL OS is installed. Take the installation disk out and restart."));
         return;
     }
     const char *why = strstr(out, "vinstall: ");
@@ -275,6 +301,7 @@ static void start(void)
     answers(text, sizeof(text));
     char *q = admin_quote(text);
     running = true;
+    incomplete = false;
     percent = 0;
     admin_run(installed, NULL, "printf %%s %s | vinstall --answers -", q);
     memset(text, 0, sizeof(text)), memset(q, 0, strlen(q));
@@ -306,7 +333,7 @@ static const char *leave(void) // keeps what was typed; what is wrong with it, o
 
 static bool passed_over(int p) // a repair keeps the accounts; and asks only for the passphrase of an encrypted disk
 {
-    return (p == OPTIONS && repair() && !ways[chosen].encrypted) || (p == ACCOUNT && (repair() || oem));
+    return (p == SOFTWARE && (!net || repair())) || (p == OPTIONS && repair() && !ways[chosen].encrypted) || (p == ACCOUNT && (repair() || oem));
 }
 
 static void on_next(vui_widget *w, void *ctx)
@@ -371,10 +398,14 @@ static int selftest(void)
                 printf("installer-selftest: cut off on page %d\n", page), bad++;
         }
     chosen = 1;
+    net = false;
     vel_setting_set("language", ""), vel_setting_set("layout", "");
     answers(text, sizeof(text));
     if (strcmp(text, "disk=/dev/vda\nmode=beside\nencrypt=a b\nrecovery=yes\nuser=anna\nname=Anna\npassword=p=1\n") != 0)
         printf("installer-selftest: answers: %s\n", text), bad++;
+    net = true;
+    answers(text, sizeof(text));
+    bad += strstr(text, "\npackages=desktop\n") == NULL;
     chosen = 0;
     answers(text, sizeof(text));
     bad += strcmp(text, "disk=/dev/vda\nmode=reinstall\nencrypt=a b\n") != 0;
@@ -385,6 +416,7 @@ static int selftest(void)
 int main(int argc, char **argv)
 {
     admin_helper(argc, argv);
+    net = access("/usr/lib/vel-boot/net", F_OK) == 0;
     win = vui_window_new(_("Install VEL OS"), 620, 400);
     if (win == NULL)
         return fprintf(stderr, "installer: run me from wm\n"), 1;

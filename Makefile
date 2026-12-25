@@ -413,6 +413,7 @@ define build_img
 	cp $(B)/vpkg-keys/keys $(B)/root/etc/vpkg.keys
 	cp $(B)/vpkg-keys/keys.sig $(B)/root/etc/vpkg.keys.sig
 	echo "repo = $(VPKG_REPO)" > $(B)/root/etc/vpkg.conf
+	printf '%s\n' $(PORTS) > $(B)/root/usr/share/vpkg/all # vpkg install @all; @desktop is root/usr/share/vpkg/desktop
 	sh tools/base.sh record $(B)/root $(OS_VERSION)
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
@@ -594,9 +595,12 @@ test-rollback: $(B)/vel-os.img $(B)/kernel-crash-early.elf $(B)/kernel-crash-ini
 	sh tools/rollback-test.sh $(B)/vel-os.img $(B)/kernel.elf $(B)/kernel-crash-init.elf $(OVMF) set $(LIMINE)
 
 # M61a: the live system and installer. ANSWERS=file: installs with no questions (tools/iso.sh)
-.PHONY: iso test-install
+.PHONY: iso iso-net test-install test-install-net
 iso: $(B)/vel-os.img
 	sh tools/iso.sh $(B)/vel-os.img $(LIMINE) $(B)/vel-os.iso $(ANSWERS)
+# the small one: it downloads the rest from VPKG_REPO, which must be this very build's (make repo)
+iso-net: $(B)/vel-os.img
+	NET=1 sh tools/iso.sh $(B)/vel-os.img $(LIMINE) $(B)/vel-os-net.iso $(ANSWERS)
 
 .PHONY: test-headless
 test-headless: $(B)/vel-os.img
@@ -628,6 +632,9 @@ test-vnc: $(B)/vel-os.img
 
 test-install: $(B)/vel-os.img
 	sh tools/install-test.sh $(B)/vel-os.img /usr/share/OVMF $(LIMINE)
+
+test-install-net: repo # from the small ISO, the packages from build/repo
+	sh tools/install-test.sh $(B)/vel-os.img /usr/share/OVMF $(LIMINE) net
 
 # M45c: the power goes in the middle of a write loop; the next boot replays the root's journal and mounts it
 # cleanly, and Linux's e2fsck finds nothing (tools/powercut-test.sh)

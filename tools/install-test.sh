@@ -2,7 +2,9 @@
 # make test-install (M61a): installs from ISOs with an answer file, with nobody there; Linux's tools check the disks and the
 # installed systems pass a few groups of the test suite. Two at once: "erase" takes an empty disk, breaks the system on
 # it and repairs it from its recovery system; "beside" goes next to another system, encrypted.
-# usage: install-test.sh <image> <OVMF directory> <limine> [erase | beside]
+# "net" (make test-install-net) installs from the small ISO and build/repo, over a connection that breaks; tries to without
+# a network, which must change nothing; and repairs that system without one, which must keep its packages.
+# usage: install-test.sh <image> <OVMF directory> <limine> [erase | beside | net]
 set -eu
 img=$1 ovmf=$2 limine=$3 what=${4:-}
 if [ -z "$what" ]; then
@@ -20,8 +22,9 @@ boot() { # seconds, what to wait for and type, then -- and more for QEMU
 	python3 tools/serial-expect.py "$log" "$limit" "$@" -M q35 -cpu qemu64,+smep,+smap,+rdrand,+aes,+ssse3 -m 2560M -display none -no-reboot -smp 4 \
 		-drive if=pflash,format=raw,unit=0,file="$ovmf/OVMF_CODE_4M.fd",readonly=on -drive if=pflash,format=raw,unit=1,file="$vars" \
 		-drive file="$disk",if=none,id=disk,format=raw -device virtio-blk-pci,drive=disk,disable-legacy=on \
-		-device isa-debug-exit,iobase=0xf4,iosize=0x04
+		-device isa-debug-exit,iobase=0xf4,iosize=0x04 ${web:+-netdev "$web" -device virtio-net-pci,netdev=n,disable-legacy=on} ${offline:+-nic none}
 }
+web= offline=
 extract() { # partition number, to $part
 	first=$(sgdisk -i "$1" "$disk" | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
 	last=$(sgdisk -i "$1" "$disk" | sed -n 's/^Last sector: \([0-9]*\).*/\1/p')
@@ -38,6 +41,23 @@ file() { debugfs -R "cat $1" "$part" 2> /dev/null; }
 rm -f "$disk"; truncate -s 4G "$disk"
 if [ "$what" = erase ]; then
 	printf '# make test-install\ndisk=/dev/vda\nuser=anna\nname=Anna Test\npassword=Zq7-anna-Zq7\nrecovery=yes\n' > "$t.answers"
+elif [ "$what" = net ]; then
+	printf 'disk=/dev/vda\nuser=anna\nname=Anna Test\npassword=Zq7-anna-Zq7\nrecovery=yes\npackages=all\n' > "$t.answers"
+	# this test's web server: the fifth package breaks off halfway, and then nobody answers three times
+	cat > "$t-http.sh" <<-'EOF'
+		IFS= read -r line; path=${line#GET }; path=${path%% *}
+		while IFS= read -r x && [ "${#x}" -gt 1 ]; do :; done
+		echo "$path" >> "$1.requests"
+		n=$(grep -c vpkg "$1.requests") down=$(cat "$1.down" 2> /dev/null || echo 0)
+		[ "$down" = 0 ] || { echo $((down - 1)) > "$1.down"; exit 0; }
+		[ -f "build$path" ] || { printf 'HTTP/1.0 404 Not Found\r\n\r\n'; exit 0; }
+		size=$(stat -c %s "build$path")
+		printf 'HTTP/1.0 200 OK\r\nContent-Length: %s\r\n\r\n' "$size"
+		[ "$n" != 5 ] || [ -f "$1.down" ] || { echo 3 > "$1.down"; head -c $((size / 2)) "build$path"; exit 0; }
+		cat "build$path"
+	EOF
+	rm -f "$t-http.down"; : > "$t-http.requests"
+	export NET=1
 else
 	# "Windows": an EFI system partition of 100 MiB and its files, then the free space, then more of its files
 	sgdisk -n 1:0:+100M -t 1:ef00 -c 1:"EFI system partition" -n 3:-200M:0 -t 3:8300 -c 3:other "$disk" > /dev/null
@@ -50,8 +70,15 @@ else
 	printf 'disk=/dev/vda\nmode=beside\noem=yes\nencrypt=Blue horse 9\nkeymap=cz\n' > "$t.answers"
 fi
 ISO_CMDLINE=text sh tools/iso.sh "$img" "$limine" "$t.iso" "$t.answers" > /dev/null
+if [ "$what" = net ]; then
+	offline=1
+	boot 300 "Nothing was changed" . -- qemu-system-x86_64 -cdrom "$t.iso" || fail "without a network the installer did not say so"
+	[ "$(tr -d '\0' < "$disk" | head -c 1 | wc -c)" = 0 ] || fail "without a network the disk was changed"
+	offline= web="user,id=n,guestfwd=tcp:10.0.2.100:80-cmd:sh $t-http.sh $t-http"
+fi
 boot 900 "VEL OS is installed on /dev/vda" - -- qemu-system-x86_64 -cdrom "$t.iso" || fail "the installer did not finish"
 rm -f "$t.iso"
+web=
 grep -a "vinstall\|Found\|firmware did" "$log" | head -5
 sgdisk -v "$disk" | grep -q "No problems found" || fail "sgdisk finds problems in the partition table"
 grep -aqP 'V\0E\0L\0 \0O\0S\0\0\0' "$vars" || fail "no entry in the firmware's boot menu"
@@ -78,6 +105,20 @@ file /etc/passwd | grep -q '^anna:x:1000:1000:Anna Test:/home/anna:' || fail "no
 file /etc/shadow | grep -q '^root:\*:' || fail "root has a password"
 debugfs -R "stat /bin/sudo" "$part" 2> /dev/null | grep -q "Mode:  04755" || fail "sudo lost its setuid bit"
 debugfs -R "ls /usr/lib" "$part" 2> /dev/null | grep -q vel-boot && fail "the installer's files were copied too"
+packages() { # they are all there, as they were built
+	for p in $(ls build/ports/*/pkg/.PKGINFO | cut -d/ -f3 | grep -vx 'rust\|swift\|mesa'); do
+		[ "$(file "/var/lib/vpkg/$p/files" | sort | md5sum)" = "$(sort "build/ports/$p/pkg/files" | md5sum)" ] || fail "$1: no package $p"
+	done
+	for f in netsurf/root/usr/bin/netsurf-fb mupdf/root/usr/bin/mutool; do
+		[ "$(file "/${f#*/root/}" | md5sum)" = "$(md5sum < "build/ports/$f")" ] || fail "$1: $f differs"
+	done
+}
+if [ "$what" = net ]; then
+	packages "after the installation"
+	grep -aq "The download stopped; trying again" "$log" || fail "the connection never broke"
+	[ "$(grep vpkg "$t-http.requests" | sort | uniq -d | wc -l)" = 1 ] || fail "packages that had come were downloaded again"
+	offline=1
+fi
 grep -aq "Zq7-anna-Zq7" "$part" && fail "the password is on the disk in plain text"
 
 # broken: no /bin/init and no shell, something in /usr/bin that isn't ours; the user has a file
@@ -93,8 +134,9 @@ extract 2
 e2fsck -f -n "$part" > "$t-fsck.log" 2>&1 || fail "e2fsck after the repair: $(tail -3 "$t-fsck.log")"
 [ "$(file /home/anna/mine)" = "anna's own" ] || fail "the repair lost the user's file"
 file /etc/shadow | grep -q '^anna:\$6\$' || fail "the repair lost the account"
+[ "$what" != net ] || packages "after a repair with no network"
 [ -z "$(file /usr/bin/stranger)" ] || fail "the repair left a file that is not the system's"
 installed 1
 boot 200 "make test-late: passed" - -- qemu-system-x86_64 || fail "the repaired system: $(grep -a 'test: FAIL' "$log" | head -5)"
-echo "test-install: an empty disk, and its repair: ok"
+echo "test-install: an empty disk$([ "$what" != net ] || echo ", from the network"), and its repair: ok"
 rm -f "$disk" "$part" "$vars"

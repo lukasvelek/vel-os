@@ -4661,6 +4661,23 @@ static void test_vpkg(void)
     check(exited_with(vpkg("install", "clash", out, sizeof(out)), 1) && read_file("/etc/motd", motd_after, sizeof(motd_after)) > 0
           && strcmp(motd, motd_after) == 0, "vpkg install refuses to overwrite a file of the system");
 
+    // another root (vinstall's new disk), a set of packages, and what they would download
+    char *rm[] = { "/usr/bin/rm", "-rf", "/tmp/vroot", NULL }, *plan[] = { "/bin/vpkg", "--root", "/tmp/vroot", "plan", "@some", NULL };
+    char *into[] = { "/bin/vpkg", "--root", "/tmp/vroot", "install", "@some", NULL }, *from[] = { "/bin/vpkg", "--root", "/tmp/vroot", "remove", "deptest", "deplib", NULL };
+    char *odd[] = { "/bin/vpkg", "--root", "/tmp/vroot", "install", "@../some", NULL };
+    run_capture(rm, out, sizeof(out));
+    mkdir("/tmp/vroot", 0755), mkdir("/tmp/vroot/usr", 0755), mkdir("/tmp/vroot/usr/share", 0755), mkdir("/tmp/vroot/usr/share/vpkg", 0755);
+    write_file("/tmp/vroot/usr/share/vpkg/some", "deptest\n");
+    check(exited_with(run_capture(plan, out, sizeof(out)), 0) && strstr(out, "to install: 2 packages, 1 MB") != NULL && access("/tmp/vroot/usr/share/deptest", F_OK) != 0,
+          "vpkg --root plan: a set's packages and what they need, and nothing installed");
+    check(exited_with(run_capture(into, out, sizeof(out)), 0) && read_file("/tmp/vroot/usr/share/deplib/data", data, sizeof(data)) > 0 && strcmp(data, "deplib\n") == 0
+          && access("/tmp/vroot/var/lib/vpkg/deptest/files", F_OK) == 0 && access("/usr/share/deplib", F_OK) != 0 && access("/var/lib/vpkg/deptest", F_OK) != 0,
+          "vpkg --root installs into that system and leaves the running one alone");
+    check(exited_with(run_capture(plan, out, sizeof(out)), 0) && strstr(out, "to install: 0 packages, 0 MB") != NULL, "vpkg --root knows what that system has");
+    check(exited_with(run_capture(odd, out, sizeof(out)), 1), "vpkg: a set's name can't lead elsewhere");
+    check(exited_with(run_capture(from, out, sizeof(out)), 0) && access("/tmp/vroot/usr/share/deplib", F_OK) != 0 && access("/tmp/vroot/usr/share/vpkg/some", F_OK) == 0,
+          "vpkg --root removes there too");
+    run_capture(rm, out, sizeof(out));
     use_repo("bad-pkg");
     check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib", &st) == -1,
           "vpkg refuses a package changed on the server");
@@ -6228,9 +6245,41 @@ static void test_efi(void)
     check(exited_with(status, 0), "efi: only root reads or writes them");
 }
 
+// the root shell behind a window (admin.h), as vauth starts it: what is written to its socket runs, and the answer comes back
+static bool helper_answers(const char *program)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/tmp/admin-test" };
+    char out[64] = "";
+    unlink(a.sun_path);
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(s, 1) < 0)
+        return false;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execl(program, program, "--helper", a.sun_path, (char *)NULL);
+        _exit(127);
+    }
+    struct pollfd p = { .fd = s, .events = POLLIN };
+    int fd = poll(&p, 1, 20000) == 1 ? accept(s, NULL, NULL) : -1;
+    if (fd >= 0)
+    {
+        write(fd, "echo $((40 + 2)); exit\n", 23);
+        for (ssize_t n, at = 0; at < (ssize_t)sizeof(out) - 1 && (n = read(fd, out + at, sizeof(out) - 1 - (size_t)at)) > 0;)
+            at += n;
+        close(fd);
+    }
+    close(s);
+    unlink(a.sun_path);
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return strcmp(out, "42\n") == 0;
+}
+
 // M59a, M61a: Disk utility and the Installer, and what they get from vpart
 static void test_disk_apps(void)
 {
+    check(helper_answers("/bin/installer") && helper_answers("/bin/disks"), "Installer, Disk utility: the root shell behind the window answers");
     char out[4096];
     char *disks[] = { "/bin/wm", "/bin/disks", "--selftest", NULL }, *inst[] = { "/bin/wm", "/bin/installer", "--selftest", NULL };
     int status = run_capture(disks, out, sizeof(out));

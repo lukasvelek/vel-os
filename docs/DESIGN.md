@@ -1025,6 +1025,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   A package is refused before its first file if the disk has not room for all of it (the image's root is 1.5 GiB for that).
   *Left:* a system installed before `base` existed has no record of it and must be reinstalled once; and the user is not
   told that the second step waits, except by the notice.
+- **Sets and other roots.** `vpkg install @NAME` installs the packages that `/usr/share/vpkg/NAME` lists. `vpkg --root DIR` works on
+  the system in DIR with the running one's repository and keys, and refuses a repository with a newer `base`, whose kernel it
+  could not bring. `vpkg plan` says how much an install would download.
 - **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
   Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
   installed apps appear there without extra steps.
@@ -1587,6 +1590,16 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - **Recovery** is a whole second copy of the live system with its own kernel. The boot menu's "VEL OS recovery" starts it, and
   the Installer there repairs the main system. On it, as on the live system, administrators need no password: whoever sits
   there can change the disk anyway.
+- **From the internet.** `make iso-net` makes `build/vel-os-net.iso`, about 310 MB: the same live system with only the ports that
+  the installer and a rescue need (`keep` in `tools/iso.sh`). The Installer then has a page more: minimal, desktop
+  (`/usr/share/vpkg/desktop`) or everything (`/usr/share/vpkg/all`); an answer file has `packages=`. `vinstall` first asks the
+  repository what that takes (`vpkg --root / plan @desktop`), so without a network, or with another release's repository, it stops
+  before the disk is touched. It copies the small system, installs the boot loader, and has `vpkg --root /run/target install`
+  download the rest onto the disk, checked by its SHA-512 rather than read back. A lost connection is tried again, after the
+  packages that are there; five times in a row without a new one, and the installation ends with the small system, which works,
+  and says which command gets the others. A repository is one release's, so that ISO works until the next release.
+- **A repair keeps packages** that the installing system does not have, so the recovery system of such an installation, which is
+  as small, needs no network. It does not mend them.
 - **OEM mode** makes no account: the first start is the Welcome assistant (M61b).
 - **The firmware's boot menu** gets an entry "VEL OS" through UEFI runtime services: `kernel/drivers/efi.c` calls them in an
   address space of their own, `SYS_EFIVAR` is for root only, and `efiboot` lists, reorders and deletes the entries.
@@ -1594,7 +1607,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   installed disk starts with UEFI only.
 - `make iso ANSWERS=file` puts an answer file on the ISO, which then installs with no keys pressed and restarts.
   `make test-install` does that in two machines at once: an empty disk, whose system is then broken and repaired from its
-  recovery; and beside a made-up Windows, encrypted, whose partitions must not change by a byte.
+  recovery; and beside a made-up Windows, encrypted, whose partitions must not change by a byte. `make test-install-net` installs
+  everything from the small ISO and `build/repo` over a connection that breaks in the middle of a package, after trying without a
+  network, and repairs that system without one.
 
 ### How M36f works
 
@@ -2283,7 +2298,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `user/vinstall.c:515` | hard links become separate files |
+| `user/vinstall.c:511` | a repair keeps the packages the installing system lacks, but does not mend them; when a repair may use the network |
+| `user/vinstall.c:651` | hard links become separate files |
+| `user/vinstall.c:976` | the room packages take is guessed as four times their download; put the size into the index if the guess refuses a disk that would do |
 | `user/crashd.c:14` | one crash at a time: two at once may mix their frames |
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
 | `user/mlibc/sysdeps.cpp:781` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |

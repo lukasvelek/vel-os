@@ -3,6 +3,8 @@
 // or puts a new copy of VEL OS over a broken one and keeps the users and their files (also from the recovery system
 // that it puts on disks with room for it). Every file is read back from the disk and compared before the installation
 // counts as done. The Installer app (user/installer.c) is a window in front of it.
+// The network installation disk (`make iso-net`) has a small system; vpkg downloads the rest onto the disk, and checks it
+// by its SHA-512. That the packages are there is made sure of before anything is erased.
 // shortcut: UEFI machines only
 #define _DEFAULT_SOURCE
 #include <grp.h>
@@ -18,6 +20,7 @@
 
 #define TARGET "/run/target"
 #define BOOT_FILES "/usr/lib/vel-boot" // what goes on the EFI system partition; only the live system has it
+#define NET_DISK (BOOT_FILES "/net") // it is there: the network installation disk, or a recovery system it made
 #define ESP_BYTES (512ull << 20)
 
 // the partitions' names: the kernel finds its root by them, and a reinstallation all of them
@@ -32,6 +35,9 @@ static int with_recovery = -1; // -1: if the disk has 16 GiB or more to give
 static bool oem;
 static char locale[16], keymap[16];
 static bool unattended, each_percent;
+static char packages[16]; // on the network disk: "desktop" or "all", a set of vpkg's, or "minimal"
+static int nget;          // how many packages it takes
+static long get_mb;       // and their download
 
 static void die(const char *what, const char *why)
 {
@@ -74,6 +80,66 @@ static void run_max(char *const argv[], int max) // exit statuses up to max are 
 }
 
 static void run(char *const argv[]) { run_max(argv, 0); }
+
+// ---- packages from the network ----
+
+static bool wants_packages(void) { return packages[0] != '\0' && strcmp(packages, "minimal") != 0; }
+
+// asks the repository for its index: false if it can't give the packages (vpkg has said why). The live system is what
+// will be copied, so what it lacks is what is to be downloaded
+static bool plan_packages(void)
+{
+    char command[80], line[256];
+    nget = -1;
+    snprintf(command, sizeof(command), "/bin/vpkg --root / plan @%s", packages);
+    fflush(stdout);
+    FILE *f = popen(command, "re");
+    while (f != NULL && fgets(line, sizeof(line), f) != NULL)
+        sscanf(line, "to install: %d packages, %ld MB", &nget, &get_mb);
+    return f != NULL && pclose(f) == 0 && nget >= 0;
+}
+
+static int count_packages(void) // on the target
+{
+    int n = 0;
+    DIR *d = opendir(TARGET "/var/lib/vpkg");
+    for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+    {
+        char path[400];
+        snprintf(path, sizeof(path), TARGET "/var/lib/vpkg/%s/PKGINFO", e->d_name);
+        n += access(path, F_OK) == 0;
+    }
+    if (d != NULL)
+        closedir(d);
+    return n;
+}
+
+// a lost connection is tried again, and what is there already stays; without one the disk has the small system, which works
+static void get_packages(void)
+{
+    char set[20];
+    snprintf(set, sizeof(set), "@%s", packages);
+    printf("Downloading %d packages, %ld MB\n", nget, get_mb);
+    for (int tries = 0, had = count_packages(); tries < 5; tries++)
+    {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0)
+        {
+            execl("/bin/vpkg", "vpkg", "--root", TARGET, "install", set, (char *)NULL);
+            _exit(127);
+        }
+        int status = -1, have;
+        if (pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0)
+            return;
+        if ((have = count_packages()) > had)
+            tries = 0, had = have;
+        printf("The download stopped; trying again\n");
+        fflush(stdout);
+        sleep(10);
+    }
+    printf("Not all packages could be downloaded. VEL OS works without them; later: sudo vpkg install %s\n", set);
+}
 
 // ---- questions ----
 
@@ -267,6 +333,17 @@ static void ask_everything(void)
     }
     if (mode == REINSTALL)
         goto confirm;
+    while (access(NET_DISK, F_OK) == 0 && packages[0] == '\0')
+    {
+        ask("Software: 1. minimal, 2. desktop (browser, documents, media, tools), 3. everything: ", line, sizeof(line), true);
+        strcpy(packages, strcmp(line, "1") == 0 ? "minimal" : strcmp(line, "2") == 0 ? "desktop" : strcmp(line, "3") == 0 ? "all" : "");
+        if (!wants_packages())
+            continue;
+        if (plan_packages())
+            printf("%d packages, %ld MB to download.\n", nget, get_mb);
+        else
+            packages[0] = '\0', printf("They can't be downloaded now. Check the network, or choose minimal.\n");
+    }
     // M61b: with no screen there is no assistant either
     ask("Make your account now? (yes, or no to be asked on the first start): ", line, sizeof(line), true);
     bool later = strcmp(line, "no") == 0 && access("/dev/fb0", F_OK) == 0;
@@ -303,7 +380,8 @@ confirm:
 
 // lines of key=value; # comments. disk=/dev/vda; mode=erase (the default), beside or reinstall; user=, name=, password=;
 // encrypt=PASSPHRASE (for reinstall: the disk's); recovery=yes or no; locale= and keymap=, as in /etc;
-// oem=yes: for somebody else, who is asked for the account on the first start
+// oem=yes: for somebody else, who is asked for the account on the first start; packages=minimal, desktop (the default) or
+// all: what the network installation disk downloads
 static void read_answers(const char *path)
 {
     char line[256], how[16] = "erase", rec[8] = "", other[8] = "";
@@ -326,6 +404,7 @@ static void read_answers(const char *path)
             { "name", fullname, sizeof(fullname) }, { "password", password, sizeof(password) },
             { "encrypt", passphrase, sizeof(passphrase) }, { "mode", how, sizeof(how) }, { "recovery", rec, sizeof(rec) },
             { "oem", other, sizeof(other) }, { "locale", locale, sizeof(locale) }, { "keymap", keymap, sizeof(keymap) },
+            { "packages", packages, sizeof(packages) },
         };
         bool known = false;
         for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
@@ -355,6 +434,14 @@ static void read_answers(const char *path)
     const char *why = bad_disk(disk);
     if (why != NULL)
         die(disk, why);
+    if (packages[0] != '\0' && strcmp(packages, "minimal") != 0 && strcmp(packages, "desktop") != 0 && strcmp(packages, "all") != 0)
+        die(packages, "packages= is minimal, desktop or all");
+    if (access(NET_DISK, F_OK) < 0 || mode == REINSTALL)
+        packages[0] = '\0'; // this disk brings everything; a repair keeps what is installed
+    else if (packages[0] == '\0')
+        strcpy(packages, "desktop");
+    if (wants_packages() && !plan_packages())
+        die("the packages can't be downloaded", "check the network, or install the minimal system. Nothing was changed");
 }
 
 // ---- copying ----
@@ -420,7 +507,51 @@ static void remove_tree(const char *path)
         die(path, NULL);
 }
 
-// a reinstallation: what is in the target's directory `path` and not in the new system goes
+// the files of the packages that the target has and the live system lacks, sorted: a repair leaves them, so it needs no
+// network. shortcut: it does not mend them either; "vpkg remove" and "install" do
+static char **owned;
+static int nowned;
+
+static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static bool is_owned(const char *path) { return nowned > 0 && bsearch(&path, owned, (size_t)nowned, sizeof(*owned), by_name) != NULL; }
+
+static void own(const char *path)
+{
+    if (nowned % 1024 == 0 && (owned = realloc(owned, (size_t)(nowned + 1024) * sizeof(*owned))) == NULL)
+        die("memory", NULL);
+    if ((owned[nowned++] = strdup(path)) == NULL)
+        die("memory", NULL);
+}
+
+static void find_owned(void)
+{
+    static const char *const records[] = { "PKGINFO", "files", "journal" };
+    DIR *d = opendir(TARGET "/var/lib/vpkg");
+    for (struct dirent *e; d != NULL && (e = readdir(d)) != NULL;)
+    {
+        char path[400], line[600];
+        snprintf(path, sizeof(path), "/var/lib/vpkg/%s", e->d_name);
+        if (e->d_name[0] == '.' || access(path, F_OK) == 0)
+            continue;
+        for (int i = 0; i < 3; i++)
+        {
+            snprintf(path, sizeof(path), TARGET "/var/lib/vpkg/%s/%s", e->d_name, records[i]);
+            FILE *f = fopen(path, "re");
+            if (f == NULL)
+                continue;
+            own(path + strlen(TARGET));
+            while (i > 0 && fgets(line, sizeof(line), f) != NULL)
+                line[strcspn(line, "\n")] = '\0', own(line);
+            fclose(f);
+        }
+    }
+    if (d != NULL)
+        closedir(d);
+    if (nowned > 0)
+        qsort(owned, (size_t)nowned, sizeof(*owned), by_name);
+}
+
+// a reinstallation: what is in the target's directory `path` and neither in the new system nor a package's goes
 static void prune(const char *path)
 {
     char there[1100], sub[1100];
@@ -436,10 +567,15 @@ static void prune(const char *path)
             die(path, "its path is too long");
         if (skipped(sub) || lstat(there, &a) < 0)
             continue;
-        if (lstat(sub, &b) < 0)
-            remove_tree(there);
-        else if (S_ISDIR(a.st_mode) && S_ISDIR(b.st_mode))
+        bool gone = lstat(sub, &b) < 0;
+        if (S_ISDIR(a.st_mode) && (gone || S_ISDIR(b.st_mode)))
+        {
             prune(sub);
+            if (gone && rmdir(there) < 0 && errno != ENOTEMPTY) // not empty: a package's
+                die(there, NULL);
+        }
+        else if (gone && !is_owned(sub))
+            remove_tree(there);
     }
     if (d != NULL)
         closedir(d);
@@ -766,7 +902,7 @@ static void copy_system(const char *dev, const char *label, const char *what)
         run((char *[]){ "/usr/bin/mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-L", (char *)label, (char *)dev, NULL });
     mount_on(dev, TARGET);
     if (mode == REINSTALL && !recovery_copy)
-        prune("/bin"), prune("/usr"), prune("/etc"), prune("/lib"), prune("/var/lib/vpkg");
+        find_owned(), prune("/bin"), prune("/usr"), prune("/etc"), prune("/lib"), prune("/var/lib/vpkg");
     printf("%s\n", what);
     walk("/", TARGET, COPY);
     unmount(TARGET); // the check reads the disk, not what is still in memory
@@ -837,7 +973,9 @@ int main(int argc, char **argv)
         uint64_t bytes = mode == ERASE ? room.bytes : room.free, swap = bytes >= 16 * GIB ? memory_bytes() : 0;
         swap = swap > 8 * GIB ? 8 * GIB : swap & ~(uint64_t)(GPT_ALIGN - 1);
         uint64_t extra = with_recovery > 0 || (with_recovery < 0 && bytes >= 16 * GIB) ? (system + system / 5 + (256 << 20)) & ~(uint64_t)(GPT_ALIGN - 1) : 0;
-        if (bytes < ESP_BYTES + system + system / 5 + swap + extra + (512 << 20))
+        // shortcut: packages take four times their download (3.3 when measured); the index does not say
+        uint64_t more = wants_packages() ? 4 * ((uint64_t)get_mb * 1000000) : 0;
+        if (bytes < ESP_BYTES + system + system / 5 + more + swap + extra + (512 << 20))
             die(disk, "there is not enough room");
         e = gpt_add(&g, ESP_BYTES, gpt_type("efi"), NAME_ESP);
         r = gpt_add(&g, swap || extra ? bytes - ESP_BYTES - swap - extra - 6 * GPT_ALIGN : 0, gpt_type("linux"), NAME_ROOT);
@@ -887,6 +1025,8 @@ int main(int argc, char **argv)
     mkdir(TARGET "/var", 0755), mkdir(TARGET "/var/log", 0755);
     printf("Installing the boot loader\n");
     boot_loader(&g, e, rec != 0);
+    if (wants_packages()) // last: from here on the disk starts, whatever becomes of the network
+        get_packages();
     unmount(TARGET);
     if (mode != REINSTALL)
         run((char *[]){ "/usr/bin/tune2fs", "-O", "has_journal", root, NULL });

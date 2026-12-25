@@ -1,4 +1,5 @@
-# M48: a tag v* makes a release: the ISO (live system and installer), a disk image for a USB stick, the changelog from the
+# M48: a tag v* makes a release: the ISO (live system and installer), the small one
+# that downloads its packages, a disk image for a USB stick, the changelog from the
 # milestones, and the signed update files of M36b. The signed package repository goes to GitHub Pages, where every released
 # system looks for packages and updates.
 # Once, in the repository's settings: Pages > Source: GitHub Actions; Environments > github-pages: allow the tags v*.
