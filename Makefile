@@ -245,6 +245,12 @@ PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker
 # built only when asked for (make test-rust, test-swift, test-gpu; make repo RUST=1 MESA=1): they take long, or are too big for the image
 EXTRA_PORTS := rust swift mesa
 REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa)
+$(if $(wildcard ports/*/recipe),,$(error ports/ is empty: git submodule update --init))
+# PREBUILT=release: the packages that the ports' own CI built from the very commit of ports/ that is here
+ifeq ($(PREBUILT),release)
+override PREBUILT := $(shell git -C ports remote get-url origin | sed 's|^git@github.com:|https://github.com/|; s|\.git$$||')/releases/download/build-$(shell git -C ports rev-parse HEAD)
+export PREBUILT_KEY := $(shell cat ports/key.pub)
+endif
 PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
@@ -338,6 +344,12 @@ repo: $(PACKAGES) $(REPO_EXTRA:%=$(B)/ports/%/pkg/.PKGINFO) $(VPKG_KEY) $(B)/vpk
 	sh tools/base.sh pack $(B)/root $(B)/base $(SETUID)
 	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(B)/base $(patsubst %,$(B)/ports/%/pkg,$(PORTS) $(REPO_EXTRA))
 	sh tools/update.sh $(VUPDATE_SIGN_KEY) $(B)/repo/update $(B)/kernel.elf $(OS_VERSION) $(B)/vpkg-keys
+
+# the ports' packages alone, for PREBUILT= (the CI of ports/ publishes them; PORTS_KEY is its own key)
+PORTS_KEY ?= $(VPKG_KEY)
+.PHONY: ports-repo
+ports-repo: $(PACKAGES) $(PORTS_KEY)
+	sh tools/repo.sh $(PORTS_KEY) $(B)/ports-repo $(PORTS:%=$(B)/ports/%/pkg)
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
