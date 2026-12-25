@@ -61,7 +61,12 @@ for word in $(cat /proc/cmdline); do
 done
 
 echo "dockervm: up after $(cut -d' ' -f1 /proc/uptime) s"
-dockerd -H tcp://10.0.2.15:2375 --tls=false --host-gateway-ip=10.0.2.2 --userland-proxy-path=/usr/bin/vel-proxy --log-level=warn &
+# containerd first: dockerd would give it 15 seconds to start, which a slow machine needs more of. Its files are where dockerd has them
+printf 'version = 2\ndisabled_plugins = ["io.containerd.grpc.v1.cri"]\n' > /run/containerd.toml
+containerd -c /run/containerd.toml -l warn -a /run/containerd.sock --root /var/lib/docker/containerd/daemon --state /run/docker/containerd/daemon &
+containerd=$!
+until [ -S /run/containerd.sock ] || [ ! -e /proc/$containerd ]; do sleep 0.1; done
+dockerd --containerd /run/containerd.sock -H tcp://10.0.2.15:2375 --tls=false --host-gateway-ip=10.0.2.2 --userland-proxy-path=/usr/bin/vel-proxy --log-level=warn &
 docker=$!
 (while [ -e /proc/$docker ]; do sleep 1; done; echo "dockervm: Docker's daemon ended"; sync; echo b > /proc/sysrq-trigger) &
 watch=$!
@@ -70,6 +75,8 @@ while read -r command; do
 done
 kill $watch $docker
 wait $docker
+kill $containerd
+wait $containerd
 umount -a -t 9p 2> /dev/null
 umount /var/lib/docker || mount -o remount,ro /var/lib/docker
 sync
