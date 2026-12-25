@@ -1,0 +1,21 @@
+#!/bin/sh
+# dockerd starts this for each published port, as it would docker-proxy. One published on 127.0.0.1 means VEL OS's 127.0.0.1, and
+# what comes from there arrives at this machine's own address: a second docker-proxy listens on that.
+args="$*"
+case " $args " in *" -host-ip 127."*) ;; *) exec docker-proxy "$@" ;; esac
+set --
+drop=
+for a in $args; do
+	case $drop$a in
+	-use-listen-fd*) ;;
+	ip*) set -- "$@" 10.0.2.15; drop= ;;
+	*) set -- "$@" "$a"; [ "$a" = -host-ip ] && drop=ip ;;
+	esac
+done
+docker-proxy "$@" 3> /dev/null 4>&- &
+second=$!
+docker-proxy $args &
+first=$!
+trap 'kill $first $second; exit' INT TERM
+wait $first
+kill $second

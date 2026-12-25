@@ -376,6 +376,7 @@ define build_img
 	cp -r /usr/lib/locale/C.utf8 $(B)/root/usr/lib/locale/
 	python3 tools/po-check.py # M63: what the translations lack; the languages Settings offers, for the ports:
 	for l in cs_CZ he_IL; do [ ! -f /usr/share/i18n/locales/$$l ] || localedef --no-archive -c -i $$l -f UTF-8 $(CURDIR)/$(B)/root/usr/lib/locale/$$l.utf8 2>/dev/null || true; done
+	ln -sfn dockervm $(B)/root/bin/docker # starts Linux, then Docker's own command there (M60b)
 	ln -sfn /proc/net/resolv.conf $(B)/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
 	rm -rf $(B)/root/usr/src/vel-os # a source file that has moved must not stay: kernel.mk builds every one it finds
 	mkdir -p $(B)/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
