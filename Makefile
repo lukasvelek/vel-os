@@ -259,7 +259,7 @@ PORT_PATH := $(shell printf %s "$$PATH" | tr : '\n' | grep -v '^/mnt/[a-z]/' | p
 $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) PKG_CONFIG_LIBDIR=/nonexistent PATH='$(PORT_PATH)' $(PORT_ENV) \
-		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root)
+		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),$(if $(PREBUILT),PREBUILT='$(PREBUILT)' PREBUILT_KEY='$(PREBUILT_KEY)' VELOS_ARCH=$(ARCH) sh tools/prebuilt.sh $* $(B)/ports/$*/root $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root))
 	touch $@
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
@@ -316,8 +316,8 @@ VPKG_REPO ?= http://10.0.2.100/repo
 OS_VERSION ?= $(shell git rev-list --count HEAD 2> /dev/null || echo 0)
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
-$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh
-	sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
+$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
+	VELOS_ARCH=$(ARCH) sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
 
 $(VPKG_KEY) $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY):
 	@mkdir -p $(dir $@)

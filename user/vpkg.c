@@ -522,7 +522,10 @@ static void install_one(const struct pkg *p)
     while (next_entry(gz, &e, rel))
     {
         if (e.is_dir)
+        {
+            mkdir_parents(e.path); // an empty one the package needs (nginx's /var/log/nginx); its name ends in '/'
             continue;
+        }
         char tmp[300];
         snprintf(tmp, sizeof(tmp), "%s.vpkg-new", e.path);
         mkdir_parents(e.path);

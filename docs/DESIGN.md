@@ -964,13 +964,20 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Format.** `name-version.vpkg` is a gzipped USTAR tar. It starts with `.PKGINFO`, `key = value`
   lines: `name`, `version` (upstream version plus a `-N` package revision), `depends` (one line per
   package, names only, no version ranges) and `desc`; the rest are the files, relative to `/`, owned
-  by root, 0755 under `bin`, `lib`, `usr/bin` and `usr/libexec` and 0644 elsewhere, as in the image.
-  No directories (vpkg makes them) and no install scripts: a port that needs setup ships the result.
+  by root, 0755 under `bin`, `lib`, `usr/bin`, `usr/sbin` and `usr/libexec` and 0644 elsewhere, as in the image.
+  Only empty directories (vpkg makes the others) and no install scripts: a port that needs setup ships the result.
 - **Building.** Each recipe has `version=`, `desc=` and optionally `depends=` (`sdl_mixer` needs
   `sdl2`). After `tools/port.sh` builds a port, `tools/pack.sh` packs its `build/ports/<name>/root`
   into `build/ports/<name>/pkg` (the `.vpkg`, its `.PKGINFO` and its file list), as part of every
   `make`. Packing is a separate step rather than `PKG=1` in `port.sh` (the plan), whose `build()`
-  ports end inside the recipe.
+  ports end inside the recipe. The port's licence texts are in its package too (`tools/licences.sh`).
+- **An image from packages.** `make PREBUILT=ADDRESS` (`tools/prebuilt.sh`) unpacks a port's package from a repository
+  where it would build the port, and the rest of the build does not know the difference: an image without a single port
+  compiled takes half a minute. `build` in `.PKGINFO` is a hash of what the port was built from (`tools/port-id.sh`: the
+  recipe's directory, the build scripts, VEL OS's headers it takes); a package is taken only if that is what is here, and
+  if every port it is built on was taken too, since static libraries end up in it. The others are built, and with them the
+  few ports whose build (not package) they read: LLVM for its libc++, autoconf, m4. The index's signature and the package's
+  SHA-512 are checked as `vpkg` does. A change of mlibc rebuilds no port, taken or built. Releases build their ports.
 - **Repository.** Static files, no server code: the packages, an `index` with one entry per package
   (its `.PKGINFO` plus `size` and `sha512`, entries separated by empty lines) and `index.sig`, the
   index's raw 64-byte ed25519 signature. `make repo` (`tools/repo.sh`) makes it in `build/repo` and
@@ -2026,7 +2033,7 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   in `/etc/vpkg.conf`. Installed systems keep the address, so it must stay: with a domain of one's own, Pages redirects
   the old one, which `fetch` follows. A site may have 1 GB (all packages: 250 MB, without Rust and Mesa). Set up once: Settings,
   Pages, Source: GitHub Actions; and Environments, `github-pages`, allow the tags `v*`.
-- `tools/notices.sh` writes the third-party notices into the image, from the sources each port was built from.
+- `tools/notices.sh` writes the third-party notices into the image, from the ports' packages, which got them from the sources.
 
 ### Automated testing (from M11)
 
@@ -2325,7 +2332,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:67` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
-| `tools/pack.sh:15` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
+| `tools/pack.sh:16` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
 | `user/test.c:2035` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1716` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
@@ -2409,7 +2416,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7283` | 8 bytes sent at once come at once |
+| `user/test.c:7288` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |

@@ -52,6 +52,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-install` | M61a: installs from such ISOs in two machines at once, onto an empty disk (then breaks and repairs that system) and encrypted beside another system; checks the disks with Linux's tools and boots them (tools/install-test.sh). About ten minutes without KVM |
 | `sh tools/bootset.sh OUT VERSION KERNEL VBOOT LIMINE` | M36f: a signed set for Secure Boot (`SBSIGN=`, `KEY=`, `CERT=`); `SET=OUT sh tools/update.sh ...` puts it into an update, `SET=OUT sh tools/iso.sh ...` on an installation disk |
 | `make repo` | M25: every port's package, and the system's own (`base`; its version, the number of commits, can be another with `OS_VERSION=`), in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another; a release has the one on GitHub Pages: DESIGN.md, How M48 works): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make PREBUILT=ADDRESS PREBUILT_KEY=HEX` | M25: takes the ports from the packages of a repository instead of building them (hours, LLVM and Qt most of all): those built from the very recipes that are here, the others are built. `HEX` is the repository's public key, as in its systems' `/etc/vpkg.pub`; a directory (`PREBUILT=../other/build/repo`) needs none. A port whose sources are in `build/ports` is still built there |
 | `make repo CLUSTER=1` | M57b: the ports are built by the machines of a cluster (`vcluster nodes`) and kept in `~/.cache/velos-ports` (`CLUSTER_CACHE=`). `CLUSTER_LOCAL=1` too: on this machine alone, with the same cache |
 | `make test-cluster`, `make test-cluster-local` | M57: five virtual machines share 100 jobs, three of them files (M58b), and one is pulled; the scheduler and the ports' builds on this machine |
 | `make test-mirror` | M51c: one of two mirrored disks is pulled while it is written to, then the power goes and the disk comes back |
@@ -158,6 +159,7 @@ root/                     files copied as is into the ext2 root (user/ programs 
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
 tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80; also serves build/repo and build/test-repo)
 tools/port.sh             builds a port from its recipe (see "Add a port")
+tools/prebuilt.sh         or takes it from a repository's package (make PREBUILT=)
 tools/pack.sh, repo.sh    pack a built port into a .vpkg; make a signed repository of packages (M25)
 tools/test-repo.sh        make test's package repositories (build/test-repo)
 tools/velos-cc, velos-c++ the C and C++ compilers for ports with their own build system

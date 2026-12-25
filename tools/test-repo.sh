@@ -21,9 +21,13 @@ fixture() {
 fixture deplib '' usr/share/deplib/data
 fixture deptest deplib usr/share/deptest/data
 fixture clash '' etc/motd
+mkdir -p "$tmp/kinds/root/usr/share/kinds" "$tmp/kinds/root/var/cache/kinds" # a file with two names, and an empty folder
+echo two > "$tmp/kinds/root/usr/share/kinds/a"
+ln "$tmp/kinds/root/usr/share/kinds/a" "$tmp/kinds/root/usr/share/kinds/b"
+fixture kinds '' usr/sbin/kinds
 
 rm -rf "$out"
-sh tools/repo.sh "$key" "$out/good" "$lua" "$tmp/deplib/pkg" "$tmp/deptest/pkg" "$tmp/clash/pkg"
+sh tools/repo.sh "$key" "$out/good" "$lua" "$tmp/deplib/pkg" "$tmp/deptest/pkg" "$tmp/clash/pkg" "$tmp/kinds/pkg"
 mkdir -p "$tmp/base/var/lib/vpkg/lua" "$tmp/base/bin" "$tmp/base/usr/share/basetest" "$tmp/base/Applications" "$tmp/base/lib" "$tmp/base/etc/ssl/certs"
 echo /bin/lua > "$tmp/base/var/lib/vpkg/lua/files"
 for f in bin/lua bin/basetest usr/share/basetest/new; do echo new > "$tmp/base/$f"; done

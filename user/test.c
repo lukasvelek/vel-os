@@ -4651,6 +4651,11 @@ static void test_vpkg(void)
           && strcmp(data, "deplib\n") == 0 && access("/var/lib/vpkg/deplib/journal", F_OK) != 0,
           "vpkg: an install cut short is finished by the next one (its journal)");
     check(exited_with(vpkg("remove", "deplib", out, sizeof(out)), 0) && stat("/usr/share/deplib", &st) == -1, "vpkg: and removed again");
+    check(exited_with(vpkg("install", "kinds", out, sizeof(out)), 0) && stat("/usr/sbin/kinds", &st) == 0 && (st.st_mode & 07777) == 0755
+          && read_file("/usr/share/kinds/a", data, sizeof(data)) == 4 && read_file("/usr/share/kinds/b", data, sizeof(data)) == 4
+          && stat("/var/cache/kinds", &st) == 0 && S_ISDIR(st.st_mode) && exited_with(vpkg("remove", "kinds", out, sizeof(out)), 0)
+          && stat("/usr/share/kinds", &st) == -1, "vpkg: a package with a program in /usr/sbin, a file with two names and an empty folder");
+    rmdir("/var/cache/kinds");
 
     read_file("/etc/motd", motd, sizeof(motd));
     check(exited_with(vpkg("install", "clash", out, sizeof(out)), 1) && read_file("/etc/motd", motd_after, sizeof(motd_after)) > 0
