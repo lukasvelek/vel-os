@@ -749,14 +749,14 @@ static void host_cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4]) // what a gue
     {
         r[2] &= ~(1u << 3 | 1u << 5 | 1u << 6 | 1u << 12 | 1u << 15 | 1u << 21 | 1u << 24 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 29); // MONITOR, VMX,
         r[1] &= 0xFFFF;                          // SMX, FMA, PDCM, x2APIC, the TSC deadline, XSAVE and what needs it: this kernel doesn't keep AVX's registers
-        r[3] &= ~(1u << 21 | 1u << 22 | 1u << 28 | 1u << 29);
+        r[3] &= ~(1u << 7 | 1u << 14 | 1u << 21 | 1u << 22 | 1u << 28 | 1u << 29); // machine checks: they are ours
     }
     else if (leaf == 7)
         r[1] = sub == 0 ? r[1] & (1u << 0 | 1u << 3 | 1u << 7 | 1u << 8 | 1u << 9 | 1u << 18 | 1u << 19 | 1u << 20) : 0, r[0] = r[2] = r[3] = 0;
     else if (leaf == 0xD || leaf == 0xA || leaf == 5 || leaf == 6)
         r[0] = r[1] = r[2] = r[3] = 0;
     else if (leaf == 0x80000001)
-        r[2] &= 0x1F9, r[2] &= ~(1u << 2), r[3] &= ~(1u << 27); // no SVM inside, no RDTSCP
+        r[2] &= 0x1F9, r[2] &= ~(1u << 2), r[3] &= ~(1u << 7 | 1u << 14 | 1u << 27); // no SVM inside, no machine checks, no RDTSCP
     else if (leaf == 0x8000000A)
         r[0] = r[1] = r[2] = r[3] = 0;
 }
@@ -951,6 +951,11 @@ static int64_t enter(struct vcpu *v) // once, until something ends it
         c->intercept1 |= INTERCEPT1_VINTR, c->int_ctl |= V_WINDOW;
 
     uint64_t irq = irq_save();
+    if (v->run->immediate_exit || signal_pending()) // again: the interrupt that came with it may have been taken since run() looked
+    {
+        irq_restore(irq);
+        return 0;
+    }
     uint32_t cpu = this_cpu()->id;
     svm_on(cpu);
     c->tlb_control = 0;
@@ -1162,6 +1167,26 @@ static int64_t vcpu_request(struct vcpu *v, uint32_t request, uint64_t arg)
         fpu_sanitize(v->fpu);
         return 0;
     }
+    case 0xAEA4: // KVM_GET_XSAVE: FXSAVE's 512 bytes, a header that says x87 and SSE are there, and nothing after it
+    {
+        static const uint8_t nothing[PAGE_SIZE - 520];
+        const uint64_t parts = 3;
+        return give(arg, v->fpu, 512) < 0 || give(arg + 512, &parts, 8) < 0 || give(arg + 520, nothing, sizeof(nothing)) < 0 ? -EFAULT : 0;
+    }
+    case 0xAEA5:
+    {
+        struct fpu_state new = fpu_default;
+        uint8_t in[520], *x = new.bytes;
+        if (take(in, arg, sizeof(in)) < 0)
+            return -EFAULT;
+        if (in[512] & 1) // a part that isn't there is as after a reset
+            memcpy(x, in, 24), memcpy(x + 32, in + 32, 128);
+        if (in[512] & 2)
+            memcpy(x + 24, in + 24, 4), memcpy(x + 160, in + 160, 256);
+        fpu_sanitize(&new);
+        *v->fpu = new;
+        return 0;
+    }
     case 0xAE90: // KVM_SET_CPUID2
         if (take(&u.n, arg, 8) < 0)
             return -EFAULT;
@@ -1178,11 +1203,15 @@ static int64_t vcpu_request(struct vcpu *v, uint32_t request, uint64_t arg)
     case 0xAE9F: // KVM_GET_VCPU_EVENTS
         if (c->event & EVENT_VALID)
         {
-            if ((c->event >> 8 & 7) == 3)
+            if ((c->event >> 8 & 7) == 2)
+                u.e.nmi.injected = 1;
+            else if ((c->event >> 8 & 7) == 3)
                 u.e.exception.injected = 1, u.e.exception.nr = (uint8_t)c->event, u.e.exception.has_error = (c->event & EVENT_ERROR) != 0, u.e.exception.error = (uint32_t)(c->event >> 32);
             else
                 u.e.interrupt.injected = 1, u.e.interrupt.nr = (uint8_t)c->event;
         }
+        if (v->irq >= 0 && !u.e.interrupt.injected) // QEMU keeps it by these alone, not by KVM_GET_SREGS' bitmap
+            u.e.interrupt.injected = 1, u.e.interrupt.nr = (uint8_t)v->irq;
         u.e.interrupt.shadow = c->int_shadow & 1;
         u.e.nmi.pending = v->nmi, u.e.nmi.masked = v->nmi_masked;
         return give(arg, &u.e, sizeof(u.e));
@@ -1190,10 +1219,11 @@ static int64_t vcpu_request(struct vcpu *v, uint32_t request, uint64_t arg)
         if (take(&u.e, arg, sizeof(u.e)) < 0)
             return -EFAULT;
         c->event = 0;
-        if (u.e.exception.injected && u.e.exception.nr < 32 && u.e.exception.nr != 2)
+        v->irq = u.e.interrupt.injected ? u.e.interrupt.nr : -1;
+        if (u.e.nmi.injected)
+            c->event = 2 | 2 << 8 | EVENT_VALID;
+        else if (u.e.exception.injected && u.e.exception.nr < 32 && u.e.exception.nr != 2)
             inject(v, u.e.exception.nr, u.e.exception.has_error, u.e.exception.error);
-        else if (u.e.interrupt.injected)
-            c->event = u.e.interrupt.nr | EVENT_VALID;
         c->int_shadow = u.e.interrupt.shadow & 1;
         v->nmi = u.e.nmi.pending, v->nmi_masked = u.e.nmi.masked;
         return 0;
@@ -1326,13 +1356,26 @@ static int64_t vm_region(struct vm *vm, const struct kvm_region *r)
     return 0;
 }
 
+// QEMU's imitation of AMD-V now and then goes on as the guest after a run has ended: an interrupt comes in while they are off, or our
+// own memory is looked up in the guest's tables. A Linux of one processor is reset by that now and then, of several always: none are offered
+static bool imitated(void)
+{
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    if (!(r[2] >> 31)) // no hypervisor below us
+        return false;
+    cpuid(0x40000000, 0, r);
+    return r[1] == 0x54474354; // "TCGT"
+}
+
 static int64_t extension(uint64_t which)
 {
     switch (which)
     {
-    case 3: case 4: case 7: case 14: case 21: case 22: case 30: case 41: case 50: case 81: case 105: case 136:
-        return 1; // user memory, TSS address, CPUID2, MP state, slots that go, NMI, slots side by side, events, debug registers, read-only memory, asking a VM, immediate_exit
-    case 9: case 66: case 128: return VCPUS_MAX;
+    case 3: case 4: case 7: case 14: case 21: case 22: case 30: case 37: case 40: case 41: case 50: case 55: case 81: case 105: case 136:
+        return 1; // user memory, TSS address, CPUID2, MP state, slots that go, NMI, slots side by side, identity map, internal errors' data, events,
+                  // debug registers, XSAVE, read-only memory, asking a VM, immediate_exit
+    case 9: case 66: case 128: return imitated() ? 1 : VCPUS_MAX;
     case 10: return SLOTS_MAX;
     }
     return 0;

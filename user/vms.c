@@ -87,7 +87,7 @@ static int arguments(const struct vm *v, char **argv, int max)
         for (size_t i = 0; i < sizeof(more) / sizeof(*more) && n < max - 1; i++) argv[n++] = (char *)more[i]; } while (0)
     snprintf(memory, sizeof(memory), "%d", v->memory);
     snprintf(count, sizeof(count), "%d", v->cpus);
-    ADD("/usr/bin/qemu-system-x86_64", "-name", v->name, "-M", "q35", "-cpu", "max", "-m", memory, "-smp", count, "-display", "sdl",
+    ADD("/usr/bin/qemu-system-x86_64", "-name", v->name, "-M", "q35", "-accel", "kvm", "-accel", "tcg", "-cpu", "max", "-m", memory, "-smp", count, "-display", "sdl",
         "-vga", "none", "-device", "VGA,xres=1280,yres=720", // fits under the panel and the title on a 1280x800 screen
         "-drive", "file=disk.qcow2,if=none,id=disk,format=qcow2", "-device", "virtio-blk-pci,drive=disk,disable-legacy=on", // VEL OS as a guest wants
         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net,disable-legacy=on", "-device",                     // virtio 1.0

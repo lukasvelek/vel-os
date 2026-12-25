@@ -881,7 +881,7 @@ static pid_t start_machine(void)
     size_t used = (size_t)snprintf(net, sizeof(net), "user,id=n,hostfwd=unix:%s/api.sock-:2375", run_dir);
     size_t line = (size_t)snprintf(cmdline, sizeof(cmdline), "console=ttyS0 root=/dev/vda ro init=/init quiet panic=-1 no_timer_check");
 #define ADD(...) do { char *more[] = { __VA_ARGS__ }; for (size_t i = 0; i < sizeof(more) / sizeof(*more); i++) argv[n++] = more[i]; } while (0)
-    ADD(QEMU, "-M", "q35", "-cpu", "max", "-nodefaults", "-display", "none", "-no-reboot", "-m", mem, "-smp", smp, "-kernel", kernel, "-drive", root,
+    ADD(QEMU, "-M", "q35", "-accel", "kvm", "-accel", "tcg", "-cpu", "max", "-nodefaults", "-display", "none", "-no-reboot", "-m", mem, "-smp", smp, "-kernel", kernel, "-drive", root,
         "-drive", data, "-chardev", "stdio,id=c,signal=off", "-serial", "chardev:c", "-chardev", mon, "-mon", "chardev=m,mode=control",
         "-device", "virtio-rng-pci");
     if (access(initrd, R_OK) == 0)

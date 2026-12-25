@@ -31,6 +31,7 @@ void fpu_init_cpu(void)
         return;
     done = true;
     fpu_save(&fpu_default);
+    __builtin_memset(&fpu_default.bytes[32], 0, FPU_STATE_SIZE - 32); // fninit leaves in the registers what the firmware had there
     uint32_t mask = *(uint32_t *)&fpu_default.bytes[MXCSR_MASK_OFFSET];
     if (mask != 0)
         mxcsr_mask = mask;

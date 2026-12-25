@@ -37,6 +37,10 @@ struct kvm_slot { uint32_t slot, flags; uint64_t gpa, size, hva; };
 #define KVM_GET_SREGS 0x8138AE83
 #define KVM_SET_SREGS 0x4138AE84
 #define KVM_INTERRUPT 0x4004AE86
+#define KVM_GET_EVENTS 0x8040AE9F
+#define KVM_SET_EVENTS 0x4040AEA0
+#define KVM_GET_XSAVE 0x9000AEA4
+#define KVM_SET_XSAVE 0x5000AEA5
 #define KVM_SUPPORTED_CPUID 0xC008AE05
 #define KVM_SET_CPUID 0x4008AE90
 
@@ -147,6 +151,15 @@ static void *kvm_spin(void *arg) // another cpu of the guest's, for a moment
     return (void *)(long)errno;
 }
 
+static volatile int kvm_kicks;
+static void *kvm_kicked(void *arg) // counts the signals that end its run
+{
+    while (kvm_kicks < 100)
+        if (ioctl(*(int *)arg, KVM_RUN, 0) < 0 && errno == EINTR)
+            kvm_kicks++;
+    return NULL;
+}
+
 static void test_kvm(void)
 {
     int kvm = open("/dev/kvm", O_RDWR), vm;
@@ -195,7 +208,12 @@ static void test_kvm(void)
     bool ok = ioctl(cpu, KVM_SET_SREGS, &s) == 0 && ioctl(cpu, KVM_SET_REGS, &g) == 0 && kvm_until(cpu, run, log, sizeof(log), 5) == 0;
     ioctl(cpu, KVM_GET_REGS, &g);
     check(ok && g.rbp == 0 && run->ready && run->if_flag, "kvm: a 64-bit guest halts, and can take an interrupt");
-    ok = ioctl(cpu, KVM_INTERRUPT, &vector) == 0 && kvm_until(cpu, run, log, sizeof(log), 5) == 0;
+    // QEMU reads a cpu's state and writes it back at any time: an interrupt that waits must live through that
+    uint8_t events[64];
+    ok = ioctl(cpu, KVM_INTERRUPT, &vector) == 0 && ioctl(cpu, KVM_GET_EVENTS, events) == 0 && ioctl(cpu, KVM_GET_SREGS, &s) == 0;
+    check(ok && events[8] == 1 && events[9] == vector, "kvm: a waiting interrupt is among the events");
+    memset(s.interrupts, 0, sizeof(s.interrupts));
+    ok = ok && ioctl(cpu, KVM_SET_SREGS, &s) == 0 && ioctl(cpu, KVM_SET_EVENTS, events) == 0 && kvm_until(cpu, run, log, sizeof(log), 5) == 0;
     ioctl(cpu, KVM_GET_REGS, &g);
     check(ok && g.rbp == 1, "kvm: an interrupt reaches its handler, once");
     check((g.r[0] & 1 << 29) && g.r[1] == 0x500 && g.r[2] == 0x4567, "kvm: CPUID and the model-specific registers");
@@ -205,6 +223,14 @@ static void test_kvm(void)
     if (g.r[4] != 0x81818181 || strncmp(log, "d0000008/8=fffffffffffffffe d", 29) != 0)
         printf("test: kvm: r11 %lx r12 %lx r13 %lx, %s\n", (unsigned long)g.r[3], (unsigned long)g.r[4], (unsigned long)g.r[5], log);
     check(g.r[7] == 0x99, "kvm: a register that isn't there is a #GP in the guest");
+
+    static uint8_t xsave[4096], again[4096];
+    ok = ioctl(cpu, KVM_GET_XSAVE, xsave) == 0 && xsave[512] == 3 && memcmp(xsave + 160 + 3 * 16, "sixteen bytes...", 16) == 0;
+    memset(xsave + 160, 0x5A, 16);
+    ok = ok && ioctl(cpu, KVM_SET_XSAVE, xsave) == 0 && ioctl(cpu, KVM_GET_XSAVE, again) == 0 && memcmp(xsave, again, sizeof(xsave)) == 0;
+    xsave[512] = 1; // no SSE part: as after a reset
+    ok = ok && ioctl(cpu, KVM_SET_XSAVE, xsave) == 0 && ioctl(cpu, KVM_GET_XSAVE, again) == 0 && again[160] == 0 && again[512] == 3;
+    check(ok, "kvm: XSAVE's registers, out and in");
 
     // it spins: only a signal gets this thread back
     struct sigaction old, act = { .sa_handler = kvm_alarm };
@@ -226,6 +252,27 @@ static void test_kvm(void)
     run->immediate_exit = 1;
     check(ioctl(cpu, KVM_RUN, 0) == -1 && errno == EINTR, "kvm: immediate_exit");
     run->immediate_exit = 0;
+
+    // each signal has to get there at once: QEMU stops its cpus and hands them interrupts so
+    struct timespec from, to;
+    pthread_t kicked;
+    clock_gettime(CLOCK_MONOTONIC, &from);
+    ok = pthread_create(&kicked, NULL, kvm_kicked, &cpu) == 0;
+    for (int n = 0; ok && n < 100; n = kvm_kicks)
+    {
+        usleep(1000); // it is in the guest again
+        pthread_kill(kicked, SIGALRM);
+        for (int t = 0; kvm_kicks == n && t < 2000; t++)
+            usleep(500);
+        ok = kvm_kicks > n;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &to);
+    long ms = (to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000;
+    kvm_kicks = 100;
+    pthread_kill(kicked, SIGALRM);
+    pthread_join(kicked, NULL);
+    printf("test: kvm: 100 signals in %ld ms\n", ms);
+    check(ok && ms < 3000, "kvm: a signal ends the run at once");
 
     // a second cpu runs while its memory is taken away: it must find a device there, not the old page
     int cpu2 = ioctl(vm, KVM_CREATE_VCPU, 1);

@@ -7560,10 +7560,29 @@ static void test_qemu(void)
     check(write(fd, sector, sizeof(sector)) == sizeof(sector), "a disk for a virtual machine");
     close(fd);
     char *argv[] = { "/usr/bin/qemu-system-x86_64", "-display", "none", "-m", "64", "-drive", "file=/tmp/guest.img,format=raw", "-serial", "stdio",
-                     "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-netdev", "user,id=n", "-device", "virtio-net-pci,netdev=n", NULL };
+                     "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-netdev", "user,id=n", "-device", "virtio-net-pci,netdev=n", "-accel", "tcg", NULL, NULL, NULL, NULL, NULL }, **accel = argv;
+    while (accel[1] != NULL)
+        accel++;
     int status = run_capture(argv, out, sizeof(out));
     bool ok = exited_with(status, 0x21) && strstr(out, "guest ran");
     check(ok, "QEMU runs a guest");
+    if (!ok)
+        printf("status %x: %s\n", status, out);
+    int kvm = open("/dev/kvm", O_RDWR);
+    if (kvm >= 0) // M52b: the same on the cpu itself
+    {
+        close(kvm);
+        *accel = "kvm";
+        status = run_capture(argv, out, sizeof(out));
+        ok = exited_with(status, 0x21) && strstr(out, "guest ran");
+        check(ok, "QEMU runs a guest on /dev/kvm");
+        if (!ok)
+            printf("status %x: %s\n", status, out);
+    }
+    *accel = "kvm", accel[1] = "-accel", accel[2] = "tcg", accel[3] = "-smp", accel[4] = "2"; // as vms and dockervm ask
+    status = run_capture(argv, out, sizeof(out));
+    ok = exited_with(status, 0x21) && strstr(out, "guest ran");
+    check(ok, "QEMU goes on without /dev/kvm where that has too few processors, or is missing");
     if (!ok)
         printf("status %x: %s\n", status, out);
     check(sh("cd /tmp && qemu-img create -q -f qcow2 g.qcow2 4G && qemu-img convert -O qcow2 -f raw guest.img h.qcow2 && qemu-img convert -O raw h.qcow2 h.img && cmp guest.img h.img") == 0,

@@ -686,7 +686,12 @@ void thread_wake(struct thread *t)
     if (t->blocked)
         unblock(t);
     else
+    {
         t->wake_pending = true;
+        // busy in user mode or in a virtual machine: without other work there, its cpu may have no timer set that would end that
+        if (t != cpu_current() && __atomic_load_n(&t->running, __ATOMIC_ACQUIRE))
+            smp_reschedule(__atomic_load_n(&t->cpu, __ATOMIC_ACQUIRE));
+    }
 
     spin_unlock_irqrestore(&waitq_lock, flags);
 }
