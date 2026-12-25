@@ -161,7 +161,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M42a | Planned | Bluetooth: core and HID | From *Later*. USB HCI transport (on xHCI's bulk and interrupt endpoints), the HCI core, L2CAP, SMP pairing with Secure Simple Pairing and stored link keys (`/var/lib/bluetooth`, root only), then HID over Bluetooth into `/dev/input`; a Bluetooth page in Settings (scan, pair, forget) and a panel icon. Tested with a real dongle passed through to QEMU (`-device usb-host`), since QEMU no longer emulates one | A Bluetooth mouse and keyboard pair from Settings, work after a reboot without pairing again, and can be forgotten **Skipped: needs real hardware.** QEMU emulates no Bluetooth controller, so the HCI transport, L2CAP, pairing and HID can only be built and tested with a real USB dongle passed through (`-device usb-host`); not done here |
 | M42b | Planned | Bluetooth: audio | From *Later*. A2DP sink support for headphones: AVDTP, the SBC codec (mandatory; AAC and others left out), and a soundd output that sends the mix to the headset, chosen in Settings' output device list; volume through AVRCP | DOOM's sound plays through Bluetooth headphones and the panel volume changes it **Skipped: needs real hardware** (M42a's dongle, and headphones) |
 | M43 | Done | Printing | From *Later*. Driverless printing only, not CUPS: IPP Everywhere and AirPrint printers take PDF or PWG raster over IPP on port 631, so a small IPP client (`lp`, `lpstat`) and a print dialog in libvui cover most printers in use; printers found through DNS-SD (a small mDNS responder and browser) or typed as `ipp://`; PDF made by a small writer for text and images (MuPDF from M35d for documents). CUPS with cups-filters and Ghostscript only if a needed printer is not driverless | Edit and the image viewer print to `ippeveprinter` running on the host (reached through QEMU's network), and `lpstat` lists the job until it is done **As built:** `user/ipp.h` is the IPP client (Print-Job, Get-Jobs over HTTP, a printer is an `ipp://` URI, the default `$PRINTER` or `/etc/printer`); `lp` and `lpstat` use it, and `user/pdf.h` makes the PDF: text in Courier on A4 pages, or one picture fitted to a page. libvui has `vui_print_dialog`; Edit's File > Print… and the image viewer's Ctrl+P print through it (`--print PRINTER FILE` does the same without a window). make test's printer is `tools/ipp-printer.py` at 10.0.2.101:631 (a guestfwd), not `ippeveprinter` (the host has no CUPS and no root to install it); `tools/check-pdf.py` checks the PDFs it got. **Discovery:** `lpfind` (`user/mdns.h`) asks 224.0.0.251 one-shot DNS-SD questions for `_ipp._tcp` from an ordinary port, so the answers come to it alone and no multicast group is needed; the firewall lets answers from port 5353 in after such a question. Printers that take PDF are listed in the print dialog. Tested against a responder on the loopback, not a real printer. **Left:** `ipps://`, and PDFs beyond ASCII text and plain pictures |
-| M44 | Partly done | aarch64 port | From *Later*. The kernel is already split under `kernel/arch/x86_64`: add `kernel/arch/aarch64` (exception levels and vectors, GICv3, the generic timer, PSCI for SMP, the MMU with 4 KiB pages), UEFI boot through Limine as now, ACPI through uACPI (QEMU `virt` and servers) with a device-tree path left for boards, PCIe virtio as on x86; mlibc sysdeps for aarch64; ports cross-built by the same recipes with a second target. Target QEMU `virt` first; a real board (Raspberry Pi 4/5 with UEFI firmware, or an ARM laptop) only after | `make ARCH=aarch64 test` boots in QEMU `virt` with UEFI and passes the same tests as on x86_64; then the desktop session starts **As built:** `make ARCH=aarch64 build/aarch64/vel-os.img` builds the whole system for aarch64 from the same sources: the shared kernel over `kernel/arch/aarch64`, mlibc, every program of `user/` with the desktop, and the ports in `aarch64.mk`'s list (dash, toybox, e2fsprogs, dropbear, git, vim, SDL2 and more). `make test-aarch64` boots it on QEMU `virt` and runs groups of `/bin/test`; `make run-aarch64` opens it in a window. See "How M44 works". **Left:** the C++ ports (LLVM and what is built on it: Qt, NetSurf's libraries, ninja, cmake) and Python and Perl, whose recipes name x86_64; `/dev/kvm`; Linux programs; device trees (ACPI only) and GICv2, so no Raspberry Pi yet; a real machine has not been tried |
+| M44 | Partly done | aarch64 port | From *Later*. The kernel is already split under `kernel/arch/x86_64`: add `kernel/arch/aarch64` (exception levels and vectors, GICv3, the generic timer, PSCI for SMP, the MMU with 4 KiB pages), UEFI boot through Limine as now, ACPI through uACPI (QEMU `virt` and servers) with a device-tree path left for boards, PCIe virtio as on x86; mlibc sysdeps for aarch64; ports cross-built by the same recipes with a second target. Target QEMU `virt` first; a real board (Raspberry Pi 4/5 with UEFI firmware, or an ARM laptop) only after | `make ARCH=aarch64 test` boots in QEMU `virt` with UEFI and passes the same tests as on x86_64; then the desktop session starts **As built:** `make ARCH=aarch64 build/aarch64/vel-os.img` builds the whole system for aarch64 from the same sources: the shared kernel over `kernel/arch/aarch64`, mlibc, every program of `user/` with the desktop, and the ports in `aarch64.mk`'s list (dash, toybox, e2fsprogs, dropbear, git, vim, SDL2, Python, NetSurf, Qt and more). `make test-aarch64` boots it on QEMU `virt` and runs groups of `/bin/test`; `make run-aarch64` opens it in a window. See "How M44 works". **Left:** clang and lld (only LLVM's C++ libraries are built), Perl, cmake, the databases and media ports; `/dev/kvm`; Linux programs; device trees (ACPI only) and GICv2, so no Raspberry Pi yet; a real machine has not been tried |
 | M45a | Done | Kernel: POSIX gaps | Shortcuts that programs will hit next (§10): close-on-exec everywhere (`O_CLOEXEC`, `FD_CLOEXEC`, `SOCK_CLOEXEC`, `accept4`; today every fd leaks into every program started, setuid ones too, `socket.c:83`); job control (stopped processes, `SIGTSTP`/`SIGCONT`/`SIGTTIN`, Ctrl-Z, `fg`/`bg` in dash, `tty.c:95` and `process.c:1072`); `SIGSEGV` and `SIGBUS` delivered to handlers (`idt.c:124`, needed by V8 in M34b-0) and `-EFAULT` from syscalls through an exception table (`idt.c:156`); `SA_SIGINFO` with a `ucontext_t`; `SIGPIPE` on sockets; `O_NONBLOCK` on every file; `fcntl` record locks; supplementary groups and `setgroups`; `MSG_PEEK` and `SOCK_DGRAM` on AF_UNIX; `SA_RESTART` (read, write, waitpid, open, accept, recv/send, ioctl and lock waits go on after the handler; libuv in cmake relies on it) | `make test` checks that an fd opened without `O_CLOEXEC` is not seen after `execve` of a setuid program when it is closed-on-exec; `sleep 100`, Ctrl-Z, `bg`, `fg` works in the terminal; a program catches its own `SIGSEGV` and goes on |
 | M45b | Done (numbers left) | Kernel: memory and speed | Measure first with a small profiler (timer-interrupt sampling of RIP per CPU into `/proc/profile`, symbolized with the table from M30a), then: a slab allocator for the kernel heap (`heap.c:12`, first-fit O(n)); ELF pages mapped from the page cache on first touch instead of read at `execve` (`elf.c:72`); 2 MiB pages for the direct map and big mappings (`vmm.c:110`); bootloader memory reclaimed (`pmm.c:57`); page-cache eviction under pressure and an OOM killer that picks the biggest user process instead of failing the allocation that happened to come last; IRQs spread over CPUs (`apic.c:315`); shared anonymous memory (`MAP_SHARED` with `MAP_ANONYMOUS`, `shm_open`, SysV `shmget`; today only `SYS_SHM`, `uspace.c:294`), which PostgreSQL, Wine, QEMU and Steam need. All of it is in; the before-and-after boot and `make -j` times were not written down (the profiler is there for when they matter) | Boot-to-desktop time and a `make -j` of the kernel on VEL OS are written down before and after; a program that allocates past RAM is killed while the desktop keeps working |
 | M45c | Done | Filesystems: journal and tmpfs | ext2 survives a power cut only through M29's `e2fsck`: add ext3/ext4's journal (jbd2 format, metadata journalling; replay at mount), then extents and 64-bit block numbers so images made by today's `mkfs.ext4` mount read-write; `tmpfs` for `/tmp` and `/run`; exFAT for USB sticks and SD cards (read-write) | A test cuts the power (QEMU killed) in the middle of a write loop and the next boot mounts cleanly without a full check; an image made by Linux `mkfs.ext4` with default options mounts read-write and Linux's `e2fsck -f` finds it clean afterwards **As built:** jbd2 metadata journal with replay at mount (`make test-powercut`), each commit waiting for the write-back block cache (M26c) between its steps, and ext3's orphan list for files unlinked while open; ext4 extents, 64-bit, checksums and flex_bg read-write (kernel/fs/ext2.c); tmpfs on `/tmp` and `/run`; exFAT read-write (kernel/fs/exfat.c, `tools/mkexfat.py` makes and checks test images; with exfatprogs' `mkfs.exfat` and `fsck.exfat` on PATH, `tools/fs-test-disk.sh` makes the exFAT partition with `mkfs.exfat` and has `fsck.exfat` check it too, both clean on 2026-12-15 with exfatprogs 1.2.9); a third test disk with an ext4 and an exFAT partition, auto-mounted under `/media`. readdir keeps its place while entries are removed (rm -rf) on ext2, FAT, exFAT and tmpfs |
@@ -2035,12 +2035,14 @@ With Limine, the kernel sees the same environment on both. Differences that stil
   (`O_DIRECTORY`, `O_NOFOLLOW`, `struct epoll_event`, the signal frame, ptrace's registers) `core/syscall.h` follows it.
 - **The screen.** The firmware of QEMU's `virt` draws through virtio-gpu itself and has no framebuffer to hand over, so the
   driver makes one (`make_framebuffer`), and the console starts then.
+- **Ports** use the same recipes: `VELOS_ARCH` names the target, and `tools/port.sh` takes a source archive that the x86_64 build has
+  already fetched. The llvm port builds only libc++, libc++abi and libunwind here.
 - **The clock** is read with the firmware's `GetTime`; the serial console is where ACPI's SPCR table says.
 
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-24: 322 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-24: 339 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -2070,36 +2072,36 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 |---|---|
 | `kernel/core/elf.c:133` | a program's file written in place (not renamed, as vpkg does) while it runs changes the pages it has not touched yet; ETXTBSY on opening it for writing if that bites |
 | `kernel/core/process.c:616` | polls each tick; only kmain waits this way, for init |
-| `kernel/core/process.c:1184` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
-| `kernel/core/process.c:1103` | tgkill reaches only the caller's own threads; add others' when a program needs it |
-| `kernel/core/process.c:2677` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
-| `kernel/core/process.c:2695` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
-| `kernel/core/process.h:52` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
+| `kernel/core/process.c:1193` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
+| `kernel/core/process.c:1112` | tgkill reaches only the caller's own threads; add others' when a program needs it |
+| `kernel/core/process.c:2702` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
+| `kernel/core/process.c:2720` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
+| `kernel/core/process.h:53` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
 | `kernel/core/sched.c:128` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
 | `kernel/core/sched.c:133` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
 | `kernel/core/spinlock.c:14` | LOCK_ANY locks taken in both orders (ABBA) aren't caught; give subsystem locks levels of their own when that bites |
-| `kernel/core/syscall.c:990` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
-| `kernel/core/syscall.c:1087` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
-| `kernel/core/syscall.c:928` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
-| `kernel/core/syscall.h:656` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
-| `kernel/core/syscall.c:1365` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
-| `kernel/core/syscall.c:1421` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
+| `kernel/core/syscall.c:1014` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
+| `kernel/core/syscall.c:1111` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
+| `kernel/core/syscall.c:952` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
+| `kernel/core/syscall.h:660` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
+| `kernel/core/syscall.c:1389` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
+| `kernel/core/syscall.c:1445` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
 | `kernel/core/elf.h:30` | a static Linux program that doesn't say so (Go's) counts as one only under `/compat/linux` |
 | `kernel/core/process.c:331` | a process with a system call filter can't start Linux programs; judge both sets of numbers when a sandbox needs them |
 | `kernel/core/sched.c:250` | users take turns on each cpu, with equal shares; add weights and run times when they should differ |
-| `kernel/core/linux.c:107` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
-| `kernel/core/linux.c:206` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
-| `kernel/core/linux.c:425` | setresuid and setresgid do only what VEL OS's own calls can |
-| `kernel/core/linux.c:561` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
-| `kernel/core/linux.c:1070` | a robust mutex whose owner died stays locked |
-| `kernel/core/linux.c:680` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
-| `kernel/core/linux.c:750` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
-| `kernel/core/linux.c:908` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
+| `kernel/core/linux.c:110` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
+| `kernel/core/linux.c:213` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
+| `kernel/core/linux.c:458` | setresuid and setresgid do only what VEL OS's own calls can |
+| `kernel/core/linux.c:594` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
+| `kernel/core/linux.c:1271` | a robust mutex whose owner died stays locked |
+| `kernel/core/linux.c:713` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
+| `kernel/core/linux.c:783` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
+| `kernel/core/linux.c:1106` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
 | `kernel/core/linux32.c:56` | a 32-bit program's old time calls wrap after 2038, as on Linux |
 | `kernel/core/linux32.c:392` | set_thread_area: data segments only (an old DOS emulator or Wine's 16-bit part needs code) |
-| `kernel/core/linux32.c:514` | System V semaphores and message queues are missing |
-| `kernel/core/process.c:1756` | a 32-bit signal handler can't look at the x87 and SSE registers |
-| `kernel/core/process.c:1846` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
+| `kernel/core/linux32.c:515` | System V semaphores and message queues are missing |
+| `kernel/core/process.c:1781` | a 32-bit signal handler can't look at the x87 and SSE registers |
+| `kernel/core/process.c:1871` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
 
 ### Memory
 
@@ -2109,7 +2111,6 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/profile.c:3` | the profiler samples only on timer interrupts (one-shot: slice ends and sleepers' deadlines), so idle CPUs are barely sampled and short paths between ticks can be missed |
 | `kernel/mm/pmm.c:212` | reclaiming bootloader memory would also free ACPI tables that firmware put in boot services memory (UEFI says they don't go there); keep the ranges uACPI maps if a machine shows otherwise |
 | `kernel/mm/pmm.c:206` | two cpus can both pass the check; the reserve absorbs that |
-| `kernel/mm/uspace.c:505` | ignores the address hint |
 | `kernel/mm/vmm.c:509` | emptied page tables stay until the process exits |
 | `kernel/mm/swap.c:20` | one swap device; a list with priorities when somebody has two |
 | `kernel/mm/swap.c:196` | swap reads one page a fault; its neighbours too when a slow disk matters |
@@ -2193,13 +2194,13 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/ext2.c:1127` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
 | `kernel/fs/exfat.c:1001` | exFAT: the allocation bitmap must be one run of clusters (mkfs.exfat and Windows make it so) |
 | `kernel/core/kernel.c:329` | every partition of the other disks is mounted at boot on /media, owned by root; M53c's devices daemon mounts them for the console's user |
-| `kernel/core/syscall.c:1896` | two threads installing system call filters at once may lose one; filter before starting threads |
+| `kernel/core/syscall.c:1920` | two threads installing system call filters at once may lose one; filter before starting threads |
 | `kernel/fs/fat.c:389` | no times for stat |
 | `kernel/fs/fat.c:576` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
 | `kernel/fs/fat.c:796` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
 | `kernel/fs/file.c:391` | devices ignore the access mode (a read-only /dev/null can be written) |
 | `kernel/fs/file.c:446` | stops at a NUL byte in the data; fine for text |
-| `kernel/fs/epoll.c:41` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
+| `kernel/fs/epoll.c:46` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
 | `kernel/net/net.c:326` | a port in TIME_WAIT is reused for IPv4 only |
 | `kernel/net/nat.h:10` | NAT has no fragments and passes no ICMP errors on |
 | `kernel/mm/swap.c:44` | what is in the compressed pool stays until somebody wants it, so once it is full new pages go to the disk though older ones lie idle |
@@ -2211,8 +2212,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/rlock.c:25` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
 | `kernel/fs/rlock.c:115` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
 | `kernel/fs/sysvshm.c:29` | SysV shm: a fixed table of 128 segments and one lock |
-| `kernel/fs/vfs.c:445` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
-| `kernel/fs/vfs.h:148` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
+| `kernel/fs/vfs.c:463` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
+| `kernel/fs/vfs.h:151` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
 
 ### Networking
 
@@ -2242,7 +2243,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/arch/x86_64/percpu.c:37` | M46a: no KPTI, retpolines, IBRS or STIBP; the kernel trusts that whoever shares the cpu is the machine's owner |
 | `user/pdf.h:3` | M43: printed text is ASCII in Courier (other characters print as `?`) and pictures go uncompressed |
 | `kernel/fs/inotify.c:17` | inotify: no IN_DELETE_SELF, IN_MOVE_SELF or IN_UNMOUNT; truncates and writes through a mapping are not reported; a watch follows its path, not the file |
-| `kernel/core/syscall.c:63` | M38b: absolute symlinks and directories opened before `pivot_root` lead out of the new root |
+| `kernel/core/syscall.c:64` | M38b: absolute symlinks and directories opened before `pivot_root` lead out of the new root |
 | `user/vsvc.c:553` | M53b: a service file edited in place keeps its old settings until vsvc restarts |
 | `user/backup.c:8` | M53d: restore is a command, not the file manager's; no setup window for the disk and the timer |
 | `tools/velapp:9` | M54a: no `ports/` template, and the store does not install bundles |
@@ -2296,7 +2297,6 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `aarch64.mk:8` | the desktop, a shell and the tools; the other ports' recipes still say x86_64 |
 | `boot/vboot.c:14` | any error reading or writing the ESP is ignored: Limine starts regardless, so a bug here cannot stop the machine booting. |
 | `kernel/arch/aarch64/arch/cpu.h:52` | no PAN, so a stray kernel pointer into user memory is not caught as SMAP does; set PSTATE.PAN outside these two on cpus that have it (ARMv8.1) |
 | `kernel/arch/aarch64/arch/pte.h:14` | a writable page counts as written, so msync writes more than it must |
@@ -2316,23 +2316,23 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/arch/x86_64/kvm.c:1297` | also the other slots; only this one's entries when a guest's devices move their memory often |
 | `kernel/core/kprintf.c:199` | a counted loop, about a second per 300 million turns on a 3 GHz cpu; the timer is off in a panic |
 | `kernel/core/process.c:328` | linux.c knows x86_64's system call numbers only |
-| `kernel/core/process.c:1239` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
-| `kernel/core/process.c:1283` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
-| `kernel/core/process.c:1973` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
-| `kernel/core/process.c:2316` | whole register sets only (Linux copies part of one) |
-| `kernel/core/process.c:2373` | no debug registers, so no hardware watchpoints |
-| `kernel/core/process.c:2515` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
-| `kernel/core/syscall.c:1252` | AF_UNIX sockets take and ignore options |
+| `kernel/core/process.c:1248` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
+| `kernel/core/process.c:1292` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
+| `kernel/core/process.c:1998` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
+| `kernel/core/process.c:2341` | whole register sets only (Linux copies part of one) |
+| `kernel/core/process.c:2398` | no debug registers, so no hardware watchpoints |
+| `kernel/core/process.c:2540` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
+| `kernel/core/syscall.c:1276` | AF_UNIX sockets take and ignore options |
 | `kernel/drivers/mirror.c:175` | one after the other, so a write takes as long as both; at the same time when that is too slow |
 | `kernel/drivers/mirror.c:260` | one unreadable sector ends the copy; skip it when a disk like that has to be saved |
-| `kernel/fs/epoll.c:253` | no epoll inside epoll |
-| `kernel/fs/epoll.c:392` | a full counter never blocks the writer |
+| `kernel/fs/epoll.c:293` | no epoll inside epoll |
+| `kernel/fs/epoll.c:439` | a full counter never blocks the writer |
 | `kernel/fs/pcache.h:26` | a file renamed since shows its old path; names in the filesystem if that misleads someone |
-| `kernel/fs/vfs.c:108` | for the moment until a busy one is back in the table, paths under it lead to the directory it covers |
-| `kernel/fs/vfs.c:134` | m.path stays allocated: a mount made at boot has a constant there |
+| `kernel/fs/vfs.c:109` | for the moment until a busy one is back in the table, paths under it lead to the directory it covers |
+| `kernel/fs/vfs.c:135` | m.path stays allocated: a mount made at boot has a constant there |
 | `kernel/lib/aes.c:207` | aarch64's AES instructions are not used yet |
 | `kernel/mm/uspace.c:20` | the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow |
-| `kernel/mm/uspace.c:677` | future areas are not counted against the limit; when users share a machine that swaps |
+| `kernel/mm/uspace.c:706` | future areas are not counted against the limit; when users share a machine that swaps |
 | `kernel/net/net.c:119` | IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot) |
 | `ports/netsurf/velos.patch:241` | all of the text or nothing; part of it, if the address bar ever selects one |
 | `ports/netsurf/velos.patch:513` | more windows open, but get no tab until others close |
@@ -2371,7 +2371,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:6794` | 8 bytes sent at once come at once |
+| `user/test.c:7185` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2402,14 +2402,13 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 | `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
-| `kernel/core/process.c:2178` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
+| `kernel/core/process.c:2203` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
 | `kernel/fs/procfs.c:101` | a thread's directory is its process's; when ps should list threads, give it the thread's own state and time |
 | `kernel/core/coredump.c:62` | only its registers, and the process's other threads run on meanwhile; stop them first and write a note for each when a crash is hard to understand without them |
 | `kernel/fs/procfs.c:262` | page faults, times of children, the start time and the memory's size are 0; count them when a program asks |
 | `ports/swift/include/ifaddrs.h:4` | no list of addresses, so Foundation's Host has none; write it when the kernel answers SIOCGIFCONF |
 | `user/mlibc/thread.cpp:72` | a thread knows only its own name (another's: ENOENT), and the kernel none; keep it in the kernel when a tool shows threads |
 | `user/swift/VelUI/Sources/VelUI/VelUI.swift:69` | kept until the window closes, also those of widgets and timers that are gone; tie them to theirs for a window that makes widgets all day |
-| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
 | `kernel/core/sched.c:233` | each cpu weighs what waits there; busy threads still move between cpus by steal |
 | `kernel/drivers/virtio_gpu3d.c:19` | no fences and no blob resources, upgrade when a program is held up by the round trips |
 | `kernel/drivers/virtio_gpu3d.c:20` | the pictures go through the program's memory to wm (user/wm.c composes on the cpu), upgrade with a compositor on the GPU |
@@ -2420,6 +2419,26 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/mlibc/sysdeps.cpp:230` | a link has no mode, owner or times that can be set |
 | `user/vrun.c:20` | no logins at registries, no "exec" into a running container |
 | `user/vrun.c:856` | names would be the image's /etc/passwd's |
+| `aarch64.mk:8` | not all of them: no compiler, perl, databases or media programs yet; when somebody misses one there |
+| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
+| `kernel/core/linux.c:826` | who sent it isn't kept |
+| `kernel/core/linux.c:865` | no P_PIDFD, and no waiting for stops alone |
+| `kernel/core/linux.c:969` | everything is said to be in memory; it is advice, and what is in the page cache is nobody's business |
+| `kernel/fs/epoll.c:19` | more data for a pipe that was never read since the last event is no new event, as it is on Linux |
+| `kernel/fs/fuse.c:14` | so an error of the last flush is lost, and one of open comes from the first read or write |
+| `kernel/fs/fuse.c:419` | no devices, sockets and pipes there |
+| `ports/llvm/recipe:31` | for aarch64 (M44) only the C++ libraries, no compiler there yet; when the system is to build itself on it |
+| `user/dockervm.c:8` | containers' file changes from VEL OS's side cause no inotify events in them, and chown in a shared folder does nothing |
+| `user/dockervm.c:441` | locks hold between the containers (Linux keeps those itself), not against VEL OS's programs |
+| `user/dockervm.c:792` | published on IPv6 addresses only stays closed |
+| `user/nfsd.c:7` | no locks between machines (NLM; mount with nolock), one request at a time in each folder, no NFS 4 |
+| `user/nfsd.c:194` | all of them; an index by directory if renames get slow with many files |
+| `user/nfsd.c:644` | no pipes, sockets and devices from a client |
+| `user/smbd.c:7` | no encryption (SMB 3) and no caching by clients (oplocks, leases); share modes, change notices, alternate streams and ACLs are not there; names match regardless of case in ASCII only |
+| `user/smbd.c:1006` | without the length it should be |
+| `user/sshfs.c:7` | a lost connection is not made again; unmount and mount to do so |
+| `user/vstore.c:12` | all names and sizes are in memory (about 200 bytes a file and 100 a MiB); what a program has written is on two machines when it closes the file or calls fsync, and others see it when they open it 0.1 s later; no locks between machines, no S3 access |
+| `user/vstore.c:2151` | this machine's disk, as if all were like it |
 
 ## 11. Suggested additions
 
