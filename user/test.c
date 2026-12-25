@@ -482,6 +482,9 @@ static void test_fs_ops(const char *dir, const char *fs)
     check(lseek(fd, 10000, SEEK_SET) == 10000 && write(fd, "!", 1) == 1 && fstat(fd, &st) == 0
           && st.st_size == 10001 && lseek(fd, 3, SEEK_SET) == 3 && read(fd, buf, 100) == 100
           && buf[0] == 0 && buf[99] == 0, what);
+    snprintf(what, sizeof(what), "%s: what is written after shrinking is there after a sync", fs);
+    check(ftruncate(fd, 3) == 0 && lseek(fd, 3, SEEK_SET) == 3 && write(fd, "p me", 4) == 4 && fsync(fd) == 0
+          && read_file(path, buf, sizeof(buf)) == 7 && strcmp(buf, "help me") == 0, what);
     close(fd);
 
     fd = open(path, O_WRONLY | O_TRUNC);

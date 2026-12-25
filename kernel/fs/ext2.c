@@ -1381,8 +1381,9 @@ static int truncate_locked(struct ext2_node *n, uint64_t size)
         if (size % fs->bs != 0)
         {
             int64_t blk = bmap(n, size / fs->bs, false);
-            if (blk > 0)
-                put_bytes(fs, (uint64_t)blk * fs->bs + size % fs->bs, fs->zero, fs->bs - size % fs->bs);
+            // only files end within a block. Not journalled, like all they contain: a commit would undo later writes to it
+            if (blk > 0 && data_rw(fs, (uint64_t)blk * fs->bs + size % fs->bs, fs->zero, fs->bs - size % fs->bs, true) < 0)
+                kprintf("ext2: %s: write error at block %u\n", fs->dev->name, (uint32_t)blk);
         }
     }
     set_size(n, size);
