@@ -87,7 +87,7 @@ static void on_slider(vui_widget *w, void *key) { keep_int(key, vui_slider_value
 static void on_volume(vui_widget *w, void *ctx) { (void)ctx; sound_set_master(vui_slider_value(w)); }
 
 // the network (M32c): the cards and their addresses from /proc/net/status; a fixed address or DHCP through the setuid
-// helper netconf (the kernel's /proc/net/config is root's). shortcut: nothing remembers the choice across a reboot
+// helper netconf (the kernel's /proc/net/config is root's), which keeps it for the next boot
 static vui_widget *net_status, *net_card, *net_addr, *net_gw, *net_dns;
 
 static void net_refresh(void)
@@ -101,6 +101,26 @@ static void net_refresh(void)
     if (text[0])
         text[strlen(text) - 1] = '\0'; // a line for each card, without the last line's end
     vui_label_set_text(net_status, text[0] ? text : _("no network card"));
+}
+
+// the boxes start with what the first card has now, so that only what differs is typed
+static void net_fill(void)
+{
+    char line[128], card[8] = "en1", addr[24] = "", gw[20] = "", dns[48] = "";
+    FILE *f = fopen("/proc/net/status", "r");
+    if (f && fgets(line, sizeof(line), f) && sscanf(line, "%7s %23s %19s", card, addr, gw) != 3)
+        addr[0] = gw[0] = '\0'; // "en1 none"
+    if (f)
+        fclose(f);
+    f = fopen("/etc/resolv.conf", "r");
+    if (f && fgets(line, sizeof(line), f))
+        sscanf(line, "nameserver %47s", dns);
+    if (f)
+        fclose(f);
+    vui_textbox_set_text(net_card, card);
+    vui_textbox_set_text(net_addr, addr);
+    vui_textbox_set_text(net_gw, gw);
+    vui_textbox_set_text(net_dns, dns);
 }
 
 // runs a program with `input` on its stdin; its exit status, or -1
@@ -132,7 +152,10 @@ static void on_net_apply(vui_widget *w, void *ctx)
     const char *dns = vui_textbox_text(net_dns);
     char *argv[] = { "/bin/netconf", (char *)vui_textbox_text(net_card), (char *)vui_textbox_text(net_addr),
                      (char *)vui_textbox_text(net_gw), dns[0] ? (char *)dns : NULL, NULL };
-    if (run(argv, NULL) != 0)
+    int status = run(argv, NULL);
+    if (status == 3)
+        vui_message_box(_("Network"), _("The address is set, but it could not be kept for the next start."));
+    else if (status != 0)
         vui_message_box(_("Network"), _("That address was not accepted (card name, ADDRESS/PREFIX, gateway)."));
     net_refresh();
 }
@@ -605,13 +628,13 @@ static void row_net_address(vui_widget *r)
 {
     net_card = vui_textbox(r, 5);
     net_addr = vui_textbox(r, 16);
-    vui_textbox_set_text(net_card, "en1");
 }
 
 static void row_net_gateway(vui_widget *r)
 {
     net_gw = vui_textbox(r, 14);
     net_dns = vui_textbox(r, 14);
+    net_fill();
 }
 
 static void row_net_buttons(vui_widget *r)

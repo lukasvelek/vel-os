@@ -1720,3 +1720,6 @@ msgstr "Nahrazeno: %d"
 
 msgid "Fit"
 msgstr "Celý"
+
+msgid "The address is set, but it could not be kept for the next start."
+msgstr "Adresa je nastavená, ale nepodařilo se ji uložit pro příští spuštění."

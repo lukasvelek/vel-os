@@ -1,0 +1,3 @@
+# the fixed addresses that Settings -> Network or netconf kept in /etc/network; a card without one asks DHCP
+command=/bin/netconf load
+type=oneshot

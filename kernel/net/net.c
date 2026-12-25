@@ -116,7 +116,7 @@ size_t net_format_status(char *buf, size_t size)
 
 // /proc/net/config, written by root: "NAME dhcp" asks DHCP again, "NAME ADDR/PREFIX GATEWAY [DNS]" sets a fixed
 // address (DHCP stops on that card). 0, -EINVAL for a line that doesn't parse, -ENODEV for an unknown card.
-// shortcut: IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot)
+// shortcut: IPv4 only (user/netconf.c keeps a fixed address and sets it again at boot)
 int net_configure(const char *line)
 {
     char text[128], *tok[5];

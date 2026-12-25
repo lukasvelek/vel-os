@@ -1716,3 +1716,6 @@ msgstr "הוחלפו: %d"
 
 msgid "Fit"
 msgstr "התאמה"
+
+msgid "The address is set, but it could not be kept for the next start."
+msgstr "הכתובת הוגדרה, אך לא ניתן היה לשמור אותה להפעלה הבאה."
