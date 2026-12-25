@@ -6,7 +6,7 @@
 // The repository (repo = URL in /etc/vpkg.conf) is static files: an index, its ed25519 signature
 // (index.sig, checked against the hex key in /etc/vpkg.pub) and name-version.vpkg packages, each a
 // gzipped USTAR tar that starts with .PKGINFO and whose SHA-512 the index gives. Downloads go through
-// /bin/fetch, so plain HTTP: the signature, not the transport, keeps tampering out.
+// /bin/fetch, over HTTP or HTTPS: the signature, not the transport, keeps tampering out.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

@@ -4098,6 +4098,13 @@ static void test_net(void)
     char *fetch[] = { "/bin/fetch", "http://10.0.2.100/", NULL };
     status = run_capture(fetch, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "hello from the host\n") == 0, "fetch gets a page over HTTP");
+    char *moved[] = { "/bin/fetch", "http://10.0.2.100/moved", NULL };
+    status = run_capture(moved, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "hello from the host\n") == 0, "fetch follows a redirect");
+    char *loop[] = { "/bin/fetch", "http://10.0.2.100/loop", NULL };
+    check(exited_with(run_capture(loop, out, sizeof(out)), 1), "fetch gives up on redirects without end");
+    char *cut[] = { "/bin/fetch", "http://10.0.2.100/short", NULL };
+    check(exited_with(run_capture(cut, out, sizeof(out)), 1), "fetch fails when the server sends less than it promised");
 }
 
 // ---- system services (M26f) ----
@@ -4207,6 +4214,9 @@ static void test_services(void)
     setenv("FETCH_CA", "/etc/ssl/test-ca.pem", 1);
     status = run_capture(https, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "hello over TLS") != NULL, "fetch https verifies the chain and the IP name, and gets the page");
+    char *down[] = { "/bin/fetch", "https://10.0.2.100/down", NULL };
+    status = run_capture(down, out, sizeof(out));
+    check(exited_with(status, 1) && strstr(out, "hello") == NULL, "fetch refuses a redirect from https to http");
     unsetenv("FETCH_CA");
     char *date[] = { "/bin/date", NULL };
     status = run_capture(date, out, sizeof(out));

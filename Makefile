@@ -529,7 +529,7 @@ test: $(B)/test.img $(B)/overflow-limine.conf $(DISKS)
 	@python3 tools/check-pdf.py $(B)/printer/*.pdf
 	@for f in $(B)/virtio-snd.wav $(B)/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
-	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
+	@sh tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
 	@$(MAKE) --no-print-directory test-aarch64-if-there
 	@mcopy -o -i $<@@1048576 $(B)/overflow-limine.conf ::/boot/limine/limine.conf
 	@grep -a 'kaslr:' $(B)/serial.log > $(B)/kaslr-first.log
@@ -555,7 +555,7 @@ selfhost-test: $(B)/selfhost.img $(B)/test-limine.conf $(DISKS)
 	@rm -f $(B)/serial.log $(QMP_SOCK)
 	@python3 tools/test-host.py $(B)/serial.log $(QMP_SOCK) > $(B)/test-host.log 2>&1 &
 	$(call run_headless,2100,make selfhost-test (the tests),,$(TEST_QMP) $(TEST_FS))
-	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
+	@sh tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 
 clean:
 	rm -rf build

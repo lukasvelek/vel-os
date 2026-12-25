@@ -1,13 +1,18 @@
 // fetch URL: gets the page over HTTP/1.0 and writes its body to stdout. Exits 0 if the server answered 2xx. A file it writes to is
-// marked as downloaded (user.xdg.origin.url).
+// marked as downloaded (user.xdg.origin.url). Redirects are followed, but never from https to http; a server that is silent for
+// TIMEOUT seconds, a body shorter than its Content-Length and a full disk are errors.
 //   fetch http://host[:port]/path
 //   fetch https://host[:port]/path   TLS (Mbed TLS, M31a): the certificate must chain to a root in
 //                                    /etc/ssl/certs/ca-certificates.crt (or the file $FETCH_CA names), be valid now and
 //                                    name the host (a DNS name or an IP address), or nothing is fetched
+#include <errno.h>
 #include <netdb.h>
+#include <poll.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -18,9 +23,25 @@
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 
+#define TIMEOUT 60
+#define REDIRECTS "5"
+
 static int tls;                  // the connection is TLS
 static mbedtls_ssl_context ssl;
 static int sock;
+
+// read from the socket, but not for ever
+static ssize_t sock_read(void *buf, size_t len)
+{
+    struct pollfd p = { .fd = sock, .events = POLLIN };
+    int n = poll(&p, 1, TIMEOUT * 1000);
+    if (n == 0)
+    {
+        fprintf(stderr, "fetch: no answer for %d seconds\n", TIMEOUT);
+        errno = ETIMEDOUT;
+    }
+    return n <= 0 ? -1 : read(sock, buf, len);
+}
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
@@ -30,7 +51,8 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
-    ssize_t n = read(*(int *)ctx, buf, len);
+    (void)ctx;
+    ssize_t n = sock_read(buf, len);
     return n < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : (int)n; // 0: the peer closed
 }
 
@@ -38,7 +60,7 @@ static int bio_recv(void *ctx, unsigned char *buf, size_t len)
 static ssize_t conn_read(void *buf, size_t len)
 {
     if (!tls)
-        return read(sock, buf, len);
+        return sock_read(buf, len);
     int n = mbedtls_ssl_read(&ssl, buf, len);
     return n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || n == MBEDTLS_ERR_SSL_CONN_EOF ? 0 : n;
 }
@@ -114,6 +136,47 @@ failed:
     return -1;
 }
 
+// the value of the header name (with its colon) in the answer's headers, cut off at its line's end; NULL: not there
+static char *header(char *headers, const char *name)
+{
+    for (char *line = strstr(headers, "\r\n"); line != NULL; line = strstr(line, "\r\n"))
+    {
+        line += 2;
+        if (strncasecmp(line, name, strlen(name)) == 0)
+        {
+            char *value = line + strlen(name);
+            value += strspn(value, " \t");
+            value[strcspn(value, "\r\n")] = '\0';
+            return value;
+        }
+    }
+    return NULL;
+}
+
+// starts over with the address the server sent; returns only if it can't
+static int redirect(const char *to, const char *url, size_t origin)
+{
+    char next[2048];
+    const char *left = getenv("FETCH_REDIRECTS") ? getenv("FETCH_REDIRECTS") : REDIRECTS;
+    char fewer[2] = { left[0] - 1, '\0' };
+    if (to[0] == '/' && to[1] != '/')
+        snprintf(next, sizeof(next), "%.*s%s", (int)origin, url, to);
+    else
+        snprintf(next, sizeof(next), "%s", to);
+    if (left[0] < '1' || left[0] > '9')
+        fprintf(stderr, "fetch: too many redirects\n");
+    else if (strlen(to) + origin >= sizeof(next) || strncmp(next, tls ? "https://" : "http", tls ? 8 : 4) != 0)
+        fprintf(stderr, "fetch: refusing the redirect to %s\n", to);
+    else
+    {
+        close(sock);
+        setenv("FETCH_REDIRECTS", fewer, 1);
+        execl("/bin/fetch", "fetch", next, (char *)NULL);
+        perror("fetch: /bin/fetch");
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *url = argc == 2 ? argv[1] : "";
@@ -168,7 +231,7 @@ int main(int argc, char **argv)
     if (tls && tls_connect(host) < 0)
         return 1;
 
-    char req[512];
+    char req[2560];
     int n = snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: velos-fetch\r\nConnection: close\r\n\r\n", path, host);
     if (n < 0 || (size_t)n >= sizeof(req) || conn_write(req, n) < 0)
     {
@@ -193,13 +256,25 @@ int main(int argc, char **argv)
         fprintf(stderr, "fetch: no HTTP answer from %s\n", host);
         return 1;
     }
+    body[2] = '\0'; // the headers end here
     body += 4;
+    bool moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    char *to = moved ? header(buf, "Location:") : NULL;
+    if (to != NULL)
+        return redirect(to, url, strcspn(h, "/") + (h - url));
+    char *length = header(buf, "Content-Length:");
+    long long want = length != NULL ? atoll(length) : -1, have = len - (body - buf);
     struct stat st;
     if (fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode)) // M54b: where the file is from, without a name and password or a query
         fsetxattr(STDOUT_FILENO, "user.xdg.origin.url", url, strcspn(url, "?#@"), 0);
-    write_all(STDOUT_FILENO, body, len - (body - buf));
-    while ((got = conn_read(buf, sizeof(buf))) > 0)
-        write_all(STDOUT_FILENO, buf, got);
+    int failed = write_all(STDOUT_FILENO, body, have);
+    while (failed == 0 && (got = conn_read(buf, sizeof(buf))) > 0)
+    {
+        failed = write_all(STDOUT_FILENO, buf, got);
+        have += got;
+    }
+    if (failed != 0)
+        perror("fetch: write");
     close(sock);
 
     if (status < 200 || status > 299)
@@ -207,5 +282,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "fetch: the server answered %d\n", status);
         return 1;
     }
-    return 0;
+    if (failed == 0 && (want >= 0 ? have != want : got < 0))
+    {
+        fprintf(stderr, "fetch: the connection broke off after %lld bytes\n", have);
+        return 1;
+    }
+    return failed != 0;
 }
