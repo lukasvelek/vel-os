@@ -29,6 +29,7 @@
 #include <fribidi.h>
 #include "font8x16.h"
 #include <velos/wm.h>
+#include "../areas.h"
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "files.h"
@@ -221,7 +222,8 @@ struct vui_window {
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
     vui_widget *root, *focus, *hover, *grab;
     bool active, need_layout, sized, opened, quit;
-    int dx0, dy0, dx1, dy1;     // what needs redrawing; empty when dx0 >= dx1
+    struct area dirty[WM_AREAS]; // what needs redrawing
+    int ndirty;
     int cx0, cy0, cx1, cy1;     // drawing is clipped to this
     int mods, buttons, pointer_x, pointer_y;
     long long last_down_ms;     // the last button press, for double clicks
@@ -783,25 +785,13 @@ bool vui_text_covered(const char *text)
 
 static void dirty_rect(vui_window *win, int x, int y, int width, int height)
 {
-    // shortcut: one rectangle, the union of everything invalidated; a list of them if windows
-    // change in far apart places often enough to matter
-    int x0 = imax(x, 0), y0 = imax(y, 0), x1 = imin(x + width, win->w), y1 = imin(y + height, win->h);
-    if (x0 >= x1 || y0 >= y1)
-        return;
-    if (win->dx0 >= win->dx1)
-    {
-        win->dx0 = x0; win->dy0 = y0; win->dx1 = x1; win->dy1 = y1;
-        return;
-    }
-    win->dx0 = imin(win->dx0, x0); win->dy0 = imin(win->dy0, y0);
-    win->dx1 = imax(win->dx1, x1); win->dy1 = imax(win->dy1, y1);
+    area_add(win->dirty, &win->ndirty, WM_AREAS, (struct area){ imax(x, 0), imax(y, 0), imin(x + width, win->w), imin(y + height, win->h) });
 }
 
 static void dirty_all(vui_window *win)
 {
-    win->dx0 = win->dy0 = 0;
-    win->dx1 = win->w;
-    win->dy1 = win->h;
+    win->dirty[0] = (struct area){ 0, 0, win->w, win->h };
+    win->ndirty = 1;
 }
 
 void vui_widget_init(vui_widget *w, vui_widget *parent, const struct vui_ops *ops)
@@ -1724,6 +1714,8 @@ char *vui_clipboard_get(void)
 
 // ---- textbox ----
 
+#define TB_UNDO 32
+
 struct textbox {
     vui_widget base;
     char *buf;               // len characters, NUL-terminated, cap bytes
@@ -1733,6 +1725,9 @@ struct textbox {
     void *enter_ctx, *change_ctx;
     char *placeholder;       // shown while it is empty
     bool search;             // starts with a search icon
+    struct tb_step { char *text; int cur; } undo[TB_UNDO], redo[TB_UNDO]; // whole copies: a field is short
+    int nundo, nredo;
+    int run, run_at;         // typing (1) or erasing (-1) that goes on at run_at is one step
 };
 
 #define FIELD_PAD 4
@@ -1938,7 +1933,7 @@ static int textbox_column(vui_widget *w, int x) // the nearest gap between chara
 
 static int textbox_input(vui_widget *w, const struct vui_event *e)
 {
-    // shortcut: no undo; the mouse selects by dragging, with no word or line selection
+    // shortcut: the mouse selects by dragging, with no word or line selection
     struct textbox *t = (struct textbox *)w;
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
@@ -2069,13 +2064,71 @@ static int textbox_input(vui_widget *w, const struct vui_event *e)
     return 0;
 }
 
+static void tb_push(struct tb_step *stack, int *n, char *text, int cur) // takes text
+{
+    if (*n == TB_UNDO)
+    {
+        free(stack[0].text);
+        memmove(stack, stack + 1, (TB_UNDO - 1) * sizeof(*stack));
+        (*n)--;
+    }
+    stack[(*n)++] = (struct tb_step){ text, cur };
+}
+
+static void tb_clear(struct tb_step *stack, int *n)
+{
+    while (*n > 0)
+    {
+        char *text = stack[--*n].text;
+        memset(text, 0, strlen(text)); // it may have been a password
+        free(text);
+    }
+}
+
+static void tb_forget(struct textbox *t)
+{
+    tb_clear(t->undo, &t->nundo);
+    tb_clear(t->redo, &t->nredo);
+    t->run = 0;
+}
+
+// Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y: the last step of one stack, with what was there now on the other
+static void tb_back(vui_widget *w, bool again)
+{
+    struct textbox *t = (struct textbox *)w;
+    if ((again ? t->nredo : t->nundo) == 0)
+        return;
+    struct tb_step s = again ? t->redo[--t->nredo] : t->undo[--t->nundo];
+    if (again)
+        tb_push(t->undo, &t->nundo, xstrdup(t->buf), t->cur);
+    else
+        tb_push(t->redo, &t->nredo, xstrdup(t->buf), t->cur);
+    int len = (int)strlen(s.text);
+    textbox_grow(t, imax(len - t->len, 0));
+    memcpy(t->buf, s.text, len + 1);
+    t->len = len;
+    t->cur = t->anchor = s.cur;
+    t->scroll = imin(t->scroll, len);
+    t->run = 0;
+    free(s.text);
+    textbox_edited(w);
+    vui_say(t->buf, -1);
+}
+
 // the event, and what it did for the reader: the character typed, removed or moved to; of a password only that it was one
 static int textbox_event(vui_widget *w, const struct vui_event *e)
 {
     struct textbox *t = (struct textbox *)w;
     if (e->type != VUI_KEY)
         return textbox_input(w, e);
+    int c = e->ch > 0 && e->ch < 128 ? e->ch | 0x20 : 0;
+    if ((e->mods & VUI_CTRL) && (c == 'z' || c == 'y') && !t->password)
+    {
+        tb_back(w, c == 'y' || (e->mods & VUI_SHIFT));
+        return 1;
+    }
     char *old = xstrdup(t->buf);
+    bool one = t->anchor == t->cur; // no selection: a character comes or goes
     int len = t->len, cur = t->cur, used = textbox_input(w, e); // Enter may have closed the window, but w lives on until vui_run frees it
     if (used && e->key != VUI_KEY_ENTER)
     {
@@ -2090,6 +2143,18 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
             vui_say(old + t->cur, len - t->len);
         else if (t->cur != cur)
             vui_say(t->buf + t->cur, t->cur < t->len ? tb_next(t, t->cur) - t->cur : 0);
+        if (!t->password && strcmp(old, t->buf) != 0)
+        {
+            int run = e->mods & (VUI_CTRL | VUI_ALT) ? 0 : e->key == VUI_KEY_BACKSPACE || e->key == VUI_KEY_DELETE ? -1 : 1;
+            if (run == 0 || run != t->run || cur != t->run_at || !one)
+            {
+                tb_push(t->undo, &t->nundo, old, cur);
+                old = NULL;
+            }
+            tb_clear(t->redo, &t->nredo);
+            t->run = run;
+            t->run_at = t->cur;
+        }
     }
     free(old);
     return used;
@@ -2097,6 +2162,7 @@ static int textbox_event(vui_widget *w, const struct vui_event *e)
 
 static void textbox_destroy(vui_widget *w)
 {
+    tb_forget((struct textbox *)w);
     free(((struct textbox *)w)->buf);
     free(((struct textbox *)w)->placeholder);
 }
@@ -2117,6 +2183,7 @@ vui_widget *vui_textbox(vui_widget *parent, int columns)
 void vui_textbox_set_password(vui_widget *tb, bool password)
 {
     ((struct textbox *)tb)->password = password;
+    tb_forget((struct textbox *)tb);
     vui_invalidate(tb);
 }
 
@@ -2139,6 +2206,7 @@ void vui_textbox_set_text(vui_widget *tb, const char *text)
 {
     struct textbox *t = (struct textbox *)tb;
     memset(t->buf, 0, t->len + 1); // what was there may have been a password
+    tb_forget(t);
     t->len = 0;
     textbox_grow(t, (int)strlen(text));
     t->len = (int)strlen(text);
@@ -2689,30 +2757,41 @@ int vui_update(vui_window *win)
             move_focus(win, 1);
         dirty_all(win);
     }
-    if (win->dx0 >= win->dx1 && win->opened)
+    if (win->ndirty == 0 && win->opened)
         return 0;
-    if (win->dx0 >= win->dx1) // a window without anything to draw still opens
+    if (win->ndirty == 0 || !win->opened) // the first present opens the window, with all of it, also without anything to draw
         dirty_all(win);
 
-    win->cx0 = win->dx0; win->cy0 = win->dy0; win->cx1 = win->dx1; win->cy1 = win->dy1;
-    draw_tree(win->root);
-    int y0 = win->dy0, y1 = win->dy1;
+    struct wm_request r = { .type = WM_REQ_PRESENT, .width = PW(win), .height = P(win, win->h) };
+    struct area areas[WM_AREAS] = { 0 };
+    int y0 = win->h, y1 = 0;
+    for (int i = 0; i < win->ndirty; i++)
+    {
+        struct area a = win->dirty[i];
+        win->cx0 = a.x0; win->cy0 = a.y0; win->cx1 = a.x1; win->cy1 = a.y1;
+        draw_tree(win->root);
+        areas[i] = (struct area){ P(win, a.x0), P(win, a.y0), imin(P(win, a.x1), PW(win)), P(win, a.y1) };
+        y0 = imin(y0, a.y0);
+        y1 = imax(y1, a.y1);
+    }
     win->cx0 = win->cy0 = 0;
     win->cx1 = win->w;
     win->cy1 = win->h;
-    win->dx0 = win->dx1 = win->dy0 = win->dy1 = 0;
+    win->ndirty = 0;
 
-    if (!win->opened) // the first present opens the window, with all of it
+    if (!win->opened)
     {
         wm_window_send(&win->wm, WM_REQ_TITLE, 0, win->title);
-        y0 = 0;
-        y1 = win->h;
         win->opened = true;
     }
     win->last_y0 = y0;
     win->last_y1 = y1;
     win->presents++;
-    return wm_window_present_rows(&win->wm, PW(win), P(win, win->h), P(win, y0), P(win, y1)) < 0 ? -1 : 0;
+    r.y0 = P(win, y0);
+    r.y1 = P(win, y1);
+    memcpy(r.text, areas, sizeof(areas));
+    char ack;
+    return write(win->wm.requests, &r, sizeof(r)) == sizeof(r) && read(win->wm.acks, &ack, 1) == 1 ? 0 : -1;
 }
 
 // ---- input ----

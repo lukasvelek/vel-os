@@ -1749,7 +1749,7 @@ static int vui_client(void)
     uint32_t *px = wm_pixels(&size);
     int bx = button->x + button->w / 2, by = button->y + button->h / 2;
     px[label->y * root->w + 1] = 0x765432;        // a row the click will not present
-    px[(button->y + 3) * root->w + 1] = 0x765433; // a row it will (whole rows go), though nothing draws there
+    px[(button->y + 3) * root->w + 1] = 0x765433; // beside the button, in its rows: only the button goes
     vui_send(win, WM_POINTER, bx, by, 1);
     VCHECK(vui_clicks == 0); // not before the button is released
     VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 >= button->y && y1 <= button->y + button->h);
@@ -1757,7 +1757,16 @@ static int vui_client(void)
     VCHECK(vui_clicks == 1 && vui_has_focus(button));
     VCHECK(vui_update(win) == 0);
     usleep(300000); // wm draws it
-    VCHECK(count_on_screen(0x765432) == 0 && count_on_screen(0x765433) == 1);
+    VCHECK(count_on_screen(0x765432) == 0 && count_on_screen(0x765433) == 0);
+    // two widgets far apart change: what is between them is neither drawn nor sent
+    uint32_t *between = &px[(button->y + 3) * root->w + button->x + button->w / 2], *above = &px[(label->y + 1) * root->w + label->x + label->w - 1];
+    *between = 0x765434, *above = 0x765435;
+    vui_invalidate(label);
+    vui_invalidate(list);
+    VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 <= label->y && y1 >= list->y + list->h);
+    usleep(300000);
+    VCHECK(*between == 0x765434 && *above != 0x765435 && count_on_screen(0x765434) == 0);
+    vui_invalidate(button);
     vui_send(win, WM_POINTER, bx, by, 1); // down, then up somewhere else: no click
     vui_send(win, WM_POINTER, 1, 1, 0);
     VCHECK(vui_clicks == 1);
@@ -1791,6 +1800,40 @@ static int vui_client(void)
     VCHECK(second != NULL && vui_update(second) == 0);
     if (second)
         vui_window_close(second);
+    // undo in a text box: typing is one step, erasing another, a new edit ends redo, a set text or a password has none
+    vui_textbox_set_text(text, "");
+    vui_focus(text);
+    vui_key(win, 30), vui_key(win, 48), vui_key(win, 46); // abc
+    vui_key(win, 14), vui_key(win, 14);                   // Backspace twice
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 44); // Ctrl+Z
+    VCHECK(strcmp(vui_textbox_text(text), "abc") == 0);
+    vui_key(win, 44), vui_key(win, 44); // (one more than there is)
+    VCHECK(strcmp(vui_textbox_text(text), "") == 0);
+    vui_key(win, 21); // Ctrl+Y
+    VCHECK(strcmp(vui_textbox_text(text), "abc") == 0);
+    vui_send(win, WM_KEY, 42, 1, 0); // Ctrl+Shift+Z
+    vui_key(win, 44);
+    vui_send(win, WM_KEY, 42, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "a") == 0);
+    vui_key(win, 44);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    vui_key(win, 45); // x
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 21);
+    VCHECK(strcmp(vui_textbox_text(text), "abcx") == 0);
+    vui_textbox_set_text(text, "set");
+    vui_key(win, 44);
+    VCHECK(strcmp(vui_textbox_text(text), "set") == 0);
+    vui_textbox_set_password(text, true);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    vui_key(win, 30);
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 44);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "seta") == 0);
+    vui_textbox_set_password(text, false);
+
     vui_textbox_set_text(text, "hello");
     vui_focus(text);
     vui_send(win, WM_KEY, 29, 1, 0); // Ctrl+A, Ctrl+C

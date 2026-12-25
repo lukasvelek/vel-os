@@ -41,6 +41,7 @@
 #include "theme.h"
 #include "round.h"
 #include "wm.h"
+#include "areas.h"
 #include "remote.h"
 #include "keysym.h"
 
@@ -151,7 +152,6 @@ static int cursorfd = -1;                  // /dev/fbcursor: the host draws the 
 static bool hw_cursor;
 static int grab = -1;                     // the client a pressed button went down over: gets the pointer until it is up
 static int pointer_in = -1;               // the client the pointer was last reported to
-struct area { int x0, y0, x1, y1; };
 #define MAX_DAMAGE 8
 static struct area damage[MAX_DAMAGE] = { { 0, 0, 1 << 14, 1 << 14 } }; // M40c: what to draw again: everything, at first
 static int ndamage = 1;
@@ -192,24 +192,10 @@ static const struct { const char *const *rows; int hx, hy; bool outline; } shape
 static long long now_ms(void);
 static void set_resolution(const char *mode);
 
-// M40c: adds a rectangle to redraw. It joins one it is near when that costs no more pixels than the two apart, and the
-// last one when the list is full.
-static void dirty_rect(int x0, int y0, int x1, int y1)
+static void dirty_rect(int x0, int y0, int x1, int y1) // M40c: adds a rectangle to redraw
 {
-    struct area a = { x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > (int)screen.width ? (int)screen.width : x1, y1 > (int)screen.height ? (int)screen.height : y1 };
-    if (a.x0 >= a.x1 || a.y0 >= a.y1)
-        return;
-    for (int i = 0; i < ndamage; i++)
-    {
-        struct area *d = &damage[i], u = { a.x0 < d->x0 ? a.x0 : d->x0, a.y0 < d->y0 ? a.y0 : d->y0, a.x1 > d->x1 ? a.x1 : d->x1, a.y1 > d->y1 ? a.y1 : d->y1 };
-        long apart = (long)(a.x1 - a.x0) * (a.y1 - a.y0) + (long)(d->x1 - d->x0) * (d->y1 - d->y0);
-        if ((long)(u.x1 - u.x0) * (u.y1 - u.y0) > apart && (i < MAX_DAMAGE - 1 || ndamage < MAX_DAMAGE))
-            continue;
-        a = u; // it may now be near another
-        *d = damage[--ndamage];
-        i = -1;
-    }
-    damage[ndamage++] = a;
+    area_add(damage, &ndamage, MAX_DAMAGE,
+             (struct area){ x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > (int)screen.width ? (int)screen.width : x1, y1 > (int)screen.height ? (int)screen.height : y1 });
 }
 
 static void dirty(int y0, int y1) // whole rows
@@ -1283,8 +1269,19 @@ static void present(int idx, const struct wm_request *r)
             y1 = r->y1;
         }
         size_t row = (size_t)r->width * 4;
+        // just the areas it names, inside those rows; else all of the rows
+        struct area areas[WM_AREAS];
+        int n = 0;
+        memcpy(areas, r->text, sizeof(areas));
+        while (same && n < WM_AREAS && areas[n].x0 >= 0 && areas[n].x0 < areas[n].x1 && areas[n].x1 <= (int)r->width
+               && areas[n].y0 >= (int)y0 && areas[n].y0 < areas[n].y1 && areas[n].y1 <= (int)y1)
+            n++;
+        if (n == 0)
+            areas[n++] = (struct area){ 0, (int)y0, (int)r->width, (int)y1 };
         // the client waits for the ack below meanwhile
-        memcpy((char *)c->frame + y0 * row, (char *)c->pixels + y0 * row, (y1 - y0) * row);
+        for (int i = 0; i < n; i++)
+            for (size_t y = areas[i].y0; y < (size_t)areas[i].y1; y++)
+                memcpy((char *)c->frame + y * row + areas[i].x0 * 4, (char *)c->pixels + y * row + areas[i].x0 * 4, (size_t)(areas[i].x1 - areas[i].x0) * 4);
         if (!same && c->w > 0)
             dirty_window(c); // where it was, if it shrinks
         bool first = c->w == 0;
@@ -1308,9 +1305,9 @@ static void present(int idx, const struct wm_request *r)
             place_dock(c);
             dirty(0, screen.height); // the work area changed
         }
-        if (same)
-            dirty_rect(c->x, c->y + (int)y0, c->x + (int)c->w, c->y + (int)y1);
-        else
+        for (int i = 0; same && i < n; i++)
+            dirty_rect(c->x + areas[i].x0, c->y + areas[i].y0, c->x + areas[i].x1, c->y + areas[i].y1);
+        if (!same)
             dirty_window(c);
         if (c->ime)
             ime_place();
