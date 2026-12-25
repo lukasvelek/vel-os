@@ -24,7 +24,8 @@ if [ -n "$url" ] && [ "$(cat $dir/fetched 2>/dev/null)" != "$url $commit $sha256
 		git clone -q "$url" $tree
 		git -C $tree -c advice.detachedHead=false checkout -q "$commit" ;;
 	*)
-		curl -fL -o $dir/source.tar "$url"
+		other=build/ports/$name/source.tar # the build for the other cpu (M44) may have it
+		if echo "$sha256  $other" | sha256sum -c --quiet 2> /dev/null; then cp $other $dir/; else curl -fL -o $dir/source.tar "$url"; fi
 		echo "$sha256  $dir/source.tar" | sha256sum -c --quiet
 		tar -xf $dir/source.tar -C $tree --strip-components=1 ;;
 	esac

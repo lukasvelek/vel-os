@@ -4,9 +4,9 @@
 # usage: aarch64-test.sh <disk image> <QEMU_EFI.fd> <qemu-system-aarch64>
 set -eu
 img=$1 efi=$2 qemu=$3
-# shortcut: not the groups that need ports this image lacks (Qt, NetSurf, clang, Python...) or make test's network
+# shortcut: not the groups that need ports this image lacks (clang, Perl...) or make test's network
 TESTS=${TESTS:-"exec,fork,pipes,files,users,signals,signal_handlers,jobs,fault_handlers,memory,mprotect,time,threads,links,pty,unix,limits,sigchld,xattr
-	ptrace,nofollow,partitions,firewall,nat,posix_gaps,shared_memory,memory_pressure,sandbox,fuzz,png,trash,settings,disk_apps,session_items"}
+	browser,qt,python ptrace,nofollow,partitions,firewall,nat,posix_gaps,shared_memory,memory_pressure,sandbox,fuzz,png,trash,settings,disk_apps,session_items"}
 work=$(dirname "$img")/test
 mkdir -p "$work"
 
