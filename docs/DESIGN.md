@@ -1077,7 +1077,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Futexes.** `SYS_FUTEX` WAIT/WAKE: 64 buckets keyed by the word's physical address, so a futex in
   shared memory works across processes. WAIT compares the value under the uspace lock and the
   bucket's spinlock (a WAKE in between can't be missed), and takes a timeout. mlibc's mutexes,
-  condition variables and `pthread_join` use them.
+  condition variables and `pthread_join` use them. A WAKE wakes everyone who waits for the word, but
+  not the others in its bucket. An mlibc mutex goes to the kernel only when someone waits for it
+  (`tools/mlibc-patch.sh`; it used to on every unlock, which kept QEMU's timer loop from ever catching up).
 - **Signals per thread.** Each thread has its own mask (`sigprocmask` and the handler frame's
   saved mask are the thread's) and its own pending set for `SYS_TGKILL`; a signal sent to the process
   is taken by the first thread that doesn't block it, claimed with an atomic bit clear so two threads
