@@ -3,7 +3,10 @@
 #include <stddef.h>
 #include "drivers/block.h"
 #include "drivers/timer.h"
+#include "core/group.h"
 #include "core/kprintf.h"
+#include "core/process.h"
+#include "core/sched.h"
 #include "core/syscall.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -246,6 +249,13 @@ static void crypt_sectors(struct block_dev *d, uint64_t lba, uint32_t n, uint8_t
 
 #define RUN_MAX (PAGE_SIZE / 512) // sectors in one driver command (the drivers take a page)
 
+static void charge(uint64_t bytes) // to the caller's resource group (M60a), which waits for it once out of the kernel
+{
+    struct process *p = thread_current_process();
+    if (p != NULL)
+        group_disk(p->group, bytes);
+}
+
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
 {
     int err = resolve(&d, &lba, count);
@@ -269,6 +279,7 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
 
         // a miss: the missing sectors after it come in the same command, into run[0]'s page
         uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, true, run);
+        charge((uint64_t)n * ss);
         bool ok = d->read(d, lba + i, n, run[0]->data) == 0;
         if (ok)
             crypt_sectors(d, lba + i, n, run[0]->data, true);
@@ -301,6 +312,7 @@ int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *b
 
     uint32_t ss = d->sector_size;
     const uint8_t *in = buf;
+    charge((uint64_t)count * ss); // now: the flusher that writes it is nobody's
     for (uint32_t i = 0; i < count; i++)
     {
         bool hit;

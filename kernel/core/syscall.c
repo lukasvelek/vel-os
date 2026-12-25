@@ -2,6 +2,7 @@
 #include "core/syscall_impl.h"
 #include "core/kprintf.h"
 #include "core/process.h"
+#include "core/group.h"
 #include "core/sched.h"
 #include "drivers/efi.h"
 #include "arch/kvm.h"
@@ -70,7 +71,7 @@ static int64_t under_root(char path[PATH_MAX])
     if (rl + pl >= PATH_MAX)
         return -ENAMETOOLONG;
     if (strcmp(path, "/") == 0)
-        pl = 0; // "/" is the root itself
+        path[pl = 0] = 0; // "/" is the root itself
     memmove(path + rl, path, pl + 1);
     memcpy(path, root, rl);
     return 0;
@@ -744,6 +745,8 @@ static int64_t sys_pivot_root(uint64_t user_path, uint64_t flags)
     return 0;
 }
 
+#define LAYERS_MAX 16384 // an overlay's paths
+
 static int64_t sys_mount(uint64_t user_source, uint64_t user_path, bool mount)
 {
     char source[PATH_MAX], path[PATH_MAX], plain[64];
@@ -756,6 +759,35 @@ static int64_t sys_mount(uint64_t user_source, uint64_t user_path, bool mount)
         return err < 0 ? err : vfs_umount(path);
     ksnprintf(plain, sizeof(plain), "%s", source);
     return vfs_mount_dev(plain, path);
+}
+
+static int64_t sys_bind_dir(uint64_t user_source, uint64_t user_path)
+{
+    char source[PATH_MAX], path[PATH_MAX];
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    int64_t err = copy_path_from_user(source, user_source);
+    if (err == 0)
+        err = copy_path_from_user(path, user_path);
+    return err < 0 ? err : vfs_bind(source, path);
+}
+
+static int64_t sys_overlay(uint64_t user_layers, uint64_t user_path, uint64_t flags)
+{
+    char path[PATH_MAX];
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    if (flags & ~(uint64_t)SYS_OVERLAY_RDONLY)
+        return -EINVAL;
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+    char *layers = kmalloc(LAYERS_MAX);
+    err = copy_string_from_user(layers, user_layers, LAYERS_MAX);
+    if (err == 0)
+        err = vfs_overlay(layers, path, flags & SYS_OVERLAY_RDONLY);
+    kfree(layers);
+    return err;
 }
 
 static int64_t sys_swap(uint64_t user_source)
@@ -1751,7 +1783,7 @@ static int64_t sys_ioctl(int64_t fd, uint64_t request, uint64_t arg)
 // make test's check that processes share the page cache's pages (M26c)
 static int64_t sys_page_phys(uint64_t addr)
 {
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
         return -EPERM;
     struct uspace *mem = &thread_current_process()->mem;
     if (addr >= USER_LIMIT || uspace_fault(mem, addr, false, false) != FAULT_OK)
@@ -1761,7 +1793,7 @@ static int64_t sys_page_phys(uint64_t addr)
 
 static int64_t sys_reboot(uint64_t cmd)
 {
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || thread_current_process()->own_root) // M60a: a container's root is not the machine's
         return -EPERM;
     if (cmd == RB_POWER_OFF)
         acpi_poweroff();
@@ -1817,7 +1849,7 @@ static int64_t sys_clock_set(uint64_t clock, int64_t ns)
 {
     if (clock != CLOCK_REALTIME || ns < 0)
         return -EINVAL;
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
         return -EPERM;
     rtc_set_realtime_ns((uint64_t)ns);
     return 0;
@@ -2058,6 +2090,9 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_FDPATH:      result = sys_fdpath(a1, a2, a3); break;
         case SYS_MOUNT:       result = sys_mount(a1, a2, true); break;
         case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
+        case SYS_BIND_DIR:    result = sys_bind_dir(a1, a2); break;
+        case SYS_OVERLAY:     result = sys_overlay(a1, a2, a3); break;
+        case SYS_GROUP:       result = sys_group(a1, a2, a3, a4); break;
         case SYS_TIMERFD:     result = linux_timerfd(a1, a2); break;
         case SYS_TIMERFD_SET: result = linux_timerfd_set((int64_t)a1, a2 & 1, a3, a4); break;
         case SYS_TIMERFD_GET: result = linux_timerfd_get((int64_t)a1, a2); break;

@@ -28,6 +28,14 @@ static struct mutex lock = MUTEX_INIT;
 static struct pcache *caches;
 static uint64_t cached; // pages in every cache (lock held to change it)
 
+// whose bytes v's are (overlay.c)
+static struct vnode *real(struct vnode *v)
+{
+    while (v->ops->real != NULL)
+        v = v->ops->real(v);
+    return v;
+}
+
 static struct cpage **slot(struct vnode *v, uint64_t index)
 {
     struct cpage **p = &v->cache->buckets[index % BUCKETS];
@@ -55,6 +63,7 @@ static struct pcache *cache_of(struct vnode *v)
 
 void pcache_set_path(struct vnode *v, const char *path)
 {
+    v = real(v);
     mutex_lock(&lock);
     struct pcache *c = cache_of(v);
     if (c->path == NULL)
@@ -69,6 +78,7 @@ void pcache_set_path(struct vnode *v, const char *path)
 
 const char *pcache_path(struct vnode *v)
 {
+    v = real(v);
     struct pcache *c = __atomic_load_n(&v->cache, __ATOMIC_ACQUIRE);
     return c != NULL ? __atomic_load_n(&c->path, __ATOMIC_ACQUIRE) : NULL;
 }
@@ -77,6 +87,7 @@ const char *pcache_path(struct vnode *v)
 // from their put), never the other way round. The caller's vnode reference keeps v alive.
 int64_t pcache_get(struct vnode *v, uint64_t index)
 {
+    v = real(v);
 again:
     mutex_lock(&lock);
     cache_of(v);
@@ -146,6 +157,7 @@ static void to_page(uint8_t *page, uint8_t *buf, uint64_t n) { memcpy(page, buf,
 
 void pcache_overlay(struct vnode *v, uint64_t off, void *buf, uint64_t len)
 {
+    v = real(v);
     if (__atomic_load_n(&v->cache, __ATOMIC_ACQUIRE) == NULL)
         return; // most files: never mapped
     mutex_lock(&lock);
@@ -155,6 +167,7 @@ void pcache_overlay(struct vnode *v, uint64_t off, void *buf, uint64_t len)
 
 void pcache_update(struct vnode *v, uint64_t off, const void *buf, uint64_t len)
 {
+    v = real(v);
     if (__atomic_load_n(&v->cache, __ATOMIC_ACQUIRE) == NULL)
         return;
     mutex_lock(&lock);
@@ -165,6 +178,7 @@ void pcache_update(struct vnode *v, uint64_t off, const void *buf, uint64_t len)
 
 void pcache_truncate(struct vnode *v, uint64_t size)
 {
+    v = real(v);
     if (__atomic_load_n(&v->cache, __ATOMIC_ACQUIRE) == NULL)
         return;
     mutex_lock(&lock);

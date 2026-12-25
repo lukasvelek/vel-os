@@ -6,6 +6,8 @@
 #include "arch/percpu.h"
 #include "arch/switch.h"
 #include "arch/smp.h"
+#include "core/group.h"
+#include "core/process.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
@@ -227,13 +229,34 @@ static void enqueue(struct runq *rq, struct thread *t)
 
 // The first waiting thread of another user than the one that ran last, if there is one (M55a): users take turns, and
 // so do each user's threads, so one user's 16 compilers leave the other's desktop half the cpu.
+// M60a: with resource groups about, of the group that had least cpu time for its weight, and only then of another user. The
+// kernel's own threads go first. shortcut: each cpu weighs what waits there; busy threads still move between cpus by steal
+static struct thread *lightest(struct runq *rq, struct thread **before)
+{
+    struct thread *best = NULL;
+    uint64_t least = 0;
+    for (struct thread *t = rq->head, *b = NULL; t != NULL; b = t, t = t->next)
+    {
+        uint64_t v = t->process != NULL ? group_vtime(t->process->group) : 0;
+        if (best == NULL || v < least || (best->process != NULL && t->process != NULL && t->process->group == best->process->group
+                                          && best->uid == rq->last_uid && t->uid != rq->last_uid))
+            best = t, least = v, *before = b;
+        if (t->process == NULL)
+            break;
+    }
+    return best;
+}
+
 // shortcut: equal shares per cpu, and three busy users only take turns about evenly; add weights and run times when
 // someone needs a guaranteed share
 static struct thread *dequeue(struct runq *rq)
 {
     struct thread *t = rq->head, *before = NULL;
-    while (t != NULL && t->uid == rq->last_uid)
-        before = t, t = t->next;
+    if (groups_exist())
+        t = lightest(rq, &before);
+    else
+        while (t != NULL && t->uid == rq->last_uid)
+            before = t, t = t->next;
     if (t == NULL)
         t = rq->head, before = NULL;
     if (t != NULL) {

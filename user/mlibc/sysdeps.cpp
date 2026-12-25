@@ -227,11 +227,18 @@ int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
 	return err(sc(SYS_CHMOD, path, mode));
 }
 
-// shortcut: AT_SYMLINK_NOFOLLOW is ignored, as for fchownat (a symlink's target changes mode)
-int Sysdeps<Fchmodat>::operator()(int dirfd, const char *path, mode_t mode, int) {
+// AT_SYMLINK_NOFOLLOW on a symlink: never its target. shortcut: a link has no mode, owner or times that can be set
+static bool link_itself(const char *path, int flags) {
+	char c;
+	return (flags & AT_SYMLINK_NOFOLLOW) && sc(SYS_READLINK, path, &c, 1) >= 0;
+}
+
+int Sysdeps<Fchmodat>::operator()(int dirfd, const char *path, mode_t mode, int flags) {
 	char joined[512];
 	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
 		return e;
+	if (link_itself(path, flags))
+		return EOPNOTSUPP;
 	return err(sc(SYS_CHMOD, path, mode));
 }
 
@@ -243,23 +250,26 @@ int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) { // M37f: by the path the 
 	return err(sc(SYS_CHMOD, path, mode));
 }
 
-// M37f: utimensat and futimens (pathname NULL); whole seconds, and AT_SYMLINK_NOFOLLOW is ignored as above
-int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct timespec times[2], int) {
+// M37f: utimensat and futimens (pathname NULL); whole seconds
+int Sysdeps<Utimensat>::operator()(int dirfd, const char *pathname, const struct timespec times[2], int flags) {
 	char joined[512];
 	const char *path = pathname ? pathname : "";
 	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
 		return e;
+	if (link_itself(path, flags))
+		return 0;
 	long t[2] = { SYS_UTIME_NOW, SYS_UTIME_NOW };
 	for (int i = 0; times && i < 2; i++)
 		t[i] = times[i].tv_nsec == UTIME_NOW ? SYS_UTIME_NOW : times[i].tv_nsec == UTIME_OMIT ? SYS_UTIME_OMIT : times[i].tv_sec;
 	return err(sc(SYS_UTIMENS, path, t[0], t[1]));
 }
 
-// shortcut: AT_SYMLINK_NOFOLLOW is ignored, so a symlink's target changes owner (there is no lchown); add one when a program needs it
-int Sysdeps<Fchownat>::operator()(int dirfd, const char *path, uid_t uid, gid_t gid, int) {
+int Sysdeps<Fchownat>::operator()(int dirfd, const char *path, uid_t uid, gid_t gid, int flags) {
 	char joined[512];
 	if (int e = resolve_at(dirfd, &path, joined, sizeof(joined)))
 		return e;
+	if (link_itself(path, flags))
+		return 0;
 	return err(sc(SYS_CHOWN, path, uid, gid));
 }
 

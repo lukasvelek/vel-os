@@ -168,6 +168,20 @@
 #define SYS_TIMERFD_SET 130 // timerfd_set(fd, flags (1: a point in time), const struct itimerspec *new, struct itimerspec *old or NULL)
 #define SYS_TIMERFD_GET 131 // timerfd_get(fd, struct itimerspec *left)
 #define SYS_STATFS      122 // statfs(path or NULL, fd, int64_t out[16]): Linux's struct statfs, how full the file system is
+// resource groups (M60a): a set of processes with limits, and what it used. Root only, and not inside a container. The fd
+// NEW and OPEN give is what holds the group; it stays while anybody has one or a process is in it
+#define SYS_GROUP       132 // group(op, fd or pid, struct sys_group *, signal)
+#define SYS_GROUP_NEW     0 // group(NEW, 0, limits) -> fd of a new group below the caller's; address 1: with a network address of its own
+#define SYS_GROUP_OPEN    1 // group(OPEN, pid) -> fd of the group that process is in
+#define SYS_GROUP_SET     2 // other limits
+#define SYS_GROUP_GET     3 // limits and use
+#define SYS_GROUP_JOIN    4 // the caller and its later children are in it; -EINVAL with more than one thread
+#define SYS_GROUP_KILL    5 // the signal to every process in it (0: none)
+// more directories at a place (M60a), root only; umount takes both off
+#define SYS_BIND_DIR    133 // bind_dir(source, target): target (a file for a file) shows what source is
+#define SYS_OVERLAY     134 // overlay("top:layer:...:base", target, flags): the directories laid over each other, changes go to top.
+                            // A file .wh.NAME in one hides NAME of those below, .wh..wh..opq all they have there (as in OCI images)
+#define SYS_OVERLAY_RDONLY 1 // top is a layer like the others: nothing can change
 #define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
 #define SYS_FDPATH     101 // fdpath(fd, buf, size) -> length: the canonical path an open directory (M37f: or file) was opened by
@@ -486,6 +500,16 @@ struct sys_disk_health { // SYS_DISK_HEALTH, 128 bytes. All ones (-1): the disk 
 struct sys_paths { uint32_t nclosed, nread, nopen, pad; const char *path[32]; }; // SYS_PATHS
 struct sys_efivar { char name[64]; uint8_t guid[16]; uint32_t attrs, size; uint64_t data; }; // SYS_EFIVAR
 // SYS_FILTER's allow-list. exit, thread_exit and sigreturn are always allowed
+struct sys_group { // SYS_GROUP
+    uint64_t memory_max;  // bytes, 0: no limit; past it the group's biggest process is killed
+    uint64_t tasks_max;   // processes and threads, 0: no limit
+    uint64_t cpu_max;     // thousandths of one processor, 0: no limit
+    uint64_t weight;      // its share when processors are short, 1 to 10000; 0: 100, as the rest of the system
+    uint64_t disk_max;    // bytes a second read and written, 0: no limit
+    uint64_t address;     // NEW: 1 for its own; GET: the IPv4 address (network order) or 0
+    uint64_t memory, tasks, cpu_ns, disk, killed; // GET: use so far; killed: processes that ended for memory
+};
+
 struct sys_filter {
     uint64_t allow[2];          // bit n: system call n allowed
     uint32_t action;            // SYS_FILTER_KILL or SYS_FILTER_EPERM: what a call not allowed gets

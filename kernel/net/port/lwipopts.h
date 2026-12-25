@@ -73,7 +73,7 @@ void *lwip_port_calloc(size_t count, size_t size);
 
 // calls lwIP makes on the way (net/net.c)
 #define LWIP_HOOK_FILENAME          "net/hooks.h"
-#define LWIP_HOOK_IP4_INPUT(p, in)  lwip_port_ip4_input(p)
+#define LWIP_HOOK_IP4_INPUT(p, in)  lwip_port_ip4_input(p, in)
 
 // eight bytes at a time (sys_arch.c); lwIP's own takes two
 #include <stdint.h>

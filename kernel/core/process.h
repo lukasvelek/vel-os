@@ -75,6 +75,7 @@ struct process {
     bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
     bool root_rdonly;           // nothing under root may be changed
     struct pathrules *paths;    // M54c: the directories closed to it, or NULL
+    struct group *group;        // M60a: its resource group (a reference), or NULL; changed by its own only thread
     char root[VFS_PATH_MAX];    // "" or the canonical directory that is "/" for it; cwd is inside it, written without it
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults

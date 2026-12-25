@@ -45,6 +45,7 @@ static const struct { const char *name, *args; } calls[] = {
     [SYS_PATHS_ADD] = { "paths_add", "d" },
     [SYS_CPU_TIME] = { "cpu_time", "d" }, [SYS_PPOLL] = { "ppoll", "pddx" }, [SYS_MSYNC] = { "msync", "px" },
     [SYS_ITIMER] = { "itimer", "pp" }, [SYS_STATFS] = { "statfs", "sdp" },
+    [SYS_GROUP] = { "group", "ddpd" }, [SYS_BIND_DIR] = { "bind_dir", "ss" }, [SYS_OVERLAY] = { "overlay", "ssx" },
     [SYS_MOUNT] = { "mount", "ss" }, [SYS_UMOUNT] = { "umount", "s" },
     [SYS_PWRITE] = { "pwrite", "dbdd" }, [SYS_GETRANDOM] = { "getrandom", "pd" }, [SYS_SHM] = { "shm", "d" },
     [SYS_CLONE] = { "clone", "pp" }, [SYS_THREAD_EXIT] = { "thread_exit", "" }, [SYS_FUTEX] = { "futex", "pddd" },

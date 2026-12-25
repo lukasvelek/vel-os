@@ -347,6 +347,8 @@ static int64_t proc_write(struct vnode *v, uint64_t offset, const void *buf, uin
 {
     if (node_of(v)->kind == PID_MEM)
         return mem_io(node_of(v)->pid, offset, (void *)buf, len, true);
+    if (thread_current_process()->own_root) // the machine's settings are not a container's (M60a)
+        return -EPERM;
     if (node_of(v)->kind == PROFILE) // any write starts the profile over
     {
         profile_reset();

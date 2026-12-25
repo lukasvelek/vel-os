@@ -101,6 +101,9 @@ struct vnode_ops {
     // a swap file (M65): *dev and the sector there of each of the file's first count pages, which nobody may write to or
     // free until it is called with dev NULL. -EINVAL: a hole, or a page in pieces. NULL: no swap files here
     int64_t (*swap_file)(struct vnode *node, struct block_dev **dev, uint64_t *sectors, uint64_t count);
+    // the vnode that holds node's bytes now, valid as long as node (overlay.c): the page cache keeps them once for every
+    // tree that shows the file. NULL: node itself
+    struct vnode *(*real)(struct vnode *node);
 };
 
 struct vnode {
@@ -131,6 +134,8 @@ size_t vfs_format_mounts(char *buf, size_t size); // /proc/mounts' lines into bu
 // 0, or -EBUSY (mounted, files open), -ENODEV, -EINVAL (no filesystem we know; nothing mounted there), ...
 int vfs_mount_dev(const char *source, const char *path);
 int vfs_umount(const char *path);
+int vfs_bind(const char *source, const char *path); // path shows source (M60a); both directories, or neither
+int vfs_overlay(char *layers, const char *path, bool rdonly); // "top:...:base", cut up here (fs/overlay.h)
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
 
 // Makes path absolute (cwd in front of a relative one) and canonical in out: "." and ".."

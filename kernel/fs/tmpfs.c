@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fs/tmpfs.h"
+#include "core/group.h"
+#include "core/process.h"
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "drivers/rtc.h"
@@ -31,6 +33,7 @@ struct tnode {
     uint64_t next_pos;          // a directory's: the next entry's pos
     uint64_t *pages;            // a file's (physical; 0: a hole, reads as zeros) or a link's target
     uint64_t npages;
+    struct group *group;        // whose memory the pages are (M60a): of whoever made the file; a reference
 };
 
 // shortcut: one lock for every tmpfs, held while copying to or from the caller's buffer: a write from a
@@ -52,6 +55,7 @@ static struct tnode *node_new(uint32_t dev, uint32_t type, uint32_t mode, uint32
     n->vn = (struct vnode){ .type = type, .mode = mode & 07777, .uid = uid, .gid = gid, .dev = dev,
                             .nlink = type == VFS_DIR ? 2 : 1, .ino = __atomic_fetch_add(&next_ino, 1, __ATOMIC_RELAXED),
                             .refs = 1, .atime = t, .mtime = t, .ctime = t, .ops = &ops };
+    n->group = thread_current_process() != NULL ? group_ref(thread_current_process()->group) : NULL;
     return n;
 }
 
@@ -60,7 +64,10 @@ static void drop_pages(struct tnode *n, uint64_t from)
 {
     for (uint64_t i = from; i < n->npages; i++)
         if (n->pages[i] != 0)
+        {
             pmm_free(n->pages[i]);
+            group_memory(n->group, -1);
+        }
     if (from < n->npages)
         n->npages = from;
 }
@@ -70,6 +77,7 @@ static void node_free(struct tnode *n)
     drop_pages(n, 0);
     kfree(n->pages);
     pcache_free(&n->vn);
+    group_put(n->group);
     kfree(n);
 }
 
@@ -115,8 +123,8 @@ static uint64_t page_at(struct tnode *n, uint64_t index)
         n->pages = p;
         n->npages = want;
     }
-    if (n->pages[index] == 0)
-        n->pages[index] = pmm_alloc_user(); // zeroed
+    if (n->pages[index] == 0 && group_memory_full(n->group, 1) == NULL && (n->pages[index] = pmm_alloc_user()) != 0) // zeroed
+        group_memory(n->group, 1);
     return n->pages[index];
 }
 

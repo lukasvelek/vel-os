@@ -4905,6 +4905,166 @@ static void test_web_server(void)
     sh("rm -rf /tmp/web");
 }
 
+// M60a: resource groups, directories laid over each other, and vrun with an image from a registry
+static int group_child(int fd, int what)
+{
+    if (RAW2(SYS_GROUP, SYS_GROUP_JOIN, fd) < 0)
+        return 9;
+    if (what == 0) // more memory than its group may have
+    {
+        size_t n = 64 << 20;
+        char *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (size_t i = 0; i < n; i += 4096)
+            p[i] = 1;
+        return 0;
+    }
+    if (what == 1) // more processes; how many it got
+    {
+        int n = 0;
+        for (; n < 20; n++)
+        {
+            int pid = fork();
+            if (pid == 0)
+                pause(), _exit(0);
+            if (pid < 0)
+                break;
+        }
+        return errno == EAGAIN ? n : 99;
+    }
+    struct timespec a, b;
+    volatile uint64_t x = 0;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    do
+    {
+        for (int i = 0; i < 100000; i++)
+            x++;
+        clock_gettime(CLOCK_MONOTONIC, &b);
+    } while (b.tv_sec * 1000 + b.tv_nsec / 1000000 - a.tv_sec * 1000 - a.tv_nsec / 1000000 < 1500);
+    return 0;
+}
+
+static int in_group(int what, struct sys_group *g)
+{
+    int fd = (int)RAW3(SYS_GROUP, SYS_GROUP_NEW, 0, g), st = -1;
+    if (fd < 0)
+        return -1;
+    int pid = fork();
+    if (pid == 0)
+        _exit(group_child(fd, what));
+    waitpid(pid, &st, 0);
+    RAW3(SYS_GROUP, SYS_GROUP_GET, fd, g);
+    RAW4(SYS_GROUP, SYS_GROUP_KILL, fd, 0, SIGKILL);
+    close(fd);
+    return st;
+}
+
+static void test_containers(void)
+{
+    struct sys_group g = { .memory_max = 16 << 20 };
+    int st = in_group(0, &g);
+    check(killed_by(st, SIGKILL) && g.killed == 1 && g.tasks == 0 && g.memory == 0, "a group's memory limit ends the process that passes it");
+    g = (struct sys_group){ .tasks_max = 6 };
+    st = in_group(1, &g);
+    check(exited_with(st, 5) && g.tasks == 5, "a group has no more processes than it may");
+    g = (struct sys_group){ .cpu_max = 200 };
+    st = in_group(2, &g);
+    check(exited_with(st, 0) && g.cpu_ns > 150000000 && g.cpu_ns < 550000000, "a group at 0.2 processors gets about a fifth of one");
+    if (g.cpu_ns <= 150000000 || g.cpu_ns >= 550000000)
+        printf("test: it had %llu ms of 1500\n", (unsigned long long)g.cpu_ns / 1000000);
+
+    // directories laid over each other: two layers and a top
+    check(works("set -e; rm -rf /var/ov; mkdir -p /var/ov/top /var/ov/a/d /var/ov/b/d /var/ov/at; cd /var/ov; echo one > b/one; echo two > b/two; echo b > b/d/b; "
+                "echo a > a/d/a; echo newer > a/one; touch a/.wh.two; ln -s one b/link; echo keep > b/keep; mkdir b/full; echo x > b/full/x"), "the layers are made");
+    check(RAW3(SYS_OVERLAY, "/var/ov/top:/var/ov/a:/var/ov/b", "/var/ov/at", 0) == 0, "directories are laid over each other");
+    check(works("cd /var/ov/at; set -e; [ \"$(cat one)\" = newer ]; [ ! -e two ]; [ \"$(cat d/a d/b | tr -d '\\n')\" = ab ]; [ \"$(cat link)\" = newer ]; [ \"$(ls | tr '\\n' ' ')\" = 'd full keep link one ' ]"),
+          "what is on top hides what is below, and a layer's whiteout the file of its name");
+    check(works("cd /var/ov/at; set -e; echo more >> keep; [ \"$(cat keep | tr '\\n' ' ')\" = 'keep more ' ]; [ \"$(cat ../b/keep)\" = keep ]; rm one; [ ! -e one ]; [ -e ../a/one ]; "
+                "echo again > one; [ \"$(cat one)\" = again ]; rm -r d; [ ! -e d ]; mkdir d; [ -z \"$(ls d)\" ]; rm -r full; [ ! -e full ]; mv keep moved; [ ! -e keep ]; "
+                "[ \"$(head -n1 moved)\" = keep ]; mkdir n; mv moved n/m; mv n o; cat o/m | grep -q more; chmod 600 link; echo two > two; ln two three; echo x >> three; grep -q x two; "
+                "[ ! -e ../b/three ]; [ ! -e ../a/three ]; ! ls -a | grep -q '[.]wh[.]'"),
+          "changes go to the top directory alone: appending, removing, making again, moving, linking");
+    int fd = open("/var/ov/at/one", O_RDWR);
+    char *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m != MAP_FAILED)
+        m[0] = 'A';
+    check(m != MAP_FAILED && RAW1(SYS_UMOUNT, "/var/ov/at") == -EBUSY, "it stays while a file of it is open");
+    munmap(m, 4096);
+    close(fd);
+    cli_check("cat /var/ov/top/one", "Again", "what a mapping changes is in the top directory");
+    check(RAW1(SYS_UMOUNT, "/var/ov/at") == 0 && works("[ -z \"$(ls /var/ov/at)\" ]"), "it comes off again");
+    check(RAW3(SYS_OVERLAY, "/var/ov/top:/var/ov/a", "/var/ov/at", SYS_OVERLAY_RDONLY) == 0 && works("cd /var/ov/at; ! echo x > one; ! rm two; ! mkdir x; [ ! -e x ]; [ -e two ]")
+          && RAW1(SYS_UMOUNT, "/var/ov/at") == 0, "nothing changes in a read-only one");
+    check(RAW2(SYS_BIND_DIR, "/etc/motd", "/var/ov/a/one") == 0 && works("cmp /etc/motd /var/ov/a/one") && RAW1(SYS_UMOUNT, "/var/ov/a/one") == 0
+          && works("[ \"$(cat /var/ov/a/one)\" = newer ]"), "a file shows another while it is bound there");
+    sh("rm -rf /var/ov");
+
+    // an image in two layers behind a registry of our own, over HTTPS
+    sh("rm -f /tmp/lt /tmp/ll; echo x > /tmp/lt; chmod 600 /tmp/lt; ln -s lt /tmp/ll");
+    struct stat ls;
+    check(fchmodat(AT_FDCWD, "/tmp/ll", 0777, AT_SYMLINK_NOFOLLOW) < 0 && errno == EOPNOTSUPP && lchown("/tmp/ll", 1000, 1000) == 0
+          && stat("/tmp/lt", &ls) == 0 && ls.st_uid == 0 && (ls.st_mode & 07777) == 0600, "changing a link leaves what it points to alone");
+    sh("rm -f /tmp/lt /tmp/ll");
+    check(works("set -e; rm -rf /tmp/ct /var/lib/vrun; mkdir -p /tmp/ct/base/bin /tmp/ct/base/lib /tmp/ct/base/usr/bin /tmp/ct/base/etc /tmp/ct/base/tmp /tmp/ct/web/usr/sbin /tmp/ct/web/etc/nginx /tmp/ct/web/www"
+                " /tmp/ct/web/var/log/nginx /tmp/ct/web/var/cache/nginx /tmp/ct/web/run; cd /tmp/ct; cp /lib/ld.so /lib/lib*.so base/lib/; cp /bin/dash base/bin/sh; cp /bin/fetch base/bin/; cp /usr/bin/toybox base/usr/bin/; "
+                "for c in cat ls echo sleep head wc id kill grep dd touch rm mkdir ps seq; do if [ -e /bin/$c ]; then cp /bin/$c base/bin/; else ln -s toybox base/usr/bin/$c; fi; done; echo old > base/etc/old; cp /etc/passwd /etc/group base/etc/; cp /usr/sbin/nginx web/usr/sbin/; echo 'from the container' > web/www/index.html; touch web/etc/.wh.old; "
+                "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem; "
+                "tar -czf base.tgz -C base .; tar -czf web.tgz -C web ."), "two layers are packed");
+    write_file("/tmp/ct/registry.py", "import hashlib, http.server, json, ssl\nblobs = {}\ndef add(b):\n    d = 'sha256:' + hashlib.sha256(b).hexdigest()\n    blobs[d] = b\n    return {'digest': d, 'size': len(b)}\n"
+               "import platform\narch = 'arm64' if platform.machine() in ('aarch64', 'arm64') else 'amd64'\n"
+               "base, web = (add(open('/tmp/ct/' + n, 'rb').read()) for n in ('base.tgz', 'web.tgz'))\n"
+               "def image(os, layers, cmd):\n    c = add(json.dumps({'os': os, 'architecture': arch, 'config': {'Cmd': cmd, 'Env': ['WHO=image', 'PATH=/bin:/usr/bin:/usr/sbin'], 'WorkingDir': '/'}}).encode())\n"
+               "    return add(json.dumps({'schemaVersion': 2, 'config': c, 'layers': layers}).encode())\n"
+               "web = image('velos', [base, web], ['nginx', '-c', '/www/nginx.conf', '-g', 'daemon off;'])\nlinux = image('linux', [base], ['sh'])\n"
+               "both = add(json.dumps({'schemaVersion': 2, 'manifests': [dict(linux, platform={'os': 'linux', 'architecture': arch}), dict(web, platform={'os': 'velos', 'architecture': arch})]}).encode())\n"
+               "tags = {'web': both['digest'], 'linux': linux['digest'], 'broken': 'sha256:' + '0' * 64}\nblobs[tags['broken']] = b'{}'\n"
+               "class H(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        kind, ref = self.path.split('/')[-2:]\n        b = blobs.get(tags.get(self.path.split('/')[2]) if kind == 'manifests' and ref == 'latest' else ref)\n"
+               "        self.send_response(200 if b is not None else 404)\n        self.send_header('Content-Length', str(len(b or b'')))\n        self.end_headers()\n        self.wfile.write(b or b'')\n    def log_message(self, *a): pass\n"
+               "s = http.server.ThreadingHTTPServer(('127.0.0.1', 5443), H)\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nc.load_cert_chain('/tmp/ct/cert.pem', '/tmp/ct/key.pem')\n"
+               "s.socket = c.wrap_socket(s.socket, server_side=True)\nopen('/tmp/ct/up', 'w').close()\ns.serve_forever()\n");
+    int registry = fork();
+    if (registry == 0)
+    {
+        execl("/usr/bin/python3", "python3", "/tmp/ct/registry.py", NULL);
+        _exit(127);
+    }
+    setenv("CURL_CA_BUNDLE", "/tmp/ct/cert.pem", 1);
+    check(works("i=0; while [ ! -e /tmp/ct/up ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; vrun pull localhost:5443/web && vrun images | grep -qx localhost:5443/web:latest"),
+          "vrun gets an image from a registry over HTTPS");
+    check(works("! vrun pull localhost:5443/linux 2> /tmp/ct/e; grep -q 'programs for linux' /tmp/ct/e; ! vrun pull localhost:5443/broken@sha256:$(printf '0%.0s' $(seq 64)) 2> /tmp/ct/e; grep -q 'is not sha256' /tmp/ct/e"),
+          "it refuses a Linux image, and one that is not what its digest says");
+    kill(registry, SIGKILL);
+    waitpid(registry, NULL, 0);
+    unsetenv("CURL_CA_BUNDLE");
+    cli_check("vrun run --rm localhost:5443/web sh -c 'echo $WHO; [ ! -e /etc/old ] && ls / | grep -c .; ls /proc | grep -c \"^[0-9]\"'", "image\n", "a program runs in a container, with the image's environment");
+    check(works("vrun run --rm -e A=b --name one localhost:5443/web sh -c 'set -e; [ $A = b ]; [ ! -e /var/lib/vrun ]; [ ! -e /dev/vda ]; echo x > /dev/null; echo y > /made; [ -c /dev/zero ]; "
+                "! kill -0 1 2>/dev/null; ! echo off > /proc/net/firewall; grep -q one /etc/hosts; ! grep -q vrun /proc/mounts' && ! vrun ps | grep -q one"),
+          "it sees its own tree and processes only, may not touch the machine's settings, and is gone when it ends");
+    check(works("[ \"$(vrun run --rm --read-only localhost:5443/web sh -c 'touch /x 2>/dev/null || echo ro; echo t > /tmp/t && cat /tmp/t' | tr '\\n' ' ')\" = 'ro t ' ]"), "--read-only leaves it /tmp");
+    mkdir("/tmp/ct/www", 0755);
+    write_file("/tmp/ct/www/nginx.conf", "pid /run/nginx.pid;\nerror_log stderr;\nworker_processes 1;\nevents { worker_connections 64; }\nhttp {\n access_log off;\n server { listen 80; location / { root /www; } }\n}\n");
+    sh("cp /tmp/ct/web/www/index.html /tmp/ct/www/");
+    check(works("set -e; vrun run -d --name web1 -m 64m -p 127.0.0.1:8081:80 -v /tmp/ct/www:/www:ro localhost:5443/web; vrun run -d --name web2 -v /tmp/ct/www:/www localhost:5443/web; sleep 1; [ $(vrun ps | grep -c running) = 2 ]"),
+          "two containers of the image run nginx, both on port 80");
+    check(works("set -e; a=$(vrun ps | grep web1 | grep -o '10[.]88[.]0[.][0-9]*'); b=$(vrun ps | grep web2 | grep -o '10[.]88[.]0[.][0-9]*'); [ \"$a\" != \"$b\" ]; "
+                "[ \"$(fetch http://$a/)\" = 'from the container' ]; [ \"$(fetch http://$b/)\" = 'from the container' ]; [ \"$(fetch http://127.0.0.1:8081/)\" = 'from the container' ]; "
+                "! fetch http://127.0.0.1:80/ 2>/dev/null; vrun run --rm localhost:5443/web fetch http://$a/ | grep -q container; "
+                "! vrun run --rm localhost:5443/web fetch http://127.0.0.1:8081/ 2>/dev/null; ! vrun run --rm --net none localhost:5443/web fetch http://$a/ 2>/dev/null"),
+          "each has an address of its own; a published port leads there, and localhost inside is the container");
+    check(works("[ $(ls /var/lib/vrun/layers | grep -c .) = 2 ] && [ ! -e /var/lib/vrun/containers/web1/changes/usr/sbin/nginx ] && ! vrun run --rm -v /tmp/ct/www:/www:ro localhost:5443/web sh -c 'echo x > /www/index.html' 2>/dev/null"),
+          "they share the image's two layers; a read-only directory stays as it is");
+    check(works("vrun run --name fat -m 32m localhost:5443/web sh -c 'sleep 30 & a=; while :; do a=$a$a$a$(seq 5000); done' > /tmp/ct/fat 2>&1; [ $? = 137 ] && grep -q 'over its memory limit' /tmp/ct/fat; "
+                "a=$(vrun ps | grep web1 | grep -o '10[.]88[.]0[.][0-9]*'); [ \"$(fetch http://$a/)\" = 'from the container' ] && vrun ps | grep fat | grep -q 'ended 137'"),
+          "a memory limit ends that container alone");
+    check(works("set -e; vrun stats | grep -q web2; vrun stop web1 web2; ! vrun ps | grep -q running; vrun start web2; sleep 1; fetch http://$(vrun ps | grep web2 | grep -o '10[.]88[.]0[.][0-9]*')/ | grep -q container; "
+                "vrun stop web2; vrun rm web1 web2 fat; vrun rmi localhost:5443/web; [ -z \"$(ls /var/lib/vrun/layers)\" ]; ! grep -q vrun /proc/mounts"),
+          "containers stop, start again and are removed, and nothing stays mounted");
+    write_file("/tmp/ct/config.json", "{\"ociVersion\":\"1.0.2\",\"root\":{\"path\":\"base\"},\"process\":{\"user\":{\"uid\":1000,\"gid\":1000},\"cwd\":\"/tmp\",\"env\":[\"PATH=/bin:/usr/bin\"],"
+               "\"args\":[\"sh\",\"-c\",\"echo $$ > /mine/pid; exit $(id -u | grep -c 1000)7\"]},\"mounts\":[{\"type\":\"proc\",\"destination\":\"/proc\"},{\"type\":\"tmpfs\",\"destination\":\"/mine\"}],"
+               "\"linux\":{\"resources\":{\"pids\":{\"limit\":8}}}}\n");
+    check(works("vrun bundle /tmp/ct b1; [ $? = 17 ] && [ ! -e /tmp/ct/base/mine/pid ] && ! grep -q /tmp/ct /proc/mounts"), "an OCI runtime bundle runs as its config.json says");
+    sh("rm -rf /tmp/ct /var/lib/vrun");
+}
+
 // M51c: Redis, and PostgreSQL as an ordinary user (it refuses root): shared memory, semaphores, many processes
 static void test_databases(void)
 {
@@ -8100,6 +8260,7 @@ int main(int argc, char **argv)
     GROUP(test_app_updates);
     GROUP(test_logins);
     GROUP(test_web_server);
+    GROUP(test_containers);
     GROUP(test_databases);
     GROUP(test_media_ports);
     GROUP(test_build_tools);
