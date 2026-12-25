@@ -253,9 +253,12 @@ PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 # mlibc only has to exist (order-only): ports link libc.so, so a libc change reaches them at run time,
 # and rebuilding every port (LLVM: an hour) for each change of syscall.h is too slow. Deleting a
 # port's installed stamp rebuilds it against the new libc anyway.
+# PKG_CONFIG_LIBDIR: configure scripts must not find the build machine's own libraries (Ubuntu's liblzma, for one).
+# PORT_PATH: nor WSL's Windows folders, each of which cmake searches for everything (Qt's configure: 11 s without, over 10 min with).
+PORT_PATH := $(shell printf %s "$$PATH" | tr : '\n' | grep -v '^/mnt/[a-z]/' | paste -sd:)
 $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
-		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) $(PORT_ENV) \
+		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) PKG_CONFIG_LIBDIR=/nonexistent PATH='$(PORT_PATH)' $(PORT_ENV) \
 		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root)
 	touch $@
 

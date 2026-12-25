@@ -27,7 +27,8 @@ case ${VELOS_CXX:-} in
 *)
 	cc=clang ;;
 esac
-[ -z "$link" ] || set -- -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -nostartfiles -L"$root/lib" \
+# --sysroot: only our libraries, not the build machine's (configure scripts found Ubuntu's libtinfo)
+[ -z "$link" ] || set -- --sysroot="$root" -fuse-ld=lld --rtlib=compiler-rt --unwindlib=none -nostartfiles -L"$root/lib" \
 	-Wl,--dynamic-linker=/lib/ld.so -Wl,-z,max-page-size=0x1000 "$@"
 [ -z "$link" ] || [ -z "${VELOS_BUILTINS:-}" ] || set -- "$@" -Wl,-s -nodefaultlibs -lc "$VELOS_BUILTINS"
 [ -z "$link" ] || [ -z "$program" ] || set -- "$root/lib/crt1.o" "$@"
