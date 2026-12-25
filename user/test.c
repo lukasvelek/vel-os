@@ -5946,6 +5946,12 @@ static bool from_outside(int port, int server, bool udp)
     inet_pton(AF_INET, "10.0.2.2", &a.sin_addr);
     int c = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0);
     struct pollfd p = { .fd = server, .events = POLLIN };
+    // QEMU goes on trying those the firewall refused before: one that came while it was open is not this one
+    while (poll(&p, 1, 0) == 1)
+        if (udp)
+            recv(server, (char[4]){ 0 }, 4, 0);
+        else
+            close(accept(server, NULL, NULL));
     bool came = connect(c, (struct sockaddr *)&a, sizeof(a)) == 0 && (!udp || send(c, "x", 1, 0) == 1) && poll(&p, 1, 3000) == 1;
     char b[4];
     if (came && udp)
@@ -5990,6 +5996,7 @@ static void test_firewall(void)
     check(port > 0 && strstr(status, " 10.0.2.") != NULL, "the network is up behind the firewall");
     struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(7000) };
     int t = socket(AF_INET, SOCK_STREAM, 0), u = socket(AF_INET, SOCK_DGRAM, 0);
+    setsockopt(t, SOL_SOCKET, SO_REUSEADDR, &(int){ 1 }, sizeof(int)); // make test ONLY= runs this twice in a row
     check(bind(t, (struct sockaddr *)&any, sizeof(any)) == 0 && listen(t, 4) == 0 && bind(u, (struct sockaddr *)&any, sizeof(any)) == 0, "a server on port 7000");
     check(!from_outside(port, t, false) && !from_outside(port, u, true), "nobody outside reaches a port that isn't open");
     char *ports[] = { "/bin/vfw", "ports", NULL };
