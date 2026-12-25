@@ -1641,3 +1641,55 @@ msgstr "מכניס תמונת תקליטור או מוציא אותה; תקף מ
 
 msgid "It did not start"
 msgstr "היא לא הופעלה"
+
+msgid "Copying…"
+msgstr "מעתיק…"
+
+msgid "a folder can't go into itself"
+msgstr "אי אפשר להכניס תיקייה לתוך עצמה"
+
+msgid "Too much is being copied already. Try again when some of it is done."
+msgstr "יותר מדי דברים מועתקים כרגע. נסו שוב כשחלק מהם יסתיים."
+
+msgid "That can't be a name."
+msgstr "זה לא יכול להיות שם."
+
+msgid "There is something with that name already."
+msgstr "כבר יש כאן משהו בשם הזה."
+
+msgid "New folder"
+msgstr "תיקייה חדשה"
+
+msgid "New folder…"
+msgstr "תיקייה חדשה…"
+
+msgid "Some of it could not be deleted."
+msgstr "חלק מהפריטים לא נמחקו."
+
+msgid "Delete the selected items for good?"
+msgstr "למחוק את הפריטים שנבחרו לצמיתות?"
+
+msgid "The items still selected can't go to the trash. Delete them for good?"
+msgstr "אי אפשר להעביר לאשפה את הפריטים שנשארו מסומנים. למחוק אותם לצמיתות?"
+
+msgid "Those are too many to drag. Copy and paste them instead."
+msgstr "יש יותר מדי פריטים לגרירה. אפשר להעתיק ולהדביק אותם במקום."
+
+msgid "Rename"
+msgstr "שינוי שם"
+
+msgid "Rename…"
+msgstr "שינוי שם…"
+
+msgid "Show or hide hidden files"
+msgstr "הצגה או הסתרה של קבצים מוסתרים"
+
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "פריט %d"
+msgstr[1] "%d פריטים"
+
+msgid "%d item selected"
+msgid_plural "%d items selected"
+msgstr[0] "נבחר פריט %d"
+msgstr[1] "נבחרו %d פריטים"

@@ -3613,12 +3613,34 @@ const char *vui_association(const char *path)
     return program;
 }
 
-// shortcut: wm's spawn splits its command at spaces, so a path with one can't be opened
 int vui_open_file(const char *path)
 {
-    char cmd[PATH_MAX + 80];
+    char cmd[PATH_MAX + 400], *argv[8];
+    int n = 0;
     snprintf(cmd, sizeof(cmd), "%s %s", vui_association(path), path);
-    return wm_spawn(cmd);
+    if (strchr(path, ' ') == NULL && strlen(cmd) < sizeof(((struct wm_request *)0)->text))
+        return wm_spawn(cmd);
+    // wm splits a command at spaces and takes 63 bytes: started from here, the program asks wm for its window itself
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (fork() != 0) // not our child, so nobody has to wait for it
+            _exit(0);
+        snprintf(cmd, sizeof(cmd), "%s", vui_association(path));
+        for (char *p = strtok(cmd, " "); p && n < 6; p = strtok(NULL, " "))
+            argv[n++] = p;
+        argv[n++] = (char *)path;
+        argv[n] = NULL;
+        static const char *const dirs[] = { "/bin/", "/usr/bin/", "" };
+        char file[400];
+        for (int i = strchr(argv[0], '/') ? 2 : 0; i < 3; i++)
+        {
+            snprintf(file, sizeof(file), "%s%s", dirs[i], argv[0]);
+            execv(file, argv);
+        }
+        _exit(127);
+    }
+    return pid > 0 && waitpid(pid, NULL, 0) == pid ? 0 : -1;
 }
 
 static void message_ok(vui_widget *w, void *ctx)

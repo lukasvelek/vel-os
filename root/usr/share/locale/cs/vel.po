@@ -1643,3 +1643,57 @@ msgstr "Vloží obraz disku, nebo ho vyjme; platí od příštího spuštění"
 
 msgid "It did not start"
 msgstr "Nespustil se"
+
+msgid "Copying…"
+msgstr "Kopíruje se…"
+
+msgid "a folder can't go into itself"
+msgstr "složku nelze vložit do ní samé"
+
+msgid "Too much is being copied already. Try again when some of it is done."
+msgstr "Kopíruje se toho už příliš mnoho. Zkuste to znovu, až se něco dokončí."
+
+msgid "That can't be a name."
+msgstr "Takový název není možný."
+
+msgid "There is something with that name already."
+msgstr "Něco s tímto názvem už tu je."
+
+msgid "New folder"
+msgstr "Nová složka"
+
+msgid "New folder…"
+msgstr "Nová složka…"
+
+msgid "Some of it could not be deleted."
+msgstr "Něco se nepodařilo smazat."
+
+msgid "Delete the selected items for good?"
+msgstr "Smazat vybrané položky natrvalo?"
+
+msgid "The items still selected can't go to the trash. Delete them for good?"
+msgstr "Položky, které zůstaly vybrané, nelze přesunout do koše. Smazat je natrvalo?"
+
+msgid "Those are too many to drag. Copy and paste them instead."
+msgstr "Na přetažení je jich příliš mnoho. Raději je zkopírujte a vložte."
+
+msgid "Rename"
+msgstr "Přejmenovat"
+
+msgid "Rename…"
+msgstr "Přejmenovat…"
+
+msgid "Show or hide hidden files"
+msgstr "Zobrazit nebo skrýt skryté soubory"
+
+msgid "%d item"
+msgid_plural "%d items"
+msgstr[0] "%d položka"
+msgstr[1] "%d položky"
+msgstr[2] "%d položek"
+
+msgid "%d item selected"
+msgid_plural "%d items selected"
+msgstr[0] "Vybrána %d položka"
+msgstr[1] "Vybrány %d položky"
+msgstr[2] "Vybráno %d položek"

@@ -1453,6 +1453,15 @@ static int wm_dnd_client(void)
     bool dropped = dnd_wait(&two, WM_DROP, 1000, &e);
     int dx = e.a, dy = e.b;
     bool stray = dnd_wait(&one, WM_DROP, 200, &e);
+    dnd_abs(screen[0] / 2, screen[1] / 2 + 15); // and one that ends in its own window
+    usleep(100000);
+    dnd_button(1);
+    wm_window_send(&one, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(screen[0] / 2 - 4, screen[1] / 2 + 15);
+    usleep(100000);
+    dnd_button(0);
+    bool own = dnd_wait(&one, WM_DROP, 1000, &e);
 
     // a popup: at the pointer, the pointer reaches it, a click elsewhere closes it
     dnd_abs(200, 200);
@@ -1512,8 +1521,8 @@ static int wm_dnd_client(void)
             closedir(d);
     }
 
-    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
-    printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray,
+    bool ok = dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
+    printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
         printf("wm-dnd: toast pixels %ld screenshot %d bar pixels %ld close pixels %ld\n", toast, shot, bar, closes);
@@ -2376,7 +2385,7 @@ static void test_graphics(void)
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
+    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window or its own; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
     printf("%s", out);
     char *welcome[] = { "/bin/wm", "/bin/welcome", "--selftest", NULL };
     status = run_capture(welcome, out, sizeof(out));
@@ -2484,7 +2493,8 @@ static void test_graphics(void)
         write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened");
+        printf("%s", out);
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");

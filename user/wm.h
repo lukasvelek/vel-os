@@ -71,8 +71,8 @@
 //   room), 'a' over its middle. If this window is a popup itself, it stays open: the new one is its submenu.
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
-//   When the button goes up over another window, that window gets WM_DROP (a, b = position in it); over nothing,
-//   or over the window itself, nothing happens.
+//   When the button goes up over a window, this one too, that window gets WM_DROP (a, b = position in it); over
+//   nothing, nothing happens.
 // WM_REQ_NOTIFY: (M32b) `text` (up to 40 characters) shows in a box at the top right of the screen for four seconds, over
 //   everything but the lock screen; a new one replaces it.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an

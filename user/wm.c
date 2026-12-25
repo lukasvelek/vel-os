@@ -1976,19 +1976,19 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
-// M32b: the left button went up: a drag ends. The window under the pointer, if it is not the one the drag started in, gets WM_DROP.
+// M32b: the left button went up: a drag ends. The window under the pointer gets WM_DROP (the one it started in too).
 static void finish_drag(void)
 {
     if (drag_src < 0)
         return;
-    int src = drag_src, t = -1;
+    int t = -1;
     drag_src = -1;
     dirty_pointer(px, py);
     if (popup_at(px, py) >= 0)
         t = popup_at(px, py);
     else if (shell_at(px, py) < 0)
         t = window_at(px, py);
-    if (t >= 0 && t != src && in_picture(&clients[t], px, py))
+    if (t >= 0 && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
 }
 
