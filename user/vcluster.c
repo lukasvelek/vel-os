@@ -472,8 +472,12 @@ static int serve(void)
     if (chdir(home ? home : "/") < 0 || (mkdir("store", 0700) < 0 && errno != EEXIST) || (mkdir("jobs", 0700) < 0 && errno != EEXIST)
         || (mkdir("running", 0700) < 0 && errno != EEXIST))
         return puts("bad node: no folder to work in"), 1;
+    setvbuf(stdin, NULL, _IONBF, 0); // what comes after the first line may be for another program
     if (!fgets(line, sizeof(line), stdin))
         return 1;
+    if (strcmp(line, "store\n") == 0)
+        return execl("/bin/vstore", "vstore", "relay", (char *)NULL), 1;
+    setvbuf(stdin, NULL, _IOFBF, BUFSIZ);
     if (strcmp(line, "status\n") != 0)
         return serve_job(line);
     struct utsname u;
@@ -591,6 +595,34 @@ static void take_status(struct node *n) // its asker ended
     n->asker = 0;
     n->up = sscanf(line, "node %d %d %ld %ld %d %127[^\n]", &n->cpus, &n->load, &n->mem, &n->disk, &n->jobs, n->system) == 6 && n->cpus > 0;
     n->wait_until = n->up ? 0 : now() + 10;
+}
+
+// this program's input and output become vstore's (M58b) on that node
+static int connect_store(const char *name)
+{
+    static char buf[65536];
+    for (int i = 0; i < nnodes; i++)
+    {
+        FILE *to, *from;
+        if (strcmp(nodes[i].name, name) != 0)
+            continue;
+        if (connect_node(&nodes[i], &to, &from) < 0)
+            return 1;
+        fputs("store\n", to), fflush(to);
+        struct pollfd p[] = { { 0, POLLIN, 0 }, { fileno(from), POLLIN, 0 } };
+        while (poll(p, 2, -1) > 0)
+            for (int k = 0; k < 2; k++)
+            {
+                ssize_t n = p[k].revents != 0 ? read(p[k].fd, buf, sizeof(buf)) : 0;
+                if (p[k].revents != 0 && n <= 0)
+                    return 0;
+                for (ssize_t done = 0, w; done < n; done += w)
+                    if ((w = write(k == 0 ? fileno(to) : 1, buf + done, (size_t)(n - done))) <= 0)
+                        return 0;
+            }
+        return 0;
+    }
+    return fail("%s is not one of the nodes", name);
 }
 
 static int show_nodes(void)
@@ -1059,6 +1091,8 @@ int main(int argc, char **argv)
         return geteuid() != 0 ? fail("%s is for root (sudo)", what) : what[0] == 'i' ? init(argv[2], argv[3]) : what[0] == 'j' ? join(argc - 2, argv + 2) : member(argv[2], NULL, NULL, NULL);
     if (strcmp(what, "invite") == 0)
         return invite();
+    if (strcmp(what, "connect") == 0 && argc == 4 && strcmp(argv[3], "store") == 0) // for vstore
+        return nodes_load() ? connect_store(argv[2]) : 1;
     if (strcmp(what, "nodes") == 0 || strcmp(what, "run") == 0)
         return !nodes_load() ? fail("there are no nodes: vcluster init") : what[0] == 'n' ? show_nodes() : run(argc - 2, argv + 2);
     fprintf(stderr, "usage: vcluster init NAME ADDRESS | invite | join LINE | remove NAME | nodes | run [OPTIONS] COMMAND ARG... [-- VALUE...]\n");

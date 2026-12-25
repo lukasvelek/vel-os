@@ -76,7 +76,7 @@ $(VEL_BINS): $(B)/root/bin/%: $(B)/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := $(B)/user/monocypher/monocypher.o $(B)/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := vcluster login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
+CRYPT_BINS := vstore vcluster login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
 $(CRYPT_BINS:%=$(B)/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=$(B)/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=$(B)/user/%.o): USER_CFLAGS += -Iuser/monocypher
