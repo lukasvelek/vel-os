@@ -18,6 +18,7 @@
 #include "core/sched.h"
 #include "core/syscall.h"
 #include "drivers/rtc.h"
+#include "drivers/timer.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -145,8 +146,12 @@ struct ext2_fs {
     uint8_t *tx_data[TX_MAX];   // their new contents
     uint32_t *j_map;            // the journal's blocks on the disk
     uint32_t j_len, j_first, j_seq; // its size and first log block (s_maxlen, s_first); the next sequence
+    uint32_t j_at;              // where the next transaction goes: the start or the middle, in turn
     uint8_t j_uuid[16];
     uint8_t *j_buf;             // a descriptor or commit block being made
+    uint8_t **freed;            // per group (NULL: none), a bitmap of the blocks freed in the transaction
+    uint32_t freed_count;
+    struct ext2_fs *next;       // in journalled
 };
 
 struct ext2_node {
@@ -176,16 +181,19 @@ static uint32_t now(void)
 
 // ---- the journal (M45c): ext3's, in jbd2's format ----
 //
-// With a journal, every metadata write of one operation (one hold of fs->lock) collects in fs->tx,
-// a copy of each block it touches; reads see those copies. Unlocking commits: the blocks go to the
+// With a journal, every metadata write collects in fs->tx, a copy of each block it touches; reads
+// see those copies. Many operations (holds of fs->lock) share one transaction: it is committed when half full, by
+// ext2_sync (fsync, sync), at unmount and every COMMIT_MS. To commit, the blocks go to the
 // journal (a descriptor block naming their homes, the copies, a commit block), the journal's
 // superblock says it holds a transaction, the blocks go home, and the journal is marked empty
 // again. A power cut before the commit block is written leaves the old state; after it, mounting
 // replays the journal. File contents are not journalled; they are written before the metadata that
 // points to them (ordered, as ext3's default), so a cut never shows a file someone else's old blocks.
-// shortcut: every operation is its own transaction, written at the journal's start and checkpointed
-// at once (2 superblock writes and 3 waits for the disk more per operation); batch transactions if metadata writes get slow.
-// An operation that touches more blocks than one descriptor names (about 500 at 4 KiB) commits in
+// For the same reason a block freed in the transaction is not given out before it is committed:
+// until then a cut brings back the file it was in.
+// shortcut: a transaction is written to one half of the journal, in turn, and checkpointed at once, with the filesystem
+// locked: three waits for the disk. Let the journal hold several if those pauses show.
+// An operation that touches more blocks than are left in the transaction (64 at least) commits in
 // parts, so a cut in between can leave a part done; a fsck tidies that
 
 #define JBD2_MAGIC          0xC03B3998
@@ -199,6 +207,7 @@ static uint32_t now(void)
 #define JBD2_FLAG_LAST_TAG  8
 #define JBD2_INCOMPAT_REVOKE 1 // the only feature we know: no 64-bit tags, no checksums
 #define REVOKES_MAX         4096
+#define COMMIT_MS           5000 // what a power cut can cost at most, unless it was synced
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static void wbe32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -269,11 +278,11 @@ static void commit(struct ext2_fs *fs)
         }
         if (escape)
             wbe32(data, 0);
-        io &= raw_rw(fs, (uint64_t)journal_block(fs, fs->j_first + 1 + i) * fs->bs, data, fs->bs, true) == 0;
+        io &= raw_rw(fs, (uint64_t)journal_block(fs, fs->j_at + 1 + i) * fs->bs, data, fs->bs, true) == 0;
         if (escape)
             wbe32(data, JBD2_MAGIC);
     }
-    io &= raw_rw(fs, (uint64_t)journal_block(fs, fs->j_first) * fs->bs, d, fs->bs, true) == 0;
+    io &= raw_rw(fs, (uint64_t)journal_block(fs, fs->j_at) * fs->bs, d, fs->bs, true) == 0;
     memset(d, 0, fs->bs);
     wbe32(d, JBD2_MAGIC);
     wbe32(d + 4, JBD2_COMMIT);
@@ -281,15 +290,16 @@ static void commit(struct ext2_fs *fs)
     uint64_t t = now();
     wbe32(d + 48, (uint32_t)(t >> 32)); // h_commit_sec
     wbe32(d + 52, (uint32_t)t);
-    io &= raw_rw(fs, (uint64_t)journal_block(fs, fs->j_first + 1 + n) * fs->bs, d, fs->bs, true) == 0;
+    io &= raw_rw(fs, (uint64_t)journal_block(fs, fs->j_at + 1 + n) * fs->bs, d, fs->bs, true) == 0;
     // The block cache writes back later and in any order (M26c), so each step waits until the one
     // before is on the disk: the file contents and the journal's copies, then the journal's
     // superblock saying it holds them, then the blocks at home. Its "empty again" can wait for
-    // the next sync: replaying a checkpointed transaction writes the same blocks again
+    // the next sync: replaying a checkpointed transaction writes the same blocks again, and
+    // the next one goes elsewhere, so this one stays whole until the superblock names that
     block_sync();
     if (io)
     {
-        journal_write_sb(fs, fs->j_first); // committed: a cut from here on replays it
+        journal_write_sb(fs, fs->j_at); // committed: a cut from here on replays it
         block_sync();
     }
     else
@@ -301,35 +311,88 @@ static void commit(struct ext2_fs *fs)
     fs->j_seq++;
     if (io)
         journal_write_sb(fs, 0); // checkpointed: empty again
+    fs->j_at = fs->j_at == fs->j_first ? fs->j_first + (fs->j_len - fs->j_first) / 2 : fs->j_first;
     fs->tx_count = 0;
+    for (uint32_t g = 0; fs->freed_count != 0 && g < fs->groups; g++)
+    {
+        kfree(fs->freed[g]);
+        fs->freed[g] = NULL;
+    }
+    fs->freed_count = 0;
 }
 
-// unlocking the filesystem ends the operation: its metadata is committed first
+// unlocking the filesystem ends the operation: the transaction is committed if the next one may not fit, or
+// if most of the free space waits for that
 static void fs_unlock(struct ext2_fs *fs)
 {
-    commit(fs);
+    if (fs->tx_count >= fs->tx_max / 2 || fs->freed_count > fs->free_blocks / 2)
+        commit(fs);
     mutex_unlock(&fs->lock);
+}
+
+static struct ext2_fs *journalled; // the mounted ones with a journal
+static struct mutex journalled_lock = MUTEX_INIT; // taken before a filesystem's
+
+bool ext2_sync(void)
+{
+    bool any = false;
+    mutex_lock(&journalled_lock);
+    for (struct ext2_fs *fs = journalled; fs != NULL; fs = fs->next)
+    {
+        mutex_lock(&fs->lock);
+        any |= fs->tx_count != 0;
+        commit(fs);
+        mutex_unlock(&fs->lock);
+    }
+    mutex_unlock(&journalled_lock);
+    return any;
+}
+
+static void commit_thread(void *arg)
+{
+    static struct waitq wq = WAITQ_INIT;
+    static spinlock_t lock = SPINLOCK_INIT;
+    (void)arg;
+    for (;;)
+    {
+        uint64_t flags = spin_lock_irqsave(&lock);
+        wait_on_until(&wq, &lock, timer_ns() + COMMIT_MS * 1000000ULL); // nobody wakes it
+        spin_unlock_irqrestore(&lock, flags);
+        ext2_sync();
+    }
+}
+
+static void journalled_add(struct ext2_fs *fs)
+{
+    static bool started;
+    mutex_lock(&journalled_lock);
+    fs->next = journalled;
+    journalled = fs;
+    if (!started)
+        thread_create("ext2-commit", commit_thread, NULL, 0);
+    started = true;
+    mutex_unlock(&journalled_lock);
+}
+
+static void journalled_remove(struct ext2_fs *fs)
+{
+    mutex_lock(&journalled_lock);
+    for (struct ext2_fs **p = &journalled; *p != NULL; p = &(*p)->next)
+        if (*p == fs)
+        {
+            *p = fs->next;
+            break;
+        }
+    mutex_unlock(&journalled_lock);
 }
 
 // ---- disk access (any byte range, through the block cache and the transaction) ----
 
-static int disk_io(struct ext2_fs *fs, uint64_t off, void *buf, uint64_t len, bool write, bool journalled)
+// metadata
+static int disk_rw(struct ext2_fs *fs, uint64_t off, void *buf, uint64_t len, bool write)
 {
     if (!fs->journal || (!write && fs->tx_count == 0))
         return raw_rw(fs, off, buf, len, write);
-    if (!journalled && write) // a file's blocks go straight out; a copy in the transaction (a block
-    {                         // freed and taken again within it) must not overwrite them later
-        int err = raw_rw(fs, off, buf, len, true);
-        for (uint64_t done = 0; err == 0 && fs->tx_count > 0 && done < len;)
-        {
-            uint64_t at = off + done, in = at % fs->bs, k = fs->bs - in < len - done ? fs->bs - in : len - done;
-            uint8_t *b = tx_block(fs, (uint32_t)(at / fs->bs), false);
-            if (b != NULL)
-                memcpy(b + in, (const uint8_t *)buf + done, k);
-            done += k;
-        }
-        return err;
-    }
     for (uint64_t done = 0; done < len;)
     {
         uint64_t at = off + done, in = at % fs->bs;
@@ -354,16 +417,10 @@ static int disk_io(struct ext2_fs *fs, uint64_t off, void *buf, uint64_t len, bo
     return 0;
 }
 
-// metadata
-static int disk_rw(struct ext2_fs *fs, uint64_t off, void *buf, uint64_t len, bool write)
-{
-    return disk_io(fs, off, buf, len, write, true);
-}
-
-// a regular file's contents: never journalled
+// a regular file's contents: never journalled, and never in the transaction (a block freed in it is not taken again)
 static int data_rw(struct ext2_fs *fs, uint64_t off, void *buf, uint64_t len, bool write)
 {
-    return disk_io(fs, off, buf, len, write, false);
+    return raw_rw(fs, off, buf, len, write);
 }
 
 static uint32_t get32(struct ext2_fs *fs, uint64_t off)
@@ -700,7 +757,7 @@ static void zero_block(struct ext2_fs *fs, uint32_t blk)
         kprintf("ext2: %s: write error at block %u\n", fs->dev->name, blk);
 }
 
-// Group g's block bitmap into map: how many of its bits count, 0 if none is free. With kept, what files keep for themselves
+// Group g's block bitmap into map: how many of its bits count, 0 if none is free. Blocks freed in the transaction are marked as taken. With kept, what files keep for themselves
 // (but mine) is marked as taken
 static uint32_t group_map(struct ext2_fs *fs, uint32_t g, uint8_t *map, bool kept, const struct ext2_node *mine)
 {
@@ -716,6 +773,8 @@ static uint32_t group_map(struct ext2_fs *fs, uint32_t g, uint8_t *map, bool kep
     for (struct ext2_node *n = fs->nodes; kept && n != NULL; n = n->next)
         for (uint32_t k = n->keep > first ? n->keep : first; n != mine && k < n->keep_end && k - first < count; k++)
             map[(k - first) / 8] |= 1 << ((k - first) % 8);
+    for (uint32_t i = 0; fs->freed_count != 0 && fs->freed[g] != NULL && i < fs->bs; i++)
+        map[i] |= fs->freed[g][i];
     return count;
 }
 
@@ -750,6 +809,11 @@ static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
                 blk = fs->first_data_block + g * fs->blocks_per_group + at;
         }
     kfree(map);
+    if (blk == 0 && fs->freed_count != 0) // all that is left was freed in this transaction
+    {
+        commit(fs);
+        return alloc_block(fs, goal);
+    }
     return blk;
 }
 
@@ -806,7 +870,7 @@ static bool take_block(struct ext2_fs *fs, uint32_t blk)
     uint64_t off = (uint64_t)get32(fs, gd_off(fs, g, GD_BLOCK_BITMAP)) * fs->bs + bit / 8;
     uint8_t b = 0xFF;
     disk_rw(fs, off, &b, 1, false);
-    if (b & (1 << (bit % 8)))
+    if (b & (1 << (bit % 8)) || (fs->freed_count != 0 && fs->freed[g] != NULL && fs->freed[g][bit / 8] & (1 << (bit % 8))))
         return false;
     b |= 1 << (bit % 8);
     put_bytes(fs, off, &b, 1);
@@ -819,8 +883,15 @@ static bool take_block(struct ext2_fs *fs, uint32_t blk)
 
 static void free_block(struct ext2_fs *fs, uint32_t blk)
 {
-    uint32_t g = (blk - fs->first_data_block) / fs->blocks_per_group;
-    clear_bit(fs, get32(fs, gd_off(fs, g, GD_BLOCK_BITMAP)), (blk - fs->first_data_block) % fs->blocks_per_group);
+    uint32_t g = (blk - fs->first_data_block) / fs->blocks_per_group, bit = (blk - fs->first_data_block) % fs->blocks_per_group;
+    clear_bit(fs, get32(fs, gd_off(fs, g, GD_BLOCK_BITMAP)), bit);
+    if (fs->journal)
+    {
+        if (fs->freed[g] == NULL)
+            memset(fs->freed[g] = kmalloc(fs->bs), 0, fs->bs);
+        fs->freed[g][bit / 8] |= 1 << (bit % 8);
+        fs->freed_count++;
+    }
     gd_add(fs, g, GD_FREE_BLOCKS, 1);
     bitmap_sum(fs, g, false);
     put32(fs, 1024 + SB_FREE_BLOCKS, ++fs->free_blocks);
@@ -2458,6 +2529,7 @@ static void ext2_unmount(struct vnode *root)
         fs->readonly = true;
         kprintf("ext2: %s unmounted\n", fs->dev->name);
     }
+    commit(fs);
     fs_unlock(fs);
 }
 
@@ -2470,6 +2542,8 @@ static bool ext2_release(struct vnode *root)
     if (busy)
         return false;
     ext2_unmount(root);
+    journalled_remove(fs);
+    kfree(fs->freed);
     for (uint32_t i = 0; i < fs->tx_max; i++)
         kfree(fs->tx_data[i]);
     kfree(fs->j_buf);
@@ -2494,6 +2568,7 @@ static int64_t ext2_trim(struct vnode *node, uint64_t start, uint64_t len, uint6
         if (first * fs->bs >= end || (first + fs->blocks_per_group) * fs->bs <= start)
             continue;
         mutex_lock(&fs->lock);
+        commit(fs);   // what was freed is free
         uint32_t count = fs->readonly ? 0 : group_map(fs, g, map, false, NULL);
         if (fs->readonly)
             err = -EROFS;
@@ -2653,7 +2728,7 @@ static bool journal_replay(struct ext2_fs *fs, uint32_t start)
                 }
                 ok &= nrevoked < REVOKES_MAX;
             }
-            else if (type != JBD2_REVOKE)
+            else if (type != JBD2_REVOKE && type != JBD2_DESCRIPTOR)
                 break;
             i = journal_next(fs, i);
         }
@@ -2718,11 +2793,14 @@ static const char *journal_open(struct ext2_fs *fs, uint32_t ino, const uint8_t 
     fs->tx_max = (fs->bs - 28) / 8;
     if (fs->tx_max > TX_MAX)
         fs->tx_max = TX_MAX;
-    if (fs->tx_max > fs->j_len - fs->j_first - 2)
-        fs->tx_max = fs->j_len - fs->j_first - 2;
+    if (fs->tx_max > (fs->j_len - fs->j_first) / 2 - 3) // a block between the halves: a replay of the first does not run into the second
+        fs->tx_max = (fs->j_len - fs->j_first) / 2 - 3;
+    fs->j_at = fs->j_first;
     for (uint32_t i = 0; i < fs->tx_max; i++)
         fs->tx_data[i] = kmalloc(fs->bs);
     fs->j_buf = kmalloc(fs->bs);
+    fs->freed = kmalloc(fs->groups * sizeof(*fs->freed));
+    memset(fs->freed, 0, fs->groups * sizeof(*fs->freed));
     fs->journal = true;
     return NULL;
 }
@@ -2852,6 +2930,8 @@ struct vnode *ext2_mount(struct block_dev *dev)
             kprintf("ext2: %s: freed %u orphaned inodes\n", dev->name, freed);
     }
     kfree(sb);
+    if (fs->journal)
+        journalled_add(fs);
 
     kprintf("ext2: %s: %u-byte blocks, %u groups, %u of %u blocks free%s%s\n", dev->name, fs->bs, fs->groups,
             fs->free_blocks, fs->blocks_count, fs->journal ? ", journalled" : "", fs->extents ? ", ext4" : "");

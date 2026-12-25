@@ -5342,6 +5342,9 @@ static void test_media(void)
 {
     static const char *const vols[] = { "/media/vdc1", "/media/vdc2" };
     static const char *const names[] = { "ext4", "exFAT" };
+    char cut[32] = { 0 };
+    read_file("/media/vdc3/replayed", cut, sizeof(cut) - 1);
+    check(strncmp(cut, "from the journ", 14) == 0, "ext3: what a power cut left in the journal is on the disk after mounting"); // the file keeps its length
     for (int v = 0; v < 2; v++)
     {
         char path[128], what[160];
@@ -8684,12 +8687,21 @@ static void test_guided_fuzz(void)
 }
 
 // make test-powercut (M45c): --powercut writes, renames and removes files in /root/powercut until
-// QEMU is killed; --powercheck, on the next boot, reads back everything left and removes it
+// QEMU is killed; --powercheck, on the next boot, reads back everything left and removes it. Every word of
+// file i is i: a block of another file's, given away before the cut had both sides on the disk, shows
 static int powercut(bool check_only)
 {
-    char path[64], to[64], buf[4096];
+    char path[64], to[64];
+    unsigned buf[1024];
     if (check_only)
     {
+        int m = open("/root/powermark", O_RDONLY);
+        unsigned mark = 0;
+        if (m >= 0)
+            read(m, &mark, sizeof(mark));
+        close(m);
+        unlink("/root/powermark");
+        printf("powercheck: mark %u\n", mark); // the script compares it with the last one that was synced
         DIR *d = opendir("/root/powercut");
         if (d == NULL)
             return 1;
@@ -8703,8 +8715,17 @@ static int powercut(bool check_only)
             struct stat st;
             int fd = open(path, O_RDONLY);
             long total = 0, n;
+            unsigned whose = 0;
+            bool mixed = false;
             while (fd >= 0 && (n = read(fd, buf, sizeof(buf))) > 0)
+            {
+                whose = total == 0 ? buf[0] : whose;
+                for (long k = 0; k < n / 4; k++)
+                    mixed |= buf[k] != whose || whose % 64 != (unsigned)atoi(e->d_name + 1);
                 total += n;
+            }
+            if (mixed)
+                bad++, printf("powercheck: %s has another file's blocks\n", path);
             if (fd < 0 || fstat(fd, &st) != 0 || total != st.st_size)
                 bad++, printf("powercheck: %s unreadable\n", path);
             close(fd);
@@ -8718,10 +8739,23 @@ static int powercut(bool check_only)
         return bad != 0;
     }
     mkdir("/root/powercut", 0755);
-    memset(buf, 'v', sizeof(buf));
     printf("powercut: writing\n");
+    struct timespec from, t;
+    clock_gettime(CLOCK_MONOTONIC, &from);
     for (unsigned i = 0;; i++)
     {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if (i % 64 == 63 && t.tv_sec - from.tv_sec >= 2)
+        {
+            printf("powercut: %u files a second\n", i / (unsigned)(t.tv_sec - from.tv_sec));
+            int m = open("/root/powermark", O_WRONLY | O_CREAT, 0600);
+            pwrite(m, &i, sizeof(i), 0);
+            if (fsync(m) == 0)
+                printf("powercut: synced %u\n", i);
+            close(m);
+        }
+        for (unsigned k = 0; k < 1024; k++)
+            buf[k] = i;
         snprintf(path, sizeof(path), "/root/powercut/f%u", i % 64);
         snprintf(to, sizeof(to), "/root/powercut/g%u", i % 64);
         int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);

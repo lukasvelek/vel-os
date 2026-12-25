@@ -9,7 +9,7 @@ img=$1 ovmf=$2
 
 linux_check() # the disk after the machine powered off, and what test_xattr left on it
 {
-	tail -c +$((65 * 1048576 + 1)) "$1" | head -c 1024M | cp --sparse=always /dev/stdin "$1.root"
+	tail -c +$((65 * 1048576 + 1)) "$1" | cp --sparse=always /dev/stdin "$1.root"
 	e2fsck -fn "$1.root" && { ! debugfs -R "stat /root/from-velos-xattr" "$1.root" 2>&1 | grep -q "^Inode" \
 		|| [ "$(debugfs -R "ea_get -V /root/from-velos-xattr user.zone" "$1.root" 2>/dev/null)" = "written by VEL OS" ]; } || { rm -f "$1.root"; return 1; }
 	rm -f "$1.root"
