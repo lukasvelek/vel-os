@@ -809,6 +809,39 @@ out:
     return err;
 }
 
+// marks e's slots in d, long and short, as free
+static int free_slots(struct fat_node *d, const struct fat_entry *e)
+{
+    int err = 0;
+    for (uint32_t i = e->first_slot; err == 0 && i <= e->slot; i++)
+    {
+        uint8_t slot[32], mark = FREE_SLOT;
+        uint64_t off;
+        err = slot_at(d, i, &off, slot, false) != 1 ? -EIO : disk_rw(d->fs, off, &mark, 1, true);
+    }
+    return err;
+}
+
+// n's entry is gone: out of the list, so a new file in the same slot is a new node; its clusters go when the last user puts it
+static void forget(struct fat_node *n)
+{
+    struct fat_node **p = &n->fs->nodes;
+    while (*p != n)
+        p = &(*p)->next;
+    *p = n->next;
+    n->deleted = true;
+}
+
+// 0 if directory n has nothing in it but "." and ".."; e is overwritten
+static int check_empty(struct fat_node *n, struct fat_entry *e)
+{
+    uint32_t pos = 0;
+    int r;
+    while ((r = next_entry(n, &pos, e)) == 1 && is_dot_name(e->name))
+        ;
+    return r < 0 ? r : r == 1 ? -ENOTEMPTY : 0;
+}
+
 static int fat_unlink(struct vnode *vn, const char *name, size_t len, bool want_dir)
 {
     struct fat_node *d = (struct fat_node *)vn;
@@ -833,41 +866,89 @@ static int fat_unlink(struct vnode *vn, const char *name, size_t len, bool want_
             err = -EISDIR;
         else if (dir)
         {
-            uint32_t pos = 0;
-            int r;
-            while ((r = next_entry(n, &pos, e)) == 1 && is_dot_name(e->name))
-                ;
-            err = r < 0 ? r : r == 1 ? -ENOTEMPTY : 0;
+            err = check_empty(n, e);
             found = find(d, name, len, e); // e again: the entry to remove
         }
     }
 
-    // free its slots (long and short), take the node out of the list so a new file in the
-    // same slot is a new node; its clusters go when the last user puts it
-    for (uint32_t i = e->first_slot; err == 0 && i <= e->slot; i++)
-    {
-        uint8_t slot[32];
-        uint64_t off;
-        if (slot_at(d, i, &off, slot, false) != 1)
-            err = -EIO;
-        else
-        {
-            uint8_t mark = FREE_SLOT;
-            err = disk_rw(fs, off, &mark, 1, true);
-        }
-    }
     if (err == 0)
-    {
-        struct fat_node **p = &fs->nodes;
-        while (*p != n)
-            p = &(*p)->next;
-        *p = n->next;
-        n->deleted = true;
-    }
+        err = free_slots(d, e);
+    if (err == 0)
+        forget(n);
     if (n != NULL)
         put_locked(n);
     mutex_unlock(&fs->lock);
     kfree(e);
+    return err;
+}
+
+// The new name's short entry gets the file in one write of 32 bytes, so after a power cut that name has the old file or the
+// new one, whole (vupdate replaces the kernel this way). The old name goes after that.
+// shortcut: an existing name keeps its upper and lower case, and flock() of the file does not follow it (ino is the entry's place)
+static int fat_rename(struct vnode *vn, const char *name, size_t len, struct vnode *nvn, const char *nname, size_t nlen)
+{
+    struct fat_node *d = (struct fat_node *)vn, *nd = (struct fat_node *)nvn;
+    struct fat_fs *fs = d->fs;
+    struct fat_entry *from = kmalloc(sizeof(*from)), *to = kmalloc(sizeof(*to)), *tmp = kmalloc(sizeof(*tmp));
+    struct fat_node *n = NULL, *t = NULL;
+    struct vnode *made = NULL;
+
+    mutex_lock(&fs->lock);
+    int r = find(d, name, len, from);
+    uint32_t type = from->raw[11] & ATTR_DIR ? VFS_DIR : VFS_FILE;
+    int there = r == 1 ? find(nd, nname, nlen, to) : 0;
+    mutex_unlock(&fs->lock);
+    int err = r < 0 ? r : r == 0 ? -ENOENT : there < 0 ? there : 0;
+    if (err == 0 && there == 0)
+        err = fat_create(nvn, nname, nlen, type, 0, 0, 0, &made); // an empty one, to be replaced
+
+    mutex_lock(&fs->lock);
+    if (err == 0 && fs->readonly)
+        err = -EROFS;
+    if (err == 0 && (find(d, name, len, from) != 1 || find(nd, nname, nlen, to) != 1)) // again: the lock was free in between
+        err = -ENOENT;
+    if (err == 0)
+    {
+        n = get_node(fs, from->off, from->raw);
+        t = get_node(fs, to->off, to->raw);
+        if (n == t || n->vn.type != t->vn.type)
+            err = n == t ? 0 : t->vn.type == VFS_DIR ? -EISDIR : -ENOTDIR;
+        else if (t->vn.type == VFS_DIR)
+            err = check_empty(t, tmp);
+    }
+    if (err == 0 && n != t)
+    {
+        uint8_t raw[32];
+        memcpy(raw, from->raw, 32);
+        memcpy(raw, to->raw, 11); // the name, and how its case is shown
+        raw[12] = to->raw[12];
+        err = disk_rw(fs, to->off, raw, 32, true);
+        if (err == 0)
+        {
+            forget(t);
+            n->entry = n->vn.ino = to->off;
+            err = free_slots(d, from);
+        }
+        uint8_t up[32];
+        uint64_t off;
+        if (err == 0 && n->vn.type == VFS_DIR && d != nd && slot_at(n, 1, &off, up, false) == 1) // its ".."
+        {
+            uint32_t parent = nd->entry == 0 ? 0 : nd->first;
+            wr16(up + 20, parent >> 16);
+            wr16(up + 26, parent & 0xFFFF);
+            err = disk_rw(fs, off, up, 32, true);
+        }
+    }
+    if (t != NULL)
+        put_locked(t);
+    if (n != NULL)
+        put_locked(n);
+    if (made != NULL)
+        put_locked((struct fat_node *)made);
+    mutex_unlock(&fs->lock);
+    kfree(from);
+    kfree(to);
+    kfree(tmp);
     return err;
 }
 
@@ -921,6 +1002,7 @@ static const struct vnode_ops fat_ops = {
     .readdir = fat_readdir,
     .create = fat_create,
     .unlink = fat_unlink,
+    .rename = fat_rename,
     .put = fat_put,
     .unmount = fat_unmount,
     .release = fat_release,

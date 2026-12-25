@@ -25,6 +25,8 @@ mcopy -n -i "$esp" ::/boot/kernel "$work/kernel"
 mcopy -n -i "$esp" ::/EFI/BOOT/BOOTX64.EFI "$work/vboot.efi"
 mcopy -n -i "$esp" ::/EFI/vel/limine.efi "$work/limine.efi"
 mcopy -n -i "$esp" ::/boot/limine/limine.conf "$work/limine.conf"
+mcopy -n -i "$esp" ::/boot/version "$work/version"
+[ -z "${SET:-}" ] || basename "$SET" | sed "s/^v//" > "$work/version"
 {
 	# the Installer: in the menu, and started with the desktop
 	printf 'Name=Install VEL OS\nExec=installer\n' > "$work/installer"; echo installer > "$work/autostart"
@@ -33,6 +35,7 @@ mcopy -n -i "$esp" ::/boot/limine/limine.conf "$work/limine.conf"
 	echo "write $work/autostart /home/user/.config/autostart"
 	for d in "" /EFI /EFI/BOOT /EFI/vel /boot /boot/limine; do echo "mkdir /usr/lib/vel-boot$d"; done
 	echo "write $work/kernel /usr/lib/vel-boot/boot/kernel"
+	echo "write $work/version /usr/lib/vel-boot/boot/version"
 	echo "write $work/vboot.efi /usr/lib/vel-boot/EFI/BOOT/BOOTX64.EFI"
 	echo "write $work/limine.efi /usr/lib/vel-boot/EFI/vel/limine.efi"
 	echo "write $work/limine.conf /usr/lib/vel-boot/boot/limine/limine.conf"

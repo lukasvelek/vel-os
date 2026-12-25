@@ -71,6 +71,7 @@ if [ "$what" = beside ]; then
 	exit 0
 fi
 
+[ "$(mtype -i "$(esp_at 1)" ::/boot/version)" = "$(mtype -i "$img@@1048576" ::/boot/version)" ] || fail "the kernel's version is not on the disk"
 extract 2
 e2fsck -f -n "$part" > "$t-fsck.log" 2>&1 || fail "e2fsck: $(tail -3 "$t-fsck.log")"
 file /etc/passwd | grep -q '^anna:x:1000:1000:Anna Test:/home/anna:' || fail "no account in /etc/passwd"

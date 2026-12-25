@@ -489,7 +489,8 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   A file unlinked while open is freed at its last reference.
 - **FAT32** (`fs/fat.c`): long file names (UTF-8 in, UCS-2 on disk) and generated `~N` short
   names; names compare case-insensitively. A node is identified by its directory entry's disk
-  offset. FAT12/16 are not supported. The FSInfo free count is set to unknown on mount.
+  offset. Renaming over a file puts the new one into the name's entry in one write, so a power cut leaves the old file or
+  the new one (`vupdate` replaces the kernel so). FAT12/16 are not supported. The FSInfo free count is set to unknown on mount.
 - **Locking.** Each mounted filesystem has one sleeping mutex (`struct mutex`, `core/sched.h`),
   held across its disk I/O.
 - **Shutdown.** No write-back cache, so nothing to `sync`: `vfs_unmount_all()` (power off,
@@ -706,7 +707,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   script) runs `make -f kernel.mk -j4` there and writes `build/kernel.elf` over Limine's
   `/boot/kernel` on the ESP (`/boot/boot/kernel` in VEL OS, which mounts the ESP on `/boot`), so
   the next boot runs the kernel VEL OS built. make's `-j` needs no `pselect` (it is built without:
-  SIGCHLD interrupts its read instead) and no named pipes (`--jobserver-style=pipe`). The root filesystem grew to 1 GiB for it.
+  SIGCHLD interrupts its read instead) and no named pipes (`--jobserver-style=pipe`). The root filesystem grew to 1 GiB for it (1.5 since `base`, M25).
 - **Not done:** threads (`pthread_create` fails; M26b added them), symlinks and hard links (M26c), `setsid`, writable
   shared mappings (M26c), `statvfs`, file mappings that share pages (each `mmap` copies; M26c), message catalogs
   (`catopen` fails), C++ in VEL OS (clang can compile it, but libc++ is not installed there).
@@ -991,7 +992,7 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Installing.** `install` resolves `depends` from the index (depth first, a cycle is an error) and
   installs whatever isn't installed in the index's version, dependencies first; an installed one in
   another version is upgraded. A first pass over the tar checks every name (relative, no `.` or `..`
-  parts, files and directories only, setuid and group or other write bits dropped) and refuses a
+  parts, files and directories only, setuid (but for `base`) and group or other write bits dropped) and refuses a
   file that already exists and isn't this package's own (the base system's or another package's). The
   second writes each file to `<path>.vpkg-new` and renames it into place, so a power cut never leaves a
   half-written binary, then deletes the files an old version had and the new one doesn't. The record
@@ -1002,6 +1003,19 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Base image.** The Makefile copies each port's `.PKGINFO` and file list into the image's
   `/var/lib/vpkg/<name>`, so the image's ports are installed packages that `update` can upgrade and
   `remove` can delete.
+- **The system itself is the package `base`** (`tools/base.sh`): what no port brought, so VEL OS's own programs, libc and
+  `ld.so`, the C headers, the kernel's sources and the CA certificates, 67 MB. The image has its record like any port's;
+  `make repo` packs the files from the image, without debug information. Its version is the commit count, the same number as
+  the kernel's in `update/`, and `/boot/boot/version` says which kernel is installed (the image and the installer write
+  it). Only `base` may bring setuid programs, and it can't be removed. The rest of `/etc` is not in it: that is the user's.
+- **What fits together.** A repository is one release's: its ports were built with its libc, and its programs with its
+  kernel's system calls. So `install` and `update` put a newer `base` before anything else, and refuse to do anything while
+  the kernel is older than that `base` or still on trial (going back to the old kernel must find the old programs). A whole
+  system update is `vupdate fetch`, a restart, and `vupdate fetch` again a minute later, which then runs `vpkg update`;
+  `vupdate check`, the panel and the store say "update available" until both are done. An older `base` is never installed.
+  A package is refused before its first file if the disk has not room for all of it (the image's root is 1.5 GiB for that).
+  *Left:* a system installed before `base` existed has no record of it and must be reinstalled once; and the user is not
+  told that the second step waits, except by the notice.
 - **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
   Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
   installed apps appear there without extra steps.
@@ -2221,6 +2235,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/fat.c:389` | no times for stat |
 | `kernel/fs/fat.c:576` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
 | `kernel/fs/fat.c:796` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
+| `kernel/fs/fat.c:887` | a rename over an existing name keeps that name's upper and lower case, and `flock` of the file does not follow it |
 | `kernel/fs/file.c:391` | devices ignore the access mode (a read-only /dev/null can be written) |
 | `kernel/fs/file.c:446` | stops at a NUL byte in the data; fine for text |
 | `kernel/fs/epoll.c:46` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
@@ -2311,7 +2326,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:67` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:15` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:2008` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `user/test.c:2035` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1716` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:301` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
@@ -2394,7 +2409,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7202` | 8 bytes sent at once come at once |
+| `user/test.c:7283` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2420,7 +2435,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vui/vui.c:4699` | one line |
 | `user/vui/vui.c:4951` | the item is not freed, and only the first 32 go to the panel M37b: the items also go to wm, which shows them in the panel while the window has the keys |
 | `user/vui/vui.h:247` | the blocked windows are not raised over the dialog. |
-| `user/vupdate.c:24` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
+| `tools/base.sh:4` | a new service file in `/etc/vsvc` reaches new installations only; when a release needs one, vpkg must add files there that were never there before |
+| `user/vpkg.c:501` | the free space a package needs is counted as if none of the files it replaces made room |
+| `user/vupdate.c:25` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
 | `user/wm.c:377` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
 | `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |

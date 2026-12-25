@@ -3,6 +3,8 @@
 //   vpkg install name...    fetch the index, install the packages and what they depend on
 //   vpkg remove name...     delete every file the packages installed
 //   vpkg update             fetch the index, upgrade every installed package it has another version of
+// The package "base" is the system itself (tools/base.sh). A repository is one release's, so its base comes before its other
+// packages, which were built with it; and a base only once a kernel of its version or a newer one has proved itself.
 // The repository (repo = URL in /etc/vpkg.conf) is static files: an index, its ed25519 signature
 // (index.sig, checked against the hex key in /etc/vpkg.pub) and name-version.vpkg packages, each a
 // gzipped USTAR tar that starts with .PKGINFO and whose SHA-512 the index gives. Downloads go through
@@ -16,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <zlib.h>
 #include "monocypher-ed25519.h"
@@ -386,7 +389,7 @@ static int next_entry(gzFile gz, struct entry *e, const char *pkg)
         snprintf(name, sizeof(name), "%.100s", (char *)h);
     const char *n = strncmp(name, "./", 2) == 0 ? name + 2 : name;
     e->size = octal(h + 124, 12);
-    e->mode = octal(h + 100, 8) & 0755; // never setuid, never writable by others
+    e->mode = octal(h + 100, 8) & 04755; // never writable by others
     e->is_dir = h[156] == '5';
     e->is_link = h[156] == '2';
     snprintf(e->link, sizeof(e->link), "%.100s", (char *)h + 157);
@@ -482,15 +485,26 @@ static void install_one(const struct pkg *p)
     struct list old = { 0 }, new = { 0 };
     read_files(p->name, &old); // a package's own files may be overwritten, a half-installed one's too
     struct stat st;
+    uint64_t need = 0;
     while (next_entry(gz, &e, rel))
     {
         if (!e.is_dir)
         {
+            need += (uint64_t)(e.size + 4095) / 4096 * 4096;
             if (lstat(e.path, &st) == 0 && !list_has(&old, e.path))
                 die("%s: %s already exists and is not %s's: refusing to install it", rel, e.path, p->name);
             list_add(&new, e.path);
         }
         skip_data(gz, &e);
+    }
+
+    // a full disk halfway would leave files of two versions. shortcut: as if no old file made room; count those if small disks matter
+    struct statvfs disk;
+    if (statvfs("/", &disk) == 0 && (uint64_t)disk.f_bavail * disk.f_frsize < need)
+    {
+        unlink(file);
+        die("%s needs %llu MB of free space, and the disk has %llu", p->name, (unsigned long long)(need >> 20) + 1,
+            (unsigned long long)((uint64_t)disk.f_bavail * disk.f_frsize >> 20));
     }
 
     // M46b: the journal names every file before any is written, so a power cut leaves files the package owns
@@ -519,7 +533,7 @@ static void install_one(const struct pkg *p)
                 die("cannot install %s: %s", e.path, strerror(errno));
             continue; // a link has no data
         }
-        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, e.mode);
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, e.mode & 0755);
         if (fd < 0)
             die("cannot write %s: %s", tmp, strerror(errno));
         for (long left = e.size; left > 0;)
@@ -529,6 +543,8 @@ static void install_one(const struct pkg *p)
                 die("cannot write %s", e.path);
             left -= chunk;
         }
+        if ((e.mode & 04000) && strcmp(p->name, "base") == 0 && fchmod(fd, e.mode) < 0) // sudo and the like: the system's only
+            die("cannot install %s: %s", e.path, strerror(errno));
         if (close(fd) < 0 || rename(tmp, e.path) < 0)
             die("cannot install %s: %s", e.path, strerror(errno));
         seek_ahead(gz, padded(e.size) - e.size);
@@ -576,8 +592,29 @@ static void want(const char *name, int asked)
         printf("%s %s is already installed\n", name, p->version);
 }
 
+// base goes first into the plan, if the repository has a newer one
+static void want_base(void)
+{
+    struct pkg *p = find("base"), current;
+    if (p == NULL || !installed("base", &current))
+        return;
+    p->state = 2; // never an older one
+    if (atoi(p->version) <= atoi(current.version))
+        return;
+    char *v = read_all("/boot/boot/version", NULL); // vupdate's: the kernel installed last, on trial until it has started well
+    if (v != NULL && atoi(v) >= atoi(p->version) && access("/boot/boot/trying", F_OK) == 0)
+        die("the new kernel is still on trial: try again in a minute");
+    if (v == NULL || atoi(v) < atoi(p->version))
+        die("the repository is for system %s, which needs its kernel first: sudo vupdate fetch, restart, and try again", p->version);
+    free(v);
+    plan[nplan++] = p;
+}
+
 static void cmd_remove(int n, char **names)
 {
+    for (int i = 0; i < n; i++)
+        if (strcmp(names[i], "base") == 0)
+            die("base is the system itself: it can't be removed");
     struct list all = installed_names();
     struct pkg p;
     for (int i = 0; i < n; i++)
@@ -642,6 +679,7 @@ int main(int argc, char **argv)
 
     read_conf();
     load_index();
+    want_base();
     if (update)
     {
         struct list names = installed_names();
@@ -656,5 +694,7 @@ int main(int argc, char **argv)
             want(argv[i], 1);
     for (int i = 0; i < nplan; i++)
         install_one(plan[i]);
+    if (nplan > 0 && strcmp(plan[0]->name, "base") == 0)
+        printf("the system is now version %s: restart to use all of it\n", plan[0]->version);
     return 0;
 }

@@ -725,6 +725,8 @@ static void boot_loader(const struct gpt *g, int esp, bool rec)
         snprintf(b, sizeof(b), "%s/boot/%s", at, stale[i]);
         unlink(b);
     }
+    snprintf(b, sizeof(b), "%s/boot/version", at); // the installed kernel's, for vupdate and vpkg
+    boot_file(BOOT_FILES "/boot/version", b);
     snprintf(b, sizeof(b), "%s/EFI/vel/previous", at);
     unlink(b);
     snprintf(b, sizeof(b), "%s/EFI/vel/current", at);

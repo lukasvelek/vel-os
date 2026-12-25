@@ -528,6 +528,33 @@ static void test_fs_ops(const char *dir, const char *fs)
     check(open(path2, O_WRONLY | O_CREAT, 0644) == -1 && errno == ENOENT
           && mkdir(path2, 0755) == -1 && errno == ENOENT, what);
 
+    // renames
+    {
+        char other[128];
+        snprintf(path, sizeof(path), "%s/velos-old name", dir);
+        snprintf(path2, sizeof(path2), "%s/velos-new name", dir);
+        snprintf(other, sizeof(other), "%s/velos-ren", dir);
+        snprintf(what, sizeof(what), "%s: rename gives a file a new name", fs);
+        check(write_file(path, "new") == 0 && rename(path, path2) == 0 && access(path, F_OK) == -1
+              && read_file(path2, buf, sizeof(buf)) == 3 && strcmp(buf, "new") == 0, what);
+        write_file(path, "newer!");
+        int was = open(path2, O_RDONLY), is = open(path, O_RDWR);
+        snprintf(what, sizeof(what), "%s: rename over a file replaces it; who had either open keeps it", fs);
+        check(rename(path, path2) == 0 && access(path, F_OK) == -1 && read_file(path2, buf, sizeof(buf)) == 6 && strcmp(buf, "newer!") == 0
+              && read(was, buf, 9) == 3 && memcmp(buf, "new", 3) == 0 && lseek(is, 0, SEEK_END) == 6 && write(is, "!", 1) == 1
+              && read_file(path2, buf, sizeof(buf)) == 7 && strcmp(buf, "newer!!") == 0, what);
+        close(was);
+        close(is);
+        snprintf(buf, sizeof(buf), "%s/sub", other);
+        mkdir(other, 0755);
+        mkdir(path, 0755);
+        snprintf(what, sizeof(what), "%s: rename moves a directory, not over a full one or a file", fs);
+        bool moved = rename(path, buf) == 0 && stat(buf, &st) == 0 && S_ISDIR(st.st_mode) && access(path, F_OK) == -1;
+        mkdir(path, 0755);
+        check(moved && rename(path, other) == -1 && errno == ENOTEMPTY && rename(path, path2) == -1 && errno == ENOTDIR
+              && rename(path2, path) == -1 && errno == EISDIR && rename(path, buf) == 0 && rmdir(buf) == 0 && rmdir(other) == 0 && unlink(path2) == 0, what);
+    }
+
     // enough entries that the directory needs more than one block (ext2) or cluster (FAT)
     snprintf(path, sizeof(path), "%s/velos-many", dir);
     mkdir(path, 0755);
@@ -4636,6 +4663,50 @@ static void test_vpkg(void)
     check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib", &st) == -1,
           "vpkg refuses an index changed on the server");
     write_file("/etc/vpkg.conf", conf);
+}
+
+// the package base, the system itself: a made-up one (tools/test-repo.sh) over a record that owns two files of the test's
+static void test_vpkg_base(void)
+{
+    char out[4096], conf[256], version[32] = "", text[32] = "";
+    struct stat st;
+    read_file("/etc/vpkg.conf", conf, sizeof(conf));
+    read_file("/boot/boot/version", version, sizeof(version));
+    check(exited_with(vpkg("list", NULL, out, sizeof(out)), 0) && strstr(out, "base ") != NULL && atoi(strstr(out, "base ") + 5) == atoi(version),
+          "vpkg: the system is the package base, of the kernel's version");
+    check(exited_with(vpkg("remove", "base", out, sizeof(out)), 1) && access("/bin/sh", F_OK) == 0, "vpkg refuses to remove base");
+
+    check(rename("/var/lib/vpkg/base", "/var/lib/vpkg/.base-real") == 0, "vpkg base: the real record is put aside");
+    mkdir("/var/lib/vpkg/base", 0755);
+    mkdir("/usr/share/basetest", 0755);
+    write_file("/usr/share/basetest/old", "old\n");
+    write_file("/bin/basetest", "old\n");
+    write_file("/var/lib/vpkg/base/PKGINFO", "name = base\nversion = 1\n");
+    write_file("/var/lib/vpkg/base/files", "/bin/basetest\n/usr/share/basetest/old\n");
+    use_repo("base");
+    check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && access("/usr/share/deplib", F_OK) != 0
+          && access("/usr/share/basetest/new", F_OK) != 0, "vpkg refuses a base newer than the kernel, and what was built with it");
+    write_file("/boot/boot/version", "1000000\n");
+    write_file("/boot/boot/trying", "0\n");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 1) && access("/usr/share/basetest/new", F_OK) != 0,
+          "vpkg refuses a base whose kernel is still on trial");
+    unlink("/boot/boot/trying");
+    int status = vpkg("install", "deplib", out, sizeof(out));
+    char *base = strstr(out, "installed base 1000000\n"), *dep = strstr(out, "installed deplib ");
+    check(exited_with(status, 0) && base != NULL && dep != NULL && base < dep && strstr(out, "restart") != NULL, "vpkg installs the new base before the package");
+    read_file("/bin/basetest", text, sizeof(text));
+    check(strcmp(text, "new\n") == 0 && stat("/bin/basetest", &st) == 0 && (st.st_mode & 07777) == 04755 && st.st_uid == 0
+          && access("/usr/share/basetest/new", F_OK) == 0 && access("/usr/share/basetest/old", F_OK) != 0,
+          "vpkg base: files are renewed, setuid ones stay so, and those that went are gone");
+    write_file("/var/lib/vpkg/base/PKGINFO", "name = base\nversion = 1000001\n");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 0) && strstr(out, "installed base") == NULL, "vpkg never goes back to an older base");
+
+    vpkg("remove", "deplib", out, sizeof(out));
+    write_file("/boot/boot/version", version);
+    write_file("/etc/vpkg.conf", conf);
+    unlink("/bin/basetest"), unlink("/usr/share/basetest/new"), rmdir("/usr/share/basetest");
+    unlink("/var/lib/vpkg/base/PKGINFO"), unlink("/var/lib/vpkg/base/files"), rmdir("/var/lib/vpkg/base");
+    check(rename("/var/lib/vpkg/.base-real", "/var/lib/vpkg/base") == 0, "vpkg base: the real record is back");
 }
 
 // M36b: vupdate fetch downloads the update the repository's signed manifest names, and checks it before it writes
@@ -8777,6 +8848,7 @@ int main(int argc, char **argv)
     GROUP(test_shell);
     GROUP(test_ports);
     GROUP(test_vpkg);
+    GROUP(test_vpkg_base);
     GROUP(test_vupdate_fetch);
     GROUP(test_print);
     GROUP(test_key_revocation);

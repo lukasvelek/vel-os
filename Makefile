@@ -312,6 +312,8 @@ VPKG_KEY ?= $(B)/vpkg.key
 VPKG_ROOT_KEY ?= $(B)/vpkg-root.key
 VUPDATE_SIGN_KEY ?= $(B)/vupdate.key
 VPKG_REPO ?= http://10.0.2.100/repo
+# what the kernel and the package "base" are called: a release's are the same number
+OS_VERSION ?= $(shell git rev-list --count HEAD 2> /dev/null || echo 0)
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
 $(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh
@@ -332,9 +334,10 @@ $(B)/vpkg.pub: $(VPKG_KEY)
 	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
 
 .PHONY: repo
-repo: $(PACKAGES) $(REPO_EXTRA:%=$(B)/ports/%/pkg/.PKGINFO) $(VPKG_KEY) $(B)/vpkg-keys/keys $(B)/kernel.elf
-	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(patsubst %,$(B)/ports/%/pkg,$(PORTS) $(REPO_EXTRA))
-	sh tools/update.sh $(VUPDATE_SIGN_KEY) $(B)/repo/update $(B)/kernel.elf $$(git rev-list --count HEAD) $(B)/vpkg-keys
+repo: $(PACKAGES) $(REPO_EXTRA:%=$(B)/ports/%/pkg/.PKGINFO) $(VPKG_KEY) $(B)/vpkg-keys/keys $(B)/kernel.elf $(B)/vel-os.img
+	sh tools/base.sh pack $(B)/root $(B)/base $(SETUID)
+	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(B)/base $(patsubst %,$(B)/ports/%/pkg,$(PORTS) $(REPO_EXTRA))
+	sh tools/update.sh $(VUPDATE_SIGN_KEY) $(B)/repo/update $(B)/kernel.elf $(OS_VERSION) $(B)/vpkg-keys
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -351,14 +354,15 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 EFI_NAME := $(if $(filter x86_64,$(ARCH)),BOOTX64.EFI,BOOTAA64.EFI)
-ROOT_MB := 1024
+ROOT_MB := 1536
 IMG_DEPS := $(B)/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(BUNDLES) $(PORT_STAMPS) $(PACKAGES) $(B)/vpkg.pub $(B)/vpkg.root $(B)/vpkg-keys/keys $(SHARED_LIBS) \
 	$(ROOT_FILES) $(LIMINE)/limine $(B)/vboot.efi
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /var/tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/vauth mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
+SETUID := /bin/sudo /bin/passwd /bin/lock /bin/vauth /bin/ping /bin/netconf
+PERMS := 'sif /tmp mode 041777' 'sif /var/tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' $(SETUID:%='sif % mode 0104755') \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms
@@ -397,6 +401,7 @@ define build_img
 	cp $(B)/vpkg-keys/keys $(B)/root/etc/vpkg.keys
 	cp $(B)/vpkg-keys/keys.sig $(B)/root/etc/vpkg.keys.sig
 	echo "repo = $(VPKG_REPO)" > $(B)/root/etc/vpkg.conf
+	sh tools/base.sh record $(B)/root $(OS_VERSION)
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
 	mkfs.fat -F 32 -n VELOS-ESP $@.esp > /dev/null
@@ -406,6 +411,7 @@ define build_img
 	mcopy -i $@.esp $(LIMINE)/limine-bios.sys ::/boot/limine/
 	mcopy -i $@.esp $(B)/kernel.elf ::/boot/kernel
 	mcopy -i $@.esp $(1) ::/boot/limine/limine.conf
+	echo $(OS_VERSION) | mcopy -i $@.esp - ::/boot/version # vupdate and vpkg compare it
 	truncate -s $(ROOT_MB)M $@.root
 	mkfs.ext2 -q -F -b 4096 -j -L velos-root -O ^dir_index -E root_owner=0:0 -d $(B)/root $@.root
 	$(call set_perms,$@.root)
