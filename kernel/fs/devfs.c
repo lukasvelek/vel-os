@@ -369,6 +369,21 @@ static int64_t disk_ioctl(struct file *f, uint64_t request, uint64_t arg)
             return -EPERM;
         return copy_from_user(&what, arg, sizeof(what)) < 0 ? -EFAULT : mirror_control(d, &what);
     }
+    if (request == SYS_BLKDISCARD) // M59b
+    {
+        uint64_t r[2]; // bytes: from, how many
+        uint32_t ss = d->sector_size;
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        if (copy_from_user(r, arg, sizeof(r)) < 0)
+            return -EFAULT;
+        if (r[0] % ss != 0 || r[1] % ss != 0 || r[1] > UINT64_MAX - r[0])
+            return -EINVAL;
+        if (!block_writable(d, r[0], r[1]))
+            return -EBUSY;
+        block_sync();
+        return block_trim(d, r[0] / ss, r[1] / ss);
+    }
     if (request == SYS_BLKFLSBUF)
     {
         block_sync();

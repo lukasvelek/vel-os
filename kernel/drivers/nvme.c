@@ -32,6 +32,8 @@
 #define OP_FLUSH     0x00
 #define OP_WRITE     0x01
 #define OP_READ      0x02
+#define OP_DATASET   0x09 // dataset management, with bit 2 of cdw11: deallocate (M59b)
+#define MAX_TRIM     (1u << 21) // sectors
 
 #define QSIZE       16          // entries per queue: 16 * 64 bytes fits a page
 
@@ -190,6 +192,21 @@ static int nvme_flush(struct block_dev *d)
     return err;
 }
 
+static int nvme_trim(struct block_dev *d, uint64_t lba, uint32_t count)
+{
+    struct nvme *n = (struct nvme *)d;
+    struct { uint32_t attributes, count; uint64_t lba; } range = { 0, count, lba };
+    uint32_t cmd[16] = { OP_DATASET, 1 }; // namespace 1; cdw10: one range
+    block_begin(d);
+    memcpy(n->bounce, &range, sizeof(range));
+    cmd[6] = (uint32_t)n->bounce_phys;
+    cmd[7] = (uint32_t)(n->bounce_phys >> 32);
+    cmd[11] = 1 << 2;
+    int err = nvme_command(n, &n->io, cmd);
+    block_end(d);
+    return err;
+}
+
 static int nvme_health(struct block_dev *d, struct sys_disk_health *h)
 {
     struct nvme *n = (struct nvme *)d;
@@ -266,6 +283,7 @@ static int nvme_probe(struct pci_device *pd)
         uint8_t format = n->bounce[26] & 0xF;                 // FLBAS: the LBA format in use
         lbads = n->bounce[128 + 4 * format + 2];              // log2 of its sector size
     }
+    bool trims = err == 0 && admin(n, OP_IDENTIFY, 0, n->bounce_phys, 1, 0) == 0 && (n->bounce[520] & 1 << 2); // ONCS
     // the I/O queues: completion queue 1 on interrupt vector 0, then submission queue 1 feeding it
     if (err == 0)
         err = admin(n, OP_CREATE_CQ, 0, n->io.cq_phys, (QSIZE - 1) << 16 | 1, 0 << 16 | 2 | 1);
@@ -280,6 +298,8 @@ static int nvme_probe(struct pci_device *pd)
     }
     n->dev.sectors = sectors;
     n->dev.sector_size = 1u << lbads;
+    n->dev.max_trim = MAX_TRIM;
+    n->dev.trim = trims ? nvme_trim : NULL;
 
     int index = nctrls - 1;
     memcpy(n->dev.name, "nvme0n1", 8);

@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include "core/syscall_impl.h"
 #include "fs/file.h"
 #include "fs/epoll.h"
 #include "fs/inotify.h"
@@ -293,7 +294,55 @@ static int64_t vnode_write(struct file *f, const void *buf, uint64_t len)
     return n;
 }
 
-static const struct file_ops vnode_ops = { .read = vnode_read, .write = vnode_write };
+// Linux's FS_IOC_FIEMAP (M59b): where the file is on the disk
+static int64_t fiemap(struct vnode *v, uint64_t arg)
+{
+    struct { uint64_t start, length; uint32_t flags, mapped, room, reserved; } q;
+    struct { uint64_t logical, physical, length, reserved[2]; uint32_t flags, more[3]; } e = { 0 };
+    if (v->ops->extent == NULL)
+        return -EOPNOTSUPP;
+    if (copy_from_user(&q, arg, sizeof(q)) < 0)
+        return -EFAULT;
+    if (q.flags & ~1u) // FIEMAP_FLAG_SYNC: nothing waits for a place here
+        return -EINVAL;
+    uint64_t at = q.start, end = q.length > UINT64_MAX - at ? UINT64_MAX : at + q.length;
+    struct vfs_extent x, next;
+    int more = v->ops->extent(v, at, &x);
+    q.mapped = 0;
+    while (more > 0 && x.logical < end && (q.room == 0 || q.mapped < q.room))
+    {
+        while ((more = v->ops->extent(v, x.logical + x.length, &next)) > 0 && next.logical == x.logical + x.length && next.physical == x.physical + x.length)
+            x.length += next.length;
+        if (more < 0)
+            break;
+        e.logical = x.logical, e.physical = x.physical, e.length = x.length, e.flags = more == 0; // FIEMAP_EXTENT_LAST
+        if (q.room != 0 && copy_to_user(arg + sizeof(q) + q.mapped * sizeof(e), &e, sizeof(e)) < 0)
+            return -EFAULT;
+        q.mapped++;
+        x = next;
+    }
+    return more < 0 ? more : copy_to_user(arg, &q, sizeof(q));
+}
+
+static int64_t vnode_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    if (request == SYS_FIEMAP)
+        return fiemap(f->vnode, arg);
+    if (request != SYS_FITRIM)
+        return -ENOTTY;
+    uint64_t range[3]; // start, length, the shortest run worth it
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    if (f->vnode->ops->trim == NULL)
+        return -EOPNOTSUPP;
+    if (copy_from_user(range, arg, sizeof(range)) < 0)
+        return -EFAULT;
+    int64_t n = f->vnode->ops->trim(f->vnode, range[0], range[1], range[2]);
+    range[1] = n > 0 ? (uint64_t)n : 0;
+    return n < 0 ? n : copy_to_user(arg, range, sizeof(range));
+}
+
+static const struct file_ops vnode_ops = { .read = vnode_read, .write = vnode_write, .ioctl = vnode_ioctl };
 
 struct file *file_open(const char *path, uint64_t flags, uint32_t perm, int64_t *err)
 {

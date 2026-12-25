@@ -455,8 +455,8 @@ QEMU_DEVICES = -device edu -vga none -device virtio-vga$(if $(GL),-gl -display s
 	-netdev hubport,id=hub-e1000e,hubid=0 -device e1000e,netdev=hub-e1000e \
 	-netdev hubport,id=hub-e1000,hubid=0 -device e1000,netdev=hub-e1000 \
 	-drive file=$(B)/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
-	-drive file=$(B)/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
-	-drive file=$(B)/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0 \
+	-drive file=$(B)/ahci.img,if=none,id=ahci,format=raw,discard=unmap -device ide-hd,drive=ahci,bus=ide.1 \
+	-drive file=$(B)/nvme.img,if=none,id=nvme,format=raw,discard=unmap -device nvme,drive=nvme,serial=velos0 \
 	-device qemu-xhci,id=xhci,p2=8 -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 \
 	-device usb-hub,bus=xhci.0,port=1.3 -device usb-mouse,bus=xhci.0,port=1.3.2 \
 	-device usb-tablet,bus=xhci.0,port=2 \
@@ -504,7 +504,7 @@ TEST_QMP = -qmp unix:$(QMP_SOCK),server=on,wait=off
 # M45c: a disk made fresh each run with Linux's mkfs.ext4 and an exFAT partition (tools/fs-test-disk.sh),
 # vdc to VEL OS, which mounts both on /media; Linux's e2fsck and mkexfat.py's reader check it afterwards
 TEST_FS = -drive file=$(B)/fs-test.img,if=none,id=fstest,format=raw -device virtio-blk-pci,drive=fstest,disable-legacy=on \
-	-drive file=$(B)/blank.img,if=none,id=blank,format=raw -device virtio-blk-pci,drive=blank,disable-legacy=on # M59a: to partition
+	-drive file=$(B)/blank.img,if=none,id=blank,format=raw,discard=unmap -device virtio-blk-pci,drive=blank,disable-legacy=on # M59a: to partition
 # M56, M55d: ports of this machine that lead to 7000 and 22 of the tested one; the tests find them by fwport= (+100: ssh)
 test selfhost-test: SLIRP_FWD = ,hostfwd=tcp:127.0.0.1:7790-:7000,hostfwd=udp:127.0.0.1:7790-:7000,hostfwd=tcp:127.0.0.1:7890-:22
 test: $(B)/test.img $(B)/overflow-limine.conf $(DISKS)

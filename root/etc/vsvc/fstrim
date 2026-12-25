@@ -1,0 +1,5 @@
+# tells the disks which blocks are free (M59b): SSDs stay fast, virtual disks' files get smaller
+command=/bin/fstrim -a
+type=oneshot
+every=7d
+delay=600

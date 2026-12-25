@@ -23,7 +23,7 @@ boot() # number, groups
 	timeout 900 $qemu -M virt,gic-version=3 -cpu cortex-a72 -smp 4 -m 2G -bios "$efi" -nodefaults -display none \
 		-serial file:"$work/$1.log" -no-reboot \
 		-drive if=none,format=raw,file="$disk",id=boot -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0 \
-		-drive if=none,format=raw,file="$work/$1-blank.img",id=blank -device virtio-blk-pci,drive=blank,disable-legacy=on \
+		-drive if=none,format=raw,file="$work/$1-blank.img",id=blank,discard=unmap -device virtio-blk-pci,drive=blank,disable-legacy=on \
 		-device virtio-gpu-pci -device qemu-xhci,id=xhci,p2=8 -audiodev none,id=a0 -device virtio-sound-pci,audiodev=a0 \
 		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$((7950 + $1))-:7000,hostfwd=udp:127.0.0.1:$((7950 + $1))-:7000" \
 		-device virtio-net-pci,netdev=n0,disable-legacy=on -qmp "unix:$work/$1.qmp,server=on,wait=off" 2> /dev/null || true

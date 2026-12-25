@@ -48,6 +48,8 @@ struct vfs_dirent {
 // leaves the write half NULL and the VFS returns -EROFS. Errors are -errno.
 struct vfs_space { uint64_t block, blocks, free, files, files_free; }; // block: bytes
 
+struct vfs_extent { uint64_t logical, physical, length; }; // bytes: where a piece of a file is on its disk
+
 struct block_dev;
 struct vnode_ops {
     // bytes read, 0 at or past the end
@@ -101,6 +103,10 @@ struct vnode_ops {
     // a swap file (M65): *dev and the sector there of each of the file's first count pages, which nobody may write to or
     // free until it is called with dev NULL. -EINVAL: a hole, or a page in pieces. NULL: no swap files here
     int64_t (*swap_file)(struct vnode *node, struct block_dev **dev, uint64_t *sectors, uint64_t count);
+    // M59b: tells the disk which blocks of [start, start + len) of node's filesystem are free, in runs of at least min bytes: how many bytes
+    int64_t (*trim)(struct vnode *node, uint64_t start, uint64_t len, uint64_t min);
+    // M59b: the first run of the file's blocks at or after byte at, holes skipped: 1, 0 past the last, -errno. A long run may come in pieces
+    int (*extent)(struct vnode *node, uint64_t at, struct vfs_extent *out);
     // the vnode that holds node's bytes now, valid as long as node (overlay.c): the page cache keeps them once for every
     // tree that shows the file. NULL: node itself
     struct vnode *(*real)(struct vnode *node);

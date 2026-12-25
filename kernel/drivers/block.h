@@ -20,6 +20,8 @@ struct block_dev {
     int (*read)(struct block_dev *d, uint64_t lba, uint32_t count, void *buf);
     int (*write)(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf); // up to max_write bytes
     int (*flush)(struct block_dev *d); // what was written is on the medium, not in the disk's own cache, when it returns; NULL: it always is
+    int (*trim)(struct block_dev *d, uint64_t lba, uint32_t count); // M59b: nobody needs what is in these sectors; at most max_trim. NULL: the disk has no use for that
+    uint32_t max_trim;
     bool unflushed;         // written to since the last flush
     int (*health)(struct block_dev *d, struct sys_disk_health *h); // NULL: the driver can't ask. h starts as all "doesn't say"
     uint32_t max_write;     // 0: PAGE_SIZE; at most BLOCK_WRITE_MAX
@@ -57,6 +59,9 @@ void block_sync(void); // every write so far is on its disk when this returns (u
 // Straight to or from the driver, past the cache, for the one owner of d (swap): a kernel buffer, at most PAGE_SIZE to
 // read and the disk's max_write to write. 0, -EINVAL or -EIO
 int block_direct(struct block_dev *d, uint64_t lba, uint32_t count, void *buf, bool write);
+// M59b: tells the disk that these sectors hold nothing any more. Whoever owns them makes sure nobody writes there meanwhile, and
+// that nothing unwritten of them is in the cache (block_sync). -EOPNOTSUPP: the disk doesn't want to know
+int block_trim(struct block_dev *d, uint64_t lba, uint64_t count);
 void block_forget(struct block_dev *d); // writes out what the cache has of d and drops it; before something else owns it
 uint32_t block_crc32(const uint8_t *p, size_t n); // the GPT's
 // M36g: sectors [first, first + count) of disk are encrypted on the medium (AES-256-XTS, the sector number from first as tweak): the

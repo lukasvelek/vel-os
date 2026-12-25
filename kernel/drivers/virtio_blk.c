@@ -19,6 +19,9 @@
 #define REQ_IN          0       // read
 #define REQ_OUT         1       // write
 #define REQ_FLUSH       4
+#define REQ_DISCARD     11
+#define F_DISCARD       (1u << 13) // M59b: it wants to know what is no longer needed
+#define CFG_MAX_DISCARD 36      // sectors in one REQ_DISCARD
 #define F_FLUSH         (1u << 9) // the feature: it has a cache, and REQ_FLUSH
 
 struct req  { uint32_t type, reserved; uint64_t sector; };
@@ -55,10 +58,11 @@ static void vblk_irq(void)
     }
 }
 
-static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf, bool write) // count 0: flush the disk's cache
+// one request: buf goes there or comes from there (REQ_IN)
+static int vblk_request(struct block_dev *d, uint32_t type, uint64_t lba, void *buf, uint32_t bytes)
 {
     struct vblk *v = (struct vblk *)d;
-    uint32_t bytes = count * d->sector_size;
+    bool write = type != REQ_IN;
     kassert(bytes <= PAGES * PAGE_SIZE);
 
     block_begin(d);
@@ -66,7 +70,7 @@ static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf,
         memcpy(PHYS_TO_VIRT(v->bounce_phys[at / PAGE_SIZE]), (uint8_t *)buf + at, bytes - at < PAGE_SIZE ? bytes - at : PAGE_SIZE);
 
     struct req *r = (struct req *)(v->ring + OFF_REQ);
-    *r = (struct req){ .type = count == 0 ? REQ_FLUSH : write ? REQ_OUT : REQ_IN, .sector = lba };
+    *r = (struct req){ .type = type, .sector = lba };
     volatile uint8_t *status = v->ring + OFF_STATUS;
     *status = 0xFF;
 
@@ -97,36 +101,48 @@ static int vblk_rw(struct block_dev *d, uint64_t lba, uint32_t count, void *buf,
 
 static int vblk_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
 {
-    return vblk_rw(d, lba, count, buf, false);
+    return vblk_request(d, REQ_IN, lba, buf, count * d->sector_size);
 }
 
 static int vblk_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *buf)
 {
-    return vblk_rw(d, lba, count, (void *)buf, true);
+    return vblk_request(d, REQ_OUT, lba, (void *)buf, count * d->sector_size);
 }
 
 static int vblk_flush(struct block_dev *d)
 {
-    return vblk_rw(d, 0, 0, NULL, true);
+    return vblk_request(d, REQ_FLUSH, 0, NULL, 0);
+}
+
+static int vblk_trim(struct block_dev *d, uint64_t lba, uint32_t count)
+{
+    struct { uint64_t sector; uint32_t count, flags; } range = { lba, count, 0 };
+    return vblk_request(d, REQ_DISCARD, 0, &range, sizeof(range));
 }
 
 static int vblk_probe(struct pci_device *pd)
 {
     struct virtio vio;
     // F_FLUSH: without it QEMU must assume that nobody flushes and syncs its file after every single write (20 ms each)
-    bool cached = ndevs < MAX_DEVS && virtio_start(pd, &vio, F_FLUSH) == 0;
-    if (ndevs == MAX_DEVS || (!cached && virtio_start(pd, &vio, 0) < 0)) // the irq handler serves MAX_DEVS
+    static const uint32_t wanted[] = { F_FLUSH | F_DISCARD, F_FLUSH, 0 };
+    uint32_t have = 0;
+    bool started = false;
+    for (int i = 0; ndevs < MAX_DEVS && !started && i < 3; i++) // the irq handler serves MAX_DEVS
+        started = virtio_start(pd, &vio, have = wanted[i]) == 0;
+    if (!started)
         return -1;
     if (pci_enable_irq(pd, vblk_irq) < 0)
         return -1;
 
     struct vblk *v = kmalloc(sizeof(*v));
-    *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write, .max_write = BLOCK_WRITE_MAX, .flush = cached ? vblk_flush : NULL } };
+    *v = (struct vblk){ .dev = { .lock = SPINLOCK_INIT, .sector_size = 512, .read = vblk_read, .write = vblk_write, .max_write = BLOCK_WRITE_MAX, .flush = have & F_FLUSH ? vblk_flush : NULL } };
     v->ring_phys = pmm_alloc();
     for (uint64_t i = 0; i < PAGES; i++)
         v->bounce_phys[i] = pmm_alloc();
     v->ring = PHYS_TO_VIRT(v->ring_phys);
     v->dev.sectors = *(volatile uint64_t *)vio.device; // capacity, always in 512-byte sectors
+    v->dev.max_trim = have & F_DISCARD ? *(volatile uint32_t *)(vio.device + CFG_MAX_DISCARD) : 0;
+    v->dev.trim = v->dev.max_trim != 0 ? vblk_trim : NULL;
 
     v->notify = virtio_queue(&vio, 0, QSIZE, v->ring_phys);
     if (v->notify == NULL)

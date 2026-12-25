@@ -220,6 +220,9 @@
 #define SYS_CRYPT_OPEN   0x40405600 // const uint8_t [64], the volume key, on an encrypted partition: /dev/NAMEc is its plain text (M36g; root)
 #define SYS_CRYPT_CLOSE  0x5601     // it is gone again; -EBUSY while mounted
 #define SYS_MIRROR       0x40145603 // const struct sys_mirror *, on a disk or partition: RAID 1 (M51c; root)
+#define SYS_BLKDISCARD   0x1277     // uint64_t[2] on a disk: these bytes (from, how many) hold nothing any more (M59b); root
+#define SYS_FITRIM       0xC0185879 // uint64_t[3] on a file or directory: start, length (then: how many bytes) and shortest run; tells the disk what is free on that filesystem; root
+#define SYS_FIEMAP       0xC020660B // struct fiemap * (Linux's) on a file: where it is on the disk
 #define SYS_DISK_HEALTH  0x80805602 // struct sys_disk_health * on a disk: what it says of itself (S.M.A.R.T.); root, -ENOTTY if it says nothing
 
 // ioctl requests, Linux's numbers. arg is a pointer unless said otherwise

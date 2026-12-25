@@ -6191,6 +6191,126 @@ static void test_partitions(void)
     works("rmdir /tmp/m1 /tmp/m2");
 }
 
+// M59b: what is free is told to the disk, and files stay in few pieces
+static int pieces(const char *path)
+{
+    char out[512] = "";
+    int n = -1;
+    run_capture((char *const[]){ "/bin/filefrag", (char *)path, NULL }, out, sizeof(out));
+    char *p = strstr(out, ": ");
+    if (p != NULL)
+        sscanf(p, ": %d extent", &n);
+    return n;
+}
+
+static bool all_are(const char *buf, size_t n, char c)
+{
+    size_t i = 0;
+    while (i < n && buf[i] == c)
+        i++;
+    return i == n;
+}
+
+static void test_trim(void)
+{
+    static char buf[65536];
+    char disk[32] = "", part[40], path[64];
+    // every kind of disk controller the machine has: a few sectors are written, and trimmed ones read as zeros in QEMU
+    const char *const raw[] = { "/dev/sda", "/dev/nvme0n1" };
+    for (int i = 0; i < 2; i++)
+    {
+        static char old[65536];
+        uint64_t range[2] = { 1 << 20, sizeof(buf) };
+        int fd = open(raw[i], O_RDWR);
+        if (fd < 0)
+            continue;
+        memset(buf, 'T', sizeof(buf));
+        bool ok = pread(fd, old, sizeof(old), 1 << 20) == sizeof(old) && pwrite(fd, buf, sizeof(buf), 1 << 20) == sizeof(buf) && ioctl(fd, SYS_BLKFLSBUF, 0) == 0
+                  && ioctl(fd, SYS_BLKDISCARD, range) == 0 && pread(fd, buf, sizeof(buf), 1 << 20) == sizeof(buf) && all_are(buf, sizeof(buf), 0);
+        check(ok, i == 0 ? "a SATA disk trims" : "an NVMe disk trims");
+        pwrite(fd, old, sizeof(old), 1 << 20);
+        close(fd);
+    }
+    for (char c = 'a'; c <= 'f' && !disk[0]; c++)
+    {
+        snprintf(path, sizeof(path), "/dev/vd%c", c);
+        int fd = open(path, O_RDONLY);
+        if (fd >= 0 && lseek(fd, 0, SEEK_END) == 320 << 20)
+            strcpy(disk, path);
+        close(fd);
+    }
+    if (!disk[0])
+        return check(false, "the blank disk is there");
+    setenv("D", disk, 1);
+    snprintf(part, sizeof(part), "%s1", disk);
+    for (int fs = 0; fs < 2; fs++)
+    {
+        setenv("T", fs == 0 ? "ext2" : "ext4", 1);
+        printf("test: ext%c\n", fs == 0 ? '2' : '4');
+        check(works("set -e; vpart new $D --yes; vpart add $D 300M linux files; mkfs.$T -q ${D}1; mkdir -p /tmp/tr; mount ${D}1 /tmp/tr"), "a filesystem to fill");
+        int fd[3], most = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            snprintf(path, sizeof(path), "/tmp/tr/grow%d", i);
+            fd[i] = open(path, O_RDWR | O_CREAT, 0644);
+        }
+        bool ok = true;
+        for (int k = 0; k < 100; k++)
+            for (int i = 0; i < 3; i++)
+            {
+                memset(buf, 'a' + i, sizeof(buf));
+                ok &= write(fd[i], buf, sizeof(buf)) == sizeof(buf);
+            }
+        for (int i = 0; i < 3; i++)
+        {
+            close(fd[i]);
+            snprintf(path, sizeof(path), "/tmp/tr/grow%d", i);
+            int n = pieces(path);
+            most = n < 1 ? 1000 : n > most ? n : most;
+        }
+        check(ok && most <= 16, "files that grow at the same time stay in few pieces");
+        printf("test: at most %d pieces of 6.4 MiB\n", most);
+        // filled and emptied again and again
+        srand(59);
+        for (int round = 0; round < 6; round++)
+            for (int i = 0; i < 40; i++)
+            {
+                snprintf(path, sizeof(path), "/tmp/tr/f%d", i);
+                if (rand() % 2 == 0)
+                    unlink(path);
+                int f = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                for (int k = rand() % 24; k >= 0; k--)
+                    write(f, buf, sizeof(buf));
+                close(f);
+            }
+        int f = open("/tmp/tr/big", O_WRONLY | O_CREAT, 0644);
+        memset(buf, 'B', sizeof(buf));
+        for (int k = 0; k < 400; k++)
+            ok &= write(f, buf, sizeof(buf)) == sizeof(buf);
+        close(f);
+        int n = pieces("/tmp/tr/big");
+        check(ok && n >= 1 && n <= 40, "so does one written to a disk filled and emptied many times");
+        printf("test: %d pieces of 25 MiB\n", n);
+
+        // where big's largest piece is, on the disk: it is there, and after a trim it is not
+        char out[8192];
+        unsigned long long at = 0, best = 0, l, p, len;
+        run_capture((char *const[]){ "/bin/filefrag", "-v", "/tmp/tr/big", NULL }, out, sizeof(out));
+        for (char *q = out; sscanf(q, "%llu %llu %llu", &l, &p, &len) == 3; q = strchr(q, '\n') + 1)
+            if (len > best)
+                at = p, best = len;
+        sync();
+        int dev = open(part, O_RDONLY);
+        check(best >= 1 << 20 && pread(dev, buf, sizeof(buf), (off_t)at) == sizeof(buf) && all_are(buf, sizeof(buf), 'B'), "filefrag says where a file is on the disk");
+        cli_check("rm /tmp/tr/big && fstrim -v /tmp/tr", "/tmp/tr: ", "fstrim tells the disk what is free");
+        check(pread(dev, buf, sizeof(buf), (off_t)at) == sizeof(buf) && all_are(buf, sizeof(buf), 0), "the disk has let go of a deleted file's blocks");
+        close(dev);
+        check(works("set -e; i=0; for f in a b c; do head -c 6553600 /tmp/tr/grow$i | tr -d $f | wc -c | grep -qx ' *0'; i=$((i+1)); done; umount /tmp/tr; e2fsck -f -n ${D}1; e2freefrag ${D}1 | grep -i 'free'"),
+              "the files that stay are whole, and the filesystem is in order");
+    }
+    check(works("vpart new $D --yes; rmdir /tmp/tr; fstrim /tmp 2>/dev/null; [ $? = 1 ]"), "a filesystem in memory has nothing to trim");
+}
+
 // M62: ptrace, /proc/PID/maps and mem, strace
 static volatile long traced_word = 1;
 
@@ -8239,6 +8359,7 @@ int main(int argc, char **argv)
     GROUP(test_limits);
     GROUP(test_sigchld);
     GROUP(test_partitions);
+    GROUP(test_trim);
     GROUP(test_efi);
     GROUP(test_disk_apps);
     GROUP(test_firewall);
