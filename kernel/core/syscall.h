@@ -181,6 +181,9 @@
 #define SYS_BIND_DIR    133 // bind_dir(source, target): target (a file for a file) shows what source is
 #define SYS_OVERLAY     134 // overlay("top:layer:...:base", target, flags): the directories laid over each other, changes go to top.
                             // A file .wh.NAME in one hides NAME of those below, .wh..wh..opq all they have there (as in OCI images)
+#define SYS_FUSE_MOUNT  135 // fuse_mount(fd of /dev/fuse, target, type: "fuse" or "fuse.NAME", flags): the program answers for target (fs/fuse.h)
+#define SYS_FUSE_OTHERS   1 // every user sees it (root only); else who mounted it alone, not even root
+#define SYS_FUSE_MODES    2 // the kernel checks the files' permission bits; else the program does
 #define SYS_OVERLAY_RDONLY 1 // top is a layer like the others: nothing can change
 #define SYS_FLOCK       115 // flock(fd, LOCK_SH / LOCK_EX / LOCK_UN, | LOCK_NB): locks the whole file for this open of it
 #define SYS_PTRACE      109 // ptrace(request, tid, addr, data): Linux's requests and structures; PEEK* store the word at data
@@ -409,6 +412,7 @@
 #define WNOHANG 1
 #define WUNTRACED 2
 #define WCONTINUED 8
+#define WNOWAIT 0x1000000 // the child stays to be waited for
 #define O_RDONLY    0
 #define O_WRONLY    1
 #define O_RDWR      2

@@ -13,13 +13,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/sendfile.h>
 #include <sys/shm.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
 #include <netinet/in.h>
@@ -210,6 +215,95 @@ static void segv(int sig, siginfo_t *si, void *uc)
 }
 static void count(int sig) { got += sig; }
 
+static int events(int ep, uint32_t *what)
+{
+    struct epoll_event e = { 0 };
+    int n = epoll_wait(ep, &e, 1, 30);
+    *what = e.events;
+    return n;
+}
+
+// until EPOLLIN; "it can be written to" may be told once more before
+static int readable(int ep)
+{
+    uint32_t what = 0;
+    while (!(what & EPOLLIN))
+        if (events(ep, &what) != 1)
+            return 0;
+    return 1;
+}
+
+// the calls that Go, tokio and libuv are built on
+static void check_servers(void)
+{
+    // edge-triggered: told once, and again after more came
+    int p[2], ep = epoll_create1(EPOLL_CLOEXEC);
+    uint32_t what;
+    char c[64];
+    CHECK(pipe2(p, O_NONBLOCK) == 0 && epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &(struct epoll_event){ .events = EPOLLIN | EPOLLET }) == 0);
+    CHECK(events(ep, &what) == 0 && write(p[1], "ab", 2) == 2 && events(ep, &what) == 1 && what == EPOLLIN && events(ep, &what) == 0);
+    CHECK(read(p[0], c, 64) == 2 && events(ep, &what) == 0 && write(p[1], "c", 1) == 1 && events(ep, &what) == 1 && events(ep, &what) == 0);
+    close(p[1]);
+    CHECK(events(ep, &what) == 1 && (what & EPOLLHUP) && events(ep, &what) == 0);
+    close(p[0]);
+    // a socket that can always be written to is news once
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof(a);
+    int l = socket(AF_INET, SOCK_STREAM, 0), one = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(bind(l, (void *)&a, sizeof(a)) == 0 && listen(l, 1) == 0 && getsockname(l, (void *)&a, &al) == 0 && connect(one, (void *)&a, al) == 0);
+    int two = accept(l, NULL, NULL);
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, two, &(struct epoll_event){ .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET }) == 0);
+    CHECK(events(ep, &what) == 1 && (what & EPOLLOUT) && !(what & EPOLLIN) && events(ep, &what) == 0);
+    CHECK(write(one, "x", 1) == 1 && readable(ep));
+    CHECK(read(two, c, 64) == 1 && write(one, "y", 1) == 1 && readable(ep));
+    // sendfile, to a socket and with an offset
+    int f = open("/tmp/linux-sendfile", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(write(f, "0123456789", 10) == 10 && read(two, c, 64) == 1);
+    off_t at = 4;
+    CHECK(sendfile(one, f, &at, 100) == 6 && at == 10 && read(two, c, 64) == 6 && memcmp(c, "456789", 6) == 0);
+    CHECK(lseek(f, 7, SEEK_SET) == 7 && sendfile(one, f, NULL, 2) == 2 && lseek(f, 0, SEEK_CUR) == 9 && read(two, c, 64) == 2 && memcmp(c, "78", 2) == 0);
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, f, &(struct epoll_event){ .events = EPOLLIN }) == -1 && errno == EPERM);
+    struct stat st;
+    CHECK(syscall(SYS_fchmodat2, AT_FDCWD, "/tmp/linux-sendfile", 0640, 0) == 0 && fstat(f, &st) == 0 && (st.st_mode & 07777) == 0640);
+#ifndef __i386__
+    struct statx sx;
+    CHECK(statx(AT_FDCWD, "/tmp/linux-sendfile", 0, STATX_BASIC_STATS, &sx) == 0 && sx.stx_size == 10 && sx.stx_mode == st.st_mode && sx.stx_ino == st.st_ino);
+#endif
+    unlink("/tmp/linux-sendfile");
+    close(f), close(one), close(two), close(l);
+
+    // signalfd: a blocked signal wakes epoll and is read
+    sigset_t set, old;
+    sigemptyset(&set), sigaddset(&set, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &set, &old);
+    int sfd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC);
+    struct signalfd_siginfo si;
+    CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, sfd, &(struct epoll_event){ .events = EPOLLIN }) == 0 && read(sfd, &si, sizeof(si)) == -1 && errno == EAGAIN);
+    CHECK(events(ep, &what) == 0 && kill(getpid(), SIGUSR2) == 0 && events(ep, &what) == 1);
+    CHECK(read(sfd, &si, sizeof(si)) == sizeof(si) && si.ssi_signo == SIGUSR2 && events(ep, &what) == 0);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    close(sfd), close(ep);
+
+#ifndef __i386__
+    // waitid: look, then take
+    siginfo_t info = { 0 };
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(9);
+    CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0 && info.si_pid == pid && info.si_code == CLD_EXITED && info.si_status == 9);
+    CHECK(waitid(P_ALL, 0, &info, WEXITED) == 0 && info.si_pid == pid && waitid(P_PID, pid, &info, WEXITED) == -1 && errno == ECHILD);
+#endif
+
+    // memory given back reads as zeros; an address asked for is the one that comes, if it is free
+    char *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memset(m, 7, 65536);
+    CHECK(madvise(m + 4096, 8192, MADV_DONTNEED) == 0 && m[4095] == 7 && m[4096] == 0 && m[12287] == 0 && m[12288] == 7);
+    unsigned char in[16];
+    CHECK(mincore(m, 65536, in) == 0 && (in[0] & 1));
+    munmap(m, 65536);
+    CHECK(mmap(m, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == m && mmap(m, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != m);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -301,6 +395,7 @@ int main(int argc, char **argv)
     cfmakeraw(&tm);
     CHECK(tcsetattr(master, TCSANOW, &tm) == 0 && tcgetattr(master, &tm) == 0 && !(tm.c_lflag & ICANON) && tm.c_cc[VMIN] == 1);
 
+    check_servers();
     check_desktop();
     check_structures();
 

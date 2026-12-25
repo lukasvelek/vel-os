@@ -4,6 +4,7 @@
 
 // tmpfs (M45c): an empty filesystem in memory; its root directory gets permission bits mode
 struct vnode *tmpfs_new(uint32_t mode);
+uint64_t tmpfs_pages(void); // what the files of every tmpfs hold
 // fcntl's F_ADD_SEALS on such a file, for good (add 0: F_GET_SEALS): the seals it has now, or -errno
 #define SEAL_SEAL   1 // no more seals
 #define SEAL_SHRINK 2

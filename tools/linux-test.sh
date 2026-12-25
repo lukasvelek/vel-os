@@ -28,6 +28,11 @@ for lib in $(ldd "$root/test/check" | grep -o '/[^ ]*'); do [ -e "$root/usr$lib"
 # pthread_cancel loads it when it is needed
 gcc_s=$(ldconfig -p | sed -n 's/.*libgcc_s.so.1 .*x86-64.* => //p' | head -1)
 [ -z "$gcc_s" ] || cp -L "$gcc_s" "$root/usr/lib/x86_64-linux-gnu/"
+# a Go program, if there is one: GO_PROGRAM=, a static one that knows --version (docker, kubectl, gh)
+if [ -n "${GO_PROGRAM:-}" ]; then
+	cp -L "$GO_PROGRAM" "$root/test/go"
+	runs=$((runs + 1))
+fi
 truncate -s 254M "$part"
 mkfs.ext2 -q -F -b 4096 -E root_owner=0:0 -d "$root" "$part"
 truncate -s 256M "$disk"

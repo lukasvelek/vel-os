@@ -13,3 +13,6 @@ int64_t epoll_poll(struct file *ep, struct sys_epoll_event *out, uint32_t max, i
 void epoll_forget(struct file *f);   // f is being closed: no epoll has it any more
 void epoll_socket_event(int sock);   // lwIP's socket sock may be ready now (net/socket.c)
 struct file *eventfd_new(uint64_t initial, bool nonblock);
+// f was read from or accepted on (SYS_POLLIN), or written to (SYS_POLLOUT): its next readiness is news (EPOLLET)
+void epoll_used(struct file *f, int16_t how);
+bool epoll_edges(void); // is there any entry epoll_used matters to

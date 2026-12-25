@@ -1,0 +1,3 @@
+# the same for Windows and macOS: /etc/shares, and a password for each user with `sudo smbd -p USER` (user/smbd.c)
+command=/bin/smbd
+listen=tcp/445

@@ -194,6 +194,10 @@ VNCD_LIBS := $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a $(ZLIB)/lib/libz.a
 $(B)/user/vncd.o: USER_CFLAGS += -I$(ZLIB)/include -I$(B)/ports/libjpeg-turbo/root/usr/include
 $(B)/user/vncd.o: $(B)/ports/zlib/installed $(B)/ports/libjpeg-turbo/installed
 $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a: $(B)/ports/libjpeg-turbo/installed
+$(B)/user/smbd.o: USER_CFLAGS += -I$(MBEDTLS)/include # NTLM's and SMB's signatures (M58a)
+$(B)/user/smbd.o: $(FETCH_LIBS)
+$(B)/root/bin/smbd: LINK_EXTRA += $(MBEDTLS)/lib/libmbedcrypto.a
+$(B)/root/bin/smbd: $(FETCH_LIBS)
 $(B)/user/vncd.o: USER_CFLAGS += -I$(MBEDTLS)/include # RDP is under TLS (M55c)
 $(B)/user/vncd.o: $(B)/ports/mbedtls/installed
 $(B)/root/bin/vncd: LINK_EXTRA += $(VNCD_LIBS) $(FETCH_LIBS)
@@ -515,7 +519,7 @@ test: $(B)/test.img $(B)/overflow-limine.conf $(DISKS)
 	@[ -z "$(ONLY)" ] || { sed 's/^\( *cmdline: .*\)/\1 only testonly=$(ONLY)/' $(B)/test-limine.conf > $(B)/only.conf; mcopy -o -i $<@@1048576 $(B)/only.conf ::/boot/limine/limine.conf; } # these groups only, on the same machine
 	@mkdir -p $(B)/printer
 	@python3 tools/test-host.py $(B)/serial.log $(QMP_SOCK) > $(B)/test-host.log 2>&1 &
-	$(call run_headless,2100,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes; 1500 s ran out on a busy host
+	$(call run_headless,2700,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes; 1500 s ran out on a busy host
 	@sh tools/fs-test-disk.sh check $(B)/fs-test.img
 	@[ $$(ls $(B)/printer/*.pdf 2>/dev/null | wc -l) -ge 3 ] || { echo "make test: the printer got fewer than 3 jobs (M43)"; exit 1; }
 	@python3 tools/check-pdf.py $(B)/printer/*.pdf

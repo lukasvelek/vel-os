@@ -234,10 +234,10 @@ tcp_free_listen(struct tcp_pcb *pcb)
 void
 tcp_tmr(void)
 {
-  /* Call tcp_fasttmr() every 250 ms */
+  /* Call tcp_fasttmr() every TCP_TMR_INTERVAL (VEL OS: 50 ms, see lwipopts.h) */
   tcp_fasttmr();
 
-  if (++tcp_timer & 1) {
+  if (++tcp_timer % (TCP_SLOW_INTERVAL / TCP_TMR_INTERVAL) == 1) {
     /* Call tcp_slowtmr() every 500 ms, i.e., every other timer
        tcp_tmr() is called. */
     tcp_slowtmr();

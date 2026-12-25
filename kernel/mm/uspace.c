@@ -502,7 +502,12 @@ static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint6
     }
     else
     {
-        addr = uspace_find_gap(us, len); // shortcut: ignores the address hint
+        // the address asked for, if it is free (Go keeps its heap where the addresses say something), else any
+        bool free = addr != 0 && addr % PAGE_SIZE == 0 && addr >= us->brk && addr < USER_LIMIT && len <= USER_LIMIT - addr;
+        for (struct vm_area *a = us->areas; a != NULL && free; a = a->next)
+            free = a->end <= addr || a->start >= addr + len;
+        if (!free)
+            addr = uspace_find_gap(us, len);
         if (addr == 0 || over_limit(us, addr, len))
             return -ENOMEM;
     }
@@ -547,6 +552,30 @@ int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len)
     int64_t r = unmap(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
     mutex_unlock(&us->lock);
     return r;
+}
+
+int64_t uspace_discard(struct uspace *us, uint64_t addr, uint64_t len)
+{
+    if (addr % PAGE_SIZE != 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr)
+        return -EINVAL;
+    uint64_t end = addr + ALIGN_UP(len, PAGE_SIZE);
+    int64_t err = 0;
+    mutex_lock(&us->lock);
+    for (struct vm_area *a = us->areas; a != NULL && a->start < end && err == 0; a = a->next)
+    {
+        uint64_t from = a->start > addr ? a->start : addr, to = a->end < end ? a->end : end;
+        if (from >= to || (a->shared && a->file == NULL)) // the only trace of shared memory is its pages here
+            continue;
+        if (a->locked)
+            err = -EINVAL;
+        else if (!a->shared)
+        {
+            uint64_t n = vmm_user_unmap(from, to);
+            add_resident(us, -(int64_t)(n < us->resident ? n : us->resident));
+        }
+    }
+    mutex_unlock(&us->lock);
+    return err;
 }
 
 int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len)

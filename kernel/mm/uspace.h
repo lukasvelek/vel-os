@@ -84,6 +84,7 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
                     struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
 // what was written to MAP_SHARED mappings of files goes to the files now
+int64_t uspace_discard(struct uspace *us, uint64_t addr, uint64_t len); // madvise(MADV_DONTNEED): private pages go, and read as new ones do
 int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len);
 // unmaps the whole area that starts at addr (shmdt); -EINVAL if none starts there
 int64_t uspace_unmap_area(struct uspace *us, uint64_t addr);

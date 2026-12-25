@@ -2,6 +2,7 @@
 #include "fs/inotify.h"
 #include "fs/pcache.h"
 #include "fs/ext2.h"
+#include "fs/fuse.h"
 #include "fs/fat.h"
 #include "fs/exfat.h"
 #include "fs/overlay.h"
@@ -103,7 +104,7 @@ int vfs_umount(const char *path)
         i--;
     struct mount m = i >= 0 ? mounts[i] : (struct mount){ 0 };
     struct block_dev *d = i >= 0 ? block_find(m.source) : NULL;
-    bool bind = i >= 0 && strcmp(m.type, "bind") == 0, overlay = i >= 0 && strcmp(m.type, "overlay") == 0;
+    bool bind = i >= 0 && strcmp(m.type, "bind") == 0, overlay = i >= 0 && (strcmp(m.type, "overlay") == 0 || strncmp(m.type, "fuse", 4) == 0);
     // only disks, and what vfs_bind and vfs_overlay put there: /dev, /proc and the like stay. Out of the table first, so that no lookup enters it any more.
     // shortcut: for the moment until a busy one is back in the table, paths under it lead to the directory it covers
     int err = i < 0 ? -EINVAL : !bind && !overlay && (m.root->ops->release == NULL || d == NULL) ? -EBUSY : 0;
@@ -167,6 +168,21 @@ int vfs_bind(const char *source, const char *path)
     if (err < 0)
         vfs_put(v);
     return err;
+}
+
+int vfs_mount_fuse(struct vnode *fs, const char *path, const char *type)
+{
+    return mount_node(fs, path, type);
+}
+
+bool vfs_mount_mine(const char *path)
+{
+    bool mine = false;
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    for (int i = 0; i < mount_count; i++)
+        mine |= strcmp(mounts[i].path, path) == 0 && fuse_mine(mounts[i].root);
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    return mine;
 }
 
 int vfs_overlay(char *layers, const char *path, bool rdonly)
@@ -277,6 +293,8 @@ uint32_t vfs_new_dev(void)
 
 bool vfs_permitted_as(struct vnode *node, uint32_t want, uint32_t uid, uint32_t gid)
 {
+    if (fuse_trusts(node)) // its program says no itself
+        return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
     if (uid == 0) // root may do anything but run a file that nobody may run
         return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
 
@@ -898,7 +916,8 @@ static struct mutex writing[WRITING] = { [0 ... WRITING - 1] = MUTEX_INIT };
 
 static struct mutex *writing_lock(struct vnode *node)
 {
-    return &writing[(uintptr_t)node / 64 % WRITING];
+    struct mutex *own = fuse_write_lock(node);
+    return own != NULL ? own : &writing[(uintptr_t)node / 64 % WRITING];
 }
 
 static int64_t write_locked(struct vnode *node, uint64_t offset, const void *buf, uint64_t len)

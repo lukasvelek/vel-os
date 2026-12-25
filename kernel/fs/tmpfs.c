@@ -59,6 +59,13 @@ static struct tnode *node_new(uint32_t dev, uint32_t type, uint32_t mode, uint32
     return n;
 }
 
+static uint64_t held; // pages of every file
+
+uint64_t tmpfs_pages(void)
+{
+    return __atomic_load_n(&held, __ATOMIC_RELAXED);
+}
+
 // drops pages at or past `from`
 static void drop_pages(struct tnode *n, uint64_t from)
 {
@@ -66,6 +73,7 @@ static void drop_pages(struct tnode *n, uint64_t from)
         if (n->pages[i] != 0)
         {
             pmm_free(n->pages[i]);
+            __atomic_sub_fetch(&held, 1, __ATOMIC_RELAXED);
             group_memory(n->group, -1);
         }
     if (from < n->npages)
@@ -124,7 +132,10 @@ static uint64_t page_at(struct tnode *n, uint64_t index)
         n->npages = want;
     }
     if (n->pages[index] == 0 && group_memory_full(n->group, 1) == NULL && (n->pages[index] = pmm_alloc_user()) != 0) // zeroed
+    {
+        __atomic_add_fetch(&held, 1, __ATOMIC_RELAXED);
         group_memory(n->group, 1);
+    }
     return n->pages[index];
 }
 

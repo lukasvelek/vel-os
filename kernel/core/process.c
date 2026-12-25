@@ -958,6 +958,13 @@ int64_t process_waitpid(int64_t pid, int *status, int options)
                 continue;
             }
 
+            if (options & WNOWAIT) // it stays to be waited for
+            {
+                *status = c->status;
+                int64_t child_pid = c->pid;
+                spin_unlock_irqrestore(&process_lock, flags);
+                return child_pid;
+            }
             *link = c->sibling;
             unlink_from_list(c);
             me->child_ns += c->cpu_ns + c->child_ns;
@@ -1073,6 +1080,8 @@ static void send_signal(struct process *p, int sig)
     else if ((1ULL << sig) & STOP_SIGNALS)
         __atomic_fetch_and(&p->pending, ~(1ULL << SIGCONT), __ATOMIC_RELAXED);
     __atomic_fetch_or(&p->pending, 1ULL << sig, __ATOMIC_RELEASE);
+    if (p->signalfds)
+        poll_notify();
     // out of a blocking call, so it can act on it: the first thread that doesn't block it
     for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
     {
@@ -1676,6 +1685,22 @@ bool signal_pending(void)
 {
     struct process *p = current();
     return p != NULL && (actionable(p) != 0 || zapped(p) || __atomic_load_n(&me()->trace_interrupt, __ATOMIC_ACQUIRE));
+}
+
+bool process_dying(void)
+{
+    struct process *p = current();
+    if (p == NULL)
+        return false;
+    uint64_t deadly = zapped(p) ? 1 : 0;
+    for (uint64_t bits = actionable(p) & ~STOP_SIGNALS; bits != 0; bits &= bits - 1)
+        deadly |= p->actions[__builtin_ctzll(bits)].handler == SIG_DFL;
+    return deadly != 0;
+}
+
+uint64_t process_pending(void)
+{
+    return __atomic_load_n(&current()->pending, __ATOMIC_ACQUIRE) | __atomic_load_n(&me()->pending, __ATOMIC_ACQUIRE);
 }
 
 int64_t process_sigwait(uint64_t set, uint64_t ns)

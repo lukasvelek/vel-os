@@ -59,7 +59,8 @@ struct vnode_ops {
     int (*truncate)(struct vnode *node, uint64_t size);
     // child called name[0..len) of dir, with a reference; NULL if there is none
     struct vnode *(*lookup)(struct vnode *dir, const char *name, size_t len);
-    // fills out with the index-th entry of dir ("." and ".." are not listed); -1 past the last
+    // fills out with the index-th entry of dir ("." and ".." are not listed); -1 past the last, other
+    // negative numbers are errors
     int (*readdir)(struct vnode *dir, uint64_t index, struct vfs_dirent *out);
     // makes an empty file or directory (type) called name[0..len) in dir, with permission bits
     // mode and owner uid:gid (a filesystem without owners ignores them); *out gets it with a
@@ -141,6 +142,8 @@ size_t vfs_format_mounts(char *buf, size_t size); // /proc/mounts' lines into bu
 int vfs_mount_dev(const char *source, const char *path);
 int vfs_umount(const char *path);
 int vfs_bind(const char *source, const char *path); // path shows source (M60a); both directories, or neither
+int vfs_mount_fuse(struct vnode *fs, const char *path, const char *type); // fuse.c's; type is kept, not copied
+bool vfs_mount_mine(const char *path); // the current user mounted a FUSE filesystem there
 int vfs_overlay(char *layers, const char *path, bool rdonly); // "top:...:base", cut up here (fs/overlay.h)
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
 
