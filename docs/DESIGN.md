@@ -493,7 +493,12 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   offset. Renaming over a file puts the new one into the name's entry in one write, so a power cut leaves the old file or
   the new one (`vupdate` replaces the kernel so). FAT12/16 are not supported. The FSInfo free count is set to unknown on mount.
 - **Locking.** Each mounted filesystem has one sleeping mutex (`struct mutex`, `core/sched.h`),
-  held across its disk I/O.
+  held across its disk I/O. A waiter first spins, for 100 µs at most, while the holder is on a cpu, and an unlock wakes
+  one waiter. *Measured* (4 cpus in QEMU without KVM, four processes at once, operations a second before → after that and
+  the page cache's own lock for lookups): page faults on a cached file 259 → 1131, create and delete on tmpfs 2189 → 4016,
+  open and read 3166 → 4405, create and delete on ext2 726 → 794. The kernel heap's lock cost 3 % of one cpu at most.
+  What is left: one process alone still opens files faster (12000) than four together, since each filesystem has one lock;
+  and four forking processes wait for `vmm_lock`, held while a fork copies its page tables (1.7 of 4 cpus).
 - **Shutdown.** No write-back cache, so nothing to `sync`: `vfs_unmount_all()` (power off,
   reboot, and the end of `make test`) marks ext2 clean (`s_state`) and clears the FAT dirty bit.
 - **Testing.** `make test` boots a fresh `build/test.img`; `user/test.c` creates, writes,
@@ -2256,9 +2261,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/ext2.c:194` | the journal holds one transaction at a time, checkpointed at once with the filesystem locked: three waits for the disk; let it hold several if those pauses show |
 | `kernel/fs/tmpfs.c:39` | one lock for every tmpfs, held while copying to or from the caller: a write from a mapping of a not-yet-touched tmpfs file would wait for itself. Copy through a kernel buffer when a program does that |
 | `kernel/fs/ext2.c:434` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
-| `kernel/fs/ext2.c:2118` | devices and fifos are listed but can't be opened; add them when a program needs one |
-| `kernel/fs/ext2.c:2138` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
-| `kernel/fs/ext2.c:2875` | leaks the half-made fs; only a broken disk gets here |
+| `kernel/fs/ext2.c:2119` | devices and fifos are listed but can't be opened; add them when a program needs one |
+| `kernel/fs/ext2.c:2139` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
+| `kernel/fs/ext2.c:2876` | leaks the half-made fs; only a broken disk gets here |
 | `kernel/fs/ext2.c:1151` | ext4: writing into a preallocated (unwritten) extent zeroes all of it (up to 128 MiB) instead of splitting it |
 | `kernel/fs/ext2.c:1198` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
 | `kernel/fs/exfat.c:1001` | exFAT: the allocation bitmap must be one run of clusters (mkfs.exfat and Windows make it so) |
@@ -2275,8 +2280,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/net/nat.h:10` | NAT has no fragments and passes no ICMP errors on |
 | `kernel/mm/swap.c:44` | what is in the compressed pool stays until somebody wants it, so once it is full new pages go to the disk though older ones lie idle |
 | `kernel/core/kcov.c:11` | coverage of one thread at a time |
-| `kernel/fs/pcache.c:26` | one lock for every file's page cache (not held while a page is read in), so lookups in different files contend for it; give each vnode a lock if that shows |
-| `kernel/fs/pcache.c:194` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
+| `kernel/fs/pcache.c:28` | one spinlock for finding a cached page of any file (one mutex for everything else, not held while a page is read in); give each vnode its own if it shows in a measurement |
+| `kernel/fs/pcache.c:203` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
 | `kernel/fs/procfs.c:197` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
 | `kernel/fs/procfs.c:337` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
 | `kernel/fs/rlock.c:25` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |

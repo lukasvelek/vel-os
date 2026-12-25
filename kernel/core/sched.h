@@ -116,14 +116,16 @@ void wake_key(struct waitq *wq, uint64_t key);
 void thread_wake(struct thread *t);
 
 // A lock that sleeps instead of spinning, for state guarded across disk I/O (filesystems).
-// Not taken in IRQ handlers; not recursive.
+// Not taken in IRQ handlers; not recursive. While the holder is on a cpu, a waiter spins a little first: most holds are
+// shorter than going to sleep and being woken.
 struct mutex {
     spinlock_t lock;
     struct waitq wq;
     bool held;
+    struct thread *owner; // the holder
 };
 
-#define MUTEX_INIT { SPINLOCK_INIT, WAITQ_INIT, false }
+#define MUTEX_INIT { SPINLOCK_INIT, WAITQ_INIT, false, NULL }
 
 void mutex_lock(struct mutex *m);
 void mutex_unlock(struct mutex *m);
