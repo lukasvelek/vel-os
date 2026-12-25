@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs QEMU with its serial line here and types on it. usage: serial-expect.py LOG SECONDS EXPECT SEND [EXPECT SEND ...] -- qemu ...
-Each EXPECT (plain text) is waited for in what came after the last one, then SEND and Enter are typed; SEND "-": only wait.
+Each EXPECT (plain text) is waited for in what came after the last one, then SEND and Enter are typed; SEND "-": only wait; ".": that was all, stop the machine.
 Exit status 1 if one did not come in time, or the kernel panicked or an installation failed before it. The machine goes on until it ends by itself, at most SECONDS in all."""
 import os, subprocess, sys, threading, time
 
@@ -28,6 +28,9 @@ for expect, send in zip(steps[::2], steps[1::2]):
         ok = False
         break
     at = i + len(expect)
+    if send == ".":
+        p.terminate()
+        break
     if send != "-":
         time.sleep(0.5)  # whoever asked is reading now
         p.stdin.write(send.encode() + b"\n")

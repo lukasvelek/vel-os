@@ -528,6 +528,33 @@ static void test_fs_ops(const char *dir, const char *fs)
     check(open(path2, O_WRONLY | O_CREAT, 0644) == -1 && errno == ENOENT
           && mkdir(path2, 0755) == -1 && errno == ENOENT, what);
 
+    // renames
+    {
+        char other[128];
+        snprintf(path, sizeof(path), "%s/velos-old name", dir);
+        snprintf(path2, sizeof(path2), "%s/velos-new name", dir);
+        snprintf(other, sizeof(other), "%s/velos-ren", dir);
+        snprintf(what, sizeof(what), "%s: rename gives a file a new name", fs);
+        check(write_file(path, "new") == 0 && rename(path, path2) == 0 && access(path, F_OK) == -1
+              && read_file(path2, buf, sizeof(buf)) == 3 && strcmp(buf, "new") == 0, what);
+        write_file(path, "newer!");
+        int was = open(path2, O_RDONLY), is = open(path, O_RDWR);
+        snprintf(what, sizeof(what), "%s: rename over a file replaces it; who had either open keeps it", fs);
+        check(rename(path, path2) == 0 && access(path, F_OK) == -1 && read_file(path2, buf, sizeof(buf)) == 6 && strcmp(buf, "newer!") == 0
+              && read(was, buf, 9) == 3 && memcmp(buf, "new", 3) == 0 && lseek(is, 0, SEEK_END) == 6 && write(is, "!", 1) == 1
+              && read_file(path2, buf, sizeof(buf)) == 7 && strcmp(buf, "newer!!") == 0, what);
+        close(was);
+        close(is);
+        snprintf(buf, sizeof(buf), "%s/sub", other);
+        mkdir(other, 0755);
+        mkdir(path, 0755);
+        snprintf(what, sizeof(what), "%s: rename moves a directory, not over a full one or a file", fs);
+        bool moved = rename(path, buf) == 0 && stat(buf, &st) == 0 && S_ISDIR(st.st_mode) && access(path, F_OK) == -1;
+        mkdir(path, 0755);
+        check(moved && rename(path, other) == -1 && errno == ENOTEMPTY && rename(path, path2) == -1 && errno == ENOTDIR
+              && rename(path2, path) == -1 && errno == EISDIR && rename(path, buf) == 0 && rmdir(buf) == 0 && rmdir(other) == 0 && unlink(path2) == 0, what);
+    }
+
     // enough entries that the directory needs more than one block (ext2) or cluster (FAT)
     snprintf(path, sizeof(path), "%s/velos-many", dir);
     mkdir(path, 0755);
@@ -4098,6 +4125,13 @@ static void test_net(void)
     char *fetch[] = { "/bin/fetch", "http://10.0.2.100/", NULL };
     status = run_capture(fetch, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "hello from the host\n") == 0, "fetch gets a page over HTTP");
+    char *moved[] = { "/bin/fetch", "http://10.0.2.100/moved", NULL };
+    status = run_capture(moved, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "hello from the host\n") == 0, "fetch follows a redirect");
+    char *loop[] = { "/bin/fetch", "http://10.0.2.100/loop", NULL };
+    check(exited_with(run_capture(loop, out, sizeof(out)), 1), "fetch gives up on redirects without end");
+    char *cut[] = { "/bin/fetch", "http://10.0.2.100/short", NULL };
+    check(exited_with(run_capture(cut, out, sizeof(out)), 1), "fetch fails when the server sends less than it promised");
 }
 
 // ---- system services (M26f) ----
@@ -4207,6 +4241,9 @@ static void test_services(void)
     setenv("FETCH_CA", "/etc/ssl/test-ca.pem", 1);
     status = run_capture(https, out, sizeof(out));
     check(exited_with(status, 0) && strstr(out, "hello over TLS") != NULL, "fetch https verifies the chain and the IP name, and gets the page");
+    char *down[] = { "/bin/fetch", "https://10.0.2.100/down", NULL };
+    status = run_capture(down, out, sizeof(out));
+    check(exited_with(status, 1) && strstr(out, "hello") == NULL, "fetch refuses a redirect from https to http");
     unsetenv("FETCH_CA");
     char *date[] = { "/bin/date", NULL };
     status = run_capture(date, out, sizeof(out));
@@ -4614,11 +4651,33 @@ static void test_vpkg(void)
           && strcmp(data, "deplib\n") == 0 && access("/var/lib/vpkg/deplib/journal", F_OK) != 0,
           "vpkg: an install cut short is finished by the next one (its journal)");
     check(exited_with(vpkg("remove", "deplib", out, sizeof(out)), 0) && stat("/usr/share/deplib", &st) == -1, "vpkg: and removed again");
+    check(exited_with(vpkg("install", "kinds", out, sizeof(out)), 0) && stat("/usr/sbin/kinds", &st) == 0 && (st.st_mode & 07777) == 0755
+          && read_file("/usr/share/kinds/a", data, sizeof(data)) == 4 && read_file("/usr/share/kinds/b", data, sizeof(data)) == 4
+          && stat("/var/cache/kinds", &st) == 0 && S_ISDIR(st.st_mode) && exited_with(vpkg("remove", "kinds", out, sizeof(out)), 0)
+          && stat("/usr/share/kinds", &st) == -1, "vpkg: a package with a program in /usr/sbin, a file with two names and an empty folder");
+    rmdir("/var/cache/kinds");
 
     read_file("/etc/motd", motd, sizeof(motd));
     check(exited_with(vpkg("install", "clash", out, sizeof(out)), 1) && read_file("/etc/motd", motd_after, sizeof(motd_after)) > 0
           && strcmp(motd, motd_after) == 0, "vpkg install refuses to overwrite a file of the system");
 
+    // another root (vinstall's new disk), a set of packages, and what they would download
+    char *rm[] = { "/usr/bin/rm", "-rf", "/tmp/vroot", NULL }, *plan[] = { "/bin/vpkg", "--root", "/tmp/vroot", "plan", "@some", NULL };
+    char *into[] = { "/bin/vpkg", "--root", "/tmp/vroot", "install", "@some", NULL }, *from[] = { "/bin/vpkg", "--root", "/tmp/vroot", "remove", "deptest", "deplib", NULL };
+    char *odd[] = { "/bin/vpkg", "--root", "/tmp/vroot", "install", "@../some", NULL };
+    run_capture(rm, out, sizeof(out));
+    mkdir("/tmp/vroot", 0755), mkdir("/tmp/vroot/usr", 0755), mkdir("/tmp/vroot/usr/share", 0755), mkdir("/tmp/vroot/usr/share/vpkg", 0755);
+    write_file("/tmp/vroot/usr/share/vpkg/some", "deptest\n");
+    check(exited_with(run_capture(plan, out, sizeof(out)), 0) && strstr(out, "to install: 2 packages, 1 MB") != NULL && access("/tmp/vroot/usr/share/deptest", F_OK) != 0,
+          "vpkg --root plan: a set's packages and what they need, and nothing installed");
+    check(exited_with(run_capture(into, out, sizeof(out)), 0) && read_file("/tmp/vroot/usr/share/deplib/data", data, sizeof(data)) > 0 && strcmp(data, "deplib\n") == 0
+          && access("/tmp/vroot/var/lib/vpkg/deptest/files", F_OK) == 0 && access("/usr/share/deplib", F_OK) != 0 && access("/var/lib/vpkg/deptest", F_OK) != 0,
+          "vpkg --root installs into that system and leaves the running one alone");
+    check(exited_with(run_capture(plan, out, sizeof(out)), 0) && strstr(out, "to install: 0 packages, 0 MB") != NULL, "vpkg --root knows what that system has");
+    check(exited_with(run_capture(odd, out, sizeof(out)), 1), "vpkg: a set's name can't lead elsewhere");
+    check(exited_with(run_capture(from, out, sizeof(out)), 0) && access("/tmp/vroot/usr/share/deplib", F_OK) != 0 && access("/tmp/vroot/usr/share/vpkg/some", F_OK) == 0,
+          "vpkg --root removes there too");
+    run_capture(rm, out, sizeof(out));
     use_repo("bad-pkg");
     check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib", &st) == -1,
           "vpkg refuses a package changed on the server");
@@ -4626,6 +4685,50 @@ static void test_vpkg(void)
     check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && stat("/usr/share/deplib", &st) == -1,
           "vpkg refuses an index changed on the server");
     write_file("/etc/vpkg.conf", conf);
+}
+
+// the package base, the system itself: a made-up one (tools/test-repo.sh) over a record that owns two files of the test's
+static void test_vpkg_base(void)
+{
+    char out[4096], conf[256], version[32] = "", text[32] = "";
+    struct stat st;
+    read_file("/etc/vpkg.conf", conf, sizeof(conf));
+    read_file("/boot/boot/version", version, sizeof(version));
+    check(exited_with(vpkg("list", NULL, out, sizeof(out)), 0) && strstr(out, "base ") != NULL && atoi(strstr(out, "base ") + 5) == atoi(version),
+          "vpkg: the system is the package base, of the kernel's version");
+    check(exited_with(vpkg("remove", "base", out, sizeof(out)), 1) && access("/bin/sh", F_OK) == 0, "vpkg refuses to remove base");
+
+    check(rename("/var/lib/vpkg/base", "/var/lib/vpkg/.base-real") == 0, "vpkg base: the real record is put aside");
+    mkdir("/var/lib/vpkg/base", 0755);
+    mkdir("/usr/share/basetest", 0755);
+    write_file("/usr/share/basetest/old", "old\n");
+    write_file("/bin/basetest", "old\n");
+    write_file("/var/lib/vpkg/base/PKGINFO", "name = base\nversion = 1\n");
+    write_file("/var/lib/vpkg/base/files", "/bin/basetest\n/usr/share/basetest/old\n");
+    use_repo("base");
+    check(exited_with(vpkg("install", "deplib", out, sizeof(out)), 1) && access("/usr/share/deplib", F_OK) != 0
+          && access("/usr/share/basetest/new", F_OK) != 0, "vpkg refuses a base newer than the kernel, and what was built with it");
+    write_file("/boot/boot/version", "1000000\n");
+    write_file("/boot/boot/trying", "0\n");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 1) && access("/usr/share/basetest/new", F_OK) != 0,
+          "vpkg refuses a base whose kernel is still on trial");
+    unlink("/boot/boot/trying");
+    int status = vpkg("install", "deplib", out, sizeof(out));
+    char *base = strstr(out, "installed base 1000000\n"), *dep = strstr(out, "installed deplib ");
+    check(exited_with(status, 0) && base != NULL && dep != NULL && base < dep && strstr(out, "restart") != NULL, "vpkg installs the new base before the package");
+    read_file("/bin/basetest", text, sizeof(text));
+    check(strcmp(text, "new\n") == 0 && stat("/bin/basetest", &st) == 0 && (st.st_mode & 07777) == 04755 && st.st_uid == 0
+          && access("/usr/share/basetest/new", F_OK) == 0 && access("/usr/share/basetest/old", F_OK) != 0,
+          "vpkg base: files are renewed, setuid ones stay so, and those that went are gone");
+    write_file("/var/lib/vpkg/base/PKGINFO", "name = base\nversion = 1000001\n");
+    check(exited_with(vpkg("update", NULL, out, sizeof(out)), 0) && strstr(out, "installed base") == NULL, "vpkg never goes back to an older base");
+
+    vpkg("remove", "deplib", out, sizeof(out));
+    write_file("/boot/boot/version", version);
+    write_file("/etc/vpkg.conf", conf);
+    unlink("/bin/basetest"), unlink("/usr/share/basetest/new"), rmdir("/usr/share/basetest");
+    unlink("/var/lib/vpkg/base/PKGINFO"), unlink("/var/lib/vpkg/base/files"), rmdir("/var/lib/vpkg/base");
+    check(rename("/var/lib/vpkg/.base-real", "/var/lib/vpkg/base") == 0, "vpkg base: the real record is back");
 }
 
 // M36b: vupdate fetch downloads the update the repository's signed manifest names, and checks it before it writes
@@ -5860,6 +5963,12 @@ static bool from_outside(int port, int server, bool udp)
     inet_pton(AF_INET, "10.0.2.2", &a.sin_addr);
     int c = socket(AF_INET, udp ? SOCK_DGRAM : SOCK_STREAM, 0);
     struct pollfd p = { .fd = server, .events = POLLIN };
+    // QEMU goes on trying those the firewall refused before: one that came while it was open is not this one
+    while (poll(&p, 1, 0) == 1)
+        if (udp)
+            recv(server, (char[4]){ 0 }, 4, 0);
+        else
+            close(accept(server, NULL, NULL));
     bool came = connect(c, (struct sockaddr *)&a, sizeof(a)) == 0 && (!udp || send(c, "x", 1, 0) == 1) && poll(&p, 1, 3000) == 1;
     char b[4];
     if (came && udp)
@@ -5904,6 +6013,7 @@ static void test_firewall(void)
     check(port > 0 && strstr(status, " 10.0.2.") != NULL, "the network is up behind the firewall");
     struct sockaddr_in any = { .sin_family = AF_INET, .sin_port = htons(7000) };
     int t = socket(AF_INET, SOCK_STREAM, 0), u = socket(AF_INET, SOCK_DGRAM, 0);
+    setsockopt(t, SOL_SOCKET, SO_REUSEADDR, &(int){ 1 }, sizeof(int)); // make test ONLY= runs this twice in a row
     check(bind(t, (struct sockaddr *)&any, sizeof(any)) == 0 && listen(t, 4) == 0 && bind(u, (struct sockaddr *)&any, sizeof(any)) == 0, "a server on port 7000");
     check(!from_outside(port, t, false) && !from_outside(port, u, true), "nobody outside reaches a port that isn't open");
     char *ports[] = { "/bin/vfw", "ports", NULL };
@@ -6135,9 +6245,41 @@ static void test_efi(void)
     check(exited_with(status, 0), "efi: only root reads or writes them");
 }
 
+// the root shell behind a window (admin.h), as vauth starts it: what is written to its socket runs, and the answer comes back
+static bool helper_answers(const char *program)
+{
+    struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/tmp/admin-test" };
+    char out[64] = "";
+    unlink(a.sun_path);
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(s, 1) < 0)
+        return false;
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execl(program, program, "--helper", a.sun_path, (char *)NULL);
+        _exit(127);
+    }
+    struct pollfd p = { .fd = s, .events = POLLIN };
+    int fd = poll(&p, 1, 20000) == 1 ? accept(s, NULL, NULL) : -1;
+    if (fd >= 0)
+    {
+        write(fd, "echo $((40 + 2)); exit\n", 23);
+        for (ssize_t n, at = 0; at < (ssize_t)sizeof(out) - 1 && (n = read(fd, out + at, sizeof(out) - 1 - (size_t)at)) > 0;)
+            at += n;
+        close(fd);
+    }
+    close(s);
+    unlink(a.sun_path);
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return strcmp(out, "42\n") == 0;
+}
+
 // M59a, M61a: Disk utility and the Installer, and what they get from vpart
 static void test_disk_apps(void)
 {
+    check(helper_answers("/bin/installer") && helper_answers("/bin/disks"), "Installer, Disk utility: the root shell behind the window answers");
     char out[4096];
     char *disks[] = { "/bin/wm", "/bin/disks", "--selftest", NULL }, *inst[] = { "/bin/wm", "/bin/installer", "--selftest", NULL };
     int status = run_capture(disks, out, sizeof(out));
@@ -8767,6 +8909,7 @@ int main(int argc, char **argv)
     GROUP(test_shell);
     GROUP(test_ports);
     GROUP(test_vpkg);
+    GROUP(test_vpkg_base);
     GROUP(test_vupdate_fetch);
     GROUP(test_print);
     GROUP(test_key_revocation);

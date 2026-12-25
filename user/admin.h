@@ -180,6 +180,6 @@ static void admin_helper(int argc, char **argv)
     close(fd);
     umask(022);
     setenv("PATH", "/bin:/usr/bin", 1);
-    execl("/usr/bin/dash", "dash", (char *)NULL);
+    execl("/bin/dash", "dash", (char *)NULL);
     exit(127);
 }

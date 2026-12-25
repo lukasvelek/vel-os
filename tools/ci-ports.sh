@@ -1,5 +1,5 @@
 #!/bin/sh
-# The ports in CI (M48): build/ports comes from a cache, and a checkout gives every file today's date, which would rebuild
+# The ports in the CI of their own repository (ports/.github/workflows, M48): build/ports comes from a cache, and a checkout gives every file today's date, which would rebuild
 # all of them. So each port is known by a hash of its recipe and the build scripts: the files of unchanged ones get an old date.
 # The stamps keep theirs, so a port rebuilt in one job is newer in the next one, which then rebuilds those built on it.
 # A run that ends early leaves what it finished (and LLVM's and Qt's half-done build folders) for the next one.
@@ -21,7 +21,7 @@ esac
 # VEL OS's own headers that a port is rebuilt for (the Makefile's rules for sdl2 and qt)
 headers_of() { case $1 in sdl2) echo user/wm.h user/egl_window.h ;; qt) echo user/vui/reader.h user/vui/settings.h user/vui/theme.h user/wm.h ;; esac; }
 # shellcheck disable=SC2046
-hash_of() { { echo "$common"; git ls-files -s "ports/$1" $(headers_of "$1"); } | sha256sum | cut -d' ' -f1; }
+hash_of() { { echo "$common"; git -C ports ls-files -s "$1"; for h in $(headers_of "$1"); do git ls-files -s "$h"; done; } | sha256sum | cut -d' ' -f1; }
 for p in $ports; do
 	d=build/ports/$p
 	[ -d "$d" ] || continue

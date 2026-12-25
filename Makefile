@@ -245,6 +245,12 @@ PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker
 # built only when asked for (make test-rust, test-swift, test-gpu; make repo RUST=1 MESA=1): they take long, or are too big for the image
 EXTRA_PORTS := rust swift mesa
 REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa)
+$(if $(wildcard ports/*/recipe),,$(error ports/ is empty: git submodule update --init))
+# PREBUILT=release: the packages that the ports' own CI built from the very commit of ports/ that is here
+ifeq ($(PREBUILT),release)
+override PREBUILT := $(shell git -C ports remote get-url origin | sed 's|^git@github.com:|https://github.com/|; s|\.git$$||')/releases/download/build-$(shell git -C ports rev-parse HEAD)
+export PREBUILT_KEY := $(shell cat ports/key.pub)
+endif
 PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
@@ -259,7 +265,7 @@ PORT_PATH := $(shell printf %s "$$PATH" | tr : '\n' | grep -v '^/mnt/[a-z]/' | p
 $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) PKG_CONFIG_LIBDIR=/nonexistent PATH='$(PORT_PATH)' $(PORT_ENV) \
-		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root)
+		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),$(if $(PREBUILT),PREBUILT='$(PREBUILT)' PREBUILT_KEY='$(PREBUILT_KEY)' VELOS_ARCH=$(ARCH) sh tools/prebuilt.sh $* $(B)/ports/$*/root $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root))
 	touch $@
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
@@ -312,10 +318,12 @@ VPKG_KEY ?= $(B)/vpkg.key
 VPKG_ROOT_KEY ?= $(B)/vpkg-root.key
 VUPDATE_SIGN_KEY ?= $(B)/vupdate.key
 VPKG_REPO ?= http://10.0.2.100/repo
+# what the kernel and the package "base" are called: a release's are the same number
+OS_VERSION ?= $(shell git rev-list --count HEAD 2> /dev/null || echo 0)
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
-$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh
-	sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
+$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
+	VELOS_ARCH=$(ARCH) sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
 
 $(VPKG_KEY) $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY):
 	@mkdir -p $(dir $@)
@@ -332,9 +340,16 @@ $(B)/vpkg.pub: $(VPKG_KEY)
 	openssl pkey -in $< -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > $@
 
 .PHONY: repo
-repo: $(PACKAGES) $(REPO_EXTRA:%=$(B)/ports/%/pkg/.PKGINFO) $(VPKG_KEY) $(B)/vpkg-keys/keys $(B)/kernel.elf
-	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(patsubst %,$(B)/ports/%/pkg,$(PORTS) $(REPO_EXTRA))
-	sh tools/update.sh $(VUPDATE_SIGN_KEY) $(B)/repo/update $(B)/kernel.elf $$(git rev-list --count HEAD) $(B)/vpkg-keys
+repo: $(PACKAGES) $(REPO_EXTRA:%=$(B)/ports/%/pkg/.PKGINFO) $(VPKG_KEY) $(B)/vpkg-keys/keys $(B)/kernel.elf $(B)/vel-os.img
+	sh tools/base.sh pack $(B)/root $(B)/base $(SETUID)
+	sh tools/repo.sh $(VPKG_KEY) $(B)/repo $(B)/base $(patsubst %,$(B)/ports/%/pkg,$(PORTS) $(REPO_EXTRA))
+	sh tools/update.sh $(VUPDATE_SIGN_KEY) $(B)/repo/update $(B)/kernel.elf $(OS_VERSION) $(B)/vpkg-keys
+
+# the ports' packages alone, for PREBUILT= (the CI of ports/ publishes them; PORTS_KEY is its own key)
+PORTS_KEY ?= $(VPKG_KEY)
+.PHONY: ports-repo
+ports-repo: $(PACKAGES) $(PORTS_KEY)
+	sh tools/repo.sh $(PORTS_KEY) $(B)/ports-repo $(PORTS:%=$(B)/ports/%/pkg)
 
 .SECONDARY: # keep the user .o files make sees as intermediate
 .DELETE_ON_ERROR: # a half-built disk image must not look up to date
@@ -351,14 +366,15 @@ $(LIMINE)/limine:
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
 EFI_NAME := $(if $(filter x86_64,$(ARCH)),BOOTX64.EFI,BOOTAA64.EFI)
-ROOT_MB := 1024
+ROOT_MB := 1536
 IMG_DEPS := $(B)/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(BUNDLES) $(PORT_STAMPS) $(PACKAGES) $(B)/vpkg.pub $(B)/vpkg.root $(B)/vpkg-keys/keys $(SHARED_LIBS) \
 	$(ROOT_FILES) $(LIMINE)/limine $(B)/vboot.efi
 
 # Owners and modes in the root filesystem. mkfs.ext2 -d copies the build machine's (on WSL's
 # /mnt/c: the build user's, 0777), so debugfs sets them afterwards: root owns everything,
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
-PERMS := 'sif /tmp mode 041777' 'sif /var/tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' 'sif /bin/sudo mode 0104755' 'sif /bin/passwd mode 0104755' 'sif /bin/lock mode 0104755' 'sif /bin/vauth mode 0104755' 'sif /bin/ping mode 0104755' 'sif /bin/netconf mode 0104755' \
+SETUID := /bin/sudo /bin/passwd /bin/lock /bin/vauth /bin/ping /bin/netconf
+PERMS := 'sif /tmp mode 041777' 'sif /var/tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' $(SETUID:%='sif % mode 0104755') \
 	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
 # $(1): the ext2 image made from build/root
 define set_perms
@@ -397,6 +413,8 @@ define build_img
 	cp $(B)/vpkg-keys/keys $(B)/root/etc/vpkg.keys
 	cp $(B)/vpkg-keys/keys.sig $(B)/root/etc/vpkg.keys.sig
 	echo "repo = $(VPKG_REPO)" > $(B)/root/etc/vpkg.conf
+	printf '%s\n' $(PORTS) > $(B)/root/usr/share/vpkg/all # vpkg install @all; @desktop is root/usr/share/vpkg/desktop
+	sh tools/base.sh record $(B)/root $(OS_VERSION)
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp
 	mkfs.fat -F 32 -n VELOS-ESP $@.esp > /dev/null
@@ -406,6 +424,7 @@ define build_img
 	mcopy -i $@.esp $(LIMINE)/limine-bios.sys ::/boot/limine/
 	mcopy -i $@.esp $(B)/kernel.elf ::/boot/kernel
 	mcopy -i $@.esp $(1) ::/boot/limine/limine.conf
+	echo $(OS_VERSION) | mcopy -i $@.esp - ::/boot/version # vupdate and vpkg compare it
 	truncate -s $(ROOT_MB)M $@.root
 	mkfs.ext2 -q -F -b 4096 -j -L velos-root -O ^dir_index -E root_owner=0:0 -d $(B)/root $@.root
 	$(call set_perms,$@.root)
@@ -529,7 +548,7 @@ test: $(B)/test.img $(B)/overflow-limine.conf $(DISKS)
 	@python3 tools/check-pdf.py $(B)/printer/*.pdf
 	@for f in $(B)/virtio-snd.wav $(B)/hda.wav; do \
 		[ -n "$$(tail -c +45 $$f | tr -d '\000' | head -c 1)" ] || { echo "make test: $$f is silent"; exit 1; }; done
-	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
+	@sh tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB)
 	@$(MAKE) --no-print-directory test-aarch64-if-there
 	@mcopy -o -i $<@@1048576 $(B)/overflow-limine.conf ::/boot/limine/limine.conf
 	@grep -a 'kaslr:' $(B)/serial.log > $(B)/kaslr-first.log
@@ -555,7 +574,7 @@ selfhost-test: $(B)/selfhost.img $(B)/test-limine.conf $(DISKS)
 	@rm -f $(B)/serial.log $(QMP_SOCK)
 	@python3 tools/test-host.py $(B)/serial.log $(QMP_SOCK) > $(B)/test-host.log 2>&1 &
 	$(call run_headless,2100,make selfhost-test (the tests),,$(TEST_QMP) $(TEST_FS))
-	@tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
+	@sh tools/check-disk.sh $< $(ESP_MB) $(ROOT_MB) && echo "make selfhost-test: passed"
 
 clean:
 	rm -rf build
@@ -576,9 +595,12 @@ test-rollback: $(B)/vel-os.img $(B)/kernel-crash-early.elf $(B)/kernel-crash-ini
 	sh tools/rollback-test.sh $(B)/vel-os.img $(B)/kernel.elf $(B)/kernel-crash-init.elf $(OVMF) set $(LIMINE)
 
 # M61a: the live system and installer. ANSWERS=file: installs with no questions (tools/iso.sh)
-.PHONY: iso test-install
+.PHONY: iso iso-net test-install test-install-net
 iso: $(B)/vel-os.img
 	sh tools/iso.sh $(B)/vel-os.img $(LIMINE) $(B)/vel-os.iso $(ANSWERS)
+# the small one: it downloads the rest from VPKG_REPO, which must be this very build's (make repo)
+iso-net: $(B)/vel-os.img
+	NET=1 sh tools/iso.sh $(B)/vel-os.img $(LIMINE) $(B)/vel-os-net.iso $(ANSWERS)
 
 .PHONY: test-headless
 test-headless: $(B)/vel-os.img
@@ -610,6 +632,9 @@ test-vnc: $(B)/vel-os.img
 
 test-install: $(B)/vel-os.img
 	sh tools/install-test.sh $(B)/vel-os.img /usr/share/OVMF $(LIMINE)
+
+test-install-net: repo # from the small ISO, the packages from build/repo
+	sh tools/install-test.sh $(B)/vel-os.img /usr/share/OVMF $(LIMINE) net
 
 # M45c: the power goes in the middle of a write loop; the next boot replays the root's journal and mounts it
 # cleanly, and Linux's e2fsck finds nothing (tools/powercut-test.sh)

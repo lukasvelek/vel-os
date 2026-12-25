@@ -33,7 +33,8 @@ kernel/
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
   fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
   net/                    lwIP's port, the network cards as netifs, sockets
-ports/<name>/             one build recipe per ported program plus its VEL OS glue (sources are fetched into build/ports)
+ports/<name>/             one build recipe per ported program plus its VEL OS glue (sources are fetched into build/ports);
+                          a submodule, the repository vel-os-ports
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
                           mlibc/ holds the VEL OS sysdeps, monocypher/ vendored Monocypher (for vpkg)
 root/                     files copied as is into the ext2 root filesystem
@@ -117,7 +118,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M30b | Done | Syscalls for big programs | `poll` with real readiness for pipes, sockets and ptys and no 64-fd limit, then `epoll` and `eventfd`; `socketpair`; `setsockopt`/`getsockopt` (`SO_ERROR`, `TCP_NODELAY`, `SO_REUSEADDR`), `accept4` flags (shortcut `sysdeps.cpp:603`); several 4 GiB `PROT_NONE` reservations committed later, fast RW/RX `mprotect`, `madvise(DONTNEED/FREE)`; `sigaltstack`, `sched_yield`, `gettid`, `uname`, `getrlimit`/`setrlimit`, `getrusage`, `fsync`, `flock`, `statfs`, `ioctl(FIONREAD)`, `readlink("/proc/self/exe")`; QEMU with 4 GB of RAM | A test using `epoll`, `eventfd`, `socketpair` and three 4 GiB reservations passes in `make test`; an idle `epoll` loop uses no CPU. Needed by the Chromium (M34b), Python and SSH ports |
 | M31a | Done | TLS & HTTPS | mbedTLS port; `fetch https://` (port 443); CA bundle at `/etc/ssl/certs/ca-certificates.crt` shipped in the image and refreshed by a vpkg package; the right clock for certificate dates (RTC, M26f's SNTP); libcurl on top of mbedTLS, and `git` rebuilt with it (today `NO_CURL`/`NO_OPENSSL`); `vpkg` may use an `https://` mirror (the ed25519 signatures stay the trust root) | `fetch https://example.com` prints the page; a wrong host name, an expired certificate and an untrusted root are each refused; `git clone https://…` works |
 | M31b | Done | IPv6 & SSH | lwIP IPv6 (SLAAC and router advertisements, DNS AAAA in `getaddrinfo`); port Dropbear (small) or OpenSSH, server and client: hashed passwords (M26f) and keys in `~/.ssh`, ptys (M26d), `getrandom` (M30a) | `ssh` from the host into QEMU gives a shell where Ctrl-C works, `scp` copies a file, and `fetch` reaches an IPv6 address |
-| M30c | Left | Carried over from M30/M31 | What M30a, M30b, M31a and M31b did not do, none of it needed by what ships now, each with the step that needs it. **For V8/Chromium (M34b-0):** several 4 GiB `PROT_NONE` reservations committed later and fast RW/RX `mprotect`, `sigaltstack`, `statfs`, `readlink("/proc/self/exe")`, `EPOLLET` really edge-triggered (~~`EPOLLONESHOT` one-shot~~), nested epoll, `epoll_pwait`'s signal mask, QEMU with 4 GB. **For htop (M35a):** `statfs`, ~~`<sys/sysmacros.h>`~~, `<syscall.h>`, `<sys/statfs.h>` in the sysroot. **Kernel hardening, measure first:** a panic trace on the framebuffer when there is no serial, splitting `waitq_lock`/`process_lock` (nothing measured with `-smp 8`), ~~a CI workflow (needs the ports built)~~ (M48), a 10-minute fd stress run (50 rounds run now), a test that an idle epoll loop uses no CPU. **TLS:** `git` with https (libcurl exists since the curl port, git is not rebuilt with it), a vpkg package that refreshes the CA bundle, vpkg over https, automatic expired-certificate and wrong-name tests, a read timeout in `fetch`. **SSH:** ~~a login from the host through QEMU port forwarding, an interactive shell with Ctrl-C, `scp`, host-key and `authorized_keys` checks~~ (M55d), a global IPv6 address and AAAA through QEMU, ~~a service that starts `dropbear` at boot~~ (M55d) | Each item is struck when it is done; M30 and M31 are Done without them because what they were for (robust fds, epoll for big programs, HTTPS, IPv6, SSH) works and is tested |
+| M30c | Left | Carried over from M30/M31 | What M30a, M30b, M31a and M31b did not do, none of it needed by what ships now, each with the step that needs it. **For V8/Chromium (M34b-0):** several 4 GiB `PROT_NONE` reservations committed later and fast RW/RX `mprotect`, `sigaltstack`, `statfs`, `readlink("/proc/self/exe")`, `EPOLLET` really edge-triggered (~~`EPOLLONESHOT` one-shot~~), nested epoll, `epoll_pwait`'s signal mask, QEMU with 4 GB. **For htop (M35a):** `statfs`, ~~`<sys/sysmacros.h>`~~, `<syscall.h>`, `<sys/statfs.h>` in the sysroot. **Kernel hardening, measure first:** a panic trace on the framebuffer when there is no serial, splitting `waitq_lock`/`process_lock` (nothing measured with `-smp 8`), ~~a CI workflow (needs the ports built)~~ (M48), a 10-minute fd stress run (50 rounds run now), a test that an idle epoll loop uses no CPU. **TLS:** `git` with https (libcurl exists since the curl port, git is not rebuilt with it), a vpkg package that refreshes the CA bundle, ~~vpkg over https~~ (M48), automatic expired-certificate and wrong-name tests, ~~a read timeout in `fetch`~~. **SSH:** ~~a login from the host through QEMU port forwarding, an interactive shell with Ctrl-C, `scp`, host-key and `authorized_keys` checks~~ (M55d), a global IPv6 address and AAAA through QEMU, ~~a service that starts `dropbear` at boot~~ (M55d) | Each item is struck when it is done; M30 and M31 are Done without them because what they were for (robust fds, epoll for big programs, HTTPS, IPv6, SSH) works and is tested |
 | M32a | Partly done | Sound server | A user-space mixer owning `/dev/dsp` (§11, "Sound mixing"; shortcut `SDL_velosaudio.c:6`): clients over AF_UNIX (M26e), per-client volume and a master volume, an SDL backend and an OSS-style fallback; resampling to the card's rate | *Left:* nobody has listened to the mix (the SDL driver compiles and its test plays through soundd). Two programs (DOOM and a media player) play at once without interleaving; the master volume changes both |
 | M32b | Partly done | Desktop integration | libvui additions: menus, context menus, tabs, scroll areas, tooltips, message boxes and a file open/save dialog; file associations ("open with", a table in `/usr/share`); drag and drop between windows (new wm requests); rich clipboard (MIME types, images) on M28c's; trash in the file manager; notifications (a wm overlay request); panel applets (volume, network, battery) | *Left:* a battery applet (needs M29's ACPI), no conversion between clipboard types, and a hand test of the Actions menu, drags and the panel volume buttons. Double-clicking a `.png` in the file manager opens the image viewer; an image copied in one app pastes into another; the editor's Save As uses the dialog |
 | M32c | Partly done | Session polish | Settings gain themes (light/dark), a scale factor for HiDPI, wallpaper, time zone, network; a lock screen (the greeter, started after an idle time or on a hotkey); a screenshot tool (PrtSc to PNG); per-user `~/.config`; autostart entries | *Left:* the scale is pixel repeating, and wm itself and SDL apps ignore it; the wallpaper picture is decoded again only when its path changes; a fixed address (Settings, network) is IPv4 only, set through the setuid `netconf` and gone at reboot. Done: themes, wallpaper colour and picture (`~/.config/wallpaper-image`), network page, time zone, lock screen, Print Screen, `~/.config`, autostart. Dark mode and 2x scale apply to every libvui app without a restart; an idle session locks and only the right password unlocks it |
@@ -489,7 +490,8 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   A file unlinked while open is freed at its last reference.
 - **FAT32** (`fs/fat.c`): long file names (UTF-8 in, UCS-2 on disk) and generated `~N` short
   names; names compare case-insensitively. A node is identified by its directory entry's disk
-  offset. FAT12/16 are not supported. The FSInfo free count is set to unknown on mount.
+  offset. Renaming over a file puts the new one into the name's entry in one write, so a power cut leaves the old file or
+  the new one (`vupdate` replaces the kernel so). FAT12/16 are not supported. The FSInfo free count is set to unknown on mount.
 - **Locking.** Each mounted filesystem has one sleeping mutex (`struct mutex`, `core/sched.h`),
   held across its disk I/O.
 - **Shutdown.** No write-back cache, so nothing to `sync`: `vfs_unmount_all()` (power off,
@@ -706,7 +708,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   script) runs `make -f kernel.mk -j4` there and writes `build/kernel.elf` over Limine's
   `/boot/kernel` on the ESP (`/boot/boot/kernel` in VEL OS, which mounts the ESP on `/boot`), so
   the next boot runs the kernel VEL OS built. make's `-j` needs no `pselect` (it is built without:
-  SIGCHLD interrupts its read instead) and no named pipes (`--jobserver-style=pipe`). The root filesystem grew to 1 GiB for it.
+  SIGCHLD interrupts its read instead) and no named pipes (`--jobserver-style=pipe`). The root filesystem grew to 1 GiB for it (1.5 since `base`, M25).
 - **Not done:** threads (`pthread_create` fails; M26b added them), symlinks and hard links (M26c), `setsid`, writable
   shared mappings (M26c), `statvfs`, file mappings that share pages (each `mmap` copies; M26c), message catalogs
   (`catopen` fails), C++ in VEL OS (clang can compile it, but libc++ is not installed there).
@@ -963,13 +965,21 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Format.** `name-version.vpkg` is a gzipped USTAR tar. It starts with `.PKGINFO`, `key = value`
   lines: `name`, `version` (upstream version plus a `-N` package revision), `depends` (one line per
   package, names only, no version ranges) and `desc`; the rest are the files, relative to `/`, owned
-  by root, 0755 under `bin`, `lib`, `usr/bin` and `usr/libexec` and 0644 elsewhere, as in the image.
-  No directories (vpkg makes them) and no install scripts: a port that needs setup ships the result.
+  by root, 0755 under `bin`, `lib`, `usr/bin`, `usr/sbin` and `usr/libexec` and 0644 elsewhere, as in the image.
+  Only empty directories (vpkg makes the others) and no install scripts: a port that needs setup ships the result.
 - **Building.** Each recipe has `version=`, `desc=` and optionally `depends=` (`sdl_mixer` needs
   `sdl2`). After `tools/port.sh` builds a port, `tools/pack.sh` packs its `build/ports/<name>/root`
   into `build/ports/<name>/pkg` (the `.vpkg`, its `.PKGINFO` and its file list), as part of every
   `make`. Packing is a separate step rather than `PKG=1` in `port.sh` (the plan), whose `build()`
-  ports end inside the recipe.
+  ports end inside the recipe. The port's licence texts are in its package too (`tools/licences.sh`).
+- **An image from packages.** `make PREBUILT=ADDRESS` (`tools/prebuilt.sh`) unpacks a port's package from a repository
+  where it would build the port, and the rest of the build does not know the difference: an image without a single port
+  compiled takes half a minute. `build` in `.PKGINFO` is a hash of what the port was built from (`tools/port-id.sh`: the
+  recipe's directory, the build scripts, VEL OS's headers it takes); a package is taken only if that is what is here, and
+  if every port it is built on was taken too, since static libraries end up in it. The others are built, and with them the
+  few ports whose build (not package) they read: LLVM for its libc++, autoconf, m4. The index's signature and the package's
+  SHA-512 are checked as `vpkg` does. A change of mlibc rebuilds no port, taken or built. `PREBUILT=release` is the repository that the ports' own
+  CI made of the commit of `ports/` that is here ("How M48 works").
 - **Repository.** Static files, no server code: the packages, an `index` with one entry per package
   (its `.PKGINFO` plus `size` and `sha512`, entries separated by empty lines) and `index.sig`, the
   index's raw 64-byte ed25519 signature. `make repo` (`tools/repo.sh`) makes it in `build/repo` and
@@ -978,10 +988,10 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   was built with (`/etc/vpkg.pub`, 64 hex digits) and gets `VPKG_REPO` in `/etc/vpkg.conf` (`repo =
   URL`). The default is `http://10.0.2.100/repo`, which QEMU's guestfwd sends to
   `tools/http-test.sh`, which serves `build/repo`: `make repo` then `make run` and `vpkg install`
-  works against the host's own packages. The public repository is CI's job, still to be set up:
-  build every recipe, `make repo VPKG_KEY=<its secret key> VPKG_REPO=<its URL>`, upload `build/repo`.
+  works against the host's own packages. The public one is made with each release and lies on GitHub Pages
+  ("How M48 works"); released systems have its address.
 - **Trust.** `vpkg install` and `vpkg update` fetch `index` and `index.sig` (through `/bin/fetch`,
-  plain HTTP) into `/var/cache/vpkg` and keep the index only if the signature checks against
+  HTTP or HTTPS) into `/var/cache/vpkg` and keep the index only if the signature checks against
   `/etc/vpkg.pub`; there is no fallback to an older index. A downloaded package must have the size
   and SHA-512 the index gives (SHA-512 rather than the plan's SHA-256: Monocypher's ed25519 needs it
   anyway, so there is nothing more to vendor), and its `.PKGINFO` must name the same package and
@@ -991,7 +1001,7 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Installing.** `install` resolves `depends` from the index (depth first, a cycle is an error) and
   installs whatever isn't installed in the index's version, dependencies first; an installed one in
   another version is upgraded. A first pass over the tar checks every name (relative, no `.` or `..`
-  parts, files and directories only, setuid and group or other write bits dropped) and refuses a
+  parts, files and directories only, setuid (but for `base`) and group or other write bits dropped) and refuses a
   file that already exists and isn't this package's own (the base system's or another package's). The
   second writes each file to `<path>.vpkg-new` and renames it into place, so a power cut never leaves a
   half-written binary, then deletes the files an old version had and the new one doesn't. The record
@@ -1002,13 +1012,28 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Base image.** The Makefile copies each port's `.PKGINFO` and file list into the image's
   `/var/lib/vpkg/<name>`, so the image's ports are installed packages that `update` can upgrade and
   `remove` can delete.
+- **The system itself is the package `base`** (`tools/base.sh`): what no port brought, so VEL OS's own programs, libc and
+  `ld.so`, the C headers, the kernel's sources and the CA certificates, 67 MB. The image has its record like any port's;
+  `make repo` packs the files from the image, without debug information. Its version is the commit count, the same number as
+  the kernel's in `update/`, and `/boot/boot/version` says which kernel is installed (the image and the installer write
+  it). Only `base` may bring setuid programs, and it can't be removed. The rest of `/etc` is not in it: that is the user's.
+- **What fits together.** A repository is one release's: its ports were built with its libc, and its programs with its
+  kernel's system calls. So `install` and `update` put a newer `base` before anything else, and refuse to do anything while
+  the kernel is older than that `base` or still on trial (going back to the old kernel must find the old programs). A whole
+  system update is `vupdate fetch`, a restart, and `vupdate fetch` again a minute later, which then runs `vpkg update`;
+  `vupdate check`, the panel and the store say "update available" until both are done. An older `base` is never installed.
+  A package is refused before its first file if the disk has not room for all of it (the image's root is 1.5 GiB for that).
+  *Left:* a system installed before `base` existed has no record of it and must be reinstalled once; and the user is not
+  told that the second step waits, except by the notice.
+- **Sets and other roots.** `vpkg install @NAME` installs the packages that `/usr/share/vpkg/NAME` lists. `vpkg --root DIR` works on
+  the system in DIR with the running one's repository and keys, and refuses a repository with a newer `base`, whose kernel it
+  could not bring. `vpkg plan` says how much an install would download.
 - **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
   Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
   installed apps appear there without extra steps.
 - **Not done:** version ranges and conflicts, install scripts, several repositories, third-party
-  uploads (the repository holds only packages built from this tree), delta updates, HTTPS, key
-  rotation (a new key needs a new image), the CI that builds and hosts the public repository, and a
-  owns).
+  uploads (the repository holds only packages built from this tree), delta updates, and a check that
+  a package suits the system's libc: the public repository is the newest release's, also for older systems.
 - **Testing.** `make test` first runs `tools/test-repo.sh`, which signs three repositories in
   `build/test-repo` with the build's key: `good` (the lua package plus made-up `deptest`, which
   depends on `deplib`, and `clash`, which holds `/etc/motd`), `bad-pkg` (a package changed after
@@ -1475,8 +1500,8 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   `/dev/urandom` (new: `/dev/urandom` and `/dev/random`, both `random_u64`, never blocking). `make test` runs
   `tools/https-test.py` as a TLS server on 10.0.2.100:443 (guestfwd), with a certificate from a committed test CA
   (`tools/tls-test`, trusted only through `$FETCH_CA`) and checks both refusal and success. Not done: libcurl and git
-  with https, a vpkg package that refreshes the bundle, vpkg over https, an automatic check of the expired-certificate
-  and wrong-name refusals (the code paths are mbedTLS's; only the untrusted root is tested), and a read timeout.
+  with https, a vpkg package that refreshes the bundle, an automatic check of the expired-certificate
+  and wrong-name refusals (the code paths are mbedTLS's; only the untrusted root is tested).
 - **M31b, IPv6 and SSH (part).** lwIP runs IPv4 and IPv6 (`lwipopts.h`): each card gets a link-local address and takes
   SLAAC addresses from router advertisements; no MLD, DHCPv6 or forwarding. The syscall socket address is a
   `union sys_sockaddr` (`sockaddr_in` or `sockaddr_in6`, Linux's layouts), so `AF_INET6` works for TCP, UDP and raw
@@ -1565,6 +1590,16 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - **Recovery** is a whole second copy of the live system with its own kernel. The boot menu's "VEL OS recovery" starts it, and
   the Installer there repairs the main system. On it, as on the live system, administrators need no password: whoever sits
   there can change the disk anyway.
+- **From the internet.** `make iso-net` makes `build/vel-os-net.iso`, about 310 MB: the same live system with only the ports that
+  the installer and a rescue need (`keep` in `tools/iso.sh`). The Installer then has a page more: minimal, desktop
+  (`/usr/share/vpkg/desktop`) or everything (`/usr/share/vpkg/all`); an answer file has `packages=`. `vinstall` first asks the
+  repository what that takes (`vpkg --root / plan @desktop`), so without a network, or with another release's repository, it stops
+  before the disk is touched. It copies the small system, installs the boot loader, and has `vpkg --root /run/target install`
+  download the rest onto the disk, checked by its SHA-512 rather than read back. A lost connection is tried again, after the
+  packages that are there; five times in a row without a new one, and the installation ends with the small system, which works,
+  and says which command gets the others. A repository is one release's, so that ISO works until the next release.
+- **A repair keeps packages** that the installing system does not have, so the recovery system of such an installation, which is
+  as small, needs no network. It does not mend them.
 - **OEM mode** makes no account: the first start is the Welcome assistant (M61b).
 - **The firmware's boot menu** gets an entry "VEL OS" through UEFI runtime services: `kernel/drivers/efi.c` calls them in an
   address space of their own, `SYS_EFIVAR` is for root only, and `efiboot` lists, reorders and deletes the entries.
@@ -1572,7 +1607,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   installed disk starts with UEFI only.
 - `make iso ANSWERS=file` puts an answer file on the ISO, which then installs with no keys pressed and restarts.
   `make test-install` does that in two machines at once: an empty disk, whose system is then broken and repaired from its
-  recovery; and beside a made-up Windows, encrypted, whose partitions must not change by a byte.
+  recovery; and beside a made-up Windows, encrypted, whose partitions must not change by a byte. `make test-install-net` installs
+  everything from the small ISO and `build/repo` over a connection that breaks in the middle of a package, after trying without a
+  network, and repairs that system without one.
 
 ### How M36f works
 
@@ -2002,13 +2039,26 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 
 ### How M48 works
 
-- `.github/workflows/ci.yml` runs `make test` and `make test-headless` on every push, and builds the ports daily:
-  LLVM and the ports that do not need it in two parallel jobs, then the rest in a third.
+- `.github/workflows/ci.yml` runs `make test` and `make test-headless` on every push, and the fuzzer every night. It builds no
+  ports: `PREBUILT=release` takes their packages from the ports' own repository.
+- **The ports are a repository of their own**, `vel-os-ports`, and here the submodule `ports/`: a commit of VEL OS names
+  the very recipes it goes with. Its workflow builds them with VEL OS at the commit in its file `VELOS` (the build scripts,
+  mlibc and libvui stay here, so there is no separate SDK to keep in step), runs `make test` with them, and publishes the packages as the GitHub release
+  `build-<commit>`, signed with a key of its own whose public half, `key.pub`, the submodule brings. A release per commit,
+  not one repository that changes: an older VEL OS still finds its packages. What installed systems use is not that but the
+  repository of a VEL OS release (below).
+  A change here to what ports are built from (`user/wm.h`, `user/vui`'s headers, `tools/velos-cc`) goes through the ports first: `ports/README.md`.
+- The ports' workflow builds LLVM and the ports that do not need it in two parallel jobs, then the rest in a third.
   `tools/ci-ports.sh` keeps `build/ports` in a cache and knows a port by a hash of its recipe, since a checkout resets all
   file times; a run that hits GitHub's limit of 6 hours leaves its half-done LLVM for the next.
-- `.github/workflows/release.yml` turns a tag `v*` into a release with `tools/release.sh`: ISO, USB image, changelog
+- `.github/workflows/release.yml` turns a tag `v*` into a release with `tools/release.sh`, the ports from their packages: ISO, USB image, changelog
   (`tools/changelog.sh`: milestones that became Done since the last tag) and signed update files.
-- `tools/notices.sh` writes the third-party notices into the image, from the sources each port was built from.
+- The same workflow then puts `build/repo`, the signed packages and the update folder, on **GitHub Pages**
+  (`https://OWNER.github.io/REPOSITORY`, or the repository variable `VPKG_REPO`), and the images it builds have that address
+  in `/etc/vpkg.conf`. Installed systems keep the address, so it must stay: with a domain of one's own, Pages redirects
+  the old one, which `fetch` follows. A site may have 1 GB (all packages: 250 MB, without Rust and Mesa). Set up once: Settings,
+  Pages, Source: GitHub Actions; and Environments, `github-pages`, allow the tags `v*`.
+- `tools/notices.sh` writes the third-party notices into the image, from the ports' packages, which got them from the sources.
 
 ### Automated testing (from M11)
 
@@ -2217,6 +2267,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/fat.c:389` | no times for stat |
 | `kernel/fs/fat.c:576` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
 | `kernel/fs/fat.c:796` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
+| `kernel/fs/fat.c:887` | a rename over an existing name keeps that name's upper and lower case, and `flock` of the file does not follow it |
 | `kernel/fs/file.c:391` | devices ignore the access mode (a read-only /dev/null can be written) |
 | `kernel/fs/file.c:446` | stops at a NUL byte in the data; fine for text |
 | `kernel/fs/epoll.c:46` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
@@ -2247,7 +2298,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `user/vinstall.c:515` | hard links become separate files |
+| `user/vinstall.c:511` | a repair keeps the packages the installing system lacks, but does not mend them; when a repair may use the network |
+| `user/vinstall.c:651` | hard links become separate files |
+| `user/vinstall.c:976` | the room packages take is guessed as four times their download; put the size into the index if the guess refuses a disk that would do |
 | `user/crashd.c:14` | one crash at a time: two at once may mix their frames |
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
 | `user/mlibc/sysdeps.cpp:781` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
@@ -2306,8 +2359,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:67` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
-| `tools/pack.sh:15` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:2008` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `tools/pack.sh:16` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
+| `user/test.c:2035` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1716` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:301` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
@@ -2390,7 +2443,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7202` | 8 bytes sent at once come at once |
+| `user/test.c:7295` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2416,7 +2469,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vui/vui.c:4699` | one line |
 | `user/vui/vui.c:4951` | the item is not freed, and only the first 32 go to the panel M37b: the items also go to wm, which shows them in the panel while the window has the keys |
 | `user/vui/vui.h:247` | the blocked windows are not raised over the dialog. |
-| `user/vupdate.c:24` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
+| `tools/base.sh:4` | a new service file in `/etc/vsvc` reaches new installations only; when a release needs one, vpkg must add files there that were never there before |
+| `user/vpkg.c:501` | the free space a package needs is counted as if none of the files it replaces made room |
+| `user/vupdate.c:25` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
 | `user/wm.c:377` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
 | `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |

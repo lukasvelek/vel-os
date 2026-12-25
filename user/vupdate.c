@@ -18,7 +18,8 @@
 //   vupdate status        the version and whether a trial is running
 //   vupdate keys URL|DIR  installs the update's key list, if the root key signed it and its serial is newer
 //   vupdate check [URL|DIR]  prints "update available: N" if the signed manifest (the repo's update/ folder by default) is newer
-//   vupdate fetch [URL]   downloads the update (default: "repo" in /etc/vpkg.conf plus /update), checks it as install does, installs it
+//   vupdate fetch [URL]   downloads the update (default: "repo" in /etc/vpkg.conf plus /update), checks it as install does, installs it;
+//                         once that kernel runs, a second fetch has vpkg renew the programs too (its package "base")
 //
 // The ESP is /boot, mounted at boot (its kernel is /boot/boot/kernel); $VUPDATE_BOOT names another folder and
 // $VUPDATE_KEY another key file, for tests. shortcut: a kernel that dies before init runs is not counted, so only
@@ -26,6 +27,8 @@
 // leave kernel.old without a matching kernel, which the old one still boots from.
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -204,6 +207,16 @@ static int installed_version(void)
     char *v = read_file(path, NULL);
     int n = v ? atoi(v) : 0;
     free(v);
+    return n;
+}
+
+// the version of the system's programs (tools/base.sh); as new as can be if there is no record, or for a test's folder
+static int base_version(void)
+{
+    char *info = getenv("VUPDATE_BOOT") ? NULL : read_file("/var/lib/vpkg/base/PKGINFO", NULL);
+    char *v = info ? strstr(info, "version = ") : NULL;
+    int n = v ? atoi(v + 10) : INT_MAX;
+    free(info);
     return n;
 }
 
@@ -623,6 +636,19 @@ static int do_fetch(const char *arg)
 {
     char url[256];
     update_url(arg, url, sizeof(url));
+    if (stage(url, "/var/cache/vupdate", 0) < 0)
+        return 1;
+    char *manifest = signed_manifest("/var/cache/vupdate"), version[16];
+    if (!manifest)
+        return 1;
+    bool kernel_there = manifest_get(manifest, "version", version, sizeof(version)) && atoi(version) <= installed_version();
+    free(manifest);
+    if (arg == NULL && kernel_there && base_version() < atoi(version))
+    {
+        execl("/bin/vpkg", "vpkg", "update", (char *)NULL);
+        perror("vupdate: /bin/vpkg");
+        return 1;
+    }
     if (stage(url, "/var/cache/vupdate", 1) < 0)
         return 1;
     return do_install("/var/cache/vupdate");
@@ -647,7 +673,7 @@ static int do_check(const char *arg)
     if (!manifest)
         return 1;
     char version[16], line[96], date[24] = "0";
-    if (manifest_get(manifest, "version", version, sizeof(version)) && atoi(version) > installed_version())
+    if (manifest_get(manifest, "version", version, sizeof(version)) && (atoi(version) > installed_version() || atoi(version) > base_version()))
         snprintf(line, sizeof(line), "update available: %s\n", version);
     else
         snprintf(line, sizeof(line), "up to date: %d\n", installed_version());

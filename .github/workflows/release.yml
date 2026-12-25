@@ -1,5 +1,9 @@
-# M48: a tag v* makes a release: the ISO (live system and installer), a disk image for a USB stick, the changelog from the
-# milestones, and the signed update files of M36b.
+# M48: a tag v* makes a release: the ISO (live system and installer), the small one
+# that downloads its packages, a disk image for a USB stick, the changelog from the
+# milestones, and the signed update files of M36b. The signed package repository goes to GitHub Pages, where every released
+# system looks for packages and updates.
+# Once, in the repository's settings: Pages > Source: GitHub Actions; Environments > github-pages: allow the tags v*.
+# Another address (a domain of your own): Variables > VPKG_REPO. Pages redirects the old one, which installed systems keep.
 # Secrets, each a PEM file's text: VPKG_KEY (packages), VUPDATE_KEY (updates); and the key list the offline root key signed
 # (tools/keys.sh, build/vpkg-keys and build/vpkg.root) as a base64 tar: VPKG_KEYS. The root key itself is never here.
 name: Release
@@ -9,9 +13,11 @@ on:
 permissions:
   contents: write
 env:
+  PREBUILT: release # the ports: the packages their own repository's CI built from the commit that ports/ is at
+  VPKG_REPO: ${{ vars.VPKG_REPO || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
   PACKAGES: >-
     clang libclang-rt-dev lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
-    mtools e2fsprogs openssl tzdata python3 python3-packaging perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client gh
+    mtools e2fsprogs openssl tzdata python3 python3-packaging python3-jsonschema python3-jinja2 patch perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client gh
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -21,10 +27,8 @@ jobs:
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 } # the version is the number of commits; the changelog reads the previous tag
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/cache/restore@v4
-        with: { path: build/ports, key: ports-none, restore-keys: ports- }
+        with: { fetch-depth: 0, submodules: true } # the version is the number of commits; the changelog reads the previous tag
+      - run: git config --global --add safe.directory '*'
       - name: The keys
         env:
           VPKG_KEY: ${{ secrets.VPKG_KEY }}
@@ -37,10 +41,19 @@ jobs:
           touch build/vpkg-root.key # not the key: only so that make sees the signed list below as up to date
           echo "$VPKG_KEYS" | base64 -d | tar -x -C build vpkg-keys vpkg.root
           touch build/vpkg-keys/* build/vpkg.root
-      - run: sh tools/ci-ports.sh 14000
       - run: touch build/vpkg-keys/* build/vpkg.root && sh tools/release.sh "$GITHUB_REF_NAME"
       - run: make test-headless
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: build/repo }
       - run: gh release create "$GITHUB_REF_NAME" --title "VEL OS $GITHUB_REF_NAME" --notes-file out/CHANGELOG.md out/vel-os-* out/update.tar out/SHA256SUMS
         env: { GH_TOKEN: '${{ github.token }}' }
       - run: rm -f build/vpkg.key build/vupdate.key
         if: always()
+  packages:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions: { pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.pages.outputs.page_url }}' }
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages

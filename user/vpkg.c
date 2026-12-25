@@ -3,10 +3,15 @@
 //   vpkg install name...    fetch the index, install the packages and what they depend on
 //   vpkg remove name...     delete every file the packages installed
 //   vpkg update             fetch the index, upgrade every installed package it has another version of
+//   vpkg plan name...       fetch the index, say how much an install would download
+// @set stands for the packages that /usr/share/vpkg/set lists. --root DIR before the command: the system in DIR instead of
+// the running one, whose repository and keys count (vinstall fills a new disk with it; "--root /" plans for a copy of this one).
+// The package "base" is the system itself (tools/base.sh). A repository is one release's, so its base comes before its other
+// packages, which were built with it; and a base only once a kernel of its version or a newer one has proved itself.
 // The repository (repo = URL in /etc/vpkg.conf) is static files: an index, its ed25519 signature
 // (index.sig, checked against the hex key in /etc/vpkg.pub) and name-version.vpkg packages, each a
 // gzipped USTAR tar that starts with .PKGINFO and whose SHA-512 the index gives. Downloads go through
-// /bin/fetch, so plain HTTP: the signature, not the transport, keeps tampering out.
+// /bin/fetch, over HTTP or HTTPS: the signature, not the transport, keeps tampering out.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +21,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <zlib.h>
 #include "monocypher-ed25519.h"
@@ -23,6 +29,7 @@
 
 #define DB "/var/lib/vpkg"      // per installed package: <name>/PKGINFO and <name>/files
 #define CACHE "/var/cache/vpkg" // the last index that checked, and downloads
+#define SETS "/usr/share/vpkg"
 #define MAX_PKGS 512
 #define MAX_DEPS 16
 
@@ -44,6 +51,9 @@ struct list // of malloc'ed strings
 static struct pkg idx[MAX_PKGS];
 static int nidx;
 static char repo[256];
+static const char *root = ""; // before every path of the system that is changed
+static int rooted;            // --root was given
+static long all_bytes, have_bytes; // of the packages asked for, and of those that are there: for the progress
 
 static void die(const char *fmt, ...)
 {
@@ -126,11 +136,11 @@ static void mkdir_parents(const char *path)
     }
 }
 
-// a file and then every directory above it that this left empty
+// a package's file and then every directory above it that this left empty
 static void remove_file(const char *path)
 {
     char buf[512];
-    snprintf(buf, sizeof(buf), "%s", path);
+    snprintf(buf, sizeof(buf), "%s%s", root, path);
     if (unlink(buf) < 0 && errno != ENOENT)
         fprintf(stderr, "vpkg: cannot remove %s: %s\n", buf, strerror(errno));
     char *slash;
@@ -210,7 +220,7 @@ static int parse(char *text, struct pkg *out, int max)
 static int installed(const char *name, struct pkg *p)
 {
     char path[256];
-    snprintf(path, sizeof(path), DB "/%s/PKGINFO", name);
+    snprintf(path, sizeof(path), "%s" DB "/%s/PKGINFO", root, name);
     char *text = read_all(path, NULL);
     int found = text != NULL && parse(text, p, 1) == 1;
     free(text);
@@ -224,7 +234,7 @@ static void read_files(const char *name, struct list *l)
     for (int k = 0; k < 2; k++)
     {
         char path[256];
-        snprintf(path, sizeof(path), DB "/%s/%s", name, lists[k]);
+        snprintf(path, sizeof(path), "%s" DB "/%s/%s", root, name, lists[k]);
         char *text = read_all(path, NULL);
         for (char *line = text ? strtok(text, "\n") : NULL; line != NULL; line = strtok(NULL, "\n"))
             if (!list_has(l, line))
@@ -242,7 +252,9 @@ static int cmp_str(const void *a, const void *b)
 static struct list installed_names(void)
 {
     struct list l = { 0 };
-    DIR *dir = opendir(DB);
+    char path[256];
+    snprintf(path, sizeof(path), "%s" DB, root);
+    DIR *dir = opendir(path);
     struct dirent *d;
     struct pkg p;
     while (dir != NULL && (d = readdir(dir)) != NULL)
@@ -296,24 +308,28 @@ static void read_conf(void)
 // fetches the index and keeps it only if the package key signed it (keys.h: the root key's list, M46b)
 static void load_index(void)
 {
-    mkdir_parents(CACHE "/");
-    download("index", CACHE "/index.new");
-    download("index.sig", CACHE "/index.sig.new");
+    char at[4][256];
+    static const char *const names[] = { "index.new", "index.sig.new", "index", "index.sig" };
+    for (int i = 0; i < 4; i++)
+        snprintf(at[i], sizeof(at[i]), "%s" CACHE "/%s", root, names[i]);
+    mkdir_parents(at[0]);
+    download("index", at[0]);
+    download("index.sig", at[1]);
     long len, sig_len;
-    char *index = read_all(CACHE "/index.new", &len), *sig = read_all(CACHE "/index.sig.new", &sig_len);
+    char *index = read_all(at[0], &len), *sig = read_all(at[1], &sig_len);
     uint8_t pub[32];
     if (!keys_get("vpkg", "package", pub))
         exit(1);
     if (index == NULL || sig == NULL || sig_len != 64
         || crypto_ed25519_check((const uint8_t *)sig, pub, (const uint8_t *)index, len) != 0)
     {
-        unlink(CACHE "/index.new");
-        unlink(CACHE "/index.sig.new");
+        unlink(at[0]);
+        unlink(at[1]);
         if (index != NULL && sig != NULL && sig_len == 64 && keys_signed_by_revoked((const uint8_t *)sig, index, len))
             die("the repository's index is signed by a revoked key: refusing it");
         die("the repository's index is not signed by the package key: refusing it");
     }
-    if (rename(CACHE "/index.new", CACHE "/index") < 0 || rename(CACHE "/index.sig.new", CACHE "/index.sig") < 0)
+    if (rename(at[0], at[2]) < 0 || rename(at[1], at[3]) < 0)
         die("cannot keep the index: %s", strerror(errno));
     nidx = parse(index, idx, MAX_PKGS);
     free(index);
@@ -356,6 +372,7 @@ static int same_sha512(const char *path, const struct pkg *p)
 struct entry
 {
     char path[260]; // as installed: "/" + the name in the tar
+    char file[390]; // where that is: under root
     long size;
     int mode, is_dir, is_link;
     char link[101]; // a symlink's target: a name in the same directory (M47a, toybox's commands)
@@ -386,7 +403,7 @@ static int next_entry(gzFile gz, struct entry *e, const char *pkg)
         snprintf(name, sizeof(name), "%.100s", (char *)h);
     const char *n = strncmp(name, "./", 2) == 0 ? name + 2 : name;
     e->size = octal(h + 124, 12);
-    e->mode = octal(h + 100, 8) & 0755; // never setuid, never writable by others
+    e->mode = octal(h + 100, 8) & 04755; // never writable by others
     e->is_dir = h[156] == '5';
     e->is_link = h[156] == '2';
     snprintf(e->link, sizeof(e->link), "%.100s", (char *)h + 157);
@@ -417,6 +434,7 @@ static int next_entry(gzFile gz, struct entry *e, const char *pkg)
         }
     }
     snprintf(e->path, sizeof(e->path), "/%s", n);
+    snprintf(e->file, sizeof(e->file), "%s%s", root, e->path);
     return 1;
 }
 
@@ -455,7 +473,9 @@ static void install_one(const struct pkg *p)
 {
     char rel[160], file[256];
     snprintf(rel, sizeof(rel), "%s-%s.vpkg", p->name, p->version);
-    snprintf(file, sizeof(file), CACHE "/%s", rel);
+    snprintf(file, sizeof(file), "%s" CACHE "/%s", root, rel);
+    if (rooted)
+        printf("Downloading: %ld %%\n", all_bytes > 0 ? have_bytes * 100 / all_bytes : 0); // as vinstall's other steps
     printf("fetching %s\n", rel);
     download(rel, file);
     if (!same_sha512(file, p))
@@ -482,22 +502,33 @@ static void install_one(const struct pkg *p)
     struct list old = { 0 }, new = { 0 };
     read_files(p->name, &old); // a package's own files may be overwritten, a half-installed one's too
     struct stat st;
+    uint64_t need = 0;
     while (next_entry(gz, &e, rel))
     {
         if (!e.is_dir)
         {
-            if (lstat(e.path, &st) == 0 && !list_has(&old, e.path))
+            need += (uint64_t)(e.size + 4095) / 4096 * 4096;
+            if (lstat(e.file, &st) == 0 && !list_has(&old, e.path))
                 die("%s: %s already exists and is not %s's: refusing to install it", rel, e.path, p->name);
             list_add(&new, e.path);
         }
         skip_data(gz, &e);
     }
 
+    // a full disk halfway would leave files of two versions. shortcut: as if no old file made room; count those if small disks matter
+    struct statvfs disk;
+    if (statvfs(root[0] ? root : "/", &disk) == 0 && (uint64_t)disk.f_bavail * disk.f_frsize < need)
+    {
+        unlink(file);
+        die("%s needs %llu MB of free space, and the disk has %llu", p->name, (unsigned long long)(need >> 20) + 1,
+            (unsigned long long)((uint64_t)disk.f_bavail * disk.f_frsize >> 20));
+    }
+
     // M46b: the journal names every file before any is written, so a power cut leaves files the package owns
     char journal[256];
-    snprintf(journal, sizeof(journal), DB "/%s/", p->name);
+    snprintf(journal, sizeof(journal), "%s" DB "/%s/", root, p->name);
     mkdir_parents(journal);
-    snprintf(journal, sizeof(journal), DB "/%s/journal", p->name);
+    snprintf(journal, sizeof(journal), "%s" DB "/%s/journal", root, p->name);
     write_list(journal, &new);
 
     // second pass: each file goes to a temporary name and is renamed into place
@@ -508,18 +539,21 @@ static void install_one(const struct pkg *p)
     while (next_entry(gz, &e, rel))
     {
         if (e.is_dir)
+        {
+            mkdir_parents(e.file); // an empty one the package needs (nginx's /var/log/nginx); its name ends in '/'
             continue;
-        char tmp[300];
-        snprintf(tmp, sizeof(tmp), "%s.vpkg-new", e.path);
-        mkdir_parents(e.path);
+        }
+        char tmp[400];
+        snprintf(tmp, sizeof(tmp), "%s.vpkg-new", e.file);
+        mkdir_parents(e.file);
         unlink(tmp); // left by a power cut: O_TRUNC would keep its mode
         if (e.is_link)
         {
-            if (symlink(e.link, tmp) < 0 || rename(tmp, e.path) < 0)
+            if (symlink(e.link, tmp) < 0 || rename(tmp, e.file) < 0)
                 die("cannot install %s: %s", e.path, strerror(errno));
             continue; // a link has no data
         }
-        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, e.mode);
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, e.mode & 0755);
         if (fd < 0)
             die("cannot write %s: %s", tmp, strerror(errno));
         for (long left = e.size; left > 0;)
@@ -529,7 +563,9 @@ static void install_one(const struct pkg *p)
                 die("cannot write %s", e.path);
             left -= chunk;
         }
-        if (close(fd) < 0 || rename(tmp, e.path) < 0)
+        if ((e.mode & 04000) && strcmp(p->name, "base") == 0 && fchmod(fd, e.mode) < 0) // sudo and the like: the system's only
+            die("cannot install %s: %s", e.path, strerror(errno));
+        if (close(fd) < 0 || rename(tmp, e.file) < 0)
             die("cannot install %s: %s", e.path, strerror(errno));
         seek_ahead(gz, padded(e.size) - e.size);
     }
@@ -541,12 +577,13 @@ static void install_one(const struct pkg *p)
             remove_file(old.v[i]);
 
     char path[256];
-    snprintf(path, sizeof(path), DB "/%s/files", p->name);
+    snprintf(path, sizeof(path), "%s" DB "/%s/files", root, p->name);
     write_list(path, &new);
-    snprintf(path, sizeof(path), DB "/%s/PKGINFO", p->name);
+    snprintf(path, sizeof(path), "%s" DB "/%s/PKGINFO", root, p->name);
     write_atomic(path, pkginfo, strlen(pkginfo));
     unlink(journal); // the record has it all now
     printf("installed %s %s\n", p->name, p->version);
+    have_bytes += p->size;
     free(pkginfo);
     free(copy);
 }
@@ -570,14 +607,57 @@ static void want(const char *name, int asked)
     for (int i = 0; i < p->ndeps; i++)
         want(p->deps[i], 0);
     p->state = 2;
+    all_bytes += p->size;
     if (!installed(name, &current) || strcmp(current.version, p->version) != 0)
+    {
         plan[nplan++] = p;
-    else if (asked)
+        return;
+    }
+    have_bytes += p->size;
+    if (asked && !rooted)
         printf("%s %s is already installed\n", name, p->version);
+}
+
+// name, or for @set every package of it
+static void want_arg(const char *name)
+{
+    if (name[0] != '@')
+        return want(name, 1);
+    char path[256];
+    snprintf(path, sizeof(path), "%s" SETS "/%s", root, name + 1);
+    char *text = valid_name(name + 1) ? read_all(path, NULL) : NULL;
+    if (text == NULL)
+        die("there is no set of packages %s", name);
+    for (char *line = strtok(text, "\n"); line != NULL; line = strtok(NULL, "\n"))
+        want(line, 0);
+    free(text);
+}
+
+// base goes first into the plan, if the repository has a newer one
+static void want_base(void)
+{
+    struct pkg *p = find("base"), current;
+    if (p == NULL || !installed("base", &current))
+        return;
+    p->state = 2; // never an older one
+    if (atoi(p->version) <= atoi(current.version))
+        return;
+    if (rooted) // the kernel that goes with it can't come from here
+        die("the repository is for system %s, and this is %s: use the installation disk of that release", p->version, current.version);
+    char *v = read_all("/boot/boot/version", NULL); // vupdate's: the kernel installed last, on trial until it has started well
+    if (v != NULL && atoi(v) >= atoi(p->version) && access("/boot/boot/trying", F_OK) == 0)
+        die("the new kernel is still on trial: try again in a minute");
+    if (v == NULL || atoi(v) < atoi(p->version))
+        die("the repository is for system %s, which needs its kernel first: sudo vupdate fetch, restart, and try again", p->version);
+    free(v);
+    plan[nplan++] = p;
 }
 
 static void cmd_remove(int n, char **names)
 {
+    for (int i = 0; i < n; i++)
+        if (strcmp(names[i], "base") == 0)
+            die("base is the system itself: it can't be removed");
     struct list all = installed_names();
     struct pkg p;
     for (int i = 0; i < n; i++)
@@ -603,11 +683,11 @@ static void cmd_remove(int n, char **names)
         for (int j = 0; j < files.n; j++)
             remove_file(files.v[j]);
         char path[256];
-        snprintf(path, sizeof(path), DB "/%s/files", names[i]);
+        snprintf(path, sizeof(path), "%s" DB "/%s/files", root, names[i]);
         unlink(path);
-        snprintf(path, sizeof(path), DB "/%s/PKGINFO", names[i]);
+        snprintf(path, sizeof(path), "%s" DB "/%s/PKGINFO", root, names[i]);
         unlink(path);
-        snprintf(path, sizeof(path), DB "/%s", names[i]);
+        snprintf(path, sizeof(path), "%s" DB "/%s", root, names[i]);
         rmdir(path);
         printf("removed %s\n", names[i]);
     }
@@ -615,6 +695,16 @@ static void cmd_remove(int n, char **names)
 
 int main(int argc, char **argv)
 {
+    if (argc > 3 && strcmp(argv[1], "--root") == 0)
+    {
+        rooted = 1;
+        root = strcmp(argv[2], "/") == 0 ? "" : argv[2];
+        if (argv[2][0] != '/' || strlen(argv[2]) > 100)
+            die("--root needs an absolute path, of at most 100 letters");
+        setvbuf(stdout, NULL, _IOLBF, 0); // vinstall and its window follow it
+        argv += 2;
+        argc -= 2;
+    }
     const char *cmd = argc >= 2 ? argv[1] : "";
     if (strcmp(cmd, "list") == 0 && argc == 2)
     {
@@ -626,9 +716,9 @@ int main(int argc, char **argv)
         return 0;
     }
     int update = strcmp(cmd, "update") == 0 && argc == 2;
-    if (!update && !((strcmp(cmd, "install") == 0 || strcmp(cmd, "remove") == 0) && argc >= 3))
+    if (!update && !((strcmp(cmd, "install") == 0 || strcmp(cmd, "remove") == 0 || strcmp(cmd, "plan") == 0) && argc >= 3))
     {
-        fprintf(stderr, "usage: vpkg list | install name... | remove name... | update\n");
+        fprintf(stderr, "usage: vpkg [--root DIR] list | install name... | remove name... | plan name... | update\n");
         return 2;
     }
     if (geteuid() != 0)
@@ -642,6 +732,7 @@ int main(int argc, char **argv)
 
     read_conf();
     load_index();
+    want_base();
     if (update)
     {
         struct list names = installed_names();
@@ -653,8 +744,15 @@ int main(int argc, char **argv)
     }
     else
         for (int i = 2; i < argc; i++)
-            want(argv[i], 1);
+            want_arg(argv[i]);
+    if (strcmp(cmd, "plan") == 0)
+    {
+        printf("to install: %d packages, %ld MB to download\n", nplan, (all_bytes - have_bytes + 999999) / 1000000);
+        return 0;
+    }
     for (int i = 0; i < nplan; i++)
         install_one(plan[i]);
+    if (nplan > 0 && strcmp(plan[0]->name, "base") == 0)
+        printf("the system is now version %s: restart to use all of it\n", plan[0]->version);
     return 0;
 }

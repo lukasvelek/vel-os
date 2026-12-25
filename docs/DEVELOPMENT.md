@@ -8,7 +8,7 @@ follows. The *why* (decisions, roadmap, SMP plan) is in [DESIGN.md](DESIGN.md).
 ## 1. Setup (WSL / Ubuntu)
 
 ```sh
-sudo apt install clang lld gcc g++ make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3 lbzip2 pkgconf flex bison gperf xxd libpng-dev zlib1g-dev
+sudo apt install clang lld gcc g++ make xorriso curl qemu-system-x86 ovmf gdb git meson ninja-build cmake gdisk dosfstools mtools e2fsprogs openssl tzdata python3 python3-jsonschema python3-jinja2 patch lbzip2 pkgconf flex bison gperf xxd libpng-dev zlib1g-dev
 ```
 
 Limine is not installed by hand: the first `make` downloads the latest
@@ -17,7 +17,8 @@ for mlibc: the first `make` clones the pinned release into `build/mlibc-src`,
 builds it with meson and installs headers, `libc.a`, `libc.so`, `ld.so` and `crt1.o` into
 `build/sysroot` (a minute or two; later builds only rebuild what changed).
 
-The first `make` also builds the ports, LLVM (clang and lld for VEL OS) the biggest: about an hour
+The ports' recipes are the submodule `ports/`: `git submodule update --init` after a clone without `--recurse-submodules`.
+`make PREBUILT=release` takes them built. Without that the first `make` also builds the ports, LLVM (clang and lld for VEL OS) the biggest: about an hour
 on 12 cores. On WSL keep the port builds off `/mnt/c`, which is many times slower: put
 `export PORTS_DIR=$HOME/velos-ports` in your shell profile (see "Add a port").
 
@@ -44,14 +45,18 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-rdp` | M55c: the same over Remote Desktop's protocol, with sound (tools/rdp-test.sh). Pictures in `build/rdp.d` |
 | `make test-seat` | M55a, M53c: two users take turns at the screen, and the keyring (tools/seat-test.sh). Pictures in `build/seat.d`. Two minutes without KVM; needs the same |
 | `make iso` | M61a: `build/vel-os.iso`, the live system with the Installer (in a terminal `sudo vinstall`), for a CD or a USB stick, BIOS and UEFI. `ANSWERS=file` makes one that installs by itself: **it erases the disk the file names** |
+| `make iso-net` | M61a: `build/vel-os-net.iso`, the small one: the Installer downloads the packages from `VPKG_REPO`, which must be this very build's (`make repo`) |
 | `make test-linux` | M50a: this machine's own glibc, python3, bash, coreutils, tar and git run in VEL OS, and a client for the display and sound servers of `/bin/linux` (M50c) (tools/linux-test.sh). `GO_PROGRAM=file` adds a static Go program that knows `--version`. One minute without KVM; needs a C compiler with static glibc (`libc6-dev`), and `gcc-multilib` for the 32-bit programs (M50b), which are left out without it (`CC32=` another compiler) |
 | `sh tools/linux-apps.sh DIR PACKAGE...` | M50c: a tree for `/compat/linux` with desktop programs from Ubuntu's or Debian's packages, e.g. `mousepad xwayland x11-apps dbus-daemon`; downloads them. A browser (M34b-0): add `epiphany-browser ca-certificates glib-networking gstreamer1.0-alsa libasound2-plugins`; it has **no sandbox** here, so no sites you do not trust |
 | `make test-swap` | M65: a 512 MiB machine with a swap partition runs a program that needs 600 MiB (tools/swap-test.sh). Four minutes without KVM. `NOZSWAP=1` runs it without compression, to compare |
 | `make test-fuzz` | M46a: the coverage-guided fuzzer on two machines for a minute (tools/fuzz-test.sh); `FUZZSECS=3600 MACHINES=4 FUZZSEED=n` for more. A panic leaves the program that did it in `build/fuzz-N.log`; `fuzz -r PROGRAM` runs it again |
 | `make test-net-load` | M51b: speed and 10 000 connections over a tap in a network namespace (tools/net-load-test.sh), two minutes without KVM. `CONNECTIONS=100` for less, `PROFILE=1` prints where the kernel spent its time, `KERNEL=file` tries another kernel |
 | `make test-install` | M61a: installs from such ISOs in two machines at once, onto an empty disk (then breaks and repairs that system) and encrypted beside another system; checks the disks with Linux's tools and boots them (tools/install-test.sh). About ten minutes without KVM |
+| `make test-install-net` | M61a: installs everything from the small ISO and `build/repo` over a connection that breaks, then repairs that system with no network. About 5 minutes without KVM |
 | `sh tools/bootset.sh OUT VERSION KERNEL VBOOT LIMINE` | M36f: a signed set for Secure Boot (`SBSIGN=`, `KEY=`, `CERT=`); `SET=OUT sh tools/update.sh ...` puts it into an update, `SET=OUT sh tools/iso.sh ...` on an installation disk |
-| `make repo` | M25: every port's package in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make repo` | M25: every port's package, and the system's own (`base`; its version, the number of commits, can be another with `OS_VERSION=`), in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another; a release has the one on GitHub Pages: DESIGN.md, How M48 works): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make PREBUILT=release` | The ports from the packages their own repository's CI built from the commit that `ports/` is at (it must be there: pushed, and its build done) |
+| `make PREBUILT=ADDRESS PREBUILT_KEY=HEX` | M25: takes the ports from the packages of a repository instead of building them (hours, LLVM and Qt most of all): those built from the very recipes that are here, the others are built. `HEX` is the repository's public key, as in its systems' `/etc/vpkg.pub`; a directory (`PREBUILT=../other/build/repo`) needs none. A port whose sources are in `build/ports` is still built there |
 | `make repo CLUSTER=1` | M57b: the ports are built by the machines of a cluster (`vcluster nodes`) and kept in `~/.cache/velos-ports` (`CLUSTER_CACHE=`). `CLUSTER_LOCAL=1` too: on this machine alone, with the same cache |
 | `make test-cluster`, `make test-cluster-local` | M57: five virtual machines share 100 jobs, three of them files (M58b), and one is pulled; the scheduler and the ports' builds on this machine |
 | `make test-mirror` | M51c: one of two mirrored disks is pulled while it is written to, then the power goes and the disk comes back |
@@ -158,12 +163,13 @@ root/                     files copied as is into the ext2 root (user/ programs 
 tools/check-disk.sh       make test's check of the disk image with Linux's tools
 tools/http-test.sh        make test's web server (QEMU runs it for 10.0.2.100:80; also serves build/repo and build/test-repo)
 tools/port.sh             builds a port from its recipe (see "Add a port")
+tools/prebuilt.sh         or takes it from a repository's package (make PREBUILT=)
 tools/pack.sh, repo.sh    pack a built port into a .vpkg; make a signed repository of packages (M25)
 tools/test-repo.sh        make test's package repositories (build/test-repo)
 tools/velos-cc, velos-c++ the C and C++ compilers for ports with their own build system
 kernel.mk                 the kernel's build (the Makefile includes it; VEL OS runs it on itself)
 linker.ld                 kernel memory layout
-ports/<name>/             a recipe per ported program plus its glue (sources are fetched into build/ports)
+ports/<name>/             a recipe per ported program plus its glue (sources are fetched into build/ports); the submodule vel-os-ports
 ```
 
 Includes are relative to `kernel/`: `#include "core/kprintf.h"`, and
@@ -435,6 +441,9 @@ subsystem's init. Free everything it allocates. Use these for kernel internals t
 user space can't reach; everything reachable through syscalls is tested in `user/test.c`.
 
 ### Add a port
+
+The ports are a repository of their own, the submodule `ports/`: commit there first, then the new state of `ports` here
+(`ports/README.md`). `git pull --recurse-submodules` updates both; `git config submodule.recurse true` makes that the default.
 
 A port is one recipe, `ports/<name>/recipe`, which `tools/port.sh` builds into `/bin/<name>`; the
 Makefile picks up every recipe. `ports/lua/recipe` is the simplest:

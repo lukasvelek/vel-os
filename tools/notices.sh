@@ -1,12 +1,12 @@
 #!/bin/sh
 # M48: the licences of everything in the image that isn't VEL OS's own: /usr/share/licenses/<name>/ with the texts, from
-# the sources that were built, and /usr/share/licenses/NOTICE, which lists each with its version and where its source is.
+# the sources that were built (a port's: tools/licences.sh), and /usr/share/licenses/NOTICE, which lists each with its version and where its source is.
 # Fails when something has no licence text: a new port must not slip into the image without one.
 # usage: notices.sh <root directory> <port>...
 set -eu
 root=$1; shift
 out=$root/usr/share/licenses
-ports=${PORTS_DIR:-${PORTS_DIR:-build/ports}}
+ports=${PORTS_DIR:-build/ports}
 rm -rf "$out"
 mkdir -p "$out"
 missing=
@@ -57,11 +57,7 @@ END
 for name in "$@"; do
 	version= url= commit=
 	. "ports/$name/recipe"
-	tree=$ports/$name/tree
-	# the usual names at the top and one level down (bundled libraries), and Qt's LICENSES directory
-	set -f; found=$(find "$tree" "ports/$name" -maxdepth 2 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'copyright*' \
-		-o -iname 'notice*' -o -iname 'unlicense*' -o -iname 'ofl*' -o -iname 'artistic*' -o -iname 'ftl.txt' -o -iname 'gplv2.txt' -o -ipath '*/licenses/*' \) ! -name '*.py' ! -name '*.c' ! -name '*.h' ! -name '*.in' 2>/dev/null | sort -r); set +f
-	[ "$name" != lua ] || found=$(part "$tree/src/lua.h" '^\* Copyright (C)' '^\*\*\*\*' lua-LICENSE)
+	found=$(ls -d "$ports/$name/root/usr/share/licenses/$name"/* 2> /dev/null || true) # tools/pack.sh put them there
 	IFS='
 '
 	add "$name" "$version" "${url:-$name}${commit:+ $commit}" $found
