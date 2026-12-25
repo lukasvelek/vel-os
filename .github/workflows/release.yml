@@ -12,6 +12,7 @@ on:
 permissions:
   contents: write
 env:
+  PREBUILT: release # the ports: the packages their own repository's CI built from the commit that ports/ is at
   VPKG_REPO: ${{ vars.VPKG_REPO || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
   PACKAGES: >-
     clang libclang-rt-dev lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
@@ -25,10 +26,8 @@ jobs:
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 } # the version is the number of commits; the changelog reads the previous tag
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/cache/restore@v4
-        with: { path: build/ports, key: ports-none, restore-keys: ports- }
+        with: { fetch-depth: 0, submodules: true } # the version is the number of commits; the changelog reads the previous tag
+      - run: git config --global --add safe.directory '*'
       - name: The keys
         env:
           VPKG_KEY: ${{ secrets.VPKG_KEY }}
@@ -41,7 +40,6 @@ jobs:
           touch build/vpkg-root.key # not the key: only so that make sees the signed list below as up to date
           echo "$VPKG_KEYS" | base64 -d | tar -x -C build vpkg-keys vpkg.root
           touch build/vpkg-keys/* build/vpkg.root
-      - run: sh tools/ci-ports.sh 14000
       - run: touch build/vpkg-keys/* build/vpkg.root && sh tools/release.sh "$GITHUB_REF_NAME"
       - run: make test-headless
       - uses: actions/upload-pages-artifact@v3

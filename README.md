@@ -76,7 +76,8 @@ make
 make run
 ```
 
-The first build downloads and compiles every port. LLVM is the biggest, so expect an hour or more. Later builds only
+The ports' recipes are a git submodule: clone with `--recurse-submodules`, or run `git submodule update --init`.
+`make PREBUILT=release` downloads the ports already built, which takes minutes. Without it, the first build downloads and compiles every port. LLVM is the biggest, so expect an hour or more. Later builds only
 redo what changed. If you have no PulseAudio, use `make run AUDIO=none`.
 
 **4. Log in** as `user` with the password `user`. The root password is `root`. These are defaults for development
@@ -135,7 +136,7 @@ The full roadmap, with the status of each milestone, is in the [design document]
 | `boot/` | Boot menu and the UEFI stage that handles rollback |
 | `kernel/` | The kernel and its drivers, plus vendored libraries in `kernel/lib/` |
 | `user/` | velOS's own programs, the UI toolkit (`user/vui/`) and the mlibc port (`user/mlibc/`) |
-| `ports/` | One build recipe per ported program |
+| `ports/` | One build recipe per ported program: the submodule [vel-os-ports](https://github.com/lukasvelek/vel-os-ports) |
 | `root/` | Files copied as they are into the root filesystem |
 | `tools/` | Build, packaging and test scripts |
 | `docs/` | Documentation |

@@ -17,7 +17,8 @@ for mlibc: the first `make` clones the pinned release into `build/mlibc-src`,
 builds it with meson and installs headers, `libc.a`, `libc.so`, `ld.so` and `crt1.o` into
 `build/sysroot` (a minute or two; later builds only rebuild what changed).
 
-The first `make` also builds the ports, LLVM (clang and lld for VEL OS) the biggest: about an hour
+The ports' recipes are the submodule `ports/`: `git submodule update --init` after a clone without `--recurse-submodules`.
+`make PREBUILT=release` takes them built. Without that the first `make` also builds the ports, LLVM (clang and lld for VEL OS) the biggest: about an hour
 on 12 cores. On WSL keep the port builds off `/mnt/c`, which is many times slower: put
 `export PORTS_DIR=$HOME/velos-ports` in your shell profile (see "Add a port").
 
@@ -52,6 +53,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-install` | M61a: installs from such ISOs in two machines at once, onto an empty disk (then breaks and repairs that system) and encrypted beside another system; checks the disks with Linux's tools and boots them (tools/install-test.sh). About ten minutes without KVM |
 | `sh tools/bootset.sh OUT VERSION KERNEL VBOOT LIMINE` | M36f: a signed set for Secure Boot (`SBSIGN=`, `KEY=`, `CERT=`); `SET=OUT sh tools/update.sh ...` puts it into an update, `SET=OUT sh tools/iso.sh ...` on an installation disk |
 | `make repo` | M25: every port's package, and the system's own (`base`; its version, the number of commits, can be another with `OS_VERSION=`), in a repository signed with `build/vpkg.key` (made on the first build; `VPKG_KEY=` another), in `build/repo`. `make run`'s VEL OS reaches it at `http://10.0.2.100/repo`, the default in `/etc/vpkg.conf` (`VPKG_REPO=` another; a release has the one on GitHub Pages: DESIGN.md, How M48 works): `sudo vpkg remove lua`, `sudo vpkg install lua` |
+| `make PREBUILT=release` | The ports from the packages their own repository's CI built from the commit that `ports/` is at (it must be there: pushed, and its build done) |
 | `make PREBUILT=ADDRESS PREBUILT_KEY=HEX` | M25: takes the ports from the packages of a repository instead of building them (hours, LLVM and Qt most of all): those built from the very recipes that are here, the others are built. `HEX` is the repository's public key, as in its systems' `/etc/vpkg.pub`; a directory (`PREBUILT=../other/build/repo`) needs none. A port whose sources are in `build/ports` is still built there |
 | `make repo CLUSTER=1` | M57b: the ports are built by the machines of a cluster (`vcluster nodes`) and kept in `~/.cache/velos-ports` (`CLUSTER_CACHE=`). `CLUSTER_LOCAL=1` too: on this machine alone, with the same cache |
 | `make test-cluster`, `make test-cluster-local` | M57: five virtual machines share 100 jobs, three of them files (M58b), and one is pulled; the scheduler and the ports' builds on this machine |
@@ -165,7 +167,7 @@ tools/test-repo.sh        make test's package repositories (build/test-repo)
 tools/velos-cc, velos-c++ the C and C++ compilers for ports with their own build system
 kernel.mk                 the kernel's build (the Makefile includes it; VEL OS runs it on itself)
 linker.ld                 kernel memory layout
-ports/<name>/             a recipe per ported program plus its glue (sources are fetched into build/ports)
+ports/<name>/             a recipe per ported program plus its glue (sources are fetched into build/ports); the submodule vel-os-ports
 ```
 
 Includes are relative to `kernel/`: `#include "core/kprintf.h"`, and
@@ -437,6 +439,9 @@ subsystem's init. Free everything it allocates. Use these for kernel internals t
 user space can't reach; everything reachable through syscalls is tested in `user/test.c`.
 
 ### Add a port
+
+The ports are a repository of their own, the submodule `ports/`: commit there first, then the new state of `ports` here
+(`ports/README.md`). `git pull --recurse-submodules` updates both; `git config submodule.recurse true` makes that the default.
 
 A port is one recipe, `ports/<name>/recipe`, which `tools/port.sh` builds into `/bin/<name>`; the
 Makefile picks up every recipe. `ports/lua/recipe` is the simplest:

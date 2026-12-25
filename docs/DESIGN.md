@@ -33,7 +33,8 @@ kernel/
   drivers/                serial, framebuffer console, keyboard, timer, PCI + PCI drivers
   fs/                     VFS layer, ext2 (the root), FAT32 (the ESP on /boot), devfs (/dev)
   net/                    lwIP's port, the network cards as netifs, sockets
-ports/<name>/             one build recipe per ported program plus its VEL OS glue (sources are fetched into build/ports)
+ports/<name>/             one build recipe per ported program plus its VEL OS glue (sources are fetched into build/ports);
+                          a submodule, the repository vel-os-ports
 user/                     user programs (static ELF linked against mlibc, one per .c file), installed in the root's /bin;
                           mlibc/ holds the VEL OS sysdeps, monocypher/ vendored Monocypher (for vpkg)
 root/                     files copied as is into the ext2 root filesystem
@@ -977,7 +978,8 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   recipe's directory, the build scripts, VEL OS's headers it takes); a package is taken only if that is what is here, and
   if every port it is built on was taken too, since static libraries end up in it. The others are built, and with them the
   few ports whose build (not package) they read: LLVM for its libc++, autoconf, m4. The index's signature and the package's
-  SHA-512 are checked as `vpkg` does. A change of mlibc rebuilds no port, taken or built. Releases build their ports.
+  SHA-512 are checked as `vpkg` does. A change of mlibc rebuilds no port, taken or built. `PREBUILT=release` is the repository that the ports' own
+  CI made of the commit of `ports/` that is here ("How M48 works").
 - **Repository.** Static files, no server code: the packages, an `index` with one entry per package
   (its `.PKGINFO` plus `size` and `sha512`, entries separated by empty lines) and `index.sig`, the
   index's raw 64-byte ed25519 signature. `make repo` (`tools/repo.sh`) makes it in `build/repo` and
@@ -2022,11 +2024,19 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 
 ### How M48 works
 
-- `.github/workflows/ci.yml` runs `make test` and `make test-headless` on every push, and builds the ports daily:
-  LLVM and the ports that do not need it in two parallel jobs, then the rest in a third.
+- `.github/workflows/ci.yml` runs `make test` and `make test-headless` on every push, and the fuzzer every night. It builds no
+  ports: `PREBUILT=release` takes their packages from the ports' own repository.
+- **The ports are a repository of their own**, `vel-os-ports`, and here the submodule `ports/`: a commit of VEL OS names
+  the very recipes it goes with. Its workflow builds them with VEL OS at the commit in its file `VELOS` (the build scripts,
+  mlibc and libvui stay here, so there is no separate SDK to keep in step), runs `make test` with them, and publishes the packages as the GitHub release
+  `build-<commit>`, signed with a key of its own whose public half, `key.pub`, the submodule brings. A release per commit,
+  not one repository that changes: an older VEL OS still finds its packages. What installed systems use is not that but the
+  repository of a VEL OS release (below).
+  A change here to what ports are built from (`user/wm.h`, `user/vui`'s headers, `tools/velos-cc`) goes through the ports first: `ports/README.md`.
+- The ports' workflow builds LLVM and the ports that do not need it in two parallel jobs, then the rest in a third.
   `tools/ci-ports.sh` keeps `build/ports` in a cache and knows a port by a hash of its recipe, since a checkout resets all
   file times; a run that hits GitHub's limit of 6 hours leaves its half-done LLVM for the next.
-- `.github/workflows/release.yml` turns a tag `v*` into a release with `tools/release.sh`: ISO, USB image, changelog
+- `.github/workflows/release.yml` turns a tag `v*` into a release with `tools/release.sh`, the ports from their packages: ISO, USB image, changelog
   (`tools/changelog.sh`: milestones that became Done since the last tag) and signed update files.
 - The same workflow then puts `build/repo`, the signed packages and the update folder, on **GitHub Pages**
   (`https://OWNER.github.io/REPOSITORY`, or the repository variable `VPKG_REPO`), and the images it builds have that address

@@ -1,5 +1,6 @@
-# M48: every push is tested; the ports are built daily (and by hand) and kept in a cache, since LLVM alone takes longer
-# than some runs may last: a run that ends early is continued by the next one.
+# M48: every push is tested, and every night the kernel is fuzzed. The ports are the packages that the CI of their own
+# repository built (the submodule ports/). A change here to what ports are built from needs them built there first
+# (ports/README.md): what has no package would be built here, and LLVM and Qt take longer than a run may.
 name: CI
 on:
   push:
@@ -10,81 +11,21 @@ on:
 permissions:
   contents: read
 env:
+  PREBUILT: release
   PACKAGES: >-
     clang libclang-rt-dev lld llvm gcc gcc-multilib g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
     mtools e2fsprogs openssl tzdata python3 python3-packaging perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client
 jobs:
-  # LLVM and the ports that do not need it, side by side. Each hands its part of build/ports to the
-  # job below, which builds the rest and whatever these did not finish: so only that one decides whether the run failed.
-  ports-part:
-    if: github.event_name != 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: llvm
-            path: build/ports/llvm
-          - part: base
-            path: |
-              build/ports/*
-              !build/ports/llvm
-    runs-on: ubuntu-latest
-    container: ubuntu:26.04
-    timeout-minutes: 350
-    continue-on-error: true
-    steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
-      - uses: actions/checkout@v4
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/cache/restore@v4
-        with: { path: build/ports, key: ports-none, restore-keys: ports- }
-      - run: sh tools/ci-ports.sh 18000 ${{ matrix.part }}
-      - uses: actions/cache/save@v4
-        if: always()
-        with: { path: '${{ matrix.path }}', key: 'part-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}' }
-  ports:
-    needs: ports-part
-    if: ${{ !cancelled() && github.event_name != 'push' }}
-    runs-on: ubuntu-latest
-    container: ubuntu:26.04
-    timeout-minutes: 350
-    steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
-      - uses: actions/checkout@v4
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # the paths must be those above, to the letter: they are part of a cache's identity. Without both parts this stops
-      # here, before it could save a cache that lacks one
-      - uses: actions/cache/restore@v4
-        with:
-          path: build/ports/llvm
-          key: part-llvm-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: part-llvm-${{ github.run_id }}-
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            build/ports/*
-            !build/ports/llvm
-          key: part-base-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: part-base-${{ github.run_id }}-
-          fail-on-cache-miss: true
-      - run: sh tools/ci-ports.sh 18000
-        id: build
-      - uses: actions/cache/save@v4
-        if: always() && steps.build.outcome != 'skipped'
-        with: { path: build/ports, key: 'ports-${{ github.run_id }}-${{ github.run_attempt }}' }
   fuzz: # M46a: every night an hour of coverage-guided fuzzing; the log of a panic ends with the program to give "fuzz -r"
     if: github.event_name != 'push'
-    needs: ports
     runs-on: ubuntu-latest
     container: ubuntu:26.04
     timeout-minutes: 150
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
       - uses: actions/checkout@v4
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/cache/restore@v4
-        with: { path: build/ports, key: ports-none, restore-keys: ports- }
+        with: { submodules: true }
+      - run: git config --global --add safe.directory '*'
       - run: make -j"$(nproc)"
       - run: make test-fuzz FUZZSECS=3600 MACHINES=4 FUZZSEED="$GITHUB_RUN_NUMBER"
       - uses: actions/upload-artifact@v4
@@ -98,11 +39,8 @@ jobs:
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
       - uses: actions/checkout@v4
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/cache/restore@v4
-        with: { path: build/ports, key: ports-none, restore-keys: ports- }
-      - name: The ports (those that changed; all of them come from the daily run)
-        run: sh tools/ci-ports.sh 3600
+        with: { submodules: true }
+      - run: git config --global --add safe.directory '*'
       - run: make -j"$(nproc)"
       - run: make test
       - run: make test-linux
