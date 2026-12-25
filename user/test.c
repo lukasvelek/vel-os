@@ -1891,6 +1891,22 @@ static int vui_client(void)
     vui_send(win, WM_KEY, 29, 0, 0);
     VCHECK(strcmp(vui_textbox_text(text), "") == 0);
 
+    // a double click takes a word, Ctrl with Left and Backspace too
+    vui_textbox_set_text(text, "one two-three");
+    vui_update(win);
+    int word_x = text->x + 8 + vui_text_width("one t"), word_y = text->y + text->h / 2;
+    for (int i = 0; i < 2; i++)
+        vui_send(win, WM_POINTER, word_x, word_y, 1), vui_send(win, WM_POINTER, word_x, word_y, 0);
+    vui_key(win, 45); // x
+    VCHECK(strcmp(vui_textbox_text(text), "one x-three") == 0);
+    vui_key(win, 107); // End
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 105);
+    vui_key(win, 14); // before "three": "x-" goes
+    vui_send(win, WM_KEY, 29, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "one three") == 0);
+    vui_textbox_set_text(text, "");
+
     // M28d: UTF-8 in a textbox: one key, two bytes, one character to delete
     strcpy(k.text, "ě"); // e with a caron
     k.a = 3;
@@ -2472,7 +2488,7 @@ static void test_graphics(void)
 
     char *editwm[] = { "/bin/wm", "/bin/edit", "--selftest", "/tmp/e1.txt", "/tmp/e2.txt", "/tmp/hello.c", NULL };
     status = run_capture(editwm, out, sizeof(out));
-    check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, undo past a paste, cut and paste");
+    check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, replace, long lines on several rows, undo past a paste, cut and paste");
     printf("%s", out);
     // M37f: the new apps check themselves under wm
     {

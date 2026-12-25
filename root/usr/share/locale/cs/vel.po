@@ -1699,3 +1699,21 @@ msgid_plural "%d items selected"
 msgstr[0] "Vybrána %d položka"
 msgstr[1] "Vybrány %d položky"
 msgstr[2] "Vybráno %d položek"
+
+msgid "Find and replace…"
+msgstr "Najít a nahradit…"
+
+msgid "Find and replace"
+msgstr "Najít a nahradit"
+
+msgid "Replace with:"
+msgstr "Nahradit za:"
+
+msgid "Replace"
+msgstr "Nahradit"
+
+msgid "All"
+msgstr "Vše"
+
+msgid "Replaced: %d"
+msgstr "Nahrazeno: %d"

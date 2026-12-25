@@ -20,6 +20,7 @@
 #include "vui.h"
 #include "theme.h"
 #include "round.h"
+#include "word.h"
 #include "icons.h"
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -1933,14 +1934,21 @@ static int textbox_column(vui_widget *w, int x) // the nearest gap between chara
 
 static int textbox_input(vui_widget *w, const struct vui_event *e)
 {
-    // shortcut: the mouse selects by dragging, with no word or line selection
     struct textbox *t = (struct textbox *)w;
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         t->cur = textbox_column(w, e->x);
         if (!(e->mods & VUI_SHIFT))
             t->anchor = t->cur;
-        t->dragging = true;
+        t->dragging = e->clicks != 2;
+        if (e->clicks == 2) // the word there; all of a password, whose words are nobody's business
+        {
+            size_t from = 0, to = t->len;
+            if (!t->password)
+                word_around(t->buf, t->len, t->cur, &from, &to);
+            t->anchor = (int)from;
+            t->cur = (int)to;
+        }
         textbox_scroll(w);
         vui_invalidate(w);
         return 1;
@@ -2018,6 +2026,10 @@ static int textbox_input(vui_widget *w, const struct vui_event *e)
         textbox_edited(w);
         return 1;
     }
+    // with Ctrl, a word at a time (a password is one word)
+    bool by_word = e->mods & VUI_CTRL;
+    int left = !by_word ? tb_prev(t, t->cur) : t->password ? 0 : (int)word_left(t->buf, t->cur);
+    int right = !by_word ? tb_next(t, t->cur) : t->password ? t->len : (int)word_right(t->buf, t->len, t->cur);
     switch (e->key)
     {
     case VUI_KEY_BACKSPACE:
@@ -2025,7 +2037,7 @@ static int textbox_input(vui_widget *w, const struct vui_event *e)
         {
             if (t->cur == 0)
                 return 1;
-            textbox_delete(t, tb_prev(t, t->cur), t->cur);
+            textbox_delete(t, left, t->cur);
         }
         textbox_edited(w);
         return 1;
@@ -2034,7 +2046,7 @@ static int textbox_input(vui_widget *w, const struct vui_event *e)
         {
             if (t->cur >= t->len)
                 return 1;
-            textbox_delete(t, t->cur, tb_next(t, t->cur));
+            textbox_delete(t, t->cur, right);
         }
         textbox_edited(w);
         return 1;
@@ -2044,9 +2056,9 @@ static int textbox_input(vui_widget *w, const struct vui_event *e)
     case VUI_KEY_END:
     {
         int lo = imin(t->anchor, t->cur), hi = imax(t->anchor, t->cur);
-        int to = e->key == VUI_KEY_LEFT ? tb_prev(t, t->cur) : e->key == VUI_KEY_RIGHT ? tb_next(t, t->cur)
+        int to = e->key == VUI_KEY_LEFT ? left : e->key == VUI_KEY_RIGHT ? right
                : e->key == VUI_KEY_HOME ? 0 : t->len;
-        if (!(e->mods & VUI_SHIFT) && lo != hi && (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT))
+        if (!(e->mods & (VUI_SHIFT | VUI_CTRL)) && lo != hi && (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT))
             to = e->key == VUI_KEY_LEFT ? lo : hi; // a selection collapses to its edge
         t->cur = to;
         if (!(e->mods & VUI_SHIFT))

@@ -1695,3 +1695,21 @@ msgid "%d item selected"
 msgid_plural "%d items selected"
 msgstr[0] "נבחר פריט %d"
 msgstr[1] "נבחרו %d פריטים"
+
+msgid "Find and replace…"
+msgstr "חיפוש והחלפה…"
+
+msgid "Find and replace"
+msgstr "חיפוש והחלפה"
+
+msgid "Replace with:"
+msgstr "החלפה ב:"
+
+msgid "Replace"
+msgstr "החלפה"
+
+msgid "All"
+msgstr "הכול"
+
+msgid "Replaced: %d"
+msgstr "הוחלפו: %d"

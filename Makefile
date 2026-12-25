@@ -101,7 +101,7 @@ TEXT_LIBS := $(B)/ports/harfbuzz/root/usr/lib/libharfbuzz.a $(B)/ports/freetype/
 TEXT_CFLAGS := -I$(B)/ports/freetype/root/usr/include/freetype2 -I$(B)/ports/harfbuzz/root/usr/include/harfbuzz \
 	-I$(B)/ports/fribidi/root/usr/include/fribidi
 $(TEXT_LIBS): $(TEXT_PORTS:%=$(B)/ports/%/installed)
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/round.h user/vui/icons.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=$(B)/ports/%/installed)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/round.h user/vui/word.h user/vui/icons.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=$(B)/ports/%/installed)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -fPIE -Iuser/vui $(TEXT_CFLAGS) -c $< -o $@ # PIE: ports that link it are (M34a)
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
@@ -130,6 +130,7 @@ $(SYSROOT)/include/velos/reader.h: user/vui/reader.h | $(MLIBC)
 $(addprefix $(B)/user/,vinstall.o passwd.o welcome.o): user/account.h
 $(B)/user/reader.o: user/vui/reader.h user/sound.h
 $(B)/user/edit.o $(B)/user/settings.o: user/vui/round.h
+$(B)/user/edit.o: user/vui/word.h
 $(B)/user/wm.o: user/vui/theme.h user/vui/round.h user/vui/settings.h user/vui/reader.h
 $(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
 $(VUI_BINS:%=$(B)/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
