@@ -975,7 +975,7 @@ static int daemon_run(int lock)
             stopped = seconds();
             write_all(console_in, "stop\n", 5);
         }
-        if (stopped != 0 && seconds() - stopped > 60)
+        if (stopped != 0 && seconds() - stopped > 180)
             kill(machine, SIGKILL);
         if (events < 0 && stopped == 0 && seconds() != asked)
         {
@@ -1036,13 +1036,13 @@ static bool ready(void)
     return access(path, F_OK) == 0;
 }
 
-static int show_log(void)
+static int show_log(int to)
 {
     char path[160], buf[4096];
     snprintf(path, sizeof(path), "%s/log", run_dir);
     int fd = open(path, O_RDONLY);
     for (ssize_t n; fd >= 0 && (n = read(fd, buf, sizeof(buf))) > 0;)
-        write_all(1, buf, (size_t)n);
+        write_all(to, buf, (size_t)n);
     return fd < 0;
 }
 
@@ -1077,7 +1077,7 @@ static bool ensure(void)
     while (!ready())
     {
         if (!running())
-            return fprintf(stderr, "dockervm: it didn't start; dockervm log says more\n"), false;
+            return fprintf(stderr, "dockervm: it didn't start:\n"), show_log(2), false;
         usleep(200000);
     }
     return true;
@@ -1129,7 +1129,7 @@ int main(int argc, char **argv)
     if (strcmp(what, "stop") == 0)
         return stop();
     if (strcmp(what, "log") == 0)
-        return show_log();
+        return show_log(1);
     if (strcmp(what, "status") != 0)
         return fprintf(stderr, "dockervm: %s?\n", what), 2;
     puts(!running() ? "stopped" : ready() ? "running" : "starting");
