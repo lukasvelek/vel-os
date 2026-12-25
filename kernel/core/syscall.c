@@ -1717,8 +1717,7 @@ static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
 
 // Waiters sleep in the bucket of their futex word. In shared memory that is its physical address, so threads of different
 // processes meet too; in private memory the process and the address: after a fork the next write moves the word to a page of
-// its own (copy on write), with the waiters asleep. A wake wakes the whole bucket; waiters for other words just
-// return early, which callers allow for.
+// its own (copy on write), with the waiters asleep. A wake wakes all who wait for the word, however few it asks for.
 #define FUTEX_BUCKETS 64
 static struct {
     spinlock_t lock;
@@ -1750,7 +1749,7 @@ static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t time
     if (op == SYS_FUTEX_WAKE)
     {
         mutex_unlock(&mem->lock);
-        wake_all(wq);
+        wake_key(wq, key);
         spin_unlock_irqrestore(lock, flags);
         return 0;
     }
@@ -1773,7 +1772,7 @@ static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t time
     else
     {
         // a waker changes the word before taking this lock, so it can't slip in between
-        wait_on_until(wq, lock, deadline);
+        wait_on_key(wq, lock, deadline, key);
         if (signal_pending())
             result = -EINTR;
         else if (timer_ns() >= deadline)

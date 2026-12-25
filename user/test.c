@@ -3501,6 +3501,13 @@ static void test_threads(void)
     for (int i = 0; i < 4; i++)
         pthread_join(t[i], NULL);
     check(count == 80000, "4 threads add to one counter under a mutex (futexes)");
+    pthread_mutex_lock(&count_lock);
+    uint32_t in_lock[sizeof(count_lock) / 4], waited_for = 0; // bit 31 of one of mlibc's words says that someone waits
+    memcpy(in_lock, &count_lock, sizeof(in_lock));
+    for (size_t i = 0; i < sizeof(in_lock) / 4; i++)
+        waited_for |= in_lock[i] >> 31;
+    check(!waited_for, "a mutex nobody waits for is unlocked without a system call");
+    pthread_mutex_unlock(&count_lock);
 
     // a fork while a thread sleeps on a futex: the write that follows moves the word to another page
     static uint32_t word;
@@ -3519,6 +3526,16 @@ static void test_threads(void)
     pthread_join(sleeper, &slept);
     waitpid(child, NULL, 0);
     check((long)slept == 0, "a futex wake after a fork reaches the thread that slept before it");
+
+    // 1000 other words share the kernel's 64 queues with it
+    static uint32_t others[1000];
+    word = 0;
+    pthread_create(&sleeper, NULL, futex_sleeper, &word);
+    usleep(50000);
+    for (int i = 0; i < 1000; i++)
+        RAW3(SYS_FUTEX, &others[i], SYS_FUTEX_WAKE, 1);
+    pthread_join(sleeper, &slept);
+    check((long)slept == -ETIMEDOUT, "a futex wake leaves those who wait for other words asleep");
 
     pthread_create(&t[0], NULL, consume, NULL);
     for (int i = 0; i < 1000; i++)

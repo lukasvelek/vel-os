@@ -40,6 +40,7 @@ struct thread {
     struct thread *wait_next;
     struct thread_segs segs; // a 32-bit program's, as of when the thread was switched out
     uint64_t fs_base;       // user TLS pointer (FS base msr), switched with the thread
+    uint64_t wait_key;      // what it waits for in a queue that several things share: wake_key
     uint64_t wake_at;       // in wait_on_until: the timer_ns() it is woken at
     struct thread *timed_next; // in the list of threads in wait_on_until
     int errno_value;        // thread_errno()
@@ -666,6 +667,18 @@ static void unblock(struct thread *t)
     make_runnable(t, t->cpu);
 }
 
+void wake_key(struct waitq *wq, uint64_t key)
+{
+    uint64_t flags = spin_lock_irqsave(&waitq_lock);
+    for (struct thread *t = wq->head, *next; t != NULL; t = next)
+    {
+        next = t->wait_next;
+        if (t->wait_key == key)
+            unblock(t);
+    }
+    spin_unlock_irqrestore(&waitq_lock, flags);
+}
+
 void thread_wake(struct thread *t)
 {
     uint64_t flags = spin_lock_irqsave(&waitq_lock);
@@ -698,6 +711,12 @@ void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline)
         link = &(*link)->timed_next;
     *link = t->timed_next;
     spin_unlock(&waitq_lock);
+}
+
+void wait_on_key(struct waitq *wq, spinlock_t *lock, uint64_t deadline, uint64_t key)
+{
+    cpu_current()->wait_key = key;
+    wait_on_until(wq, lock, deadline);
 }
 
 void sched_wake_expired(uint64_t now)

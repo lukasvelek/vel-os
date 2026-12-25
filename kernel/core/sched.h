@@ -109,6 +109,9 @@ void wait_on(struct waitq *wq, spinlock_t *lock);
 // wait_on that also returns once timer_ns() reaches deadline (a one-shot timer: within microseconds)
 void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline);
 void wake_all(struct waitq *wq);
+// For a queue shared by several things to wait for: wake_key wakes the threads that wait for this one.
+void wait_on_key(struct waitq *wq, spinlock_t *lock, uint64_t deadline, uint64_t key);
+void wake_key(struct waitq *wq, uint64_t key);
 // Wakes t from whatever it sleeps on, or makes its next wait_on return at once (signals).
 void thread_wake(struct thread *t);
 
