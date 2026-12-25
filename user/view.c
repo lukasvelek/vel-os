@@ -1,22 +1,25 @@
 #define _GNU_SOURCE // memmem
-// Image viewer (M28f): view FILE shows a PNG, JPEG, BMP or GIF, scaled down to fit the window; Ctrl+C copies it,
-// Ctrl+P prints it (M43: view --print PRINTER FILE does that without a window).
+// Image viewer (M28f): view FILE shows a PNG, JPEG, BMP or GIF, as big as fits the window. The wheel, + and - zoom, dragging
+// moves it, 0 fits it again, 1 is its own size (a double click takes turns); left and right show the folder's other
+// pictures. Ctrl+C copies it, Ctrl+P prints it (M43: view --print PRINTER FILE does that without a window).
 // Neither is read in this program (M38a): /bin/thumb decodes a picture in its sandbox (vui_thumbnail).
 // PDF, XPS, EPUB and CBZ files (M35d) are drawn page by page by the mupdf port's mutool under a system call filter; left and right turn the page.
+#include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 #include "raw_syscall.h"
 #include "ipp.h"
 #include "pdf.h"
 
-static uint32_t *shown; // the scaled pixels on the canvas
-static int shown_w, shown_h;
-static uint32_t *img; // the picture as read, what printing sends
+static uint32_t *img; // the picture as read, what printing and copying send
 static int img_w, img_h;
 static const char *img_name;
 
@@ -203,9 +206,7 @@ static void printed(const char *uri, void *ctx)
 static void on_close_key(vui_window *win, const struct vui_event *e, void *ctx)
 {
     (void)ctx;
-    if ((e->mods & VUI_CTRL) && e->ch == 'c' && shown) // copy the image (M32b)
-        vui_clipboard_set_image(shown, shown_w, shown_h);
-    else if ((e->mods & VUI_CTRL) && e->ch == 'p' && (img || doc))
+    if ((e->mods & VUI_CTRL) && e->ch == 'p' && (img || doc))
         vui_print_dialog(_("Print"), printed, NULL);
     else if (doc && (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT))
         show_page(page + (e->key == VUI_KEY_LEFT ? -1 : 1));
@@ -243,6 +244,320 @@ static int document_window(void)
     return vui_run(win);
 }
 
+// ---- pictures ----
+
+static char path[PATH_MAX]; // the picture's
+static vui_window *pic_win;
+static vui_widget *pic, *pic_label;
+static double zoom;         // pixels on the screen for one of the picture's; 0: all of it fits
+static double mid_x, mid_y; // the place in the picture that is in the middle of the window
+static int grab_x, grab_y, grabbed;
+static uint32_t *shown;     // what is drawn, and for which size and palette
+static int shown_w, shown_h;
+static uint32_t shown_back;
+static int at_file, nfiles; // which picture of its folder's this is
+
+static double fitting(void)
+{
+    double x = (double)pic->w / img_w, y = (double)pic->h / img_h, s = x < y ? x : y;
+    return s < 1 ? s : 1;
+}
+
+static double scale(void) { return zoom > 0 ? zoom : fitting(); }
+
+static double within(double mid, int size, double room) // the window stays full, or the picture in its middle
+{
+    return size <= room ? size / 2.0 : mid < room / 2 ? room / 2 : mid > size - room / 2 ? size - room / 2 : mid;
+}
+
+// the pixels from..to of the picture that a pixel of the window shows, along one side
+static void spans(int (*span)[2], int n, double mid, double s, int size)
+{
+    for (int i = 0; i < n; i++)
+    {
+        double from = mid + (i - n / 2.0) / s, to = from + 1 / s;
+        span[i][0] = from < 0 ? (from > -0.001 ? 0 : -1) : (int)(from + 0.001);
+        span[i][1] = (int)(to + 0.001) > span[i][0] ? (int)(to + 0.001) : span[i][0] + 1;
+        if (span[i][0] < 0 || span[i][0] >= size)
+            span[i][0] = span[i][1] = 0; // beside the picture
+        else if (span[i][1] > size)
+            span[i][1] = size;
+    }
+}
+
+// the picture as the window shows it: smaller, each pixel is the average of what it covers; bigger, pixels are squares
+static void render(int w, int h, uint32_t back)
+{
+    double s = scale();
+    mid_x = within(mid_x, img_w, w / s);
+    mid_y = within(mid_y, img_h, h / s);
+    free(shown);
+    int (*xs)[2] = malloc(sizeof(*xs) * (size_t)w), (*ys)[2] = malloc(sizeof(*ys) * (size_t)h);
+    shown = malloc((size_t)w * h * 4);
+    if (shown && xs && ys)
+    {
+        spans(xs, w, mid_x, s, img_w);
+        spans(ys, h, mid_y, s, img_h);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                unsigned long r = 0, g = 0, b = 0, n = (unsigned long)(xs[x][1] - xs[x][0]) * (ys[y][1] - ys[y][0]);
+                for (int yy = ys[y][0]; n && yy < ys[y][1]; yy++)
+                    for (const uint32_t *p = &img[(size_t)yy * img_w + xs[x][0]], *end = p + xs[x][1] - xs[x][0]; p < end; p++)
+                        r += *p >> 16 & 255, g += *p >> 8 & 255, b += *p & 255;
+                shown[(size_t)y * w + x] = n ? (uint32_t)(r / n) << 16 | (uint32_t)(g / n) << 8 | (uint32_t)(b / n) : back;
+            }
+        shown_w = w, shown_h = h, shown_back = back;
+    }
+    else
+        free(shown), shown = NULL;
+    free(xs), free(ys);
+}
+
+static void redraw(void)
+{
+    char text[96] = "";
+    free(shown), shown = NULL;
+    if (img)
+        snprintf(text, sizeof(text), "%d \u00d7 %d    %d %%    %d / %d", img_w, img_h, (int)(scale() * 100 + 0.5), at_file, nfiles);
+    vui_label_set_text(pic_label, text);
+    vui_invalidate(pic);
+}
+
+static void zoom_at(double to, int x, int y) // what is under x, y (in the widget) stays there
+{
+    if (img == NULL)
+        return;
+    double s = scale(), dx = x - pic->w / 2.0, dy = y - pic->h / 2.0;
+    double px = mid_x + dx / s, py = mid_y + dy / s;
+    zoom = to <= fitting() ? 0 : to > 16 ? 16 : to;
+    mid_x = px - dx / scale();
+    mid_y = py - dy / scale();
+    mid_x = within(mid_x, img_w, pic->w / scale());
+    mid_y = within(mid_y, img_h, pic->h / scale());
+    redraw();
+}
+
+static void zoom_step(int n) // in or out, at the middle
+{
+    zoom_at(n > 0 ? scale() * 1.25 : scale() / 1.25, pic->w / 2, pic->h / 2);
+}
+
+static int load_picture(void)
+{
+    free(img);
+    img = vui_thumbnail(path, 0, &img_w, &img_h);
+    img_name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    for (long i = 0; img && i < (long)img_w * img_h; i++) // what is transparent is on white
+    {
+        uint32_t p = img[i], a = p >> 24, out = 0;
+        for (int k = 0; k < 24; k += 8)
+            out |= (((p >> k & 255) * a + 255 * (255 - a) + 127) / 255) << k;
+        img[i] = out;
+    }
+    zoom = 0;
+    mid_x = img_w / 2.0, mid_y = img_h / 2.0;
+    return img != NULL;
+}
+
+static int by_name(const char *a, const char *b)
+{
+    int c = strcasecmp(a, b);
+    return c ? c : strcmp(a, b);
+}
+
+// the picture before (-1) or after (1) this one in its folder, by name, round and round; 0: only counts them
+static void step(int way)
+{
+    char dir[PATH_MAX], best[256] = "", edge[256] = "";
+    snprintf(dir, sizeof(dir), "%.*s", strrchr(path, '/') ? (int)(strrchr(path, '/') - path) + 1 : 2, strrchr(path, '/') ? path : "./");
+    DIR *d = opendir(dir);
+    at_file = 1, nfiles = 0;
+    for (struct dirent *e; d && (e = readdir(d));)
+    {
+        if (e->d_name[0] == '.' || is_document(e->d_name) || strcmp(vui_association(e->d_name), "view") != 0)
+            continue;
+        int c = by_name(e->d_name, img_name);
+        nfiles++;
+        at_file += c < 0;
+        if (c * way > 0 && (best[0] == '\0' || by_name(e->d_name, best) * way < 0))
+            snprintf(best, sizeof(best), "%s", e->d_name);
+        if (edge[0] == '\0' || by_name(e->d_name, edge) * way < 0)
+            snprintf(edge, sizeof(edge), "%s", e->d_name);
+    }
+    if (d)
+        closedir(d);
+    const char *to = best[0] ? best : edge;
+    if (way == 0 || to[0] == '\0' || strlen(dir) + strlen(to) >= sizeof(path))
+        return;
+    snprintf(path, sizeof(path), "%s%s", dir, to);
+    load_picture();
+    step(0);
+    vui_window_set_title(pic_win, img_name);
+    redraw();
+}
+
+static void pic_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 200; *ph = 120; } // the least; it expands
+
+static void pic_draw(vui_widget *w)
+{
+    uint32_t back = vui_palette()->content_dark;
+    if (img && (shown == NULL || shown_w != w->w || shown_h != w->h || shown_back != back))
+        render(w->w, w->h, back);
+    if (img && shown)
+        vui_blit(w->win, w->x, w->y, shown, shown_w, shown_h);
+    else
+    {
+        const char *text = _("Not an image this viewer can read.");
+        vui_fill(w->win, w->x, w->y, w->w, w->h, back);
+        vui_text(w->win, w->x + (w->w - vui_text_width(text)) / 2, w->y + w->h / 2 - 8, text, vui_palette()->text);
+    }
+}
+
+static int pic_event(vui_widget *w, const struct vui_event *e)
+{
+    if (e->type == VUI_SCROLL)
+        zoom_at(e->delta > 0 ? scale() * 1.25 : scale() / 1.25, e->x - w->x, e->y - w->y);
+    else if (e->type == VUI_POINTER_DOWN && e->button == 0 && e->clicks == 2) // its own size, or all of it
+        zoom_at(zoom > 0 ? 0 : 1, e->x - w->x, e->y - w->y);
+    else if (e->type == VUI_POINTER_DOWN && e->button == 0)
+        grab_x = e->x, grab_y = e->y, grabbed = 1;
+    else if (e->type == VUI_POINTER_UP)
+        grabbed = 0;
+    else if (e->type == VUI_POINTER_MOVE && grabbed && img)
+    {
+        mid_x -= (e->x - grab_x) / scale();
+        mid_y -= (e->y - grab_y) / scale();
+        grab_x = e->x, grab_y = e->y;
+        redraw();
+    }
+    return e->type != VUI_KEY;
+}
+
+static void on_button(vui_widget *w, void *what)
+{
+    (void)w;
+    switch ((int)(intptr_t)what)
+    {
+    case 0: step(-1); break;
+    case 1: step(1); break;
+    case 2: zoom_step(-1); break;
+    case 3: zoom_step(1); break;
+    case 4: zoom_at(0, 0, 0); break;
+    case 5: zoom_at(1, pic->w / 2, pic->h / 2); break;
+    }
+}
+
+static void on_pic_key(vui_window *win, const struct vui_event *e, void *ctx)
+{
+    if ((e->mods & VUI_CTRL) && e->ch == 'c' && img) // copy the image (M32b)
+        vui_clipboard_set_image(img, img_w, img_h);
+    else if (e->mods & (VUI_CTRL | VUI_ALT))
+        on_close_key(win, e, ctx);
+    else if (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_BACKSPACE)
+        step(-1);
+    else if (e->key == VUI_KEY_RIGHT || e->key == VUI_KEY_SPACE)
+        step(1);
+    else if (e->ch == '+' || e->ch == '=')
+        zoom_step(1);
+    else if (e->ch == '-')
+        zoom_step(-1);
+    else if (e->ch == '0')
+        zoom_at(0, 0, 0);
+    else if (e->ch == '1')
+        zoom_at(1, pic->w / 2, pic->h / 2);
+    else
+        on_close_key(win, e, ctx);
+}
+
+static const struct vui_ops pic_ops = { pic_measure, NULL, pic_draw, pic_event, NULL };
+
+static int open_picture(const char *file)
+{
+    snprintf(path, sizeof(path), "%s", file);
+    load_picture();
+    int w = img ? img_w : 480, h = img ? img_h : 200; // the window: as big as the picture, within reason
+    if (w > 880 || h > 560)
+    {
+        double s = 880.0 / w < 560.0 / h ? 880.0 / w : 560.0 / h;
+        w = (int)(w * s), h = (int)(h * s);
+    }
+    pic_win = vui_window_new(img_name, (w < 480 ? 480 : w) + 16, (h < 200 ? 200 : h) + 60);
+    if (pic_win == NULL)
+        return 0;
+    vui_widget *root = vui_root(pic_win), *bar = vui_hbox(root);
+    const char *const names[] = { _("Back"), _("Next"), "\u2212", "+", _("Fit"), "100 %" };
+    for (int i = 0; i < 6; i++)
+        vui_button(bar, names[i], on_button, (void *)(intptr_t)i);
+    pic_label = vui_label(bar, "");
+    vui_expand(pic_label);
+    pic = calloc(1, sizeof(*pic));
+    vui_widget_init(pic, root, &pic_ops);
+    pic->flags |= VUI_EXPAND | VUI_FOCUSABLE;
+    vui_name(pic, img_name);
+    vui_on_key(pic_win, on_pic_key, NULL);
+    vui_focus(pic);
+    vui_update(pic_win); // laid out: the scale is known
+    step(0);
+    redraw();
+    return 1;
+}
+
+static int picture_window(const char *file)
+{
+    return open_picture(file) ? vui_run(pic_win) : 1;
+}
+
+// FILE is a.png in a folder with b.PNG (the same picture), c.jpg (not a picture) and n.txt
+static int selftest(const char *file)
+{
+    int bad = 0;
+#define PCHECK(c) do { if (!(c)) { printf("view-selftest: %s (line %d)\n", #c, __LINE__); bad++; } } while (0)
+    PCHECK(open_picture(file) && img && at_file == 1 && nfiles == 3);
+    step(1);
+    PCHECK(strcmp(img_name, "b.PNG") == 0 && img && at_file == 2);
+    step(1);
+    PCHECK(strcmp(img_name, "c.jpg") == 0 && img == NULL);
+    vui_update(pic_win); // says so
+    zoom_step(1);
+    step(1);
+    PCHECK(strcmp(img_name, "a.png") == 0 && img);
+    step(-1);
+    step(-1);
+    PCHECK(strcmp(img_name, "b.PNG") == 0);
+
+    // a picture of our own: columns of black and white, 4000 x 2000
+    free(img);
+    img_w = 4000, img_h = 2000;
+    img = malloc((size_t)img_w * img_h * 4);
+    for (long i = 0; i < (long)img_w * img_h; i++)
+        img[i] = i % 2 ? 0xFFFFFF : 0;
+    zoom = 0;
+    redraw();
+    vui_update(pic_win);
+    uint32_t mid = shown ? shown[(shown_h / 2) * shown_w + shown_w / 2] : 0;
+    PCHECK((mid & 255) > 80 && (mid & 255) < 175); // smaller: grey, not black or white
+    zoom_at(1, 100, 50);
+    double px = mid_x + (100 - pic->w / 2.0), py = mid_y + (50 - pic->h / 2.0);
+    zoom_at(2, 100, 50); // what was under the pointer still is
+    PCHECK(zoom == 2 && fabs(mid_x + (100 - pic->w / 2.0) / 2 - px) < 0.01 && fabs(mid_y + (50 - pic->h / 2.0) / 2 - py) < 0.01);
+    vui_update(pic_win);
+    int c = shown_w / 2;
+    PCHECK(shown && shown[c] == shown[c + 1] ? shown[c] != shown[c + 2] : shown[c + 1] == shown[c + 2]); // squares of 2 x 2
+    struct vui_event e = { .type = VUI_POINTER_DOWN, .x = 300, .y = 200, .clicks = 1 };
+    double was = mid_x;
+    pic_event(pic, &e);
+    e.type = VUI_POINTER_MOVE, e.x = 260;
+    pic_event(pic, &e);
+    e.type = VUI_POINTER_UP;
+    pic_event(pic, &e);
+    PCHECK(fabs(mid_x - was - 20) < 0.01); // dragged 40 pixels at 200 %
+    zoom_at(0.001, 0, 0);
+    PCHECK(zoom == 0 && fabs(mid_x - 2000) < 0.01);
+    printf(bad ? "view-selftest: %d failed\n" : "view-selftest: ok\n", bad);
+    return bad != 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && strcmp(argv[1], "--page") == 0) // make test: draws page N of FILE and says what is on it
@@ -257,7 +572,6 @@ int main(int argc, char **argv)
         printf("view: %d pages, %dx%d, %s\n", pages, rgb ? w : 0, rgb ? h : 0, dark > 100 ? "with text" : "empty");
         return rgb == NULL;
     }
-    int w = 0, h = 0;
     int print = argc == 4 && strcmp(argv[1], "--print") == 0;
     const char *file = print ? argv[3] : argv[1];
     img_name = file && strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
@@ -267,36 +581,20 @@ int main(int argc, char **argv)
         if (!print)
             return document_window();
     }
-    img = argc > 1 && !doc ? vui_thumbnail(file, 0, &w, &h) : NULL;
-    img_w = w, img_h = h;
+    if (argc == 3 && strcmp(argv[1], "--selftest") == 0) // make test, under wm: FILE is in a folder of its own
+        return selftest(argv[2]);
     if (print)
     {
+        img = doc ? NULL : vui_thumbnail(file, 0, &img_w, &img_h);
         int job = doc ? print_document(argv[2]) : img ? print_image(argv[2]) : -1;
         if (job >= 0)
             printf("view: printed job %d\n", job);
         return job < 0;
     }
-    vui_window *win = vui_window_new(argc > 1 ? argv[1] : "view", 0, 0);
-    if (win == NULL)
-        return 1;
-    vui_widget *root = vui_root(win);
-    if (img == NULL)
+    if (argc < 2)
     {
-        vui_label(root, argc > 1 ? _("Not an image this viewer can read.") : "view FILE");
-        vui_on_key(win, on_close_key, NULL);
-        return vui_run(win);
+        fprintf(stderr, "usage: view FILE\n");
+        return 2;
     }
-    // shortcut: nearest-neighbour scaling to at most 640x480, no zoom or pan
-    int cw = w, ch = h;
-    while (cw > 640 || ch > 480)
-        cw = cw * 7 / 8 + 1, ch = ch * 7 / 8 + 1;
-    vui_widget *canvas = vui_canvas(root, cw, ch, NULL, NULL);
-    int pw, ph;
-    uint32_t *px = vui_canvas_pixels(canvas, &pw, &ph);
-    for (int y = 0; y < ph; y++)
-        for (int x = 0; x < pw; x++)
-            px[y * pw + x] = img[(size_t)((long)y * h / ph) * w + (size_t)((long)x * w / pw)] & 0xFFFFFF; // (alpha is ignored)
-    shown = px, shown_w = pw, shown_h = ph;
-    vui_on_key(win, on_close_key, NULL);
-    return vui_run(win);
+    return picture_window(file);
 }

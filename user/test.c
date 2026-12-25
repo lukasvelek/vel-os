@@ -1554,6 +1554,8 @@ static int wm_dnd_client(void)
     return !ok;
 }
 
+static int works(const char *script);
+
 // the screen's "WxH BOOTWxBOOTH" from /dev/fbmode, or "" without a virtio-gpu's answer
 static void read_fbmode(char *text, size_t size)
 {
@@ -2485,6 +2487,14 @@ static void test_graphics(void)
     unsetenv("LANG");
     if (no_key)
         unlink("/run/ssh-fingerprint");
+
+    char *viewwm[] = { "/bin/wm", "/bin/view", "--selftest", "/tmp/pics/a.png", NULL };
+    works("mkdir -p /tmp/pics; cp /usr/share/images/gradient.png /tmp/pics/a.png; cp /tmp/pics/a.png /tmp/pics/b.PNG; echo no > /tmp/pics/c.jpg; echo no > /tmp/pics/n.txt");
+    status = run_capture(viewwm, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "view-selftest: ok\n") != NULL, "view: the folder's pictures in turn, zoom at the pointer, dragging, averages when smaller");
+    if (strstr(out, "view-selftest: ok\n") == NULL)
+        printf("%s", out);
+    works("rm -r /tmp/pics");
 
     char *editwm[] = { "/bin/wm", "/bin/edit", "--selftest", "/tmp/e1.txt", "/tmp/e2.txt", "/tmp/hello.c", NULL };
     status = run_capture(editwm, out, sizeof(out));
@@ -5116,7 +5126,6 @@ static void test_userland(void)
 }
 
 // M47b: projects build on VEL OS itself, with its own cc, from their usual one-line recipes
-static int works(const char *script);
 
 // M51c, M35b: nginx serves a page over TLS with a certificate openssl made, python fetches it and checks the certificate
 static void test_web_server(void)
