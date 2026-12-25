@@ -56,6 +56,9 @@ void *lwip_port_calloc(size_t count, size_t size);
 #define DEFAULT_UDP_RECVMBOX_SIZE   128
 #define DEFAULT_TCP_RECVMBOX_SIZE   240 // more than TCP_WND / TCP_MSS: a full one loses what the peer was told arrived
 #define DEFAULT_ACCEPTMBOX_SIZE     255 // lwIP keeps the backlog in a byte
+// how long an acknowledgement may wait for data to go with it. A sender that holds back a small piece until the last one is
+// acknowledged (Nagle's algorithm: ssh, among others) waits for it each time; Linux takes 40 ms at most
+#define TCP_TMR_INTERVAL 50
 #define TCP_LISTEN_BACKLOG          1   // a full queue leaves the SYN unanswered (the peer asks again); without it, a reset
 
 // M51b: 256 KiB under way, enough for 1 Gbit/s at 2 ms
@@ -73,7 +76,7 @@ void *lwip_port_calloc(size_t count, size_t size);
 
 // calls lwIP makes on the way (net/net.c)
 #define LWIP_HOOK_FILENAME          "net/hooks.h"
-#define LWIP_HOOK_IP4_INPUT(p, in)  lwip_port_ip4_input(p)
+#define LWIP_HOOK_IP4_INPUT(p, in)  lwip_port_ip4_input(p, in)
 
 // eight bytes at a time (sys_arch.c); lwIP's own takes two
 #include <stdint.h>

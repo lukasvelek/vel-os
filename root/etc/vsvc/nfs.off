@@ -1,0 +1,3 @@
+# folders for other machines (M58a), off until `sudo mv /etc/vsvc/nfs.off /etc/vsvc/nfs`; which ones: /etc/exports (user/nfsd.c)
+command=/bin/nfsd
+listen=tcp/2049 tcp/111

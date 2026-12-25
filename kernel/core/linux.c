@@ -1,11 +1,14 @@
 #include <stdint.h>
 #include "arch/frame.h"
+#include "arch/percpu.h"
 #include "core/syscall_impl.h"
 #include "core/process.h"
 #include "core/sched.h"
 #include "core/kprintf.h"
 #include "drivers/rtc.h"
 #include "drivers/timer.h"
+#include "fs/epoll.h"
+#include "fs/fuse.h"
 #include "fs/tmpfs.h"
 #include "fs/sysvshm.h"
 #include "fs/vfs.h"
@@ -124,21 +127,24 @@ static int64_t call_mask(uint64_t user, uint64_t size)
     return 0;
 }
 
+static uint32_t stat_type(uint32_t type)
+{
+    switch (type)
+    {
+        case SYS_STAT_DIR:  return 0040000;
+        case SYS_STAT_TTY: case SYS_STAT_CHR: return 0020000;
+        case SYS_STAT_BLK:  return 0060000;
+        case SYS_STAT_PIPE_READ: case SYS_STAT_PIPE_WRITE: return 0010000;
+        case SYS_STAT_SOCKET: return 0140000;
+        case SYS_STAT_LINK: return 0120000;
+        case SYS_STAT_EPOLL: case SYS_STAT_EVENTFD: case SYS_STAT_INOTIFY: return 0;
+        default:            return 0100000;
+    }
+}
+
 static int64_t put_stat(uint64_t out, const struct sys_stat *s)
 {
-    uint32_t type;
-    switch (s->type)
-    {
-        case SYS_STAT_DIR:  type = 0040000; break;
-        case SYS_STAT_TTY: case SYS_STAT_CHR: type = 0020000; break;
-        case SYS_STAT_BLK:  type = 0060000; break;
-        case SYS_STAT_PIPE_READ: case SYS_STAT_PIPE_WRITE: type = 0010000; break;
-        case SYS_STAT_SOCKET: type = 0140000; break;
-        case SYS_STAT_LINK: type = 0120000; break;
-        case SYS_STAT_EPOLL: case SYS_STAT_EVENTFD: case SYS_STAT_INOTIFY: type = 0; break;
-        default:            type = 0100000; break;
-    }
-    struct linux_stat l = { .dev = s->dev, .ino = s->ino, .nlink = s->nlink, .mode = type | s->mode, .uid = s->uid, .gid = s->gid,
+    struct linux_stat l = { .dev = s->dev, .ino = s->ino, .nlink = s->nlink, .mode = stat_type(s->type) | s->mode, .uid = s->uid, .gid = s->gid,
                             .size = (int64_t)s->size, .blksize = 4096, .blocks = (int64_t)((s->size + 511) / 512),
                             .atime.sec = s->atime, .mtime.sec = s->mtime, .ctime.sec = s->ctime };
     return copy_to_user(out, &l, sizeof(l));
@@ -177,7 +183,8 @@ static int64_t linux_getdents(int64_t fd, uint64_t out, uint64_t size)
     int64_t err = 0;
     struct vfs_dirent d;
     mutex_lock(&f->lock);
-    while (err == 0 && vfs_readdir(f->vnode, f->offset, &d) == 0)
+    int got = 0;
+    while (err == 0 && (got = vfs_readdir(f->vnode, f->offset, &d)) == 0)
     {
         size_t n = strlen(d.name) + 1, len = (19 + n + 7) & ~7UL;
         if (used + len > size)
@@ -199,7 +206,7 @@ static int64_t linux_getdents(int64_t fd, uint64_t out, uint64_t size)
         }
     }
     mutex_unlock(&f->lock);
-    return err < 0 ? err : (int64_t)used;
+    return err < 0 ? err : used == 0 && got < -1 ? got : (int64_t)used;
 }
 
 // readv, writev and with an offset preadv, pwritev
@@ -231,6 +238,32 @@ static int64_t linux_iov(struct interrupt_frame *f, int64_t fd, uint64_t iov, ui
             break;
     }
     return done;
+}
+
+// writev: an answer to /dev/fuse is one write, in pieces as it may be
+static int64_t linux_writev(struct interrupt_frame *f, int64_t fd, uint64_t iov, uint64_t n)
+{
+    AUTO_FILE struct file *file = fd_get(fd);
+    if (file == NULL || !is_fuse(file))
+        return linux_iov(f, fd, iov, n, -1, true);
+    const size_t most = 128 * 1024 + 4096;
+    size_t len = 0;
+    int64_t r = 0;
+    uint8_t *all = kmalloc(most);
+    for (uint64_t i = 0; i < n && r == 0; i++)
+    {
+        struct sys_iovec v;
+        r = copy_from_user(&v, iov + i * sizeof(v), sizeof(v));
+        if (r == 0 && v.len > most - len)
+            r = -EINVAL;
+        if (r == 0)
+            r = copy_from_user(all + len, v.base, v.len);
+        len += r == 0 ? v.len : 0;
+    }
+    if (r == 0)
+        r = file->ops->write(file, all, len);
+    kfree(all);
+    return r;
 }
 
 #define SELECT_MAX 1024 // descriptors in an fd_set
@@ -781,6 +814,169 @@ int64_t linux_timerfd(uint64_t clock, uint64_t flags)
     return fd_install(f, flags & SYS_SOCK_CLOEXEC);
 }
 
+// ---- signalfd: a descriptor that reads the signals the caller blocks ----
+
+static int64_t signalfd_read(struct file *f, void *buf, uint64_t len)
+{
+    if (len < 128)
+        return -EINVAL;
+    int64_t sig = process_sigwait(f->offset, f->flags & O_NONBLOCK ? 0 : UINT64_MAX);
+    if (sig < 0)
+        return sig;
+    uint32_t info[32] = { (uint32_t)sig }; // struct signalfd_siginfo. shortcut: who sent it isn't kept
+    memcpy(buf, info, sizeof(info));
+    return sizeof(info);
+}
+
+static int16_t signalfd_poll(struct file *f, int16_t events)
+{
+    return process_pending() & f->offset ? events & SYS_POLLIN : 0;
+}
+
+static const struct file_ops signalfd_ops = { .read = signalfd_read, .poll = signalfd_poll };
+
+static int64_t linux_signalfd(int64_t fd, uint64_t user_mask, uint64_t size, uint64_t flags)
+{
+    uint64_t mask;
+    if (size != 8 || (flags & ~(uint64_t)(SYS_SOCK_NONBLOCK | SYS_SOCK_CLOEXEC)))
+        return -EINVAL;
+    if (copy_from_user(&mask, user_mask, 8) < 0)
+        return -EFAULT;
+    if (fd != -1)
+    {
+        AUTO_FILE struct file *old = fd_get(fd);
+        if (old == NULL)
+            return -EBADF;
+        if (old->ops != &signalfd_ops)
+            return -EINVAL;
+        old->offset = mask << 1;
+        return fd;
+    }
+    struct file *f = file_alloc(&signalfd_ops, SYS_STAT_EVENTFD);
+    f->offset = mask << 1; // Linux: bit n - 1 is signal n
+    f->flags = flags & SYS_SOCK_NONBLOCK ? O_NONBLOCK : 0;
+    thread_current_process()->signalfds = true;
+    return fd_install(f, flags & SYS_SOCK_CLOEXEC);
+}
+
+static int64_t linux_waitid(uint32_t kind, int64_t id, uint64_t out, uint64_t options)
+{
+    if (kind > 2 || !(options & 4) || (options & ~0x100000FULL)) // P_ALL, P_PID, P_PGID; WEXITED
+        return -EINVAL; // shortcut: no P_PIDFD, and no waiting for stops alone
+    int status = 0;
+    int64_t pid = process_waitpid(kind == 0 ? -1 : kind == 1 ? id : id == 0 ? 0 : -id, &status, (int)(options & (WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT)));
+    if (pid < 0 || out == 0)
+        return pid < 0 ? pid : 0;
+    uint32_t info[32] = { 0 }; // siginfo_t; all zeros: nobody yet
+    if (pid > 0)
+    {
+        int code = status == W_CONTINUED ? 6 : (status & 0xFF) == 0x7F ? 5 : (status & 0x7F) == 0 ? 1 : status & 0x80 ? 3 : 2; // CLD_*
+        info[0] = SIGCHLD;
+        info[2] = (uint32_t)code;
+        info[4] = (uint32_t)pid;
+        info[6] = (uint32_t)(code == 6 ? SIGCONT : code == 2 || code == 3 ? status & 0x7F : status >> 8 & 0xFF);
+    }
+    return copy_to_user(out, info, sizeof(info));
+}
+
+// sendfile: from a file of a disk to anything
+static int64_t linux_sendfile(int64_t out_fd, int64_t in_fd, uint64_t user_offset, uint64_t count)
+{
+    AUTO_FILE struct file *out = fd_get(out_fd);
+    AUTO_FILE struct file *in = fd_get(in_fd);
+    int64_t at, done = 0, r = 0;
+    if (out == NULL || in == NULL || (out->flags & O_ACCMODE) == O_RDONLY || (in->flags & O_ACCMODE) == O_WRONLY)
+        return -EBADF;
+    if (in->vnode == NULL || in->vnode->type != VFS_FILE || out->ops->write == NULL)
+        return -EINVAL;
+    if (user_offset != 0 && copy_from_user(&at, user_offset, 8) < 0)
+        return -EFAULT;
+    if (user_offset == 0)
+        at = (int64_t)in->offset;
+    if (at < 0)
+        return -EINVAL;
+    const uint64_t piece = 65536;
+    void *buf = kmalloc(piece);
+    while (done < (int64_t)count && done < 0x7FFFF000)
+    {
+        int64_t n = vfs_read(in->vnode, (uint64_t)at, buf, count - (uint64_t)done < piece ? count - (uint64_t)done : piece);
+        if (n <= 0)
+        {
+            r = n;
+            break;
+        }
+        r = out->ops->write(out, buf, (uint64_t)n);
+        if (r <= 0)
+            break;
+        at += r;
+        done += r;
+        if (r < n || signal_pending())
+            break;
+    }
+    kfree(buf);
+    epoll_used(out, SYS_POLLOUT);
+    if (user_offset == 0)
+        in->offset = (uint64_t)at;
+    else if (copy_to_user(user_offset, &at, 8) < 0)
+        return -EFAULT;
+    return done > 0 ? done : r;
+}
+
+// what follows name in a comma-separated list: "" for one without a value, NULL if it isn't there
+static const char *mount_option(const char *opts, const char *name)
+{
+    size_t len = strlen(name);
+    for (const char *p = opts; p != NULL; p = (p = strchr(p, ',')) != NULL ? p + 1 : NULL)
+        if (strncmp(p, name, len) == 0 && (name[len - 1] == '=' || p[len] == ',' || p[len] == '\0'))
+            return p + len;
+    return NULL;
+}
+
+// mount, for programs that are filesystems: type "fuse", data "fd=N,...". Nothing else is mounted by Linux programs
+static int64_t linux_mount(struct interrupt_frame *f, uint64_t path, uint64_t type, uint64_t data)
+{
+    char name[32], opts[512];
+    if (type == 0 || data == 0 || copy_string_from_user(name, type, sizeof(name)) < 0 || strncmp(name, "fuse", 4) != 0)
+        return -EPERM;
+    if (copy_string_from_user(opts, data, sizeof(opts)) < 0)
+        return -EINVAL;
+    const char *fd = mount_option(opts, "fd=");
+    if (fd == NULL)
+        return -EINVAL;
+    int64_t n = 0;
+    for (; *fd >= '0' && *fd <= '9' && n < 1 << 20; fd++)
+        n = n * 10 + *fd - '0';
+    return NATIVE(SYS_FUSE_MOUNT, (uint64_t)n, path, type, (mount_option(opts, "allow_other") != NULL ? SYS_FUSE_OTHERS : 0)
+                  | (mount_option(opts, "default_permissions") != NULL ? SYS_FUSE_MODES : 0));
+}
+
+static int64_t linux_statx(int64_t dir, uint64_t path, uint64_t flags, uint64_t out)
+{
+    struct sys_stat s;
+    int64_t err = empty_path(path, flags) && dir != AT_FDCWD ? stat_fd(dir, &s) : stat_path(path, !(flags & 0x100), &s);
+    if (err < 0)
+        return err;
+    struct {
+        uint32_t mask, blksize; uint64_t attributes; uint32_t nlink, uid, gid; uint16_t mode, pad; uint64_t ino, size, blocks, attributes_mask;
+        struct { int64_t sec; uint32_t nsec, pad; } atime, btime, ctime, mtime;
+        uint32_t rdev[2], dev[2]; uint64_t rest[14];
+    } x = { .mask = 0x7FF, .blksize = 4096, .nlink = s.nlink, .uid = s.uid, .gid = s.gid, .mode = (uint16_t)(stat_type(s.type) | s.mode), .ino = s.ino, .size = s.size,
+            .blocks = (s.size + 511) / 512, .atime.sec = s.atime, .ctime.sec = s.ctime, .mtime.sec = s.mtime, .dev = { s.dev >> 8 & 0xFFF, s.dev & 0xFF } };
+    _Static_assert(sizeof(x) == 256, "Linux's struct statx");
+    return copy_to_user(out, &x, sizeof(x));
+}
+
+// mincore. shortcut: everything is said to be in memory; it is advice, and what is in the page cache is nobody's business
+static int64_t linux_mincore(uint64_t addr, uint64_t len, uint64_t out)
+{
+    if (addr % PAGE_SIZE != 0)
+        return -EINVAL;
+    for (uint64_t i = 0; i < (len + PAGE_SIZE - 1) / PAGE_SIZE; i++)
+        if (copy_to_user(out + i, &(uint8_t){ 1 }, 1) < 0)
+            return -EFAULT;
+    return 0;
+}
+
 // a call we don't have, once each in the kernel's log
 static int64_t missing(uint64_t nr)
 {
@@ -877,14 +1073,16 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 17:  return NATIVE(SYS_PREAD, fd, a2, a3, a4);
         case 18:  return NATIVE(SYS_PWRITE, fd, a2, a3, a4);
         case 19:  return linux_iov(f, fd, a2, a3, -1, false);
-        case 20:  return linux_iov(f, fd, a2, a3, -1, true);
+        case 20:  return linux_writev(f, fd, a2, a3);
         case 21:  return NATIVE(SYS_ACCESS, a1, (uint32_t)a2);
         case 22:  return NATIVE(SYS_PIPE, a1, 0);
         case 23:  return !read_timeout(a5, 1000, &ms, &err) ? err : linux_select((uint32_t)a1, (uint64_t[]){ a2, a3, a4 }, ms);
         case 24:  return NATIVE(SYS_NANOSLEEP, 0, 0);
         case 25:  return -ENOMEM; // mremap: realloc copies instead
         case 26:  return uspace_msync(&thread_current_process()->mem, a1, a2); // msync
-        case 28:  return a3 == 4 || a3 == 8 ? -EINVAL : 0; // madvise: hints, but MADV_DONTNEED and MADV_FREE promise zeros
+        case 27:  return linux_mincore(a1, a2, a3);
+        case 28:  return a3 == 4 || a3 == 8 ? uspace_discard(&thread_current_process()->mem, a1, a2) : 0; // madvise: MADV_DONTNEED, MADV_FREE; the rest are hints
+        case 40:  return linux_sendfile(fd, (int32_t)a2, a3, a4);
         case 29:  return NATIVE(SYS_SHMGET, a1, a2, a3);
         case 30:  return NATIVE(SYS_SHMAT, (int32_t)a1, a2, a3);
         case 31:  // shmctl
@@ -996,6 +1194,8 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
                 return NATIVE(SYS_SET_FS_BASE, a2);
             return a1 == 0x1003 ? copy_to_user(a2, &(uint64_t){ thread_fs_base() }, 8) : -EINVAL;
         case 162: return NATIVE(SYS_SYNC);
+        case 165: return linux_mount(f, a2, a3, a5);
+        case 166: return NATIVE(SYS_UMOUNT, a1); // umount2
         case 186: return NATIVE(SYS_GETTID);
         case 188: case 189: return NATIVE(SYS_SETXATTR, a1, -1, a2, a3, a4, (a5 & 3) | (nr == 189 ? 0x100 : 0)); // setxattr, lsetxattr
         case 190: return NATIVE(SYS_SETXATTR, 0, fd, a2, a3, a4, a5 & 3);
@@ -1009,6 +1209,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 201: { int64_t s = clock_now(0) / NSEC; return a1 != 0 && copy_to_user(a1, &s, 8) < 0 ? -EFAULT : s; }
         case 202: return linux_futex(f, a1, (uint32_t)a2, (uint32_t)a3, a4, (uint32_t)a6);
         // every thread is SCHED_OTHER: real-time classes are refused, as Linux refuses them to a user
+        case 140: return 20; // getpriority: nice 0
         case 141: case 145: return 0; // setpriority: advice; sched_getscheduler: SCHED_OTHER
         case 142: return 0; // sched_setparam
         case 144: return a2 == 0 ? 0 : -EPERM; // sched_setscheduler
@@ -1073,6 +1274,9 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 283: return linux_timerfd(a1, (uint32_t)a2);
         case 286: return linux_timerfd_set(fd, a2 & 1, a3, a4);
         case 287: return linux_timerfd_get(fd, a2);
+        case 247: return linux_waitid((uint32_t)a1, (int32_t)a2, a3, (uint32_t)a4);
+        case 251: case 252: case 306: return nr == 306 ? NATIVE(SYS_SYNC) : 0; // ioprio_set, ioprio_get; syncfs
+        case 282: case 289: return linux_signalfd(fd, a2, a3, nr == 289 ? (uint32_t)a4 : 0);
         case 285: return -EOPNOTSUPP; // fallocate: the C library writes zeros instead
         case 319: return linux_memfd(a1, (uint32_t)a2);
         case 284: return NATIVE(SYS_EVENTFD, (uint32_t)a1, 0);
@@ -1084,10 +1288,24 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 294: return NATIVE(SYS_INOTIFY_INIT, (uint32_t)a1);
         case 295: case 296: return (int64_t)a4 < 0 ? -EINVAL : linux_iov(f, fd, a2, a3, (int64_t)a4, nr == 296);
         case 307: return linux_sendmmsg(f, fd, a2, (uint32_t)a3, (uint32_t)a4);
+        case 309: // getcpu
+            return a1 != 0 && copy_to_user(a1, &(uint32_t){ this_cpu()->id }, 4) < 0 ? -EFAULT : a2 != 0 ? copy_to_user(a2, &(uint32_t){ 0 }, 4) : 0;
         case 318: return NATIVE(SYS_GETRANDOM, a1, a2);
+        case 327: case 328: // preadv2, pwritev2
+            return (uint32_t)a6 != 0 ? -EOPNOTSUPP : linux_iov(f, fd, a2, a3, (int64_t)a4 == -1 ? -1 : (int64_t)a4, nr == 328);
+        case 332: AT(a1); return linux_statx(fd, a2, a3, a5);
+        case 452: // fchmodat2
+        {
+            struct sys_stat st;
+            AT(a1);
+            if ((a4 & 0x100) && stat_path(a2, false, &st) == 0 && st.type == SYS_STAT_LINK)
+                return -EOPNOTSUPP;
+            AT(a1);
+            return NATIVE(SYS_CHMOD, empty_path(a2, a4) ? 0 : a2, a3);
+        }
         case 437: return linux_openat2(f, fd, a2, a3, a4);
         case 436: return linux_close_range(f, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3);
-        case 326: case 332: case 334: case 434: case 435: // copy_file_range, statx, rseq, pidfd_open, clone3: C libraries know what to do without
+        case 326: case 334: case 424: case 434: case 435: // copy_file_range, rseq, pidfd_send_signal, pidfd_open, clone3: C libraries know what to do without
             return -ENOSYS;
         default:  return missing(nr);
     }

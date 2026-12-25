@@ -10,7 +10,7 @@ build() {
 	# cmake cross-compiling for VEL OS: "Linux" only for cmake's unix defaults; the code itself
 	# sees no __linux__ (tools/velos-cc). include/ holds glue headers that go before mlibc's.
 	cc=$(command -v velos-cc)
-	cross="-G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_BUILD_TYPE=Release
+	cross="-G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=${VELOS_ARCH:-x86_64} -DCMAKE_BUILD_TYPE=Release
 		-DCMAKE_C_COMPILER=$cc -DCMAKE_ASM_COMPILER=$cc -DCMAKE_CXX_FLAGS=-I$ports/include"
 	# a build cached with another compiler path starts afresh: cmake would drop every -D option
 	for b in runtimes llvm; do
@@ -27,6 +27,9 @@ build() {
 		-DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
 		-DLIBUNWIND_INCLUDE_TESTS=OFF
 	DESTDIR= ninja -C runtimes install # for building the rest, not for VEL OS
+
+	# shortcut: for aarch64 (M44) only the C++ libraries, no compiler there yet; when the system is to build itself on it
+	[ ${VELOS_ARCH:-x86_64} = x86_64 ] || return 0
 
 	# clang and lld, without threads (VEL OS has none) and with only what building C needs.
 	# LLVM builds its own tablegen for the build machine first.

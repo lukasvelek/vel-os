@@ -11,6 +11,7 @@
 #include "core/kprintf.h"
 #include "arch/cpu.h"
 #include "arch/kvm.h"
+#include "fs/fuse.h"
 #include "drivers/virtio_gpu.h"
 #include "drivers/pty.h"
 #include "net/net.h"
@@ -369,6 +370,21 @@ static int64_t disk_ioctl(struct file *f, uint64_t request, uint64_t arg)
             return -EPERM;
         return copy_from_user(&what, arg, sizeof(what)) < 0 ? -EFAULT : mirror_control(d, &what);
     }
+    if (request == SYS_BLKDISCARD) // M59b
+    {
+        uint64_t r[2]; // bytes: from, how many
+        uint32_t ss = d->sector_size;
+        if (current_cred()->euid != 0)
+            return -EPERM;
+        if (copy_from_user(r, arg, sizeof(r)) < 0)
+            return -EFAULT;
+        if (r[0] % ss != 0 || r[1] % ss != 0 || r[1] > UINT64_MAX - r[0])
+            return -EINVAL;
+        if (!block_writable(d, r[0], r[1]))
+            return -EBUSY;
+        block_sync();
+        return block_trim(d, r[0] / ss, r[1] / ss);
+    }
     if (request == SYS_BLKFLSBUF)
     {
         block_sync();
@@ -394,7 +410,7 @@ static void disk_close(struct file *f)
 static const struct file_ops disk_ops = { .read = disk_read, .write = disk_write, .ioctl = disk_ioctl, .close = disk_close };
 
 static const struct file_ops ptmx_ops; // a marker: /dev/ptmx makes a pty (pty.h)
-static const struct file_ops tap_marker, kvm_marker, gpu_marker;
+static const struct file_ops tap_marker, kvm_marker, gpu_marker, fuse_marker;
 
 static struct dev_node nodes[] = {
     { .name = "null", .ops = &null_ops, .mode = 0666 },
@@ -405,6 +421,7 @@ static struct dev_node nodes[] = {
     { .name = "kcov", .ops = &kcov_ops, .mode = 0600 },     // the fuzzer's
 #endif
     { .name = "tap", .ops = &tap_marker, .mode = 0666 },    // a network of its own behind NAT (net/tap.c)
+    { .name = "fuse", .ops = &fuse_marker, .mode = 0666 },  // filesystems that programs implement (fuse.c)
     { .name = "kvm", .ops = &kvm_marker, .mode = 0666 },    // virtual machines (arch/x86_64/kvm.c)
     { .name = "gpu", .ops = &gpu_marker, .mode = 0666 },    // 3D for programs (drivers/gpu.h)
     { .name = "fb0",  .ops = &fb_ops, .mode = 0600, .seat = true },       // the screen: only its owner reads it
@@ -549,6 +566,12 @@ struct file *devfs_open(struct vnode *dev, uint64_t flags, int64_t *err)
         return pty_open_master(err);
     if (n->ops == &tap_marker)
         return tap_open(err);
+    if (n->ops == &fuse_marker)
+    {
+        struct file *f = fuse_open();
+        f->flags = flags & (O_ACCMODE | O_NONBLOCK);
+        return f;
+    }
     if (n->ops == &kvm_marker)
         return kvm_open(err);
     if (n->ops == &gpu_marker)

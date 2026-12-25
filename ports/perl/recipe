@@ -16,9 +16,9 @@ build() {
 	fi
 	# perl-cross wants binutils named for the target: the host's, under the target's names
 	mkdir -p ../tools
-	for t in ar ranlib nm strip readelf objdump; do ln -sf $(command -v $t) ../tools/x86_64-linux-$t; done
+	for t in ar ranlib nm strip readelf objdump; do ln -sf $(command -v $t) ../tools/${VELOS_ARCH:-x86_64}-linux-$t; done
 	PATH=$(cd ../tools && pwd):$PATH
-	[ -e configured ] || { ./configure --prefix=/usr --target=x86_64-linux --host-cc=cc -Dcc=velos-cc -Uusedl -Dusethreads=undef -Accflags=-D_GNU_SOURCE --disable-mod=re \
+	[ -e configured ] || { ./configure --prefix=/usr --target=${VELOS_ARCH:-x86_64}-linux --host-cc=cc -Dcc=velos-cc -Uusedl -Dusethreads=undef -Accflags=-D_GNU_SOURCE --disable-mod=re \
 		-Dman1dir=none -Dman3dir=none > /dev/null && touch configured; } || exit 1
 	# mlibc has no libcrypt, libdl or libpthread of their own (the functions are in libc): drop them from
 	# the target's link line, LIBS; HOSTLIBS links the native miniperl, which needs the host's libcrypt where

@@ -3,10 +3,15 @@
 // block, the socket waits here instead, in poll slices, checking for signals between them.
 #include <stdint.h>
 #include <stdbool.h>
+#include "core/group.h"
+#include "net/container.h"
 #include "net/firewall.h"
 #include "net/socket.h" // before lwIP's header, which skips the O_ flags syscall.h already has
 #include "lwip/api.h"
 #include "lwip/sockets.h"
+#include "lwip/tcpip.h"
+#include "lwip/tcp.h"
+#include "lwip/udp.h"
 #include "lwip/priv/sockets_priv.h"
 #include "core/kprintf.h"
 #include "fs/epoll.h"
@@ -83,6 +88,60 @@ static void from_lwip(const struct sockaddr_storage *in, union sys_sockaddr *out
     }
     const struct sockaddr_in *a = (const struct sockaddr_in *)in;
     out->in = (struct sys_sockaddr_in){ .family = SYS_AF_INET, .port = a->sin_port, .addr = a->sin_addr.s_addr };
+}
+
+// ---- a container's address (M60a, net/container.h) ----
+
+static uint32_t own_address(void)
+{
+    return group_address(thread_current_process()->group);
+}
+
+// is addr one of this machine's
+static bool local_address(uint32_t addr)
+{
+    bool found = (addr & 0xFF) == 127;
+    struct netif *n;
+    LOCK_TCPIP_CORE();
+    NETIF_FOREACH(n)
+        found |= addr != 0 && ip4_addr_get_u32(netif_ip4_addr(n)) == addr;
+    UNLOCK_TCPIP_CORE();
+    return found;
+}
+
+// A socket about to reach a: in a container "localhost" is the container itself, and what it says to another address here comes
+// from its own; out in the world it goes by the card's (who asks from there finds no way in, as behind NAT). The system speaks
+// to containers as the gateway.
+static int64_t set_source(int s, struct sockaddr_storage *a)
+{
+    uint32_t own = own_address();
+    struct sockaddr_in *to = (struct sockaddr_in *)a;
+    if (own == 0 && (a->ss_family != AF_INET || !container_net_address(to->sin_addr.s_addr)))
+        return 0;
+    if (a->ss_family != AF_INET)
+        return -EAFNOSUPPORT;
+    if (own != 0 && (to->sin_addr.s_addr == 0 || (to->sin_addr.s_addr & 0xFF) == 127))
+        to->sin_addr.s_addr = own;
+    bool here = local_address(to->sin_addr.s_addr);
+    uint32_t source = !here ? 0 : own != 0 ? own : CONTAINER_GATEWAY;
+    struct netconn *c = lwip_socket_dbg_get_socket(s)->conn;
+    int64_t err = 0;
+    LOCK_TCPIP_CORE();
+    bool tcp = NETCONNTYPE_GROUP(c->type) == NETCONN_TCP;
+    struct ip_pcb *pcb = c->pcb.ip;
+    uint32_t now = pcb != NULL && IP_IS_V4_VAL(pcb->local_ip) ? ip4_addr_get_u32(ip_2_ip4(&pcb->local_ip)) : 0;
+    if (pcb == NULL || (tcp && c->pcb.tcp->state != CLOSED) || now == source || (own == 0 && now != 0))
+        ; // connected, as it should be, or the system's socket is bound to an address of its choice
+    else if (!tcp && !here && c->pcb.udp->local_port != 0)
+    {
+        // a port of the container's own is not the system's: outside it is another, as NAT would have it
+        ip_addr_t any = IPADDR4_INIT(0);
+        err = udp_bind(c->pcb.udp, &any, 0) == ERR_OK ? 0 : -EADDRINUSE;
+    }
+    else
+        ip_addr_set_ip4_u32(&pcb->local_ip, source);
+    UNLOCK_TCPIP_CORE();
+    return err;
 }
 
 static bool may_send(const struct sockaddr_storage *a)
@@ -183,7 +242,9 @@ struct file *socket_open(int64_t domain, int64_t type, int64_t protocol, int64_t
         *err = -EAFNOSUPPORT;
     else if ((kind != SOCK_STREAM && kind != SOCK_DGRAM && kind != SOCK_RAW) || protocol < 0 || protocol > 255)
         *err = -EINVAL;
-    else if (kind == SOCK_RAW && current_cred()->euid != 0)
+    else if (domain == SYS_AF_INET6 && own_address() != 0)
+        *err = -EAFNOSUPPORT; // a container's address is an IPv4 one
+    else if (kind == SOCK_RAW && (current_cred()->euid != 0 || thread_current_process()->own_root))
         *err = -EPERM; // raw sockets can forge packets: root only (so ping is too)
     if (*err < 0)
         return NULL;
@@ -212,6 +273,8 @@ int64_t socket_connect(struct file *f, const union sys_sockaddr *addr)
     if (!may_send(&a))
         return -EACCES;
     int s = sock(f);
+    if ((e = set_source(s, &a)) < 0)
+        return e;
     if (lwip_connect(s, (struct sockaddr *)&a, al) == 0)
         return 0;
     if (errno != EINPROGRESS || nonblocking(f, 0))
@@ -236,12 +299,30 @@ int64_t socket_bind(struct file *f, const union sys_sockaddr *addr)
     uint16_t port = lwip_ntohs(((struct sockaddr_in *)&a)->sin_port);
     if (port != 0 && port < 1024 && current_cred()->euid != 0)
         return -EACCES; // no user's program poses as a system service; vsvc's socket= hands such a port to one
+    uint32_t own_addr = own_address(), *in = &((struct sockaddr_in *)&a)->sin_addr.s_addr;
+    if (own_addr != 0)
+    {
+        if (a.ss_family != AF_INET)
+            return -EAFNOSUPPORT;
+        if (*in != 0 && *in != own_addr && (*in & 0xFF) != 127)
+            return -EADDRNOTAVAIL;
+        *in = own_addr; // shortcut: its 127.0.0.1 is its address too, so other containers reach what listens there
+    }
     own(sock(f), 0, false);
     return lwip_bind(sock(f), (struct sockaddr *)&a, al) == 0 ? 0 : lwip_error();
 }
 
 int64_t socket_listen(struct file *f, int64_t backlog)
 {
+    if (own_address() != 0) // not bound yet: at its own address then, not the system's
+    {
+        union sys_sockaddr at;
+        int64_t e = socket_name(f, false, &at);
+        if (e == 0 && at.in.port == 0)
+            e = socket_bind(f, &(union sys_sockaddr){ .in = { .family = SYS_AF_INET } });
+        if (e < 0)
+            return e;
+    }
     backlog = backlog < 1 ? 1 : backlog > 255 ? 255 : backlog; // lwIP keeps it in a byte
     if (lwip_listen(sock(f), (int)backlog) != 0)
         return lwip_error();
@@ -339,6 +420,8 @@ int64_t socket_sendto(struct file *f, const void *buf, uint64_t len, uint64_t fl
     if (to != NULL && !may_send(&a))
         return -EACCES;
     int s = sock(f);
+    if (to != NULL && (e = set_source(s, &a)) < 0)
+        return e;
     uint64_t done = 0;
     do // a stream may take several calls; a datagram always goes in one
     {
@@ -473,7 +556,7 @@ size_t socket_format(char *buf, size_t size)
         else
         {
             lwip_inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, addr, sizeof(addr));
-            loop = strncmp(addr, "127.", 4) == 0;
+            loop = strncmp(addr, "127.", 4) == 0 || container_net_address(((struct sockaddr_in *)&a)->sin_addr.s_addr);
         }
         const char *reach = tcp && !o.listening ? "-" : loop ? "local" : firewall_port_open(tcp ? FW_TCP : FW_UDP, port) ? "open" : "closed";
         n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s %s%s%s:%u uid %u pid %ld %s %s\n", tcp ? "tcp" : "udp",

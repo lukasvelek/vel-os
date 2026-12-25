@@ -54,6 +54,7 @@
 #include "lwip/memp.h"
 #include "lwip/inet_chksum.h"
 #include "lwip/ip_addr.h"
+#include LWIP_HOOK_FILENAME /* VEL OS */
 #include "lwip/ip6.h"
 #include "lwip/ip6_addr.h"
 #include "lwip/netif.h"
@@ -138,6 +139,11 @@ udp_input_local_match(struct udp_pcb *pcb, struct netif *inp, u8_t broadcast)
   /* check if PCB is bound to specific netif */
   if ((pcb->netif_idx != NETIF_NO_INDEX) &&
       (pcb->netif_idx != netif_get_index(ip_data.current_input_netif))) {
+    return 0;
+  }
+
+  /* VEL OS: net/hooks.h */
+  if (LWIP_PORT_APART(ip_current_dest_addr()) && !ip_addr_eq(&pcb->local_ip, ip_current_dest_addr())) {
     return 0;
   }
 
@@ -678,7 +684,7 @@ udp_sendto_if_chksum(struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *dst_i
     } else {
       /* check if UDP PCB local IP address is correct
        * this could be an old address if netif->ip_addr has changed */
-      if (!ip4_addr_eq(ip_2_ip4(&(pcb->local_ip)), netif_ip4_addr(netif))) {
+      if (!ip4_addr_eq(ip_2_ip4(&(pcb->local_ip)), netif_ip4_addr(netif)) && !LWIP_PORT_LOCAL(&pcb->local_ip)) { /* VEL OS */
         /* local_ip doesn't match, drop the packet */
         return ERR_RTE;
       }
@@ -996,7 +1002,7 @@ udp_bind(struct udp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
 #endif /* SO_REUSE */
         {
           /* port matches that of PCB in list and REUSEADDR not set -> reject */
-          if ((ipcb->local_port == port) &&
+          if ((ipcb->local_port == port) && LWIP_PORT_APART(&ipcb->local_ip) == LWIP_PORT_APART(ipaddr) && /* VEL OS: net/hooks.h */
               (((IP_GET_TYPE(&ipcb->local_ip) == IP_GET_TYPE(ipaddr)) &&
               /* IP address matches or any IP used? */
               (ip_addr_eq(&ipcb->local_ip, ipaddr) ||

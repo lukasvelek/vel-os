@@ -76,7 +76,7 @@ $(VEL_BINS): $(B)/root/bin/%: $(B)/user/%.o $(VELRT_OBJS) $(MLIBC)
 
 # Programs that check passwords (user/crypt.h, M26f) link Monocypher's SHA-512
 CRYPT_OBJS := $(B)/user/monocypher/monocypher.o $(B)/user/monocypher/monocypher-ed25519.o
-CRYPT_BINS := vcluster login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
+CRYPT_BINS := vstore vcluster login sudo test greeter lock passwd vauth velimg vinstall welcome secret keyringd vcrypt installer
 $(CRYPT_BINS:%=$(B)/root/bin/%): LINK_EXTRA += $(CRYPT_OBJS)
 $(CRYPT_BINS:%=$(B)/root/bin/%): $(CRYPT_OBJS)
 $(CRYPT_BINS:%=$(B)/user/%.o): USER_CFLAGS += -Iuser/monocypher
@@ -194,6 +194,10 @@ VNCD_LIBS := $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a $(ZLIB)/lib/libz.a
 $(B)/user/vncd.o: USER_CFLAGS += -I$(ZLIB)/include -I$(B)/ports/libjpeg-turbo/root/usr/include
 $(B)/user/vncd.o: $(B)/ports/zlib/installed $(B)/ports/libjpeg-turbo/installed
 $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a: $(B)/ports/libjpeg-turbo/installed
+$(B)/user/smbd.o: USER_CFLAGS += -I$(MBEDTLS)/include # NTLM's and SMB's signatures (M58a)
+$(B)/user/smbd.o: $(FETCH_LIBS)
+$(B)/root/bin/smbd: LINK_EXTRA += $(MBEDTLS)/lib/libmbedcrypto.a
+$(B)/root/bin/smbd: $(FETCH_LIBS)
 $(B)/user/vncd.o: USER_CFLAGS += -I$(MBEDTLS)/include # RDP is under TLS (M55c)
 $(B)/user/vncd.o: $(B)/ports/mbedtls/installed
 $(B)/root/bin/vncd: LINK_EXTRA += $(VNCD_LIBS) $(FETCH_LIBS)
@@ -249,9 +253,12 @@ PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 # mlibc only has to exist (order-only): ports link libc.so, so a libc change reaches them at run time,
 # and rebuilding every port (LLVM: an hour) for each change of syscall.h is too slow. Deleting a
 # port's installed stamp rebuilds it against the new libc anyway.
+# PKG_CONFIG_LIBDIR: configure scripts must not find the build machine's own libraries (Ubuntu's liblzma, for one).
+# PORT_PATH: nor WSL's Windows folders, each of which cmake searches for everything (Qt's configure: 11 s without, over 10 min with).
+PORT_PATH := $(shell printf %s "$$PATH" | tr : '\n' | grep -v '^/mnt/[a-z]/' | paste -sd:)
 $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
-		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) $(PORT_ENV) \
+		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) PKG_CONFIG_LIBDIR=/nonexistent PATH='$(PORT_PATH)' $(PORT_ENV) \
 		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root)
 	touch $@
 
@@ -372,6 +379,7 @@ define build_img
 	cp -r /usr/lib/locale/C.utf8 $(B)/root/usr/lib/locale/
 	python3 tools/po-check.py # M63: what the translations lack; the languages Settings offers, for the ports:
 	for l in cs_CZ he_IL; do [ ! -f /usr/share/i18n/locales/$$l ] || localedef --no-archive -c -i $$l -f UTF-8 $(CURDIR)/$(B)/root/usr/lib/locale/$$l.utf8 2>/dev/null || true; done
+	ln -sfn dockervm $(B)/root/bin/docker # starts Linux, then Docker's own command there (M60b)
 	ln -sfn /proc/net/resolv.conf $(B)/root/etc/resolv.conf # the DNS servers DHCP gave (M26f)
 	rm -rf $(B)/root/usr/src/vel-os # a source file that has moved must not stay: kernel.mk builds every one it finds
 	mkdir -p $(B)/root/usr/src/vel-os # the kernel sources, which VEL OS can build (/bin/selfhost)
@@ -455,8 +463,8 @@ QEMU_DEVICES = -device edu -vga none -device virtio-vga$(if $(GL),-gl -display s
 	-netdev hubport,id=hub-e1000e,hubid=0 -device e1000e,netdev=hub-e1000e \
 	-netdev hubport,id=hub-e1000,hubid=0 -device e1000,netdev=hub-e1000 \
 	-drive file=$(B)/vblk.img,if=none,id=vblk,format=raw -device virtio-blk-pci,drive=vblk,disable-legacy=on \
-	-drive file=$(B)/ahci.img,if=none,id=ahci,format=raw -device ide-hd,drive=ahci,bus=ide.1 \
-	-drive file=$(B)/nvme.img,if=none,id=nvme,format=raw -device nvme,drive=nvme,serial=velos0 \
+	-drive file=$(B)/ahci.img,if=none,id=ahci,format=raw,discard=unmap -device ide-hd,drive=ahci,bus=ide.1 \
+	-drive file=$(B)/nvme.img,if=none,id=nvme,format=raw,discard=unmap -device nvme,drive=nvme,serial=velos0 \
 	-device qemu-xhci,id=xhci,p2=8 -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 \
 	-device usb-hub,bus=xhci.0,port=1.3 -device usb-mouse,bus=xhci.0,port=1.3.2 \
 	-device usb-tablet,bus=xhci.0,port=2 \
@@ -504,7 +512,7 @@ TEST_QMP = -qmp unix:$(QMP_SOCK),server=on,wait=off
 # M45c: a disk made fresh each run with Linux's mkfs.ext4 and an exFAT partition (tools/fs-test-disk.sh),
 # vdc to VEL OS, which mounts both on /media; Linux's e2fsck and mkexfat.py's reader check it afterwards
 TEST_FS = -drive file=$(B)/fs-test.img,if=none,id=fstest,format=raw -device virtio-blk-pci,drive=fstest,disable-legacy=on \
-	-drive file=$(B)/blank.img,if=none,id=blank,format=raw -device virtio-blk-pci,drive=blank,disable-legacy=on # M59a: to partition
+	-drive file=$(B)/blank.img,if=none,id=blank,format=raw,discard=unmap -device virtio-blk-pci,drive=blank,disable-legacy=on # M59a: to partition
 # M56, M55d: ports of this machine that lead to 7000 and 22 of the tested one; the tests find them by fwport= (+100: ssh)
 test selfhost-test: SLIRP_FWD = ,hostfwd=tcp:127.0.0.1:7790-:7000,hostfwd=udp:127.0.0.1:7790-:7000,hostfwd=tcp:127.0.0.1:7890-:22
 test: $(B)/test.img $(B)/overflow-limine.conf $(DISKS)
@@ -515,7 +523,7 @@ test: $(B)/test.img $(B)/overflow-limine.conf $(DISKS)
 	@[ -z "$(ONLY)" ] || { sed 's/^\( *cmdline: .*\)/\1 only testonly=$(ONLY)/' $(B)/test-limine.conf > $(B)/only.conf; mcopy -o -i $<@@1048576 $(B)/only.conf ::/boot/limine/limine.conf; } # these groups only, on the same machine
 	@mkdir -p $(B)/printer
 	@python3 tools/test-host.py $(B)/serial.log $(QMP_SOCK) > $(B)/test-host.log 2>&1 &
-	$(call run_headless,2100,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes; 1500 s ran out on a busy host
+	$(call run_headless,2700,make test,,$(TEST_QMP) $(TEST_FS)) # UBSan (M26a) about doubles the time; the build tools (M47b) add minutes; 1500 s ran out on a busy host
 	@sh tools/fs-test-disk.sh check $(B)/fs-test.img
 	@[ $$(ls $(B)/printer/*.pdf 2>/dev/null | wc -l) -ge 3 ] || { echo "make test: the printer got fewer than 3 jobs (M43)"; exit 1; }
 	@python3 tools/check-pdf.py $(B)/printer/*.pdf

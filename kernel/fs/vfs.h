@@ -48,6 +48,8 @@ struct vfs_dirent {
 // leaves the write half NULL and the VFS returns -EROFS. Errors are -errno.
 struct vfs_space { uint64_t block, blocks, free, files, files_free; }; // block: bytes
 
+struct vfs_extent { uint64_t logical, physical, length; }; // bytes: where a piece of a file is on its disk
+
 struct block_dev;
 struct vnode_ops {
     // bytes read, 0 at or past the end
@@ -57,7 +59,8 @@ struct vnode_ops {
     int (*truncate)(struct vnode *node, uint64_t size);
     // child called name[0..len) of dir, with a reference; NULL if there is none
     struct vnode *(*lookup)(struct vnode *dir, const char *name, size_t len);
-    // fills out with the index-th entry of dir ("." and ".." are not listed); -1 past the last
+    // fills out with the index-th entry of dir ("." and ".." are not listed); -1 past the last, other
+    // negative numbers are errors
     int (*readdir)(struct vnode *dir, uint64_t index, struct vfs_dirent *out);
     // makes an empty file or directory (type) called name[0..len) in dir, with permission bits
     // mode and owner uid:gid (a filesystem without owners ignores them); *out gets it with a
@@ -101,6 +104,13 @@ struct vnode_ops {
     // a swap file (M65): *dev and the sector there of each of the file's first count pages, which nobody may write to or
     // free until it is called with dev NULL. -EINVAL: a hole, or a page in pieces. NULL: no swap files here
     int64_t (*swap_file)(struct vnode *node, struct block_dev **dev, uint64_t *sectors, uint64_t count);
+    // M59b: tells the disk which blocks of [start, start + len) of node's filesystem are free, in runs of at least min bytes: how many bytes
+    int64_t (*trim)(struct vnode *node, uint64_t start, uint64_t len, uint64_t min);
+    // M59b: the first run of the file's blocks at or after byte at, holes skipped: 1, 0 past the last, -errno. A long run may come in pieces
+    int (*extent)(struct vnode *node, uint64_t at, struct vfs_extent *out);
+    // the vnode that holds node's bytes now, valid as long as node (overlay.c): the page cache keeps them once for every
+    // tree that shows the file. NULL: node itself
+    struct vnode *(*real)(struct vnode *node);
 };
 
 struct vnode {
@@ -131,6 +141,10 @@ size_t vfs_format_mounts(char *buf, size_t size); // /proc/mounts' lines into bu
 // 0, or -EBUSY (mounted, files open), -ENODEV, -EINVAL (no filesystem we know; nothing mounted there), ...
 int vfs_mount_dev(const char *source, const char *path);
 int vfs_umount(const char *path);
+int vfs_bind(const char *source, const char *path); // path shows source (M60a); both directories, or neither
+int vfs_mount_fuse(struct vnode *fs, const char *path, const char *type); // fuse.c's; type is kept, not copied
+bool vfs_mount_mine(const char *path); // the current user mounted a FUSE filesystem there
+int vfs_overlay(char *layers, const char *path, bool rdonly); // "top:...:base", cut up here (fs/overlay.h)
 void vfs_unmount_all(void); // shutdown: every mounted filesystem, then the root
 
 // Makes path absolute (cwd in front of a relative one) and canonical in out: "." and ".."

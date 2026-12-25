@@ -1,5 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include "drivers/timer.h"
+#include "core/group.h"
 #include "mm/uspace.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -182,11 +184,18 @@ void uspace_free(struct uspace *us)
     }
 }
 
+static void add_resident(struct uspace *us, int64_t n)
+{
+    us->resident += (uint64_t)n;
+    group_memory(us->group, n);
+}
+
 void uspace_copy(struct uspace *dst, struct uspace *src)
 {
     mutex_lock(&src->lock);
     *dst = (struct uspace){ .lock = MUTEX_INIT, .brk_start = src->brk_start, .brk = src->brk, .mmap_bottom = src->mmap_bottom, .mmap_top = src->mmap_top, .compat = src->compat, .start_sp = src->start_sp,
-                            .count = src->count, .resident = src->resident, .linux_abi = src->linux_abi, .max = { src->max[0], src->max[1] } };
+                            .count = src->count, .group = src->group, .linux_abi = src->linux_abi, .max = { src->max[0], src->max[1] } };
+    add_resident(dst, (int64_t)src->resident);
     memcpy(dst->exe, src->exe, sizeof(dst->exe));
     struct vm_area **link = &dst->areas;
     for (struct vm_area *a = src->areas; a != NULL; a = a->next)
@@ -224,11 +233,13 @@ static enum fault_result fault_locked(struct uspace *us, uint64_t addr, bool wri
         return FAULT_SEGV;
     if (e & PTE_SWAP)
         return vmm_swap_in(addr) ? FAULT_OK : FAULT_OOM; // shortcut: a failing swap disk looks like no memory
+    if (group_memory_full(us->group, 1) != NULL)
+        return FAULT_LIMIT;
     if (a->file == NULL)
     {
         if (!vmm_user_map_zero(addr, pte_flags(a->prot)))
             return FAULT_OOM;
-        us->resident++;
+        add_resident(us, 1);
         return FAULT_OK;
     }
 
@@ -244,7 +255,7 @@ static enum fault_result fault_locked(struct uspace *us, uint64_t addr, bool wri
     flags = a->shared ? flags | PTE_SHARED : (flags & PTE_WRITE ? (flags & ~PTE_WRITE) | PTE_COW : flags);
     vmm_user_map(va, (uint64_t)phys, flags);
     pmm_free((uint64_t)phys); // the mapping holds its own reference now
-    us->resident++;
+    add_resident(us, 1);
     return FAULT_OK;
 }
 
@@ -255,6 +266,18 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
     mutex_lock(&us->lock);
     enum fault_result r = fault_locked(us, addr, write, exec);
     mutex_unlock(&us->lock);
+    // over its group's limit: the biggest process of the group ends, and this one goes on in its place unless that is the one
+    struct group *full;
+    for (int tries = 0; r == FAULT_LIMIT && tries < 500; tries++)
+    {
+        if ((full = group_memory_full(us->group, 1)) != NULL && process_group_oom(full))
+            break;
+        if (full != NULL)
+            timer_sleep_ms(10);
+        mutex_lock(&us->lock);
+        r = fault_locked(us, addr, write, exec);
+        mutex_unlock(&us->lock);
+    }
     while (r == FAULT_OOM && swap_wait()) // others' idle pages went out meanwhile
     {
         mutex_lock(&us->lock);
@@ -423,7 +446,7 @@ static int64_t unmap(struct uspace *us, uint64_t start, uint64_t end)
     if (err == 0)
     {
         uint64_t n = vmm_user_unmap(start, end);
-        us->resident -= n < us->resident ? n : us->resident;
+        add_resident(us, -(int64_t)(n < us->resident ? n : us->resident));
     }
     return err;
 }
@@ -434,7 +457,7 @@ void uspace_unmap_all(struct uspace *us)
     write_back(us, 0, USER_LIMIT);
     uspace_free(us);
     vmm_user_unmap(0, USER_LIMIT);
-    us->resident = 0;
+    add_resident(us, -(int64_t)us->resident);
     mutex_unlock(&us->lock);
 }
 
@@ -479,7 +502,12 @@ static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint6
     }
     else
     {
-        addr = uspace_find_gap(us, len); // shortcut: ignores the address hint
+        // the address asked for, if it is free (Go keeps its heap where the addresses say something), else any
+        bool free = addr != 0 && addr % PAGE_SIZE == 0 && addr >= us->brk && addr < USER_LIMIT && len <= USER_LIMIT - addr;
+        for (struct vm_area *a = us->areas; a != NULL && free; a = a->next)
+            free = a->end <= addr || a->start >= addr + len;
+        if (!free)
+            addr = uspace_find_gap(us, len);
         if (addr == 0 || over_limit(us, addr, len))
             return -ENOMEM;
     }
@@ -502,7 +530,7 @@ static int64_t mmap_locked(struct uspace *us, uint64_t addr, uint64_t len, uint6
     {
         for (uint64_t off = 0; off < len; off += PAGE_SIZE)
             vmm_user_map(addr + off, shared[off / PAGE_SIZE], pte_flags(prot) | PTE_SHARED);
-        us->resident += len / PAGE_SIZE;
+        add_resident(us, (int64_t)(len / PAGE_SIZE));
         return (int64_t)addr;
     }
     return (int64_t)addr; // a file's pages come from the page cache on first touch
@@ -524,6 +552,30 @@ int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len)
     int64_t r = unmap(us, addr, addr + ALIGN_UP(len, PAGE_SIZE));
     mutex_unlock(&us->lock);
     return r;
+}
+
+int64_t uspace_discard(struct uspace *us, uint64_t addr, uint64_t len)
+{
+    if (addr % PAGE_SIZE != 0 || addr >= USER_LIMIT || len > USER_LIMIT - addr)
+        return -EINVAL;
+    uint64_t end = addr + ALIGN_UP(len, PAGE_SIZE);
+    int64_t err = 0;
+    mutex_lock(&us->lock);
+    for (struct vm_area *a = us->areas; a != NULL && a->start < end && err == 0; a = a->next)
+    {
+        uint64_t from = a->start > addr ? a->start : addr, to = a->end < end ? a->end : end;
+        if (from >= to || (a->shared && a->file == NULL)) // the only trace of shared memory is its pages here
+            continue;
+        if (a->locked)
+            err = -EINVAL;
+        else if (!a->shared)
+        {
+            uint64_t n = vmm_user_unmap(from, to);
+            add_resident(us, -(int64_t)(n < us->resident ? n : us->resident));
+        }
+    }
+    mutex_unlock(&us->lock);
+    return err;
 }
 
 int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len)

@@ -48,6 +48,7 @@
 
 #define ATA_IDENTIFY    0xEC
 #define ATA_SMART       0xB0
+#define ATA_DATASET     0x06 // data set management, feature 1: TRIM (M59b)
 #define ATA_FLUSH_EXT   0xEA
 #define ATA_READ_EXT    0x25
 #define ATA_WRITE_EXT   0x35
@@ -162,6 +163,22 @@ static int ahci_flush(struct block_dev *d)
 {
     block_begin(d);
     int err = ahci_command((struct port *)d, ATA_FLUSH_EXT, 0, 0, 0, false);
+    block_end(d);
+    return err;
+}
+
+static int ahci_trim(struct block_dev *d, uint64_t lba, uint32_t count)
+{
+    struct port *p = (struct port *)d;
+    block_begin(d);
+    memset(p->bounce, 0, 512); // one block of ranges: 48 bits of address, 16 of length
+    for (uint32_t i = 0, n; count > 0; i++, lba += n, count -= n)
+    {
+        n = count < 0xFFFF ? count : 0xFFFF;
+        uint64_t range = lba | (uint64_t)n << 48;
+        memcpy(p->bounce + i * 8, &range, 8);
+    }
+    int err = ahci_command(p, ATA_DATASET | 1 << 8, 0, 1, 512, true);
     block_end(d);
     return err;
 }
@@ -285,6 +302,11 @@ static void port_init(volatile uint8_t *hba, int index)
     {
         kprintf("ahci: port %d: %u-byte sectors, ignored\n", index, p->dev.sector_size);
         return;
+    }
+    if (id[169] & 1)
+    {
+        p->dev.trim = ahci_trim;
+        p->dev.max_trim = 64 * 0xFFFF;
     }
 
     static int disks;

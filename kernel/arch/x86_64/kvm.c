@@ -152,7 +152,7 @@ struct vcpu {
 
 void svm_run(uint64_t vmcb, uint64_t *gpr, uint64_t host);
 
-static struct { uint64_t host; uint32_t gen, next; } cpus[MAX_CPUS]; // host: a page for svm_run, 0: SVM isn't on yet here
+static struct { uint64_t host, save; bool on; uint32_t gen, next; } cpus[MAX_CPUS]; // host: a page for svm_run; on: SVM is, there
 static uint32_t asids; // how many address space numbers the cpus have; 0: no SVM
 static uint8_t io_map[3 * PAGE_SIZE] __attribute__((aligned(4096))), msr_map[2 * PAGE_SIZE] __attribute__((aligned(4096))); // a set bit: ends the run
 
@@ -164,9 +164,14 @@ static void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])
 static bool svm_there(void)
 {
     static bool asked;
+    static struct mutex once = MUTEX_INIT;
     uint32_t r[4];
+    mutex_lock(&once);
     if (asked)
+    {
+        mutex_unlock(&once);
         return asids != 0;
+    }
     cpuid(0x80000000, 0, r);
     if (r[0] >= 0x8000000A && (cpuid(0x80000001, 0, r), r[2] & 1 << 2) && !(rdmsr(0xC0010114) & 1 << 4)) // VM_CR: the firmware turned it off
     {
@@ -184,22 +189,22 @@ static bool svm_there(void)
             __atomic_store_n(&asids, r[1] < 2 ? 0 : r[1], __ATOMIC_RELEASE);
         }
     }
+    for (uint32_t i = 0; asids != 0 && i < sched_cpus(); i++) // all at once, so they never look like a leak to make test
+        if ((cpus[i].save = pmm_alloc_user()) == 0 || (cpus[i].host = pmm_alloc_user()) == 0)
+            asids = 0;
     asked = true;
+    mutex_unlock(&once);
     return asids != 0;
 }
 
-static bool svm_on(uint32_t cpu) // on this cpu; interrupts off
+static void svm_on(uint32_t cpu) // on this cpu; interrupts off
 {
-    if (cpus[cpu].host != 0)
-        return true;
-    uint64_t save = pmm_alloc_user(), host = pmm_alloc_user();
-    if (save == 0 || host == 0)
-        return false;
+    if (cpus[cpu].on)
+        return;
     wrmsr(0xC0000080, rdmsr(0xC0000080) | EFER_SVME);
-    wrmsr(0xC0010117, save); // VM_HSAVE_PA: the cpu keeps our state there while a guest runs
+    wrmsr(0xC0010117, cpus[cpu].save); // VM_HSAVE_PA: the cpu keeps our state there while a guest runs
     cpus[cpu].gen = cpus[cpu].next = 1;
-    cpus[cpu].host = host;
-    return true;
+    cpus[cpu].on = true;
 }
 
 // ---- the guest's memory ----
@@ -947,8 +952,7 @@ static int64_t enter(struct vcpu *v) // once, until something ends it
 
     uint64_t irq = irq_save();
     uint32_t cpu = this_cpu()->id;
-    if (!svm_on(cpu))
-        return irq_restore(irq), -ENOMEM;
+    svm_on(cpu);
     c->tlb_control = 0;
     if (v->asid_cpu != cpu || v->asid_gen != cpus[cpu].gen) // a number of its own, so the TLB keeps guests apart
     {

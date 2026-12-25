@@ -110,6 +110,7 @@
 #include "lwip/stats.h"
 #include "lwip/ip6.h"
 #include "lwip/ip6_addr.h"
+#include LWIP_HOOK_FILENAME /* VEL OS */
 #include "lwip/nd6.h"
 
 #include <string.h>
@@ -233,10 +234,10 @@ tcp_free_listen(struct tcp_pcb *pcb)
 void
 tcp_tmr(void)
 {
-  /* Call tcp_fasttmr() every 250 ms */
+  /* Call tcp_fasttmr() every TCP_TMR_INTERVAL (VEL OS: 50 ms, see lwipopts.h) */
   tcp_fasttmr();
 
-  if (++tcp_timer & 1) {
+  if (++tcp_timer % (TCP_SLOW_INTERVAL / TCP_TMR_INTERVAL) == 1) {
     /* Call tcp_slowtmr() every 500 ms, i.e., every other timer
        tcp_tmr() is called. */
     tcp_slowtmr();
@@ -715,7 +716,7 @@ tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
     /* Check if the address already is in use (on all lists) */
     for (i = 0; i < max_pcb_list; i++) {
       for (cpcb = *tcp_pcb_lists[i]; cpcb != NULL; cpcb = cpcb->next) {
-        if (cpcb->local_port == port) {
+        if (cpcb->local_port == port && LWIP_PORT_APART(&cpcb->local_ip) == LWIP_PORT_APART(ipaddr)) { /* VEL OS: net/hooks.h */
 #if SO_REUSE
           /* Omit checking for the same port if both pcbs have REUSEADDR set.
              For SO_REUSEADDR, the duplicate-check for a 5-tuple is done in

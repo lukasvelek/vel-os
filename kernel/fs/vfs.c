@@ -2,8 +2,10 @@
 #include "fs/inotify.h"
 #include "fs/pcache.h"
 #include "fs/ext2.h"
+#include "fs/fuse.h"
 #include "fs/fat.h"
 #include "fs/exfat.h"
+#include "fs/overlay.h"
 #include "core/spinlock.h"
 #include "mm/heap.h"
 #include "core/kprintf.h"
@@ -18,7 +20,7 @@
 // Each filesystem locks its own state.
 static struct vnode *root;
 
-#define MOUNTS_MAX 16
+#define MOUNTS_MAX 128 // a container takes about eight
 static struct mount { struct vnode *on, *root; const char *path, *source, *type; } mounts[MOUNTS_MAX];
 static int mount_count;
 static spinlock_t mounts_lock = SPINLOCK_INIT; // both (M59a: disks are mounted and unmounted while running)
@@ -102,9 +104,10 @@ int vfs_umount(const char *path)
         i--;
     struct mount m = i >= 0 ? mounts[i] : (struct mount){ 0 };
     struct block_dev *d = i >= 0 ? block_find(m.source) : NULL;
-    // only disks: /dev, /proc and the like stay. Out of the table first, so that no lookup enters it any more.
+    bool bind = i >= 0 && strcmp(m.type, "bind") == 0, overlay = i >= 0 && (strcmp(m.type, "overlay") == 0 || strncmp(m.type, "fuse", 4) == 0);
+    // only disks, and what vfs_bind and vfs_overlay put there: /dev, /proc and the like stay. Out of the table first, so that no lookup enters it any more.
     // shortcut: for the moment until a busy one is back in the table, paths under it lead to the directory it covers
-    int err = i < 0 ? -EINVAL : m.root->ops->release == NULL || d == NULL ? -EBUSY : 0;
+    int err = i < 0 ? -EINVAL : !bind && !overlay && (m.root->ops->release == NULL || d == NULL) ? -EBUSY : 0;
     uint64_t flags = spin_lock_irqsave(&mounts_lock);
     if (err == 0)
     {
@@ -112,7 +115,9 @@ int vfs_umount(const char *path)
         mount_count--;
     }
     spin_unlock_irqrestore(&mounts_lock, flags);
-    if (err == 0 && !m.root->ops->release(m.root)) // files open in it, or a working directory
+    if (err == 0 && bind)
+        vfs_put(m.root); // files open under it stay open
+    else if (err == 0 && !m.root->ops->release(m.root)) // files open in it, or a working directory
     {
         mount_add(m.on, m.root, m.path, m.source, m.type);
         err = -EBUSY;
@@ -120,22 +125,111 @@ int vfs_umount(const char *path)
     if (err == 0)
     {
         vfs_put(m.on);
-        block_sync();
-        block_set_mounted(d, false);
-        // shortcut: m.path stays allocated: a mount made at boot has a constant there
+        if (!bind && !overlay)
+        {
+            block_sync();
+            block_set_mounted(d, false);
+        }
+        else
+            kfree((char *)m.path);
+        // shortcut: a disk's m.path stays allocated: a mount made at boot has a constant there
     }
     mutex_unlock(&mounting);
+    return err;
+}
+
+// node, whose reference is taken over, on path
+static int mount_node(struct vnode *node, const char *path, const char *type)
+{
+    mutex_lock(&mounting);
+    struct vnode *on = vfs_lookup(path);
+    int err = on == NULL ? -ENOENT : (on->type == VFS_DIR) != (node->type == VFS_DIR) ? (on->type == VFS_DIR ? -EISDIR : -ENOTDIR) : on == node ? -EINVAL : 0;
+    char *copy = err == 0 ? kmalloc(strlen(path) + 1) : NULL;
+    if (err == 0)
+        memcpy(copy, path, strlen(path) + 1);
+    if (err == 0 && !mount_add(on, node, copy, type, type))
+        err = -ENOSPC;
+    if (err < 0)
+    {
+        kfree(copy);
+        if (on != NULL)
+            vfs_put(on);
+    }
+    mutex_unlock(&mounting);
+    return err;
+}
+
+int vfs_bind(const char *source, const char *path)
+{
+    struct vnode *v = vfs_lookup(source);
+    if (v == NULL)
+        return -ENOENT;
+    int err = mount_node(v, path, "bind");
+    if (err < 0)
+        vfs_put(v);
+    return err;
+}
+
+int vfs_mount_fuse(struct vnode *fs, const char *path, const char *type)
+{
+    return mount_node(fs, path, type);
+}
+
+bool vfs_mount_mine(const char *path)
+{
+    bool mine = false;
+    uint64_t flags = spin_lock_irqsave(&mounts_lock);
+    for (int i = 0; i < mount_count; i++)
+        mine |= strcmp(mounts[i].path, path) == 0 && fuse_mine(mounts[i].root);
+    spin_unlock_irqrestore(&mounts_lock, flags);
+    return mine;
+}
+
+int vfs_overlay(char *layers, const char *path, bool rdonly)
+{
+    // from the base up, each layer over all below it; only the last may be written to
+    struct vnode *below = NULL;
+    int err = 0;
+    for (char *end = layers + strlen(layers); err == 0 && end != NULL;)
+    {
+        *end = '\0';
+        char *colon = strrchr(layers, ':');
+        struct vnode *v = vfs_lookup(colon != NULL ? colon + 1 : layers);
+        if (v == NULL || v->type != VFS_DIR)
+        {
+            err = v == NULL ? -ENOENT : -ENOTDIR;
+            if (v != NULL)
+                vfs_put(v);
+        }
+        else
+            below = below == NULL ? v : overlay_new(v, below, rdonly || colon != NULL);
+        end = colon;
+    }
+    if (err == 0 && (below->ops->release == NULL || below->ops->real == NULL))
+        err = -EINVAL; // one layer: there is nothing to lay it over
+    if (err == 0)
+        err = mount_node(below, path, "overlay");
+    if (err < 0 && below != NULL && (below->ops->real == NULL || !below->ops->release(below)))
+        vfs_put(below);
     return err;
 }
 
 size_t vfs_format_mounts(char *buf, size_t size)
 {
     // as Linux's: source, mount point, type, options, and two fields fstab has (dump, fsck pass)
+    const char *inside = thread_current_process() != NULL ? thread_current_process()->root : "";
+    size_t len = strlen(inside);
     uint64_t flags = spin_lock_irqsave(&mounts_lock);
-    size_t n = ksnprintf(buf, size, "%s / %s rw 0 0\n", root_source, root_type);
+    size_t n = ksnprintf(buf, size, "%s / %s rw 0 0\n", len > 0 ? "overlay" : root_source, len > 0 ? "overlay" : root_type);
     for (int i = 0; i < mount_count; i++)
-        n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s %s rw 0 0\n",
-                       mounts[i].source, mounts[i].path, mounts[i].type);
+    {
+        // a container sees what is mounted in its own tree
+        const char *path = mounts[i].path;
+        if (strncmp(path, inside, len) != 0 || (path[len] != '/' && path[len] != '\0' && len > 0))
+            continue;
+        if (path[len] != '\0') // its root is said above
+            n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s %s rw 0 0\n", mounts[i].source, path + len, mounts[i].type);
+    }
     spin_unlock_irqrestore(&mounts_lock, flags);
     return n;
 }
@@ -143,7 +237,7 @@ size_t vfs_format_mounts(char *buf, size_t size)
 void vfs_unmount_all(void)
 {
     for (int i = mount_count - 1; i >= 0; i--)
-        if (mounts[i].root->ops->unmount != NULL)
+        if (mounts[i].root->ops->unmount != NULL && strcmp(mounts[i].type, "bind") != 0)
             mounts[i].root->ops->unmount(mounts[i].root);
     if (root != NULL && root->ops->unmount != NULL)
         root->ops->unmount(root);
@@ -199,6 +293,8 @@ uint32_t vfs_new_dev(void)
 
 bool vfs_permitted_as(struct vnode *node, uint32_t want, uint32_t uid, uint32_t gid)
 {
+    if (fuse_trusts(node)) // its program says no itself
+        return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
     if (uid == 0) // root may do anything but run a file that nobody may run
         return !(want & VFS_X) || node->type == VFS_DIR || (node->mode & 0111);
 
@@ -820,7 +916,8 @@ static struct mutex writing[WRITING] = { [0 ... WRITING - 1] = MUTEX_INIT };
 
 static struct mutex *writing_lock(struct vnode *node)
 {
-    return &writing[(uintptr_t)node / 64 % WRITING];
+    struct mutex *own = fuse_write_lock(node);
+    return own != NULL ? own : &writing[(uintptr_t)node / 64 % WRITING];
 }
 
 static int64_t write_locked(struct vnode *node, uint64_t offset, const void *buf, uint64_t len)

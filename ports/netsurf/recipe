@@ -42,7 +42,7 @@ build() {
 	jpeg=$root/libjpeg-turbo/root/usr
 	iconv=$root/libiconv/root/usr
 	expat=$root/expat/root/usr
-	lib="PREFIX=$inst NSSHARED=$tree/buildsystem HOST=x86_64-velos BUILD=x86_64-linux-gnu AR=ar WARNFLAGS=-w Q=@"
+	lib="PREFIX=$inst NSSHARED=$tree/buildsystem HOST=${VELOS_ARCH:-x86_64}-velos BUILD=x86_64-linux-gnu AR=ar WARNFLAGS=-w Q=@"
 	host="PREFIX=$inst NSSHARED=$tree/buildsystem WARNFLAGS=-w Q=@"
 	make -j$JOBS -C $tree/nsgenbind install $host CC=cc DESTDIR=
 	export PATH=$inst/bin:$PATH

@@ -48,6 +48,7 @@
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/def.h"
 #include "lwip/ip_addr.h"
+#include LWIP_HOOK_FILENAME /* VEL OS */
 #include "lwip/netif.h"
 #include "lwip/mem.h"
 #include "lwip/memp.h"
@@ -324,7 +325,7 @@ tcp_input(struct pbuf *p, struct netif *inp)
       }
 
       if (lpcb->local_port == tcphdr->dest) {
-        if (IP_IS_ANY_TYPE_VAL(lpcb->local_ip)) {
+        if (IP_IS_ANY_TYPE_VAL(lpcb->local_ip) && !LWIP_PORT_APART(ip_current_dest_addr())) { /* VEL OS: net/hooks.h */
           /* found an ANY TYPE (IPv4/IPv6) match */
 #if SO_REUSE
           lpcb_any = lpcb;
@@ -336,7 +337,7 @@ tcp_input(struct pbuf *p, struct netif *inp)
           if (ip_addr_eq(&lpcb->local_ip, ip_current_dest_addr())) {
             /* found an exact match */
             break;
-          } else if (ip_addr_isany(&lpcb->local_ip)) {
+          } else if (ip_addr_isany(&lpcb->local_ip) && !LWIP_PORT_APART(ip_current_dest_addr())) {
             /* found an ANY-match */
 #if SO_REUSE
             lpcb_any = lpcb;

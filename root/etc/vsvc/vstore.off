@@ -1,0 +1,2 @@
+# files that live on several machines of a cluster (M58b), in /cluster: user/vstore.c. The others come in through remote login
+command=/bin/vstore daemon

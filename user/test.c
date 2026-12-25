@@ -786,7 +786,7 @@ static void test_devices(void)
         count += d->d_type == DT_CHR;
         disks += d->d_type == DT_BLK;
     }
-    check(count == 16 && disks > 0, "readdir /dev lists 16 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg; M52b: kvm; M40a: gpu)
+    check(count == 17 && disks > 0, "readdir /dev lists 17 devices, and the disks as block devices"); // and the pts directory (M37f: kmsg; M52b: kvm; M40a: gpu; M58a: fuse)
     check(open("/dev/gpu", O_RDWR) == -1 && errno == ENODEV, "/dev/gpu without a 3D device is ENODEV"); // with one: make test-gpu
     if (dir)
         closedir(dir);
@@ -2250,9 +2250,6 @@ static void test_graphics(void)
     status = run_capture(killwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
     printf("%s", out);
-    char *web[] = { "/bin/wm", "/bin/test", "--wm-browser", NULL };
-    status = run_capture(web, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-browser: ok\n") == 0, "NetSurf: a page's title, style sheet and script, in a window");
     printf("%s", out);
     char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
     status = run_capture(max, out, sizeof(out));
@@ -2420,38 +2417,6 @@ static void test_graphics(void)
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
         printf("%s", out);
     }
-    char *qtwm[] = { "/bin/wm", "/bin/test", "--qt-panel", "+", "qttest", "--selftest", NULL };
-    mkdir("/tmp/qtsay", 0700); // M64: what the screen reader hears of Qt
-    const char *run_dir = getenv("XDG_RUNTIME_DIR");
-    char kept_dir[128];
-    snprintf(kept_dir, sizeof(kept_dir), "%s", run_dir ? run_dir : "");
-    setenv("XDG_RUNTIME_DIR", "/tmp/qtsay", 1);
-    pid_t hears = fork();
-    if (hears == 0)
-    {
-        dup2(open("/tmp/qtsay/said", O_WRONLY | O_CREAT | O_TRUNC, 0600), STDOUT_FILENO);
-        execl("/bin/reader", "reader", "--print", (char *)NULL);
-        _exit(127);
-    }
-    for (int i = 0; i < 50 && access("/tmp/qtsay/reader", F_OK) < 0; i++)
-        usleep(100000);
-    status = run_capture(qtwm, out, sizeof(out));
-    kill(hears, SIGTERM);
-    waitpid(hears, NULL, 0);
-    if (run_dir)
-        setenv("XDG_RUNTIME_DIR", kept_dir, 1);
-    else
-        unsetenv("XDG_RUNTIME_DIR");
-    static char said[4096];
-    said[0] = '\0';
-    read_file("/tmp/qtsay/said", said, sizeof(said));
-    check(strstr(said, "Qt test\n") && strstr(said, "text field, from qt\n"), "screen reader: a Qt window's title, and the field with the keys");
-    if (strstr(said, "text field, from qt\n") == NULL)
-        printf("test: the reader heard: %s\n", said);
-    sh("rm -rf /tmp/qtsay");
-    check(exited_with(status, 0) && strstr(out, "qttest: themed\n") && strstr(out, "qttest: pasted from vel\n")
-          && strstr(out, "qt-panel: ok\n"), "Qt: a Widgets window in the theme's colours, its menus in the panel, text copied both ways with libvui's clipboard");
-    printf("%s", out);
     char *sdlime[] = { "/bin/wm", "sdltest", "--ime", "+", "/bin/ime", NULL };
     status = run_capture(sdlime, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "sdltest-ime: ok\n") == 0, "SDL: pinyin through the input method as text editing and input");
@@ -3536,6 +3501,13 @@ static void test_threads(void)
     for (int i = 0; i < 4; i++)
         pthread_join(t[i], NULL);
     check(count == 80000, "4 threads add to one counter under a mutex (futexes)");
+    pthread_mutex_lock(&count_lock);
+    uint32_t in_lock[sizeof(count_lock) / 4], waited_for = 0; // bit 31 of one of mlibc's words says that someone waits
+    memcpy(in_lock, &count_lock, sizeof(in_lock));
+    for (size_t i = 0; i < sizeof(in_lock) / 4; i++)
+        waited_for |= in_lock[i] >> 31;
+    check(!waited_for, "a mutex nobody waits for is unlocked without a system call");
+    pthread_mutex_unlock(&count_lock);
 
     // a fork while a thread sleeps on a futex: the write that follows moves the word to another page
     static uint32_t word;
@@ -3554,6 +3526,16 @@ static void test_threads(void)
     pthread_join(sleeper, &slept);
     waitpid(child, NULL, 0);
     check((long)slept == 0, "a futex wake after a fork reaches the thread that slept before it");
+
+    // 1000 other words share the kernel's 64 queues with it
+    static uint32_t others[1000];
+    word = 0;
+    pthread_create(&sleeper, NULL, futex_sleeper, &word);
+    usleep(50000);
+    for (int i = 0; i < 1000; i++)
+        RAW3(SYS_FUTEX, &others[i], SYS_FUTEX_WAKE, 1);
+    pthread_join(sleeper, &slept);
+    check((long)slept == -ETIMEDOUT, "a futex wake leaves those who wait for other words asleep");
 
     pthread_create(&t[0], NULL, consume, NULL);
     for (int i = 0; i < 1000; i++)
@@ -4359,6 +4341,60 @@ static void cli_check(const char *script, const char *want, const char *name)
     check(ok, name);
 }
 
+// the biggest ports, each a group of its own: aarch64's test runs them, too (M44)
+static void test_browser(void)
+{
+    static char out[16384];
+    int status;
+    char *web[] = { "/bin/wm", "/bin/test", "--wm-browser", NULL };
+    status = run_capture(web, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-browser: ok\n") == 0, "NetSurf: a page's title, style sheet and script, in a window");
+}
+
+static void test_qt(void)
+{
+    static char out[16384];
+    int status;
+    char *qtwm[] = { "/bin/wm", "/bin/test", "--qt-panel", "+", "qttest", "--selftest", NULL };
+    mkdir("/tmp/qtsay", 0700); // M64: what the screen reader hears of Qt
+    const char *run_dir = getenv("XDG_RUNTIME_DIR");
+    char kept_dir[128];
+    snprintf(kept_dir, sizeof(kept_dir), "%s", run_dir ? run_dir : "");
+    setenv("XDG_RUNTIME_DIR", "/tmp/qtsay", 1);
+    pid_t hears = fork();
+    if (hears == 0)
+    {
+        dup2(open("/tmp/qtsay/said", O_WRONLY | O_CREAT | O_TRUNC, 0600), STDOUT_FILENO);
+        execl("/bin/reader", "reader", "--print", (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 50 && access("/tmp/qtsay/reader", F_OK) < 0; i++)
+        usleep(100000);
+    status = run_capture(qtwm, out, sizeof(out));
+    kill(hears, SIGTERM);
+    waitpid(hears, NULL, 0);
+    if (run_dir)
+        setenv("XDG_RUNTIME_DIR", kept_dir, 1);
+    else
+        unsetenv("XDG_RUNTIME_DIR");
+    static char said[4096];
+    said[0] = '\0';
+    read_file("/tmp/qtsay/said", said, sizeof(said));
+    check(strstr(said, "Qt test\n") && strstr(said, "text field, from qt\n"), "screen reader: a Qt window's title, and the field with the keys");
+    if (strstr(said, "text field, from qt\n") == NULL)
+        printf("test: the reader heard: %s\n", said);
+    sh("rm -rf /tmp/qtsay");
+    check(exited_with(status, 0) && strstr(out, "qttest: themed\n") && strstr(out, "qttest: pasted from vel\n")
+          && strstr(out, "qt-panel: ok\n"), "Qt: a Widgets window in the theme's colours, its menus in the panel, text copied both ways with libvui's clipboard");
+    printf("%s", out);
+}
+
+static void test_python(void)
+{
+    cli_check("/usr/bin/python3 -c \"import json, re, os; print(json.dumps({'a': len(re.findall('o', 'foo'))}))\"", "{\"a\": 2}", "python runs a script that imports json, re and os");
+    cli_check("/usr/bin/python3 -c \"import socket, select, struct, zlib, hashlib, subprocess, threading; t = threading.Thread(target=print, args=(zlib.crc32(b'a'),)); t.start(); t.join()\"", "3904355907", "python: socket, zlib, hashlib, subprocess and a thread");
+}
+
 static void test_cli_ports(void)
 {
     write_file("/tmp/z.txt", "hello\n");
@@ -4374,8 +4410,6 @@ static void test_cli_ports(void)
     cli_check("/usr/bin/tree -L 1 /etc 2>/dev/null", "/etc", "tree lists a directory");
     cli_check("/usr/bin/wget --version >/tmp/w.txt 2>/dev/null; read l < /tmp/w.txt; echo $l", "GNU Wget 1.24.5", "wget reports its version");
     cli_check("/usr/bin/file /etc/motd 2>&1", "ASCII text", "file identifies a text file");
-    cli_check("/usr/bin/python3 -c \"import json, re, os; print(json.dumps({'a': len(re.findall('o', 'foo'))}))\"", "{\"a\": 2}", "python runs a script that imports json, re and os");
-    cli_check("/usr/bin/python3 -c \"import socket, select, struct, zlib, hashlib, subprocess, threading; t = threading.Thread(target=print, args=(zlib.crc32(b'a'),)); t.start(); t.join()\"", "3904355907", "python: socket, zlib, hashlib, subprocess and a thread");
     cli_check("printf '.TH T 1\\n.SH NAME\\nt - a test\\n' > /tmp/t.1; /usr/bin/mandoc -T ascii /tmp/t.1 2>&1", "a test", "mandoc formats a man page");
     cli_check("unset LANG; exec /usr/bin/man -c umount", "take a mounted disk", "man shows VEL OS's own pages, without a LANG too");
     cli_check("/usr/bin/perl -Mstrict -Mwarnings -MList::Util=sum -e 'print sum(1..4), qq(\\n)' >/tmp/p.out 2>/tmp/p.err; exec 3</tmp/p.err; read e1 <&3; read e2 <&3; read o < /tmp/p.out; echo $o $e2", "10", "perl runs a script with strict, warnings and List::Util");
@@ -4903,6 +4937,166 @@ static void test_web_server(void)
     check(works("kill -QUIT $(cat /tmp/web/nginx.pid); i=0; while [ -e /tmp/web/nginx.pid ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ ! -e /tmp/web/nginx.pid ]"),
           "nginx ends when told to");
     sh("rm -rf /tmp/web");
+}
+
+// M60a: resource groups, directories laid over each other, and vrun with an image from a registry
+static int group_child(int fd, int what)
+{
+    if (RAW2(SYS_GROUP, SYS_GROUP_JOIN, fd) < 0)
+        return 9;
+    if (what == 0) // more memory than its group may have
+    {
+        size_t n = 64 << 20;
+        char *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        for (size_t i = 0; i < n; i += 4096)
+            p[i] = 1;
+        return 0;
+    }
+    if (what == 1) // more processes; how many it got
+    {
+        int n = 0;
+        for (; n < 20; n++)
+        {
+            int pid = fork();
+            if (pid == 0)
+                pause(), _exit(0);
+            if (pid < 0)
+                break;
+        }
+        return errno == EAGAIN ? n : 99;
+    }
+    struct timespec a, b;
+    volatile uint64_t x = 0;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    do
+    {
+        for (int i = 0; i < 100000; i++)
+            x++;
+        clock_gettime(CLOCK_MONOTONIC, &b);
+    } while (b.tv_sec * 1000 + b.tv_nsec / 1000000 - a.tv_sec * 1000 - a.tv_nsec / 1000000 < 1500);
+    return 0;
+}
+
+static int in_group(int what, struct sys_group *g)
+{
+    int fd = (int)RAW3(SYS_GROUP, SYS_GROUP_NEW, 0, g), st = -1;
+    if (fd < 0)
+        return -1;
+    int pid = fork();
+    if (pid == 0)
+        _exit(group_child(fd, what));
+    waitpid(pid, &st, 0);
+    RAW3(SYS_GROUP, SYS_GROUP_GET, fd, g);
+    RAW4(SYS_GROUP, SYS_GROUP_KILL, fd, 0, SIGKILL);
+    close(fd);
+    return st;
+}
+
+static void test_containers(void)
+{
+    struct sys_group g = { .memory_max = 16 << 20 };
+    int st = in_group(0, &g);
+    check(killed_by(st, SIGKILL) && g.killed == 1 && g.tasks == 0 && g.memory == 0, "a group's memory limit ends the process that passes it");
+    g = (struct sys_group){ .tasks_max = 6 };
+    st = in_group(1, &g);
+    check(exited_with(st, 5) && g.tasks == 5, "a group has no more processes than it may");
+    g = (struct sys_group){ .cpu_max = 200 };
+    st = in_group(2, &g);
+    check(exited_with(st, 0) && g.cpu_ns > 150000000 && g.cpu_ns < 550000000, "a group at 0.2 processors gets about a fifth of one");
+    if (g.cpu_ns <= 150000000 || g.cpu_ns >= 550000000)
+        printf("test: it had %llu ms of 1500\n", (unsigned long long)g.cpu_ns / 1000000);
+
+    // directories laid over each other: two layers and a top
+    check(works("set -e; rm -rf /var/ov; mkdir -p /var/ov/top /var/ov/a/d /var/ov/b/d /var/ov/at; cd /var/ov; echo one > b/one; echo two > b/two; echo b > b/d/b; "
+                "echo a > a/d/a; echo newer > a/one; touch a/.wh.two; ln -s one b/link; echo keep > b/keep; mkdir b/full; echo x > b/full/x"), "the layers are made");
+    check(RAW3(SYS_OVERLAY, "/var/ov/top:/var/ov/a:/var/ov/b", "/var/ov/at", 0) == 0, "directories are laid over each other");
+    check(works("cd /var/ov/at; set -e; [ \"$(cat one)\" = newer ]; [ ! -e two ]; [ \"$(cat d/a d/b | tr -d '\\n')\" = ab ]; [ \"$(cat link)\" = newer ]; [ \"$(ls | tr '\\n' ' ')\" = 'd full keep link one ' ]"),
+          "what is on top hides what is below, and a layer's whiteout the file of its name");
+    check(works("cd /var/ov/at; set -e; echo more >> keep; [ \"$(cat keep | tr '\\n' ' ')\" = 'keep more ' ]; [ \"$(cat ../b/keep)\" = keep ]; rm one; [ ! -e one ]; [ -e ../a/one ]; "
+                "echo again > one; [ \"$(cat one)\" = again ]; rm -r d; [ ! -e d ]; mkdir d; [ -z \"$(ls d)\" ]; rm -r full; [ ! -e full ]; mv keep moved; [ ! -e keep ]; "
+                "[ \"$(head -n1 moved)\" = keep ]; mkdir n; mv moved n/m; mv n o; cat o/m | grep -q more; chmod 600 link; echo two > two; ln two three; echo x >> three; grep -q x two; "
+                "[ ! -e ../b/three ]; [ ! -e ../a/three ]; ! ls -a | grep -q '[.]wh[.]'"),
+          "changes go to the top directory alone: appending, removing, making again, moving, linking");
+    int fd = open("/var/ov/at/one", O_RDWR);
+    char *m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m != MAP_FAILED)
+        m[0] = 'A';
+    check(m != MAP_FAILED && RAW1(SYS_UMOUNT, "/var/ov/at") == -EBUSY, "it stays while a file of it is open");
+    munmap(m, 4096);
+    close(fd);
+    cli_check("cat /var/ov/top/one", "Again", "what a mapping changes is in the top directory");
+    check(RAW1(SYS_UMOUNT, "/var/ov/at") == 0 && works("[ -z \"$(ls /var/ov/at)\" ]"), "it comes off again");
+    check(RAW3(SYS_OVERLAY, "/var/ov/top:/var/ov/a", "/var/ov/at", SYS_OVERLAY_RDONLY) == 0 && works("cd /var/ov/at; ! echo x > one; ! rm two; ! mkdir x; [ ! -e x ]; [ -e two ]")
+          && RAW1(SYS_UMOUNT, "/var/ov/at") == 0, "nothing changes in a read-only one");
+    check(RAW2(SYS_BIND_DIR, "/etc/motd", "/var/ov/a/one") == 0 && works("cmp /etc/motd /var/ov/a/one") && RAW1(SYS_UMOUNT, "/var/ov/a/one") == 0
+          && works("[ \"$(cat /var/ov/a/one)\" = newer ]"), "a file shows another while it is bound there");
+    sh("rm -rf /var/ov");
+
+    // an image in two layers behind a registry of our own, over HTTPS
+    sh("rm -f /tmp/lt /tmp/ll; echo x > /tmp/lt; chmod 600 /tmp/lt; ln -s lt /tmp/ll");
+    struct stat ls;
+    check(fchmodat(AT_FDCWD, "/tmp/ll", 0777, AT_SYMLINK_NOFOLLOW) < 0 && errno == EOPNOTSUPP && lchown("/tmp/ll", 1000, 1000) == 0
+          && stat("/tmp/lt", &ls) == 0 && ls.st_uid == 0 && (ls.st_mode & 07777) == 0600, "changing a link leaves what it points to alone");
+    sh("rm -f /tmp/lt /tmp/ll");
+    check(works("set -e; rm -rf /tmp/ct /var/lib/vrun; mkdir -p /tmp/ct/base/bin /tmp/ct/base/lib /tmp/ct/base/usr/bin /tmp/ct/base/etc /tmp/ct/base/tmp /tmp/ct/web/usr/sbin /tmp/ct/web/etc/nginx /tmp/ct/web/www"
+                " /tmp/ct/web/var/log/nginx /tmp/ct/web/var/cache/nginx /tmp/ct/web/run; cd /tmp/ct; cp /lib/ld.so /lib/lib*.so base/lib/; cp /bin/dash base/bin/sh; cp /bin/fetch base/bin/; cp /usr/bin/toybox base/usr/bin/; "
+                "for c in cat ls echo sleep head wc id kill grep dd touch rm mkdir ps seq; do if [ -e /bin/$c ]; then cp /bin/$c base/bin/; else ln -s toybox base/usr/bin/$c; fi; done; echo old > base/etc/old; cp /etc/passwd /etc/group base/etc/; cp /usr/sbin/nginx web/usr/sbin/; echo 'from the container' > web/www/index.html; touch web/etc/.wh.old; "
+                "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem; "
+                "tar -czf base.tgz -C base .; tar -czf web.tgz -C web ."), "two layers are packed");
+    write_file("/tmp/ct/registry.py", "import hashlib, http.server, json, ssl\nblobs = {}\ndef add(b):\n    d = 'sha256:' + hashlib.sha256(b).hexdigest()\n    blobs[d] = b\n    return {'digest': d, 'size': len(b)}\n"
+               "import platform\narch = 'arm64' if platform.machine() in ('aarch64', 'arm64') else 'amd64'\n"
+               "base, web = (add(open('/tmp/ct/' + n, 'rb').read()) for n in ('base.tgz', 'web.tgz'))\n"
+               "def image(os, layers, cmd):\n    c = add(json.dumps({'os': os, 'architecture': arch, 'config': {'Cmd': cmd, 'Env': ['WHO=image', 'PATH=/bin:/usr/bin:/usr/sbin'], 'WorkingDir': '/'}}).encode())\n"
+               "    return add(json.dumps({'schemaVersion': 2, 'config': c, 'layers': layers}).encode())\n"
+               "web = image('velos', [base, web], ['nginx', '-c', '/www/nginx.conf', '-g', 'daemon off;'])\nlinux = image('linux', [base], ['sh'])\n"
+               "both = add(json.dumps({'schemaVersion': 2, 'manifests': [dict(linux, platform={'os': 'linux', 'architecture': arch}), dict(web, platform={'os': 'velos', 'architecture': arch})]}).encode())\n"
+               "tags = {'web': both['digest'], 'linux': linux['digest'], 'broken': 'sha256:' + '0' * 64}\nblobs[tags['broken']] = b'{}'\n"
+               "class H(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        kind, ref = self.path.split('/')[-2:]\n        b = blobs.get(tags.get(self.path.split('/')[2]) if kind == 'manifests' and ref == 'latest' else ref)\n"
+               "        self.send_response(200 if b is not None else 404)\n        self.send_header('Content-Length', str(len(b or b'')))\n        self.end_headers()\n        self.wfile.write(b or b'')\n    def log_message(self, *a): pass\n"
+               "s = http.server.ThreadingHTTPServer(('127.0.0.1', 5443), H)\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)\nc.load_cert_chain('/tmp/ct/cert.pem', '/tmp/ct/key.pem')\n"
+               "s.socket = c.wrap_socket(s.socket, server_side=True)\nopen('/tmp/ct/up', 'w').close()\ns.serve_forever()\n");
+    int registry = fork();
+    if (registry == 0)
+    {
+        execl("/usr/bin/python3", "python3", "/tmp/ct/registry.py", NULL);
+        _exit(127);
+    }
+    setenv("CURL_CA_BUNDLE", "/tmp/ct/cert.pem", 1);
+    check(works("i=0; while [ ! -e /tmp/ct/up ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; vrun pull localhost:5443/web && vrun images | grep -qx localhost:5443/web:latest"),
+          "vrun gets an image from a registry over HTTPS");
+    check(works("! vrun pull localhost:5443/linux 2> /tmp/ct/e; grep -q 'programs for linux' /tmp/ct/e; ! vrun pull localhost:5443/broken@sha256:$(printf '0%.0s' $(seq 64)) 2> /tmp/ct/e; grep -q 'is not sha256' /tmp/ct/e"),
+          "it refuses a Linux image, and one that is not what its digest says");
+    kill(registry, SIGKILL);
+    waitpid(registry, NULL, 0);
+    unsetenv("CURL_CA_BUNDLE");
+    cli_check("vrun run --rm localhost:5443/web sh -c 'echo $WHO; [ ! -e /etc/old ] && ls / | grep -c .; ls /proc | grep -c \"^[0-9]\"'", "image\n", "a program runs in a container, with the image's environment");
+    check(works("vrun run --rm -e A=b --name one localhost:5443/web sh -c 'set -e; [ $A = b ]; [ ! -e /var/lib/vrun ]; [ ! -e /dev/vda ]; echo x > /dev/null; echo y > /made; [ -c /dev/zero ]; "
+                "! kill -0 1 2>/dev/null; ! echo off > /proc/net/firewall; grep -q one /etc/hosts; ! grep -q vrun /proc/mounts' && ! vrun ps | grep -q one"),
+          "it sees its own tree and processes only, may not touch the machine's settings, and is gone when it ends");
+    check(works("[ \"$(vrun run --rm --read-only localhost:5443/web sh -c 'touch /x 2>/dev/null || echo ro; echo t > /tmp/t && cat /tmp/t' | tr '\\n' ' ')\" = 'ro t ' ]"), "--read-only leaves it /tmp");
+    mkdir("/tmp/ct/www", 0755);
+    write_file("/tmp/ct/www/nginx.conf", "pid /run/nginx.pid;\nerror_log stderr;\nworker_processes 1;\nevents { worker_connections 64; }\nhttp {\n access_log off;\n server { listen 80; location / { root /www; } }\n}\n");
+    sh("cp /tmp/ct/web/www/index.html /tmp/ct/www/");
+    check(works("set -e; vrun run -d --name web1 -m 64m -p 127.0.0.1:8081:80 -v /tmp/ct/www:/www:ro localhost:5443/web; vrun run -d --name web2 -v /tmp/ct/www:/www localhost:5443/web; sleep 1; [ $(vrun ps | grep -c running) = 2 ]"),
+          "two containers of the image run nginx, both on port 80");
+    check(works("set -e; a=$(vrun ps | grep web1 | grep -o '10[.]88[.]0[.][0-9]*'); b=$(vrun ps | grep web2 | grep -o '10[.]88[.]0[.][0-9]*'); [ \"$a\" != \"$b\" ]; "
+                "[ \"$(fetch http://$a/)\" = 'from the container' ]; [ \"$(fetch http://$b/)\" = 'from the container' ]; [ \"$(fetch http://127.0.0.1:8081/)\" = 'from the container' ]; "
+                "! fetch http://127.0.0.1:80/ 2>/dev/null; vrun run --rm localhost:5443/web fetch http://$a/ | grep -q container; "
+                "! vrun run --rm localhost:5443/web fetch http://127.0.0.1:8081/ 2>/dev/null; ! vrun run --rm --net none localhost:5443/web fetch http://$a/ 2>/dev/null"),
+          "each has an address of its own; a published port leads there, and localhost inside is the container");
+    check(works("[ $(ls /var/lib/vrun/layers | grep -c .) = 2 ] && [ ! -e /var/lib/vrun/containers/web1/changes/usr/sbin/nginx ] && ! vrun run --rm -v /tmp/ct/www:/www:ro localhost:5443/web sh -c 'echo x > /www/index.html' 2>/dev/null"),
+          "they share the image's two layers; a read-only directory stays as it is");
+    check(works("vrun run --name fat -m 32m localhost:5443/web sh -c 'sleep 30 & a=; while :; do a=$a$a$a$(seq 5000); done' > /tmp/ct/fat 2>&1; [ $? = 137 ] && grep -q 'over its memory limit' /tmp/ct/fat; "
+                "a=$(vrun ps | grep web1 | grep -o '10[.]88[.]0[.][0-9]*'); [ \"$(fetch http://$a/)\" = 'from the container' ] && vrun ps | grep fat | grep -q 'ended 137'"),
+          "a memory limit ends that container alone");
+    check(works("set -e; vrun stats | grep -q web2; vrun stop web1 web2; ! vrun ps | grep -q running; vrun start web2; sleep 1; fetch http://$(vrun ps | grep web2 | grep -o '10[.]88[.]0[.][0-9]*')/ | grep -q container; "
+                "vrun stop web2; vrun rm web1 web2 fat; vrun rmi localhost:5443/web; [ -z \"$(ls /var/lib/vrun/layers)\" ]; ! grep -q vrun /proc/mounts"),
+          "containers stop, start again and are removed, and nothing stays mounted");
+    write_file("/tmp/ct/config.json", "{\"ociVersion\":\"1.0.2\",\"root\":{\"path\":\"base\"},\"process\":{\"user\":{\"uid\":1000,\"gid\":1000},\"cwd\":\"/tmp\",\"env\":[\"PATH=/bin:/usr/bin\"],"
+               "\"args\":[\"sh\",\"-c\",\"echo $$ > /mine/pid; exit $(id -u | grep -c 1000)7\"]},\"mounts\":[{\"type\":\"proc\",\"destination\":\"/proc\"},{\"type\":\"tmpfs\",\"destination\":\"/mine\"}],"
+               "\"linux\":{\"resources\":{\"pids\":{\"limit\":8}}}}\n");
+    check(works("vrun bundle /tmp/ct b1; [ $? = 17 ] && [ ! -e /tmp/ct/base/mine/pid ] && ! grep -q /tmp/ct /proc/mounts"), "an OCI runtime bundle runs as its config.json says");
+    sh("rm -rf /tmp/ct /var/lib/vrun");
 }
 
 // M51c: Redis, and PostgreSQL as an ordinary user (it refuses root): shared memory, semaphores, many processes
@@ -6031,6 +6225,211 @@ static void test_partitions(void)
     works("rmdir /tmp/m1 /tmp/m2");
 }
 
+// M59b: what is free is told to the disk, and files stay in few pieces
+static int pieces(const char *path)
+{
+    char out[512] = "";
+    int n = -1;
+    run_capture((char *const[]){ "/bin/filefrag", (char *)path, NULL }, out, sizeof(out));
+    char *p = strstr(out, ": ");
+    if (p != NULL)
+        sscanf(p, ": %d extent", &n);
+    return n;
+}
+
+static bool all_are(const char *buf, size_t n, char c)
+{
+    size_t i = 0;
+    while (i < n && buf[i] == c)
+        i++;
+    return i == n;
+}
+
+// M58a: /dev/fuse with programs that behave badly, then sshfs, on this machine's own SSH server
+static int fuse_fd; // of the filesystem: a child that waits for its answer must not have it open, or it would wait for itself
+static int fuse_stat_there(void)
+{
+    close(fuse_fd);
+    struct stat st;
+    return stat("/tmp/fuse/bad/x", &st) == 0 ? 0 : errno;
+}
+
+static pid_t start_child(int (*fn)(void))
+{
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(fn());
+    return pid;
+}
+
+static void test_fuse(void)
+{
+    mkdir("/tmp/fuse", 0755);
+    mkdir("/tmp/fuse/bad", 0755);
+    char buf[16384];
+    int status = -1, fd = open("/dev/fuse", O_RDWR), other = open("/dev/null", O_RDWR);
+    check(read(fd, buf, sizeof(buf)) == -1 && errno == EPERM && RAW4(SYS_FUSE_MOUNT, other, "/tmp/fuse/bad", "fuse", 0) == -EINVAL
+              && RAW4(SYS_FUSE_MOUNT, fd, "/tmp/fuse/bad", "ext2", 0) == -EINVAL && RAW4(SYS_FUSE_MOUNT, fd, "/tmp/fuse/none", "fuse", 0) == -ENOENT, "/dev/fuse mounts only itself, where there is a directory");
+    fuse_fd = fd = (close(fd), open("/dev/fuse", O_RDWR | O_NONBLOCK));
+    check(RAW4(SYS_FUSE_MOUNT, fd, "/tmp/fuse/bad", "fuse.bad", 0) == 0 && RAW4(SYS_FUSE_MOUNT, fd, "/tmp/fuse", "fuse", 0) == -EBUSY
+              && read(fd, buf, 100) == -1 && errno == EINVAL, "a FUSE filesystem is mounted once, and its program offers enough room");
+    // nobody answers: who asks can be killed
+    pid_t asks = start_child(fuse_stat_there);
+    usleep(200000);
+    check(waitpid(asks, &status, WNOHANG) == 0 && kill(asks, SIGTERM) == 0 && waitpid(asks, &status, 0) == asks && killed_by(status, SIGTERM), "a program that waits for a filesystem's answer can be killed");
+    // INIT, answered; then a wrong answer to everything
+    uint32_t init[20] = { 80, 0, 0, 0, 7, 31, 0, 0, 0, 65536 };
+    ssize_t n = read(fd, buf, sizeof(buf));
+    memcpy(&init[2], buf + 8, 8);
+    check(n == 56 && ((uint32_t *)buf)[1] == 26 && write(fd, init, 80) == 80 && write(fd, init, 80) == -1 && errno == ENOENT, "the first request is INIT, and it has one answer");
+    asks = start_child(fuse_stat_there);
+    for (int tries = 0; tries < 200 && waitpid(asks, &status, WNOHANG) == 0; tries++)
+    {
+        if ((n = read(fd, buf, sizeof(buf))) < 40)
+        {
+            usleep(10000);
+            continue;
+        }
+        uint32_t head[4] = { 16, 0 };
+        memcpy(&head[2], buf + 8, 8);
+        check(write(fd, (uint32_t[]){ 16, 5, head[2], head[3] }, 16) == -1 && errno == EINVAL, "an answer with a positive error is refused");
+        write(fd, head, 16); // an empty answer
+    }
+    check(exited_with(status, ENOENT), "an empty answer to LOOKUP is no file");
+    asks = start_child(fuse_stat_there);
+    usleep(200000);
+    close(fd);
+    waitpid(asks, &status, 0);
+    DIR *gone = opendir("/tmp/fuse/bad");
+    errno = 0;
+    bool told = gone != NULL && readdir(gone) == NULL && errno == ENOTCONN;
+    if (gone != NULL)
+        closedir(gone);
+    check(told && exited_with(status, ENOENT) && works("umount /tmp/fuse/bad; ls /tmp/fuse/bad"), "when its program is gone the filesystem has no files, and can be unmounted");
+    close(other);
+
+    // sshfs
+    check(works("set -e; rm -rf /tmp/fuse/there /tmp/fuse/key* /tmp/fuse/host* /root/.ssh/known_hosts /home/user/.ssh/known_hosts; mkdir -p /tmp/fuse/there /tmp/fuse/here /tmp/fuse/mine /root/.ssh; chmod 700 /root/.ssh; cd /tmp/fuse\n"
+                "dropbearkey -t ed25519 -f key | grep '^ssh-' > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; dropbearkey -t ed25519 -f host > /dev/null\n"
+                "dropbear -r /tmp/fuse/host -p 127.0.0.1:2224 -P /tmp/fuse/pid > /dev/null 2>&1\n"
+                "sshfs -y -p 2224 -i /tmp/fuse/key root@127.0.0.1:/tmp/fuse/there /tmp/fuse/here; grep '/tmp/fuse/here fuse.sshfs' /proc/mounts"), "sshfs mounts a folder over SSH");
+    check(works("set -e; cd /tmp/fuse; cp -r /usr/include/sys here/sys; diff -r /usr/include/sys there/sys; diff -r here/sys there/sys; test \"$(ls here/sys | wc -l)\" = \"$(ls /usr/include/sys | wc -l)\""), "a tree of files is copied there and read back");
+    check(works("set -e; cd /tmp/fuse; head -c 5000000 /dev/urandom > big; cp big here/big; cmp big there/big; cat here/big > again; cmp big again; echo more >> here/big; tail -c 5 there/big | grep more; echo short > here/big; test \"$(cat there/big)\" = short"), "a large file is written, read, appended to and cut");
+    check(works("set -e; cd /tmp/fuse/here; mkdir d; echo one > d/a; mv d/a d/b; test ! -e d/a; echo two > d/a; mv d/a d/b; grep two ../there/d/b; rmdir d 2> /dev/null && exit 1; ln -s d/b link; test \"$(readlink link)\" = d/b; grep two link;"
+                " chmod 640 d/b; test \"$(stat -c %a ../there/d/b)\" = 640; ln d/b hard; test \"$(stat -c %h ../there/hard)\" = 2; rm hard link; rm -r d; test ! -e ../there/d"), "files there are renamed, replaced, linked and removed");
+    check(works("set -e; cd /tmp/fuse; echo old > there/note; cat here/note; echo a new line > there/note; sleep 1.2; grep 'a new line' here/note; cp /bin/dash here/dash; here/dash -c 'exit 7' || test $? = 7"), "what changes there is seen here, and a program there runs here");
+    check(works("exec 9< /tmp/fuse/here/note; umount /tmp/fuse/here 2> /dev/null && exit 1; exec 9<&-; umount /tmp/fuse/here && test ! -e /tmp/fuse/here/note && test -e /tmp/fuse/there/note"), "it is unmounted once nobody uses it");
+    capture_uid = 1000;
+    chown("/tmp/fuse/mine", 1000, 1000), chown("/tmp/fuse/key", 1000, 1000);
+    check(works("export HOME=/home/user; sshfs -y -p 2224 -i /tmp/fuse/key root@127.0.0.1:/tmp/fuse/there /tmp 2> /dev/null && exit 1; sshfs -y -p 2224 -i /tmp/fuse/key root@127.0.0.1:/tmp/fuse/there /tmp/fuse/mine && cat /tmp/fuse/mine/note"), "a user mounts on their own directory only");
+    capture_uid = -1;
+    check(works("cat /tmp/fuse/mine/note 2> /dev/null && exit 1; true"), "nobody else, not even root, sees into it");
+    capture_uid = 1000;
+    check(works("umount /tmp/fuse/mine && umount /tmp/fuse 2> /dev/null; umount /proc 2> /dev/null && exit 1; true"), "and only what they mounted do they unmount");
+    capture_uid = -1;
+    works("kill $(cat /tmp/fuse/pid)");
+}
+
+static void test_trim(void)
+{
+    static char buf[65536];
+    char disk[32] = "", part[40], path[64];
+    // every kind of disk controller the machine has: a few sectors are written, and trimmed ones read as zeros in QEMU
+    const char *const raw[] = { "/dev/sda", "/dev/nvme0n1" };
+    for (int i = 0; i < 2; i++)
+    {
+        static char old[65536];
+        uint64_t range[2] = { 1 << 20, sizeof(buf) };
+        int fd = open(raw[i], O_RDWR);
+        if (fd < 0)
+            continue;
+        memset(buf, 'T', sizeof(buf));
+        bool ok = pread(fd, old, sizeof(old), 1 << 20) == sizeof(old) && pwrite(fd, buf, sizeof(buf), 1 << 20) == sizeof(buf) && ioctl(fd, SYS_BLKFLSBUF, 0) == 0
+                  && ioctl(fd, SYS_BLKDISCARD, range) == 0 && pread(fd, buf, sizeof(buf), 1 << 20) == sizeof(buf) && all_are(buf, sizeof(buf), 0);
+        check(ok, i == 0 ? "a SATA disk trims" : "an NVMe disk trims");
+        pwrite(fd, old, sizeof(old), 1 << 20);
+        close(fd);
+    }
+    for (char c = 'a'; c <= 'f' && !disk[0]; c++)
+    {
+        snprintf(path, sizeof(path), "/dev/vd%c", c);
+        int fd = open(path, O_RDONLY);
+        if (fd >= 0 && lseek(fd, 0, SEEK_END) == 320 << 20)
+            strcpy(disk, path);
+        close(fd);
+    }
+    if (!disk[0])
+        return check(false, "the blank disk is there");
+    setenv("D", disk, 1);
+    snprintf(part, sizeof(part), "%s1", disk);
+    for (int fs = 0; fs < 2; fs++)
+    {
+        setenv("T", fs == 0 ? "ext2" : "ext4", 1);
+        printf("test: ext%c\n", fs == 0 ? '2' : '4');
+        check(works("set -e; vpart new $D --yes; vpart add $D 300M linux files; mkfs.$T -q ${D}1; mkdir -p /tmp/tr; mount ${D}1 /tmp/tr"), "a filesystem to fill");
+        int fd[3], most = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            snprintf(path, sizeof(path), "/tmp/tr/grow%d", i);
+            fd[i] = open(path, O_RDWR | O_CREAT, 0644);
+        }
+        bool ok = true;
+        for (int k = 0; k < 100; k++)
+            for (int i = 0; i < 3; i++)
+            {
+                memset(buf, 'a' + i, sizeof(buf));
+                ok &= write(fd[i], buf, sizeof(buf)) == sizeof(buf);
+            }
+        for (int i = 0; i < 3; i++)
+        {
+            close(fd[i]);
+            snprintf(path, sizeof(path), "/tmp/tr/grow%d", i);
+            int n = pieces(path);
+            most = n < 1 ? 1000 : n > most ? n : most;
+        }
+        check(ok && most <= 16, "files that grow at the same time stay in few pieces");
+        printf("test: at most %d pieces of 6.4 MiB\n", most);
+        // filled and emptied again and again
+        srand(59);
+        for (int round = 0; round < 6; round++)
+            for (int i = 0; i < 40; i++)
+            {
+                snprintf(path, sizeof(path), "/tmp/tr/f%d", i);
+                if (rand() % 2 == 0)
+                    unlink(path);
+                int f = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                for (int k = rand() % 24; k >= 0; k--)
+                    write(f, buf, sizeof(buf));
+                close(f);
+            }
+        int f = open("/tmp/tr/big", O_WRONLY | O_CREAT, 0644);
+        memset(buf, 'B', sizeof(buf));
+        for (int k = 0; k < 400; k++)
+            ok &= write(f, buf, sizeof(buf)) == sizeof(buf);
+        close(f);
+        int n = pieces("/tmp/tr/big");
+        check(ok && n >= 1 && n <= 40, "so does one written to a disk filled and emptied many times");
+        printf("test: %d pieces of 25 MiB\n", n);
+
+        // where big's largest piece is, on the disk: it is there, and after a trim it is not
+        char out[8192];
+        unsigned long long at = 0, best = 0, l, p, len;
+        run_capture((char *const[]){ "/bin/filefrag", "-v", "/tmp/tr/big", NULL }, out, sizeof(out));
+        for (char *q = out; sscanf(q, "%llu %llu %llu", &l, &p, &len) == 3; q = strchr(q, '\n') + 1)
+            if (len > best)
+                at = p, best = len;
+        sync();
+        int dev = open(part, O_RDONLY);
+        check(best >= 1 << 20 && pread(dev, buf, sizeof(buf), (off_t)at) == sizeof(buf) && all_are(buf, sizeof(buf), 'B'), "filefrag says where a file is on the disk");
+        cli_check("rm /tmp/tr/big && fstrim -v /tmp/tr", "/tmp/tr: ", "fstrim tells the disk what is free");
+        check(pread(dev, buf, sizeof(buf), (off_t)at) == sizeof(buf) && all_are(buf, sizeof(buf), 0), "the disk has let go of a deleted file's blocks");
+        close(dev);
+        check(works("set -e; i=0; for f in a b c; do head -c 6553600 /tmp/tr/grow$i | tr -d $f | wc -c | grep -qx ' *0'; i=$((i+1)); done; umount /tmp/tr; e2fsck -f -n ${D}1; e2freefrag ${D}1 | grep -i 'free'"),
+              "the files that stay are whole, and the filesystem is in order");
+    }
+    check(works("vpart new $D --yes; rmdir /tmp/tr; fstrim /tmp 2>/dev/null; [ $? = 1 ]"), "a filesystem in memory has nothing to trim");
+}
+
 // M62: ptrace, /proc/PID/maps and mem, strace
 static volatile long traced_word = 1;
 
@@ -6171,12 +6570,13 @@ static void test_linux(void)
                                      { "/compat/linux/test/check32", NULL }, { "/compat/linux/test/check32-static", NULL },
                                      { "/compat/linux/bin/bash", "/test/check.sh", NULL },
                                      { "/compat/linux/bin/python3", "/test/check.py", NULL },
+                                     { "/compat/linux/test/go", "--version", NULL },
                                      // (the shell has the window wm made, which keeps wm going)
                                      { "/bin/wm", "/bin/dash", "-c", "/bin/linux python3 /test/display.py; exit", NULL } };
     for (size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++)
     {
         if (stat(runs[i][0], &st) < 0)
-            continue; // the build machine makes no 32-bit programs
+            continue; // the build machine makes no 32-bit programs, or has no Go one
         int status = run_capture(runs[i], out, sizeof(out));
         printf("%s", out);
         char name[128];
@@ -6357,11 +6757,293 @@ static void test_swap(void)
     close(in[0]), close(back[0]), close(back[1]);
 }
 
+// M58a, M60b: folders for other machines. The clients here say only a few words of each protocol; Linux's own were tried by hand
+static uint8_t say_buf[4096];
+static int say_n; // the message under construction
+
+static void say(uint32_t v, bool big) { v = big ? htonl(v) : v; memcpy(say_buf + say_n, &v, 4); say_n += 4; }
+static void say_text(const char *t, size_t n) { say((uint32_t)n, true); memset(say_buf + say_n, 0, n + 4); memcpy(say_buf + say_n, t, n); say_n += (int)((n + 3) & ~3ul); }
+
+static bool hear(int s, size_t n) // n bytes into say_buf
+{
+    struct pollfd p = { .fd = s, .events = POLLIN };
+    for (size_t at = 0; at < n;)
+    {
+        ssize_t r = n <= sizeof(say_buf) && poll(&p, 1, 10000) == 1 ? read(s, say_buf + at, n - at) : -1;
+        if (r <= 0)
+            return false;
+        at += (size_t)r;
+    }
+    return true;
+}
+
+static int tcp_here(int port)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    for (int i = 0; i < 50; i++, usleep(100000))
+    {
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (connect(s, (struct sockaddr *)&a, sizeof(a)) == 0)
+            return s;
+        close(s);
+    }
+    return -1;
+}
+
+static void rpc(int program, int procedure)
+{
+    say_n = 4;
+    uint32_t head[] = { 7, 0, 2, (uint32_t)program, 3, (uint32_t)procedure, 0, 0, 0, 0 };
+    for (int i = 0; i < 10; i++)
+        say(head[i], true);
+}
+
+// the answer's words from its status on; NULL: none, or not from a server that understood
+static const uint8_t *rpc_done(int s)
+{
+    uint32_t mark = htonl(0x80000000u | (uint32_t)(say_n - 4)), n;
+    memcpy(say_buf, &mark, 4);
+    if (write(s, say_buf, (size_t)say_n) != say_n || !hear(s, 4))
+        return NULL;
+    memcpy(&n, say_buf, 4);
+    n = ntohl(n) & 0x7FFFFFFF;
+    return n >= 28 && hear(s, n) && memcmp(say_buf + 20, "\0\0\0", 4) == 0 ? say_buf + 24 : NULL;
+}
+
+static uint32_t word(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return ntohl(v); }
+
+static bool nfs_lookup(int s, char fh[20], const char *name) // fh becomes name's
+{
+    rpc(100003, 3), say_text(fh, 20), say_text(name, strlen(name));
+    const uint8_t *a = rpc_done(s);
+    if (a == NULL || word(a) != 0 || word(a + 4) != 20)
+        return false;
+    memcpy(fh, a + 8, 20);
+    return true;
+}
+
+static uint32_t nfs_read(int s, const char fh[20], const char **data)
+{
+    rpc(100003, 6), say_text(fh, 20), say(0, true), say(0, true), say(100, true);
+    const uint8_t *a = rpc_done(s);
+    if (a == NULL || word(a) != 0)
+        return a == NULL ? 999 : word(a);
+    *data = (const char *)a + 8 + (word(a + 4) != 0 ? 84 : 0) + 12;
+    return 0;
+}
+
+static void test_shares(void)
+{
+    char out[512], root[20], fh[20];
+    const char *data = "";
+    int status, pair[2];
+    sh("mkdir /tmp/sh /tmp/sh/d; echo shared > /tmp/sh/d/file; echo hidden > /tmp/sh/secret; chmod 600 /tmp/sh/secret; ln -s /etc/passwd /tmp/sh/out");
+    write_file("/tmp/exports", "/tmp/sh 127.0.0.0/8 user ro\n");
+    write_file("/tmp/shares", "Films /tmp/sh user ro\n");
+    pid_t nfs = fork();
+    if (nfs == 0)
+        execl("/bin/nfsd", "nfsd", "/tmp/exports", (char *)NULL), _exit(127);
+    int s = tcp_here(2049);
+    rpc(100005, 1), say_text("/etc", 4);
+    const uint8_t *a = rpc_done(s);
+    check(a != NULL && word(a) != 0, "NFS: a folder that isn't in /etc/exports can't be mounted");
+    rpc(100005, 1), say_text("/tmp/sh", 7);
+    a = rpc_done(s);
+    bool ok = a != NULL && word(a) == 0 && word(a + 4) == 20;
+    if (ok)
+        memcpy(root, a + 8, 20);
+    memcpy(fh, root, 20);
+    check(ok && nfs_lookup(s, fh, "d") && nfs_lookup(s, fh, "file") && nfs_read(s, fh, &data) == 0 && memcmp(data, "shared\n", 7) == 0, "NFS: mount, two names, and the file's text");
+    memcpy(fh, root, 20);
+    check(ok && nfs_lookup(s, fh, "secret") && nfs_read(s, fh, &data) == 13, "NFS: a file that isn't for the folder's user isn't read");
+    memcpy(fh, root, 20);
+    bool up = nfs_lookup(s, fh, "..") && memcmp(fh, root, 20) != 0;
+    memcpy(fh, root, 20);
+    check(ok && !up && !nfs_lookup(s, fh, "../etc") && !nfs_lookup(s, fh, "d/file"), "NFS: names don't lead out of the folder");
+    memcpy(fh, root, 20);
+    rpc(100003, 12), say_text(fh, 20), say_text("d", 1);
+    a = rpc_done(s);
+    check(a != NULL && word(a) == 30, "NFS: \"ro\" is read-only");
+    fh[3] ^= 1;
+    check(nfs_read(s, fh, &data) != 0, "NFS: a made-up handle is refused");
+    close(s);
+    kill(nfs, SIGTERM);
+    waitpid(nfs, &status, 0);
+
+    char *password[] = { "/bin/smbd", "-p", "user", NULL };
+    capture_input = "password\n";
+    status = run_capture(password, out, sizeof(out));
+    capture_input = NULL;
+    struct stat st = { 0 };
+    read_file("/etc/smbpasswd", out, sizeof(out));
+    check(exited_with(status, 0) && stat("/etc/smbpasswd", &st) == 0 && (st.st_mode & 0777) == 0600 && strcmp(out, "user:8846f7eaee8fb117ad06bdd830b7586c\n") == 0,
+          "smbd -p keeps the password's NT hash, for root only");
+    pid_t smb = fork();
+    if (smb == 0)
+        execl("/bin/smbd", "smbd", "/tmp/shares", (char *)NULL), _exit(127);
+    static const uint8_t negotiate[] = { 0, 0, 0, 104, 0xFE, 'S', 'M', 'B', 64, 0 };
+    s = tcp_here(445);
+    memset(say_buf, 0, sizeof(say_buf));
+    memcpy(say_buf, negotiate, sizeof(negotiate));
+    memcpy(say_buf + 4 + 64, (uint16_t[]){ 36, 2, 1 }, 6);
+    memcpy(say_buf + 4 + 100, (uint16_t[]){ 0x0202, 0x0210 }, 4);
+    write(s, say_buf, 108);
+    ok = hear(s, 4) && hear(s, say_buf[2] * 256u + say_buf[3]) && memcmp(say_buf + 8, "\0\0\0", 4) == 0;
+    check(ok && say_buf[64 + 2] == 3 && say_buf[64 + 4] == 0x10 && say_buf[64 + 5] == 2, "SMB: 2.1 is agreed on, and that everything is signed");
+    memset(say_buf, 0, sizeof(say_buf));
+    memcpy(say_buf, negotiate, sizeof(negotiate));
+    say_buf[4 + 12] = 3; // a folder, without having logged in
+    write(s, say_buf, 108);
+    ok = hear(s, 4) && hear(s, say_buf[2] * 256u + say_buf[3]);
+    check(ok && memcmp(say_buf + 8, "\x22\0\0\xC0", 4) == 0 && read(s, out, 1) == 0, "SMB: nothing without a login");
+    close(s);
+    kill(smb, SIGTERM);
+    waitpid(smb, &status, 0);
+
+    // 9P: what Docker's Linux gets a shared folder through (dockervm). Each message: length, kind, tag, the rest
+    socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+    pid_t nine = fork();
+    if (nine == 0)
+    {
+        dup2(pair[1], 0);
+        close(pair[0]), close(pair[1]);
+        execl("/bin/dockervm", "dockervm", "--share", "/tmp/sh", (char *)NULL), _exit(127);
+    }
+    close(pair[1]);
+    static const struct { uint8_t n; const char *m; uint8_t answer; const char *what; } talk[] = {
+        { 21, "\25\0\0\0\x64\xFF\xFF\0\x20\0\0\x08\0009P2000.L", 101, "version" },
+        { 23, "\27\0\0\0\x68\1\0\1\0\0\0\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0", 105, "attach" },
+        { 26, "\32\0\0\0\x6E\1\0\1\0\0\0\2\0\0\0\2\0\1\0d\4\0file", 111, "walk to a file" },
+        { 15, "\17\0\0\0\x0C\1\0\2\0\0\0\0\0\0\0", 13, "open it" },
+        { 23, "\27\0\0\0\x74\1\0\2\0\0\0\0\0\0\0\0\0\0\0\x64\0\0\0", 117, "read it" },
+        { 27, "\33\0\0\0\x6E\1\0\1\0\0\0\3\0\0\0\1\0\x08\0../etc//", 7, "a name with slashes is refused" } };
+    for (size_t i = 0; i < sizeof(talk) / sizeof(talk[0]); i++)
+    {
+        write(pair[0], talk[i].m, talk[i].n);
+        uint32_t n = 0;
+        ok = hear(pair[0], 4) && (memcpy(&n, say_buf, 4), n > 4) && hear(pair[0], n - 4) && say_buf[0] == talk[i].answer && (i != 4 || memcmp(say_buf + 7, "shared\n", 7) == 0);
+        snprintf(out, sizeof(out), "9P: %s", talk[i].what);
+        check(ok, out);
+        if (!ok)
+            printf("test: shares: answer %d, %u bytes\n", say_buf[0], n);
+    }
+    close(pair[0]);
+    waitpid(nine, &status, 0);
+    sh("rm -rf /tmp/sh /tmp/exports /tmp/shares /etc/smbpasswd");
+}
+
+// M58b: two stores of one cluster on this machine, joined by a pipe instead of SSH (three real machines: test_cluster)
+static pid_t store_run(int k, const char *what, const char *name) // name NULL: the service, which goes on
+{
+    char config[64], self[8], log[64];
+    pid_t pid = fork();
+    if (pid != 0)
+        return pid;
+    snprintf(config, sizeof(config), "/tmp/vs/%d.conf", k), snprintf(self, sizeof(self), "n%d", k), snprintf(log, sizeof(log), "/tmp/vs/%d.log", k);
+    setenv("VSTORE_CONFIG", config, 1), setenv("VSTORE_NAME", self, 1);
+    setenv("VSTORE_LINK", "VSTORE_CONFIG=/tmp/vs/${1#n}.conf exec /bin/vstore relay", 1);
+    int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    dup2(fd, 1), dup2(fd, 2);
+    execl("/bin/vstore", "vstore", what, name, (char *)NULL);
+    _exit(127);
+}
+
+static bool store_did(int k, const char *what, const char *name)
+{
+    int status = -1;
+    waitpid(store_run(k, what, name), &status, 0);
+    return exited_with(status, 0);
+}
+
+static void test_store(void)
+{
+    char text[256];
+    int before = failures;
+    mkdir("/tmp/vs", 0755);
+    for (int k = 1; k <= 2; k++)
+    {
+        char path[64];
+        snprintf(path, sizeof(path), "/tmp/vs/%d.conf", k);
+        snprintf(text, sizeof(text), "mount=/tmp/vs/m%d\ndata=/tmp/vs/d%d\nsocket=/tmp/vs/s%d/sock\nbeat=100\ngrace=3\n", k, k, k);
+        write_file(path, text);
+    }
+    check(store_did(1, "init", NULL) && !store_did(1, "init", NULL), "vstore init, once");
+    pid_t a = store_run(1, "daemon", NULL), b = store_run(2, "daemon", NULL);
+    check(sh("i=0; until grep -q ' /tmp/vs/m1 ' /proc/mounts || [ $i = 50 ]; do sleep 0.2; i=$((i + 1)); done; grep ' /tmp/vs/m1 ' /proc/mounts && echo one > /tmp/vs/m1/f") == 0, "one machine alone takes files");
+    check(store_did(1, "add", "n2"), "vstore add");
+    check(sh("i=0; until grep -q ' /tmp/vs/m2 ' /proc/mounts || [ $i = 50 ]; do sleep 0.2; i=$((i + 1)); done; sleep 0.2; grep -q one /tmp/vs/m2/f") == 0, "the second machine has the file");
+    check(sh("cd /tmp/vs; cat /bin/test > big; cp big m1/big; echo two >> m2/f; mkdir m2/d; ln m2/f m2/d/g; sleep 0.2; cmp big m2/big && cmp m1/f m2/d/g && grep -q two m1/d/g && mv m1/d m1/e && sleep 0.2 && rm m2/e/g") == 0,
+          "each sees what the other writes");
+    kill(b, SIGKILL);
+    waitpid(b, NULL, 0);
+    sh("umount /tmp/vs/m2");
+    check(sh("cd /tmp/vs; cmp big m1/big && grep -q two m1/f") == 0, "alone again: files can be read");
+    b = store_run(2, "daemon", NULL);
+    check(sh("i=0; until echo three > /tmp/vs/m1/h || [ $i = 5 ]; do sleep 0.2; i=$((i + 1)); done 2> /dev/null; i=0; until grep -q three /tmp/vs/m2/h 2> /dev/null || [ $i = 50 ]; do sleep 0.2; i=$((i + 1)); done; grep -q three /tmp/vs/m2/h") == 0,
+          "the second comes back: files can be written");
+    for (int k = 1; k <= 2 && failures != before; k++)
+    {
+        static char log[4096];
+        store_did(k, "status", NULL);
+        snprintf(text, sizeof(text), "/tmp/vs/%d.log", k);
+        read_file(text, log, sizeof(log));
+        printf("test: store %d:\n%s", k, log);
+    }
+    sh("umount /tmp/vs/m1; umount /tmp/vs/m2");
+    kill(a, SIGKILL), kill(b, SIGKILL);
+    waitpid(a, NULL, 0), waitpid(b, NULL, 0);
+    sh("rm -rf /tmp/vs");
+}
+
 // M57a: tools/cluster-test.sh starts five of these machines on one network, "cluster=N" on the command line. 1 gives out work, 2 to 4
-// joined it and it them; 5 did not let it in. The lines machines join with go over plain TCP here, instead of by hand
+// joined it and it them; 5 did not let it in. The lines machines join with go over plain TCP here, instead of by hand, and after
+// them commands: 1 sends a line, the other machine runs it and answers with its status
+static int there(int peer, const char *command)
+{
+    uint8_t status = 255;
+    struct pollfd p = { .fd = peer, .events = POLLIN };
+    dprintf(peer, "%s\n", command);
+    return poll(&p, 1, 90000) == 1 && read(peer, &status, 1) == 1 ? status : 255;
+}
+
+// M58b: the machines 1, 3 and 4 keep files together. 3 is switched off later (test_cluster)
+#define STORE_UP "{ echo grace=15 > /etc/vstore; mkdir -p /var/lib/vstore; vstore daemon > /var/log/vstore.log 2>&1 < /dev/null & }"
+static bool store_begin(int *peers, char lines[5][1300])
+{
+    static char line[1400];
+    snprintf(line, sizeof(line), "vcluster join %s", lines[3]);
+    bool ok = there(peers[2], line) == 0;
+    snprintf(line, sizeof(line), "vcluster join %s", lines[2]);
+    ok = ok && there(peers[3], line) == 0;
+    check(ok && sh("vstore init") == 0 && sh(STORE_UP) == 0 && there(peers[2], STORE_UP) == 0 && there(peers[3], STORE_UP) == 0,
+          "vstore init, and the service on three machines that know each other");
+    check(sh("i=0; until grep -q ' /cluster ' /proc/mounts || [ $i = 100 ]; do sleep 0.2; i=$((i + 1)); done; grep ' /cluster ' /proc/mounts && echo first > /cluster/first") == 0, "the store is mounted, and takes files");
+    check(sh("vstore add node3 && vstore add node4") == 0, "vstore add: two more machines");
+    check(there(peers[2], "i=0; until grep -q first /cluster/first 2> /dev/null || [ $i = 100 ]; do sleep 0.2; i=$((i + 1)); done; grep first /cluster/first") == 0,
+          "a file from before is there, too");
+    check(sh("cp -r /etc /cluster/ && cat /bin/test /bin/test > /cluster/big && mkdir /cluster/d && ln -s ../first /cluster/d/l && mv /cluster/d /cluster/e") == 0
+          && there(peers[3], "sleep 0.2; cat /bin/test /bin/test > /tmp/big; cmp /tmp/big /cluster/big && cmp /etc/services /cluster/etc/services && grep first /cluster/e/l && echo four >> /cluster/first") == 0
+          && sh("sleep 0.2; grep four /cluster/first") == 0, "one machine writes, another reads, and the other way round");
+    return ok;
+}
+
+static void store_end(int *peers)
+{
+    check(sh("echo later > /cluster/later") == 0 && there(peers[3], "sleep 0.2; grep later /cluster/later") == 0, "one of the three is gone: the others go on");
+    check(there(peers[3], "cmp /tmp/big /cluster/big") == 0 && sh("cat /bin/test /bin/test > /tmp/big; cmp /tmp/big /cluster/big") == 0, "nothing is lost with it");
+    bool whole = false;
+    for (int i = 0; i < 60 && !whole; i++)
+        sleep(1), whole = sh("vstore status | grep '^0 pieces'") == 0 || there(peers[3], "vstore status | grep '^0 pieces'") == 0;
+    check(whole, "after a while every piece is on two machines again");
+    char out[2048];
+    char *status[] = { "/bin/vstore", "status", NULL };
+    run_capture(status, out, sizeof(out));
+    printf("%s", out);
+}
+
 static void test_cluster(void)
 {
-    static char out[8192], line[1300], theirs[1300], cmdline[512];
+    static char out[8192], line[1300], theirs[1300], cmdline[512], lines[5][1300];
     read_file("/proc/cmdline", cmdline, sizeof(cmdline));
     const char *at = strstr(cmdline, "cluster=");
     if (at == NULL)
@@ -6385,7 +7067,7 @@ static void test_cluster(void)
         _exit(127);
     }
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(7000), .sin_addr.s_addr = htonl(0x0A070001) };
-    int peers[5] = { 0 }, one = 1;
+    int peers[5] = { 0 }, by_name[5] = { 0 }, one = 1;
     char *join[] = { "/bin/vcluster", "join", theirs, NULL };
     if (me != 1)
     {
@@ -6397,9 +7079,10 @@ static void test_cluster(void)
         theirs[n > 0 ? n : 0] = '\0';
         check(me == 5 || exited_with(run_capture(join, out, sizeof(out)), 0), "vcluster join lets the first machine in");
         write(s, "!", 1);
-        while (read(s, out, sizeof(out)) > 0) // until it has no more work
-            ;
-        close(s);
+        FILE *from = fdopen(s, "r"); // until it has no more work
+        while (fgets(out, sizeof(out), from) != NULL)
+            write(s, &(uint8_t){ (uint8_t)(sh(out) != 0) }, 1);
+        fclose(from);
         kill(ssh, SIGTERM);
         waitpid(ssh, NULL, 0);
         return;
@@ -6416,8 +7099,11 @@ static void test_cluster(void)
         peers[i] = accept4(l, NULL, NULL, SOCK_CLOEXEC);
         ssize_t n = read(peers[i], theirs, sizeof(theirs) - 1);
         theirs[n > 0 ? n : 0] = '\0';
+        int who = strncmp(theirs, "vcluster1 node", 14) == 0 ? theirs[14] - '0' : 0;
         write(peers[i], line, strlen(line));
         joined += exited_with(run_capture(join, out, sizeof(out)), 0) && read(peers[i], out, 1) == 1;
+        if (who >= 2 && who <= 5)
+            snprintf(lines[who - 1], sizeof(lines[0]), "%.*s", (int)strcspn(theirs, "\n"), theirs), by_name[who - 1] = peers[i];
     }
     check(joined == 4, "vcluster join adds the other machines");
     int status = sh("vcluster nodes > /tmp/nodes");
@@ -6444,6 +7130,7 @@ static void test_cluster(void)
     printf("test: cluster: %d right; %d %d %d %d jobs on the nodes\n", right, by[1], by[2], by[3], by[4]);
     if (right != 100)
         read_file("/tmp/cl/said", out, sizeof(out)), printf("%s", out);
+    store_begin(by_name, lines);
     printf("test: cluster: pull node3\n"); // cluster-test.sh ends that machine a moment later
     status = sh("cd /tmp/cl; vcluster run -o 'p{}' dash -c 'sleep 4; echo {} > p{}' -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 > said 2>&1");
     read_file("/tmp/cl/said", out, sizeof(out));
@@ -6456,6 +7143,7 @@ static void test_cluster(void)
     }
     check(exited_with(status, 0) && right == 20 && strstr(out, "node3 went away") != NULL, "a machine that disappears in the middle: its jobs are done by the others");
     printf("test: cluster: %d right; %s", right, out);
+    store_end(by_name);
     check(sh("vcluster remove node2 && ! grep -q node2 /var/lib/vcluster/nodes /var/lib/vcluster/agent/.ssh/authorized_keys") == 0,
           "vcluster remove: neither gives nor takes work any more");
     for (int i = 1; i < nodes; i++)
@@ -8038,6 +8726,8 @@ int main(int argc, char **argv)
     GROUP(test_disk);
     GROUP(test_devices);
     GROUP(test_graphics);
+    GROUP(test_browser);
+    GROUP(test_qt);
     GROUP(test_audio);
     GROUP(test_soundd);
     GROUP(test_png);
@@ -8062,6 +8752,7 @@ int main(int argc, char **argv)
     GROUP(test_print);
     GROUP(test_key_revocation);
     GROUP(test_cli_ports);
+    GROUP(test_python);
     GROUP(test_vupdate);
     GROUP(test_posix);
     GROUP(test_posix_gaps);
@@ -8079,6 +8770,10 @@ int main(int argc, char **argv)
     GROUP(test_limits);
     GROUP(test_sigchld);
     GROUP(test_partitions);
+    GROUP(test_trim);
+    GROUP(test_fuse);
+    GROUP(test_shares);
+    GROUP(test_store);
     GROUP(test_efi);
     GROUP(test_disk_apps);
     GROUP(test_firewall);
@@ -8100,6 +8795,7 @@ int main(int argc, char **argv)
     GROUP(test_app_updates);
     GROUP(test_logins);
     GROUP(test_web_server);
+    GROUP(test_containers);
     GROUP(test_databases);
     GROUP(test_media_ports);
     GROUP(test_build_tools);

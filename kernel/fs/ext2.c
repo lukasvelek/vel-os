@@ -156,6 +156,10 @@ struct ext2_node {
     struct ext2_inode in;       // the first 128 bytes of the on-disk inode
     struct ext2_node *next;
     bool orphan;                // on the orphan list: unlinked while still open
+    // free blocks [keep, keep_end) are where the file goes on growing: others go elsewhere while there is room (M59b). Only in
+    // memory, until the last close
+    uint32_t keep, keep_end;
+    uint32_t last;              // the block after the one it got last
 };
 
 static const struct vnode_ops ext2_ops;
@@ -580,6 +584,7 @@ static struct ext2_node *get_node(struct ext2_fs *fs, uint32_t ino)
     }
 
     struct ext2_node *n = kmalloc(sizeof(*n));
+    memset(n, 0, sizeof(*n));
     if (disk_rw(fs, inode_off(fs, ino), &n->in, sizeof(n->in), false) < 0)
     {
         kfree(n);
@@ -695,34 +700,100 @@ static void zero_block(struct ext2_fs *fs, uint32_t blk)
         kprintf("ext2: %s: write error at block %u\n", fs->dev->name, blk);
 }
 
+// Group g's block bitmap into map: how many of its bits count, 0 if none is free. With kept, what files keep for themselves
+// (but mine) is marked as taken
+static uint32_t group_map(struct ext2_fs *fs, uint32_t g, uint8_t *map, bool kept, const struct ext2_node *mine)
+{
+    uint8_t b[2] = { 0 };
+    disk_rw(fs, gd_off(fs, g, GD_FREE_BLOCKS), b, 2, false);
+    if (rd16(b) == 0)
+        return 0;
+    init_group(fs, g, false);
+    if (disk_rw(fs, (uint64_t)get32(fs, gd_off(fs, g, GD_BLOCK_BITMAP)) * fs->bs, map, fs->bs, false) < 0)
+        return 0;
+    uint32_t first = fs->first_data_block + g * fs->blocks_per_group;
+    uint32_t count = fs->blocks_count - first < fs->blocks_per_group ? fs->blocks_count - first : fs->blocks_per_group;
+    for (struct ext2_node *n = fs->nodes; kept && n != NULL; n = n->next)
+        for (uint32_t k = n->keep > first ? n->keep : first; n != mine && k < n->keep_end && k - first < count; k++)
+            map[(k - first) / 8] |= 1 << ((k - first) % 8);
+    return count;
+}
+
+// the first run of want free bits, or else the longest one: its length (0: none), its start in *at
+static uint32_t free_run(const uint8_t *map, uint32_t count, uint32_t want, uint32_t *at)
+{
+    uint32_t best = 0, len = 0;
+    for (uint32_t i = 0; i < count && best < want; i++)
+    {
+        len = map[i / 8] & (1 << (i % 8)) ? 0 : len + 1;
+        if (len > best)
+        {
+            best = len;
+            *at = i + 1 - len;
+        }
+    }
+    return best;
+}
+
+static bool take_block(struct ext2_fs *fs, uint32_t blk);
+
 // a free block, zeroed on disk, preferably in group goal; 0 if the disk is full
 static uint32_t alloc_block(struct ext2_fs *fs, uint32_t goal)
 {
-    if (fs->free_blocks == 0)
-        return 0;
-    for (uint32_t i = 0; i < fs->groups; i++)
+    uint32_t blk = 0, at = 0;
+    uint8_t *map = kmalloc(fs->bs);
+    for (int kept = 1; kept >= 0 && blk == 0 && fs->free_blocks != 0; kept--) // the second time what files keep too: nothing else is left
+        for (uint32_t i = 0; i < fs->groups && blk == 0; i++)
+        {
+            uint32_t g = (goal + i) % fs->groups;
+            if (free_run(map, group_map(fs, g, map, kept, NULL), 1, &at) != 0 && take_block(fs, fs->first_data_block + g * fs->blocks_per_group + at))
+                blk = fs->first_data_block + g * fs->blocks_per_group + at;
+        }
+    kfree(map);
+    return blk;
+}
+
+#define KEEP_MAX    1024 // blocks
+#define GROUPS_SEEN 16   // looked at for a long enough run
+
+// A block for n's contents; goal: right after the one before it in the file (0: there is none). Files that grow at the same
+// time would share the disk block by block, so each keeps a run of free ones to grow into: as many as it has, from 8 on
+static uint32_t file_block(struct ext2_node *n, uint32_t goal)
+{
+    struct ext2_fs *fs = n->fs;
+    if (goal >= n->keep && goal < n->keep_end && take_block(fs, goal))
+        return n->last = goal + 1, goal;
+    uint32_t has = n->in.blocks / (fs->bs / 512), want = has < 8 ? 8 : has < KEEP_MAX ? has : KEEP_MAX;
+    uint32_t home = goal >= fs->first_data_block && goal < fs->blocks_count ? (goal - fs->first_data_block) / fs->blocks_per_group : (n->ino - 1) / fs->inodes_per_group;
+    uint32_t best = 0, best_len = 0;
+    uint8_t *map = kmalloc(fs->bs);
+    for (uint32_t i = 0; i < fs->groups && best_len < want && (i < GROUPS_SEEN || best_len == 0); i++)
     {
-        uint32_t g = (goal + i) % fs->groups;
-        uint8_t b[2] = { 0 };
-        disk_rw(fs, gd_off(fs, g, GD_FREE_BLOCKS), b, 2, false);
-        if (rd16(b) == 0)
-            continue;
-        init_group(fs, g, false);
-
-        uint32_t first = fs->first_data_block + g * fs->blocks_per_group;
-        uint32_t count = fs->blocks_count - first < fs->blocks_per_group ? fs->blocks_count - first : fs->blocks_per_group;
-        int64_t bit = take_bit(fs, get32(fs, gd_off(fs, g, GD_BLOCK_BITMAP)), count);
-        if (bit < 0)
-            continue; // the count disagreed with the bitmap
-
-        gd_add(fs, g, GD_FREE_BLOCKS, -1);
-        bitmap_sum(fs, g, false);
-        put32(fs, 1024 + SB_FREE_BLOCKS, --fs->free_blocks);
-        uint32_t blk = first + (uint32_t)bit;
-        zero_block(fs, blk);
-        return blk;
+        uint32_t g = (home + i) % fs->groups, first = fs->first_data_block + g * fs->blocks_per_group, at = 0;
+        uint32_t count = group_map(fs, g, map, true, n), len = 0;
+        if (i == 0 && goal >= first) // going on where the file ends is best, however short
+            for (at = goal - first; len < want && at + len < count && !(map[(at + len) / 8] & (1 << ((at + len) % 8))); )
+                len++;
+        if (len != 0)
+        {
+            best = goal;
+            best_len = len;
+            break;
+        }
+        if ((len = free_run(map, count, want, &at)) > best_len)
+        {
+            best_len = len;
+            best = first + at;
+        }
     }
-    return 0;
+    kfree(map);
+    n->keep = n->keep_end = 0;
+    if (best_len == 0 || !take_block(fs, best))
+        return alloc_block(fs, home);
+    n->keep = best;
+    n->keep_end = best + best_len;
+    n->last = best + 1;
+    return best;
 }
 
 // takes block blk (zeroed, as alloc_block's) if it is free: a file growing stays in one piece
@@ -1048,7 +1119,7 @@ static int64_t ext_bmap(struct ext2_node *n, uint64_t fb, bool alloc)
     if (found != 0 || !alloc)
         return found;
 
-    uint32_t blk = goal != 0 && take_block(fs, goal) ? goal : alloc_block(fs, (n->ino - 1) / fs->inodes_per_group);
+    uint32_t blk = file_block(n, goal);
     if (blk == 0)
         return -ENOSPC;
     n->in.blocks += fs->bs / 512;
@@ -1153,7 +1224,7 @@ static int64_t bmap(struct ext2_node *n, uint64_t fb, bool alloc)
     {
         if (!alloc)
             return 0;
-        if ((blk = alloc_block(fs, goal)) == 0)
+        if ((blk = depth > 0 ? alloc_block(fs, goal) : file_block(n, fb > 0 && n->in.block[fb - 1] != 0 ? n->in.block[fb - 1] + 1 : 0)) == 0)
             return -ENOSPC;
         n->in.block[idx[0]] = blk;
         n->in.blocks += fs->bs / 512;
@@ -1167,7 +1238,8 @@ static int64_t bmap(struct ext2_node *n, uint64_t fb, bool alloc)
         {
             if (!alloc)
                 return 0;
-            if ((next = alloc_block(fs, goal)) == 0)
+            uint32_t before = level == depth && idx[level] > 0 ? get32(fs, slot - 4) : 0; // of the contents
+            if ((next = level < depth ? alloc_block(fs, goal) : file_block(n, before != 0 ? before + 1 : n->last)) == 0)
                 return -ENOSPC;
             put32(fs, slot, next);
             n->in.blocks += fs->bs / 512;
@@ -2058,6 +2130,7 @@ static int create(struct vnode *vn, const char *name, size_t len, uint32_t type,
     uint64_t at = inode_off(fs, ino);
     put_bytes(fs, at, fs->zero, fs->inode_size);
     struct ext2_node *n = kmalloc(sizeof(*n));
+    memset(n, 0, sizeof(*n));
     uint32_t t = now();
     n->in = (struct ext2_inode){ .mode = is_dir ? S_IFDIR : type == VFS_LINK ? S_IFLNK : type == VFS_SOCK ? S_IFSOCK : S_IFREG,
                                  .links = is_dir ? 2 : 1, .atime = t, .ctime = t, .mtime = t };
@@ -2407,6 +2480,62 @@ static bool ext2_release(struct vnode *root)
     return true;
 }
 
+// M59b. The lock is held for one group at a time, so nobody takes a block of it before the disk has been told
+static int64_t ext2_trim(struct vnode *node, uint64_t start, uint64_t len, uint64_t min)
+{
+    struct ext2_fs *fs = ((struct ext2_node *)node)->fs;
+    uint64_t end = len > UINT64_MAX - start ? UINT64_MAX : start + len;
+    uint32_t ss = fs->dev->sector_size;
+    uint8_t *map = kmalloc(fs->bs);
+    int64_t done = 0, err = 0;
+    for (uint32_t g = 0; g < fs->groups && err == 0; g++)
+    {
+        uint64_t first = fs->first_data_block + (uint64_t)g * fs->blocks_per_group;
+        if (first * fs->bs >= end || (first + fs->blocks_per_group) * fs->bs <= start)
+            continue;
+        mutex_lock(&fs->lock);
+        uint32_t count = fs->readonly ? 0 : group_map(fs, g, map, false, NULL);
+        if (fs->readonly)
+            err = -EROFS;
+        commit(fs);   // group_map may have made the bitmap
+        if (count != 0)
+            block_sync(); // that these are free is on the disk before they are lost
+        for (uint32_t i = 0, from; i < count && err == 0; )
+        {
+            for (; i < count && ((map[i / 8] & (1 << (i % 8))) || (first + i) * fs->bs < start); i++)
+                ;
+            for (from = i; i < count && !(map[i / 8] & (1 << (i % 8))) && (first + i + 1) * fs->bs <= end; i++)
+                ;
+            uint64_t bytes = (uint64_t)(i - from) * fs->bs;
+            if (bytes == 0)
+                break; // past end
+            if (bytes >= min && (err = block_trim(fs->dev, (first + from) * fs->bs / ss, bytes / ss)) == 0)
+                done += bytes;
+        }
+        fs_unlock(fs);
+    }
+    kfree(map);
+    return err < 0 ? err : done;
+}
+
+static int ext2_extent(struct vnode *node, uint64_t at, struct vfs_extent *out)
+{
+    struct ext2_node *n = (struct ext2_node *)node;
+    uint32_t bs = n->fs->bs;
+    int64_t blk = 0, next;
+    uint64_t fb = at / bs, count = 0;
+    mutex_lock(&n->fs->lock);
+    uint64_t blocks = n->in.blocks != 0 ? (n->vn.size + bs - 1) / bs : 0; // a short link has none
+    for (; fb < blocks && (blk = bmap(n, fb, false)) == 0; fb++)
+        ;
+    if (blk > 0)
+        for (count = 1; count < 32768 && fb + count < blocks && (next = bmap(n, fb + count, false)) == blk + (int64_t)count; count++)
+            ;
+    fs_unlock(n->fs);
+    *out = (struct vfs_extent){ fb * bs, (uint64_t)blk * bs, count * bs };
+    return blk < 0 ? (int)blk : blk > 0;
+}
+
 static void ext2_space(struct vnode *node, struct vfs_space *out)
 {
     struct ext2_fs *fs = ((struct ext2_node *)node)->fs;
@@ -2416,7 +2545,7 @@ static void ext2_space(struct vnode *node, struct vfs_space *out)
 }
 
 static const struct vnode_ops ext2_ops = {
-    .space = ext2_space,
+    .space = ext2_space, .trim = ext2_trim, .extent = ext2_extent,
     .swap_file = ext2_swap_file,
     .getxattr = ext2_getxattr,
     .setxattr = ext2_setxattr,

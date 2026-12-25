@@ -563,15 +563,16 @@ static uint64_t pages_left(void)
     sched_reap_all();
     // pages the kernel heap and kernel stacks took (and the page tables that map them) count as free: they keep them, and how
     // many depends on how many threads happened to overlap; so do cached file pages, which
-    // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it)
-    uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages() };
-    kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files\n",
-            kept[0], kept[1], kept[2], kept[3], kept[4]);
+    // memory pressure gives back (the first run's build tools fill the cache, the second's evicts it), and what is in /tmp and
+    // /run: logs grow there
+    uint64_t kept[] = { pmm_free_pages(), heap_pages(), sched_stack_pages(), vmm_kernel_tables(), pcache_pages(), tmpfs_pages() };
+    kprintf("make test: pages: %lu free, %lu heap, %lu stacks, %lu kernel page tables, %lu cached files, %lu files in memory\n",
+            kept[0], kept[1], kept[2], kept[3], kept[4], kept[5]);
     static struct process_info all[64];
     int n = process_snapshot(all, 64);
     for (int i = 0; i < n; i++) // it has memory that comes back later: the count would be wrong
         kprintf("make test: still running: %ld %s (%c)\n", all[i].pid, all[i].name, all[i].state);
-    return kept[0] + kept[1] + kept[2] + kept[3] + kept[4];
+    return kept[0] + kept[1] + kept[2] + kept[3] + kept[4] + kept[5];
 }
 
 static void run_tests(bool aml)

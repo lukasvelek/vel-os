@@ -10,6 +10,7 @@
 #include "lwip/ip6_addr.h"
 #include "lwip/dns.h"
 #include "lwip/priv/tcp_priv.h"
+#include "net/container.h"
 #include "net/hooks.h"
 #include "net/net.h"
 #include "net/firewall.h"
@@ -323,9 +324,15 @@ static bool translate(struct card *c, struct pbuf *p, size_t len)
 // M51b: a new connection may reuse the port of one that ended a moment ago (many clients behind one address do); lwIP would
 // refuse it for two minutes. A SYN past the old connection's data ends its TIME_WAIT (RFC 6191).
 // shortcut: IPv4 only; the same for IPv6 once such clients come that way
-int lwip_port_ip4_input(struct pbuf *p)
+int lwip_port_ip4_input(struct pbuf *p, struct netif *in)
 {
     const uint8_t *h = p->payload;
+    uint32_t to_addr, from_addr;
+    if (in->hwaddr_len != 0 && p->len >= 20 && (memcpy(&from_addr, h + 12, 4), memcpy(&to_addr, h + 16, 4), container_net_address(to_addr) || container_net_address(from_addr)))
+    {
+        pbuf_free(p); // containers are reached through the ports published for them, not from the cards' networks
+        return 1;
+    }
     size_t hl = p->len >= 20 ? (h[0] & 15) * 4u : 0;
     if (tcp_tw_pcbs == NULL || hl < 20 || p->len < hl + 20 || h[9] != 6 || (h[6] & 0x3F) != 0 || h[7] != 0 || (h[hl + 13] & 0x12) != 0x02)
         return 0;

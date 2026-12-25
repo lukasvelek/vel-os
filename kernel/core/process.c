@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "core/process.h"
+#include "core/group.h"
 #include "core/syscall_impl.h"
 #include "drivers/timer.h"
 #include "drivers/tty.h"
@@ -94,6 +95,7 @@ void enter_user_frame(struct interrupt_frame *f); // usermode.S
 static bool zap_others(struct process *p);
 static bool zapped(struct process *p);
 static bool visible(const struct process *p);
+static void pay_group(struct process *p);
 static void send_signal(struct process *p, int sig);
 struct trace_exit { int64_t tid; struct trace_exit *next; };
 static void trace_restart(struct interrupt_frame *f);
@@ -579,6 +581,7 @@ static void process_free(struct process *p)
 {
     sysfilter_put(p->filter);
     pathrules_free(p->paths);
+    group_put(p->group);
     kfree(p->fds);
     kfree(p->cloexec);
     kfree(p);
@@ -703,6 +706,8 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
             return -EAGAIN;
     }
 
+    if (!group_task_new(current()->group))
+        return -EAGAIN;
     uint64_t pml4;
     do
     {
@@ -711,7 +716,10 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
         mutex_unlock(&current()->mem.lock);
     } while (pml4 == 0 && swap_wait());
     if (pml4 == 0)
+    {
+        group_task_end(current()->group);
         return -ENOMEM;
+    }
 
     struct process *parent = current();
     struct process *child = process_alloc(parent->name);
@@ -730,6 +738,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     child->no_new_privs = parent->no_new_privs;
     child->pidns = parent->pidns;
     child->login = parent->login;
+    child->group = group_ref(parent->group);
     child->no_net = parent->no_net;
     child->own_root = parent->own_root;
     child->root_rdonly = parent->root_rdonly;
@@ -869,6 +878,7 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     p->pml4 = pml4;
     p->cred = cred;
     p->secure = cred.euid != cred.ruid || cred.egid != cred.rgid;
+    mem.group = p->group;
     p->mem = mem;
     for (int sig = 0; sig < NSIG; sig++) // handlers are gone with the old program; ignoring stays
         if (p->actions[sig].handler != SIG_IGN)
@@ -948,6 +958,13 @@ int64_t process_waitpid(int64_t pid, int *status, int options)
                 continue;
             }
 
+            if (options & WNOWAIT) // it stays to be waited for
+            {
+                *status = c->status;
+                int64_t child_pid = c->pid;
+                spin_unlock_irqrestore(&process_lock, flags);
+                return child_pid;
+            }
             *link = c->sibling;
             unlink_from_list(c);
             me->child_ns += c->cpu_ns + c->child_ns;
@@ -1063,6 +1080,8 @@ static void send_signal(struct process *p, int sig)
     else if ((1ULL << sig) & STOP_SIGNALS)
         __atomic_fetch_and(&p->pending, ~(1ULL << SIGCONT), __ATOMIC_RELAXED);
     __atomic_fetch_or(&p->pending, 1ULL << sig, __ATOMIC_RELEASE);
+    if (p->signalfds)
+        poll_notify();
     // out of a blocking call, so it can act on it: the first thread that doesn't block it
     for (struct thread *t = p->threads; t != NULL; t = thread_user(t)->next)
     {
@@ -1083,6 +1102,7 @@ static __attribute__((noreturn)) void leave_locked(struct process *p)
     *link = me()->next;
     kassert(p->nthreads > 1);
     __atomic_store_n(&p->nthreads, p->nthreads - 1, __ATOMIC_RELAXED);
+    group_task_end(p->group);
     wake_all(&p->threads_left);
     struct process *tracer = me()->tracer;
     if (tracer != NULL)
@@ -1170,7 +1190,9 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, u
     if (stack == 0 || stack >= USER_LIMIT || tls >= USER_LIMIT)
         return -EINVAL;
     if (__atomic_load_n(&process_count, __ATOMIC_RELAXED) >= PROCESS_MAX)
-        return -EAGAIN; // shortcut: threads count against no limit of their own; add one if a program fork-bombs with threads
+        return -EAGAIN; // shortcut: threads count against no limit but their group's; add one if a program fork-bombs with threads
+    if (!group_task_new(p->group))
+        return -EAGAIN;
 
     struct clone_start *s = kmalloc(sizeof(*s));
     *s = (struct clone_start){ .p = p, .blocked = me()->blocked, .fs_base = tls, .clear_tid = clear_tid, .frame = *f,
@@ -1186,6 +1208,7 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, u
     {
         spin_unlock_irqrestore(&process_lock, flags);
         kfree(s);
+        group_task_end(p->group);
         return -EAGAIN;
     }
     int64_t tid = s->tid = next_pid++; // tids and pids share one number space, as on Linux
@@ -1273,6 +1296,7 @@ void process_exit(int status)
             .addr = (uint32_t)p->pid | (uint64_t)p->cred.ruid << 32, .pad = { killed ? status & 0x7F : (status >> 8) & 0xFF } };
     }
     p->zombie = true;
+    group_task_end(p->group);
     drop_timers(p, true);
     p->status = status;
     trace_drop_all(p);
@@ -1509,15 +1533,27 @@ int64_t process_kill(int64_t pid, int sig)
     return err;
 }
 
+static bool oom_kill(struct group *g); // of g and below; NULL: of all
+
 // Out of memory (M45b): SIGKILL to the process with the most pages mapped, not to whichever asked
 // last, so one runaway program dies and the desktop goes on. Init (pid 1) is spared. -> true if
 // the caller itself was picked (it dies on its way back to user mode).
 bool process_oom_kill(void)
 {
+    return oom_kill(NULL);
+}
+
+bool process_group_oom(struct group *g)
+{
+    return oom_kill(g);
+}
+
+static bool oom_kill(struct group *g)
+{
     uint64_t flags = spin_lock_irqsave(&process_lock);
     struct process *victim = NULL;
     for (struct process *p = processes; p != NULL; p = p->next)
-        if (!p->zombie && p->pid > 1
+        if (!p->zombie && p->pid > 1 && group_within(p->group, g)
             && (victim == NULL || __atomic_load_n(&p->mem.resident, __ATOMIC_RELAXED) > victim->mem.resident))
             victim = p;
     char name[64];
@@ -1529,11 +1565,15 @@ bool process_oom_kill(void)
         memcpy(name, victim->name, sizeof(name));
         pid = victim->pid;
         kib = victim->mem.resident * (PAGE_SIZE / 1024);
+        if (g != NULL && (__atomic_load_n(&victim->pending, __ATOMIC_RELAXED) & (1ULL << SIGKILL)))
+            pid = 0; // on its way out already
+        else
+            group_killed(victim->group);
         send_signal(victim, SIGKILL);
     }
     spin_unlock_irqrestore(&process_lock, flags);
     if (pid != 0)
-        kprintf("\n[out of memory: killing %s (pid %ld, %lu KiB)]\n", name, pid, kib);
+        kprintf("\n[out of memory%s: killing %s (pid %ld, %lu KiB)]\n", g != NULL ? " in its group" : "", name, pid, kib);
     return self;
 }
 
@@ -1645,6 +1685,22 @@ bool signal_pending(void)
 {
     struct process *p = current();
     return p != NULL && (actionable(p) != 0 || zapped(p) || __atomic_load_n(&me()->trace_interrupt, __ATOMIC_ACQUIRE));
+}
+
+bool process_dying(void)
+{
+    struct process *p = current();
+    if (p == NULL)
+        return false;
+    uint64_t deadly = zapped(p) ? 1 : 0;
+    for (uint64_t bits = actionable(p) & ~STOP_SIGNALS; bits != 0; bits &= bits - 1)
+        deadly |= p->actions[__builtin_ctzll(bits)].handler == SIG_DFL;
+    return deadly != 0;
+}
+
+uint64_t process_pending(void)
+{
+    return __atomic_load_n(&current()->pending, __ATOMIC_ACQUIRE) | __atomic_load_n(&me()->pending, __ATOMIC_ACQUIRE);
 }
 
 int64_t process_sigwait(uint64_t set, uint64_t ns)
@@ -2437,6 +2493,7 @@ void signal_deliver(struct interrupt_frame *f)
 again:
     if (zapped(p))
         thread_leave(p);
+    pay_group(p);
     // a stopped process's threads stop on their way back to user mode (blocked ones stay in the kernel)
     if (__atomic_load_n(&p->stopped, __ATOMIC_ACQUIRE) && me()->tracer == NULL)
     {
@@ -2686,6 +2743,58 @@ int64_t process_setsid(void)
 void process_charge(struct process *p, uint64_t ns)
 {
     __atomic_fetch_add(&p->cpu_ns, ns, __ATOMIC_RELAXED);
+    group_cpu(p->group, ns);
+}
+
+// Its group used more than its limits give (M60a): the thread waits here, on its way back to the program, where it holds nothing
+// others need
+static void pay_group(struct process *p)
+{
+    uint64_t debt;
+    while (p->group != NULL && (debt = group_debt(p->group, timer_ns())) >= 1000000 && !zapped(p)
+           && !(__atomic_load_n(&p->pending, __ATOMIC_ACQUIRE) & (1ULL << SIGKILL)))
+        timer_sleep_ms(debt > 20000000 ? 20 : debt / 1000000);
+}
+
+int64_t process_group_join(struct group *g)
+{
+    struct process *p = current();
+    struct group *old = p->group;
+    if (p->nthreads > 1)
+        return -EINVAL;
+    if (!group_task_new(g))
+        return -EAGAIN;
+    mutex_lock(&p->mem.lock);
+    group_memory(old, -(int64_t)p->mem.resident);
+    group_memory(g, (int64_t)p->mem.resident);
+    p->mem.group = group_ref(g);
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    p->group = g;
+    spin_unlock_irqrestore(&process_lock, flags);
+    mutex_unlock(&p->mem.lock);
+    group_task_end(old);
+    group_put(old);
+    return 0;
+}
+
+struct group *process_group_of(int64_t pid)
+{
+    struct group *g = NULL;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct process *p = processes; p != NULL; p = p->next)
+        if (p->pid == pid && visible(p))
+            g = group_ref(p->group);
+    spin_unlock_irqrestore(&process_lock, flags);
+    return g;
+}
+
+void process_group_kill(struct group *g, int sig)
+{
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct process *p = processes; p != NULL && sig != 0; p = p->next)
+        if (!p->zombie && p != current() && p != init_process && group_within(p->group, g))
+            send_signal(p, sig);
+    spin_unlock_irqrestore(&process_lock, flags);
 }
 
 int64_t process_cpu_time(int64_t who)
@@ -2737,7 +2846,7 @@ int process_unshare(uint64_t flags)
 int64_t process_login(uint64_t op, uint64_t id, uint64_t sig)
 {
     static uint32_t next_login = 1;
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || current()->own_root)
         return -EPERM;
     if (op == SYS_LOGIN_NEW)
         return __atomic_fetch_add(&next_login, 1, __ATOMIC_RELAXED);
@@ -2868,5 +2977,5 @@ int process_page_fault(uint64_t addr, bool write, bool exec)
         }
         r = uspace_fault(mem, addr, write, exec);
     }
-    return r == FAULT_OK ? 0 : r == FAULT_OOM ? SIGKILL : r == FAULT_BUS ? SIGBUS : SIGSEGV;
+    return r == FAULT_OK ? 0 : r == FAULT_OOM || r == FAULT_LIMIT ? SIGKILL : r == FAULT_BUS ? SIGBUS : SIGSEGV;
 }

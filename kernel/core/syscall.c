@@ -2,6 +2,7 @@
 #include "core/syscall_impl.h"
 #include "core/kprintf.h"
 #include "core/process.h"
+#include "core/group.h"
 #include "core/sched.h"
 #include "drivers/efi.h"
 #include "arch/kvm.h"
@@ -15,6 +16,7 @@
 #include "drivers/tty.h"
 #include "fs/devfs.h"
 #include "fs/file.h"
+#include "fs/fuse.h"
 #include "fs/pcache.h"
 #include "fs/pipe.h"
 #include "fs/shm.h"
@@ -70,7 +72,7 @@ static int64_t under_root(char path[PATH_MAX])
     if (rl + pl >= PATH_MAX)
         return -ENAMETOOLONG;
     if (strcmp(path, "/") == 0)
-        pl = 0; // "/" is the root itself
+        path[pl = 0] = 0; // "/" is the root itself
     memmove(path + rl, path, pl + 1);
     memcpy(path, root, rl);
     return 0;
@@ -744,18 +746,72 @@ static int64_t sys_pivot_root(uint64_t user_path, uint64_t flags)
     return 0;
 }
 
+#define LAYERS_MAX 16384 // an overlay's paths
+
 static int64_t sys_mount(uint64_t user_source, uint64_t user_path, bool mount)
 {
     char source[PATH_MAX], path[PATH_MAX], plain[64];
-    if (current_cred()->euid != 0 || thread_current_process()->own_root) // M38b: a sandbox has the mounts it was given
+    if (thread_current_process()->own_root || (mount && current_cred()->euid != 0)) // M38b: a sandbox has the mounts it was given
         return -EPERM;
     int64_t err = copy_path_from_user(path, user_path);
+    if (err == 0 && current_cred()->euid != 0 && !vfs_mount_mine(path))
+        return -EPERM;
     if (err == 0 && mount)
         err = copy_path_from_user(source, user_source);
     if (err < 0 || !mount)
         return err < 0 ? err : vfs_umount(path);
     ksnprintf(plain, sizeof(plain), "%s", source);
     return vfs_mount_dev(plain, path);
+}
+
+static int64_t sys_fuse_mount(int64_t fd, uint64_t user_path, uint64_t user_type, uint64_t flags)
+{
+    char path[PATH_MAX], type[32];
+    AUTO_FILE struct file *f = fd_get(fd);
+    if (f == NULL)
+        return -EBADF;
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err == 0)
+        err = copy_string_from_user(type, user_type, sizeof(type));
+    if (err < 0)
+        return err;
+    if (thread_current_process()->own_root)
+        return -EPERM;
+    if (strncmp(type, "fuse", 4) != 0 || (type[4] != '.' && type[4] != '\0') || flags > UINT32_MAX)
+        return -EINVAL;
+    for (const char *p = type; *p != '\0'; p++) // it is a word in /proc/mounts
+        if (*p <= ' ' || *p > '~')
+            return -EINVAL;
+    return fuse_mount(f, path, type, (uint32_t)flags);
+}
+
+static int64_t sys_bind_dir(uint64_t user_source, uint64_t user_path)
+{
+    char source[PATH_MAX], path[PATH_MAX];
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    int64_t err = copy_path_from_user(source, user_source);
+    if (err == 0)
+        err = copy_path_from_user(path, user_path);
+    return err < 0 ? err : vfs_bind(source, path);
+}
+
+static int64_t sys_overlay(uint64_t user_layers, uint64_t user_path, uint64_t flags)
+{
+    char path[PATH_MAX];
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
+        return -EPERM;
+    if (flags & ~(uint64_t)SYS_OVERLAY_RDONLY)
+        return -EINVAL;
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+    char *layers = kmalloc(LAYERS_MAX);
+    err = copy_string_from_user(layers, user_layers, LAYERS_MAX);
+    if (err == 0)
+        err = vfs_overlay(layers, path, flags & SYS_OVERLAY_RDONLY);
+    kfree(layers);
+    return err;
 }
 
 static int64_t sys_swap(uint64_t user_source)
@@ -976,12 +1032,12 @@ static int64_t sys_readdir(int64_t fd, uint64_t out)
         return -EFAULT;
 
     mutex_lock(&f->lock);
-    bool more = vfs_readdir(f->vnode, f->offset, &d) == 0;
-    if (more)
+    int got = vfs_readdir(f->vnode, f->offset, &d);
+    if (got == 0)
         f->offset = d.next;
     mutex_unlock(&f->lock);
-    if (!more)
-        return 0; // no more entries
+    if (got != 0)
+        return got == -1 ? 0 : got; // no more entries
 
     struct sys_dirent u;
     memcpy(u.name, d.name, sizeof(u.name));
@@ -1661,8 +1717,7 @@ static int64_t sys_nanosleep(uint64_t ns, uint64_t user_left)
 
 // Waiters sleep in the bucket of their futex word. In shared memory that is its physical address, so threads of different
 // processes meet too; in private memory the process and the address: after a fork the next write moves the word to a page of
-// its own (copy on write), with the waiters asleep. A wake wakes the whole bucket; waiters for other words just
-// return early, which callers allow for.
+// its own (copy on write), with the waiters asleep. A wake wakes all who wait for the word, however few it asks for.
 #define FUTEX_BUCKETS 64
 static struct {
     spinlock_t lock;
@@ -1694,7 +1749,7 @@ static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t time
     if (op == SYS_FUTEX_WAKE)
     {
         mutex_unlock(&mem->lock);
-        wake_all(wq);
+        wake_key(wq, key);
         spin_unlock_irqrestore(lock, flags);
         return 0;
     }
@@ -1717,7 +1772,7 @@ static int64_t sys_futex(uint64_t addr, uint64_t op, uint64_t val, uint64_t time
     else
     {
         // a waker changes the word before taking this lock, so it can't slip in between
-        wait_on_until(wq, lock, deadline);
+        wait_on_key(wq, lock, deadline, key);
         if (signal_pending())
             result = -EINTR;
         else if (timer_ns() >= deadline)
@@ -1751,7 +1806,7 @@ static int64_t sys_ioctl(int64_t fd, uint64_t request, uint64_t arg)
 // make test's check that processes share the page cache's pages (M26c)
 static int64_t sys_page_phys(uint64_t addr)
 {
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
         return -EPERM;
     struct uspace *mem = &thread_current_process()->mem;
     if (addr >= USER_LIMIT || uspace_fault(mem, addr, false, false) != FAULT_OK)
@@ -1761,7 +1816,7 @@ static int64_t sys_page_phys(uint64_t addr)
 
 static int64_t sys_reboot(uint64_t cmd)
 {
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || thread_current_process()->own_root) // M60a: a container's root is not the machine's
         return -EPERM;
     if (cmd == RB_POWER_OFF)
         acpi_poweroff();
@@ -1817,7 +1872,7 @@ static int64_t sys_clock_set(uint64_t clock, int64_t ns)
 {
     if (clock != CLOCK_REALTIME || ns < 0)
         return -EINVAL;
-    if (current_cred()->euid != 0)
+    if (current_cred()->euid != 0 || thread_current_process()->own_root)
         return -EPERM;
     rtc_set_realtime_ns((uint64_t)ns);
     return 0;
@@ -1935,6 +1990,15 @@ static bool filter_allows(const struct sysfilter *s, uint64_t nr, uint64_t a2, u
         }
     }
     return true;
+}
+
+static void fd_used(int64_t fd, int16_t how)
+{
+    if (!epoll_edges())
+        return;
+    AUTO_FILE struct file *f = fd_get(fd);
+    if (f != NULL)
+        epoll_used(f, how);
 }
 
 int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
@@ -2058,6 +2122,10 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_FDPATH:      result = sys_fdpath(a1, a2, a3); break;
         case SYS_MOUNT:       result = sys_mount(a1, a2, true); break;
         case SYS_UMOUNT:      result = sys_mount(0, a1, false); break;
+        case SYS_BIND_DIR:    result = sys_bind_dir(a1, a2); break;
+        case SYS_FUSE_MOUNT:  result = sys_fuse_mount((int64_t)a1, a2, a3, a4); break;
+        case SYS_OVERLAY:     result = sys_overlay(a1, a2, a3); break;
+        case SYS_GROUP:       result = sys_group(a1, a2, a3, a4); break;
         case SYS_TIMERFD:     result = linux_timerfd(a1, a2); break;
         case SYS_TIMERFD_SET: result = linux_timerfd_set((int64_t)a1, a2 & 1, a3, a4); break;
         case SYS_TIMERFD_GET: result = linux_timerfd_get((int64_t)a1, a2); break;
@@ -2080,6 +2148,10 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_PTRACE:      result = process_ptrace((int64_t)a1, (int64_t)a2, a3, a4); break;
         default:              result = -ENOSYS; break;
     }
+    if (nr == SYS_READ || nr == SYS_RECVFROM || nr == SYS_RECVMSG || nr == SYS_ACCEPT || nr == SYS_ACCEPT4)
+        fd_used((int64_t)a1, SYS_POLLIN);
+    else if (((nr == SYS_WRITE || nr == SYS_SENDTO) && result < (int64_t)a3) || nr == SYS_SENDMSG)
+        fd_used((int64_t)a1, SYS_POLLOUT);
     return result;
 }
 

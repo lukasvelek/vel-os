@@ -19,7 +19,7 @@ ac_cv_file__dev_ptmx=no
 ac_cv_file__dev_ptc=no
 ac_cv_buggy_getaddrinfo=no
 CONF
-	args="--build=x86_64-linux-gnu --host=x86_64-pc-linux-gnu --prefix=/usr CC=velos-cc --with-build-python=$here/native/python
+	args="--build=x86_64-linux-gnu --host=${VELOS_ARCH:-x86_64}-pc-linux-gnu --prefix=/usr CC=velos-cc --with-build-python=$here/native/python
 		--disable-ipv6 --with-openssl=$DESTDIR/../../openssl/root/usr ZLIB_CFLAGS=-I$z/include ZLIB_LIBS=\"-L$z/lib -lz\" --without-ensurepip --disable-test-modules"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { export CONFIG_SITE=$PWD/config.site; eval $tree/configure $args && echo "$args" > configured; }
 	# no dlopen: the modules configure found go into the binary (the *shared* section of its Setup.stdlib becomes *static*)

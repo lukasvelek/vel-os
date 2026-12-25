@@ -3,7 +3,10 @@
 #include <stddef.h>
 #include "drivers/block.h"
 #include "drivers/timer.h"
+#include "core/group.h"
 #include "core/kprintf.h"
+#include "core/process.h"
+#include "core/sched.h"
 #include "core/syscall.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -178,10 +181,9 @@ static uint32_t take_run(struct block_dev *d, uint64_t lba, uint32_t max, bool s
 static struct crypt_range { struct block_dev *disk; uint64_t first, count; struct xts xts; } crypt_ranges[CRYPT_RANGES]; // disk NULL: free
 static struct mutex crypt_lock = MUTEX_INIT;
 
-// waits until nothing of the sectors is on its way to the disk, and drops them from the cache
-static void forget(struct block_dev *disk, uint64_t first, uint64_t count)
+// drops the sectors from the cache, once what is unwritten of them is on the disk
+static void uncache(struct block_dev *disk, uint64_t first, uint64_t count)
 {
-    block_sync();
     for (int i = 0; i < CACHE_SIZE; i++)
     {
         struct centry *e = &cache[i];
@@ -198,6 +200,31 @@ static void forget(struct block_dev *disk, uint64_t first, uint64_t count)
         }
         spin_unlock_irqrestore(&cache_lock, flags);
     }
+}
+
+static void forget(struct block_dev *disk, uint64_t first, uint64_t count)
+{
+    block_sync();
+    uncache(disk, first, count);
+}
+
+int block_trim(struct block_dev *d, uint64_t lba, uint64_t count)
+{
+    struct block_dev *disk = d->parent != NULL ? d->parent : d;
+    if (count > d->sectors || lba > d->sectors - count)
+        return -EINVAL;
+    if (disk->trim == NULL)
+        return -EOPNOTSUPP;
+    lba += d->start;
+    uncache(disk, lba, count); // what the disk reads there from now on is its own affair
+    for (uint32_t n; count > 0; count -= n, lba += n)
+    {
+        n = count < disk->max_trim ? count : disk->max_trim;
+        int err = disk->trim(disk, lba, n);
+        if (err < 0)
+            return err;
+    }
+    return 0;
 }
 
 void block_forget(struct block_dev *d)
@@ -246,6 +273,13 @@ static void crypt_sectors(struct block_dev *d, uint64_t lba, uint32_t n, uint8_t
 
 #define RUN_MAX (PAGE_SIZE / 512) // sectors in one driver command (the drivers take a page)
 
+static void charge(uint64_t bytes) // to the caller's resource group (M60a), which waits for it once out of the kernel
+{
+    struct process *p = thread_current_process();
+    if (p != NULL)
+        group_disk(p->group, bytes);
+}
+
 int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
 {
     int err = resolve(&d, &lba, count);
@@ -269,6 +303,7 @@ int block_read(struct block_dev *d, uint64_t lba, uint32_t count, void *buf)
 
         // a miss: the missing sectors after it come in the same command, into run[0]'s page
         uint32_t n = take_run(d, lba + i, count - i < max ? count - i : max, true, run);
+        charge((uint64_t)n * ss);
         bool ok = d->read(d, lba + i, n, run[0]->data) == 0;
         if (ok)
             crypt_sectors(d, lba + i, n, run[0]->data, true);
@@ -301,6 +336,7 @@ int block_write(struct block_dev *d, uint64_t lba, uint32_t count, const void *b
 
     uint32_t ss = d->sector_size;
     const uint8_t *in = buf;
+    charge((uint64_t)count * ss); // now: the flusher that writes it is nobody's
     for (uint32_t i = 0; i < count; i++)
     {
         bool hit;

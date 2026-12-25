@@ -4,9 +4,9 @@
 # usage: aarch64-test.sh <disk image> <QEMU_EFI.fd> <qemu-system-aarch64>
 set -eu
 img=$1 efi=$2 qemu=$3
-# shortcut: not the groups that need ports this image lacks (Qt, NetSurf, clang, Python...) or make test's network
+# shortcut: not the groups that need ports this image lacks (clang, Perl...) or make test's network
 TESTS=${TESTS:-"exec,fork,pipes,files,users,signals,signal_handlers,jobs,fault_handlers,memory,mprotect,time,threads,links,pty,unix,limits,sigchld,xattr
-	ptrace,nofollow,partitions,firewall,nat,posix_gaps,shared_memory,memory_pressure,sandbox,fuzz,png,trash,settings,disk_apps,session_items"}
+	browser,qt,python ptrace,nofollow,partitions,firewall,nat,posix_gaps,shared_memory,memory_pressure,sandbox,fuzz,png,trash,settings,disk_apps,session_items"}
 work=$(dirname "$img")/test
 mkdir -p "$work"
 
@@ -23,7 +23,7 @@ boot() # number, groups
 	timeout 900 $qemu -M virt,gic-version=3 -cpu cortex-a72 -smp 4 -m 2G -bios "$efi" -nodefaults -display none \
 		-serial file:"$work/$1.log" -no-reboot \
 		-drive if=none,format=raw,file="$disk",id=boot -device virtio-blk-pci,drive=boot,disable-legacy=on,bootindex=0 \
-		-drive if=none,format=raw,file="$work/$1-blank.img",id=blank -device virtio-blk-pci,drive=blank,disable-legacy=on \
+		-drive if=none,format=raw,file="$work/$1-blank.img",id=blank,discard=unmap -device virtio-blk-pci,drive=blank,disable-legacy=on \
 		-device virtio-gpu-pci -device qemu-xhci,id=xhci,p2=8 -audiodev none,id=a0 -device virtio-sound-pci,audiodev=a0 \
 		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$((7950 + $1))-:7000,hostfwd=udp:127.0.0.1:$((7950 + $1))-:7000" \
 		-device virtio-net-pci,netdev=n0,disable-legacy=on -qmp "unix:$work/$1.qmp,server=on,wait=off" 2> /dev/null || true

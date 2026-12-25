@@ -79,3 +79,16 @@ fi
 
 # aarch64 (M44): lld leaves the first GOT entry empty there, so ld.so finds where it was loaded as on RISC-V
 sed -i '/^uintptr_t getLdsoBase() {/,/^}/{s/ || defined(__aarch64__)//; s/^#elif defined(__riscv)$/#elif defined(__riscv) || defined(__aarch64__)/}' rtld/generic/main.cpp
+
+# readdir ended the program when the kernel could not read the directory (a FUSE filesystem whose program is gone): NULL and errno,
+# as POSIX says. __ent_limit may hold anything then
+f=posix/generic/dirent.cpp
+sed -i '/^struct dirent \*readdir(/,/^}/s|__ensure(!"mlibc::sys_read_entries() failed");|return dir->__ent_limit = dir->__ent_next = 0, errno = e, nullptr;|
+	s|__ensure(!"mlibc::sys_read_entries() failed");|return dir->__ent_limit = dir->__ent_next = 0, e;|' $f
+grep -q "errno = e, nullptr" $f
+
+# a mutex was taken with its waiters bit set at once, so every unlock made a system call. Only a waiter sets it now, as in
+# mlibc/lock.hpp: an unlock wakes all of them, and those that must wait on set it again
+f=internal/generic/threads.cpp
+sed -i 's/&expected, this_tid | __mlibc_mutex::mutex_waiters_bit, false,/\&expected, this_tid, false,/' $f
+! grep -q "this_tid | __mlibc_mutex::mutex_waiters_bit" $f

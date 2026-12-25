@@ -5,10 +5,11 @@
 QEMU_AARCH64 ?= qemu-system-aarch64
 AARCH64_EFI ?= /usr/share/qemu-efi-aarch64/QEMU_EFI.fd
 
-# shortcut: the desktop, a shell and the tools; the other ports' recipes still say x86_64
+# shortcut: not all of them: no compiler, perl, databases or media programs yet; when somebody misses one there
 PORTS_aarch64 := dash toybox zlib freetype fribidi harfbuzz mbedtls libjpeg-turbo ncurses less fonts-noto \
                  dosfstools e2fsprogs dropbear make lua gzip xz zstd tar sqlite expat libpng tree espeak-ng nano vim tmux libevent \
-                 rsync wget curl file m4 pkgconf libiconv libwebp giflib sdl2 sdl2_image sdl2_net sdl_mixer sdl2_ttf git redis htop mandoc openssh-sftp
+                 rsync wget curl file m4 pkgconf libiconv libwebp giflib sdl2 sdl2_image sdl2_net sdl_mixer sdl2_ttf git redis \
+                 llvm openssl python ninja netsurf qt htop mandoc openssh-sftp
 
 ifeq ($(ARCH),aarch64)
 PORT_ENV := PORTS_DIR=$(B)/ports VELOS_ARCH=aarch64 VELOS_BUILTINS=$(CURDIR)/$(B)/builtins.a
@@ -29,10 +30,6 @@ $(CURDIR)/$(B)/builtins.a:
 		-I$(RT) -c $$f -o $(B)/rt/$$(basename $$f .c).o || exit 1; done
 	ar rcs $@ $(B)/rt/*.o
 
-# the C++ ports here need only libc++'s headers, which are the same for every cpu
-$(B)/ports/llvm/installed: | build/ports/llvm/installed
-	@mkdir -p $(B)/ports
-	ln -sfn ../../ports/llvm $(B)/ports/llvm
 endif
 
 test-aarch64:

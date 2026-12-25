@@ -31,7 +31,8 @@ struct uspace {
     bool compat;             // and is a 32-bit one (M50b): everything lies below 4 GiB
     char exe[256];           // the program's path (VFS_PATH_MAX)
     uint64_t start_sp;       // where its stack began: argc, argv, envp, auxv; 0: not told (process_auxv)
-    uint64_t resident;       // pages mapped, about (faulted in, less unmapped): picks the OOM victim
+    uint64_t resident;       // pages mapped, about (faulted in, less unmapped): picks the OOM victim. Changed by add_resident
+    struct group *group;     // the process's (M60a), which counts them too
 };
 
 // Nothing is mapped at or above this: the top user page stays unmapped, so a user rip or
@@ -40,7 +41,7 @@ struct uspace {
 #define USER_LIMIT32 0xFFFFE000ULL // the same for a 32-bit program
 #define USER_PROGRAM_LIMIT (1ULL << 32) // programs load below 4 GiB; brk grows up to here, mmap above
 
-enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM, FAULT_BUS }; // FAULT_BUS: a file mapping past the end of its file
+enum fault_result { FAULT_OK, FAULT_SEGV, FAULT_OOM, FAULT_BUS, FAULT_LIMIT }; // FAULT_BUS: a file mapping past the end of its file; FAULT_LIMIT: its group's memory limit ends the process
 
 int uspace_add(struct uspace *us, uint64_t start, uint64_t end, uint32_t prot);
 // a private mapping of file from offset (page aligned), filled from the page cache on first touch
@@ -83,6 +84,7 @@ int64_t uspace_mmap(struct uspace *us, uint64_t addr, uint64_t len, uint64_t pro
                     struct vnode *file, uint64_t offset, bool file_writable, const uint64_t *shared);
 int64_t uspace_munmap(struct uspace *us, uint64_t addr, uint64_t len);
 // what was written to MAP_SHARED mappings of files goes to the files now
+int64_t uspace_discard(struct uspace *us, uint64_t addr, uint64_t len); // madvise(MADV_DONTNEED): private pages go, and read as new ones do
 int64_t uspace_msync(struct uspace *us, uint64_t addr, uint64_t len);
 // unmaps the whole area that starts at addr (shmdt); -EINVAL if none starts there
 int64_t uspace_unmap_area(struct uspace *us, uint64_t addr);

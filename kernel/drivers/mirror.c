@@ -220,6 +220,18 @@ static int mirror_flush(struct block_dev *dev)
     return err;
 }
 
+static int mirror_trim(struct block_dev *dev, uint64_t lba, uint32_t count)
+{
+    struct mirror *m = dev->priv;
+    int done = 0;
+    mutex_lock(&m->lock); // the copying goes on in between; a free sector may differ between the two
+    for (int i = 0; i < 2; i++)
+        if (m->running && m->live[i] && block_trim(m->member[i], lba + skip_of(dev), count) == 0)
+            done++;
+    mutex_unlock(&m->lock);
+    return done > 0 ? 0 : -EOPNOTSUPP;
+}
+
 static void settle(struct mirror *m)
 {
     int err = 0;
@@ -335,7 +347,7 @@ static struct mirror *start(const struct header *h, struct block_dev *a, bool a_
     bool first = m->chunk == NULL;
     if (first)
     {
-        m->dev = (struct block_dev){ .lock = SPINLOCK_INIT, .read = mirror_read, .write = mirror_write, .flush = mirror_flush,
+        m->dev = (struct block_dev){ .lock = SPINLOCK_INIT, .read = mirror_read, .write = mirror_write, .flush = mirror_flush, .trim = mirror_trim, .max_trim = 1 << 21,
                                      .max_write = BLOCK_WRITE_MAX, .priv = m };
         ksnprintf(m->dev.name, sizeof(m->dev.name), "md%d", (int)(m - mirrors));
         m->lock = (struct mutex)MUTEX_INIT;

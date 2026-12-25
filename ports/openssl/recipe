@@ -6,7 +6,7 @@ url=https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3
 sha256=967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99
 
 build() {
-	args="linux-x86_64 --prefix=/usr --libdir=lib --openssldir=/etc/ssl no-shared no-tests no-docs no-asm no-async no-engine
+	args="linux-${VELOS_ARCH:-x86_64} --prefix=/usr --libdir=lib --openssldir=/etc/ssl no-shared no-tests no-docs no-asm no-async no-engine
 		no-module no-afalgeng no-ktls no-secure-memory no-dso no-pic --with-rand-seed=devrandom"
 	[ "$(cat configured 2>/dev/null)" = "$args" ] || { CC=velos-cc perl $tree/Configure $args -fPIE > /dev/null && echo "$args" > configured; }
 	make -j$JOBS build_sw > /dev/null

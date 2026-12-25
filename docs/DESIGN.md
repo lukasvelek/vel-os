@@ -161,7 +161,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M42a | Planned | Bluetooth: core and HID | From *Later*. USB HCI transport (on xHCI's bulk and interrupt endpoints), the HCI core, L2CAP, SMP pairing with Secure Simple Pairing and stored link keys (`/var/lib/bluetooth`, root only), then HID over Bluetooth into `/dev/input`; a Bluetooth page in Settings (scan, pair, forget) and a panel icon. Tested with a real dongle passed through to QEMU (`-device usb-host`), since QEMU no longer emulates one | A Bluetooth mouse and keyboard pair from Settings, work after a reboot without pairing again, and can be forgotten **Skipped: needs real hardware.** QEMU emulates no Bluetooth controller, so the HCI transport, L2CAP, pairing and HID can only be built and tested with a real USB dongle passed through (`-device usb-host`); not done here |
 | M42b | Planned | Bluetooth: audio | From *Later*. A2DP sink support for headphones: AVDTP, the SBC codec (mandatory; AAC and others left out), and a soundd output that sends the mix to the headset, chosen in Settings' output device list; volume through AVRCP | DOOM's sound plays through Bluetooth headphones and the panel volume changes it **Skipped: needs real hardware** (M42a's dongle, and headphones) |
 | M43 | Done | Printing | From *Later*. Driverless printing only, not CUPS: IPP Everywhere and AirPrint printers take PDF or PWG raster over IPP on port 631, so a small IPP client (`lp`, `lpstat`) and a print dialog in libvui cover most printers in use; printers found through DNS-SD (a small mDNS responder and browser) or typed as `ipp://`; PDF made by a small writer for text and images (MuPDF from M35d for documents). CUPS with cups-filters and Ghostscript only if a needed printer is not driverless | Edit and the image viewer print to `ippeveprinter` running on the host (reached through QEMU's network), and `lpstat` lists the job until it is done **As built:** `user/ipp.h` is the IPP client (Print-Job, Get-Jobs over HTTP, a printer is an `ipp://` URI, the default `$PRINTER` or `/etc/printer`); `lp` and `lpstat` use it, and `user/pdf.h` makes the PDF: text in Courier on A4 pages, or one picture fitted to a page. libvui has `vui_print_dialog`; Edit's File > Print… and the image viewer's Ctrl+P print through it (`--print PRINTER FILE` does the same without a window). make test's printer is `tools/ipp-printer.py` at 10.0.2.101:631 (a guestfwd), not `ippeveprinter` (the host has no CUPS and no root to install it); `tools/check-pdf.py` checks the PDFs it got. **Discovery:** `lpfind` (`user/mdns.h`) asks 224.0.0.251 one-shot DNS-SD questions for `_ipp._tcp` from an ordinary port, so the answers come to it alone and no multicast group is needed; the firewall lets answers from port 5353 in after such a question. Printers that take PDF are listed in the print dialog. Tested against a responder on the loopback, not a real printer. **Left:** `ipps://`, and PDFs beyond ASCII text and plain pictures |
-| M44 | Partly done | aarch64 port | From *Later*. The kernel is already split under `kernel/arch/x86_64`: add `kernel/arch/aarch64` (exception levels and vectors, GICv3, the generic timer, PSCI for SMP, the MMU with 4 KiB pages), UEFI boot through Limine as now, ACPI through uACPI (QEMU `virt` and servers) with a device-tree path left for boards, PCIe virtio as on x86; mlibc sysdeps for aarch64; ports cross-built by the same recipes with a second target. Target QEMU `virt` first; a real board (Raspberry Pi 4/5 with UEFI firmware, or an ARM laptop) only after | `make ARCH=aarch64 test` boots in QEMU `virt` with UEFI and passes the same tests as on x86_64; then the desktop session starts **As built:** `make ARCH=aarch64 build/aarch64/vel-os.img` builds the whole system for aarch64 from the same sources: the shared kernel over `kernel/arch/aarch64`, mlibc, every program of `user/` with the desktop, and the ports in `aarch64.mk`'s list (dash, toybox, e2fsprogs, dropbear, git, vim, SDL2 and more). `make test-aarch64` boots it on QEMU `virt` and runs groups of `/bin/test`; `make run-aarch64` opens it in a window. See "How M44 works". **Left:** the C++ ports (LLVM and what is built on it: Qt, NetSurf's libraries, ninja, cmake) and Python and Perl, whose recipes name x86_64; `/dev/kvm`; Linux programs; device trees (ACPI only) and GICv2, so no Raspberry Pi yet; a real machine has not been tried |
+| M44 | Partly done | aarch64 port | From *Later*. The kernel is already split under `kernel/arch/x86_64`: add `kernel/arch/aarch64` (exception levels and vectors, GICv3, the generic timer, PSCI for SMP, the MMU with 4 KiB pages), UEFI boot through Limine as now, ACPI through uACPI (QEMU `virt` and servers) with a device-tree path left for boards, PCIe virtio as on x86; mlibc sysdeps for aarch64; ports cross-built by the same recipes with a second target. Target QEMU `virt` first; a real board (Raspberry Pi 4/5 with UEFI firmware, or an ARM laptop) only after | `make ARCH=aarch64 test` boots in QEMU `virt` with UEFI and passes the same tests as on x86_64; then the desktop session starts **As built:** `make ARCH=aarch64 build/aarch64/vel-os.img` builds the whole system for aarch64 from the same sources: the shared kernel over `kernel/arch/aarch64`, mlibc, every program of `user/` with the desktop, and the ports in `aarch64.mk`'s list (dash, toybox, e2fsprogs, dropbear, git, vim, SDL2, Python, NetSurf, Qt and more). `make test-aarch64` boots it on QEMU `virt` and runs groups of `/bin/test`; `make run-aarch64` opens it in a window. See "How M44 works". **Left:** clang and lld (only LLVM's C++ libraries are built), Perl, cmake, the databases and media ports; `/dev/kvm`; Linux programs; device trees (ACPI only) and GICv2, so no Raspberry Pi yet; a real machine has not been tried |
 | M45a | Done | Kernel: POSIX gaps | Shortcuts that programs will hit next (§10): close-on-exec everywhere (`O_CLOEXEC`, `FD_CLOEXEC`, `SOCK_CLOEXEC`, `accept4`; today every fd leaks into every program started, setuid ones too, `socket.c:83`); job control (stopped processes, `SIGTSTP`/`SIGCONT`/`SIGTTIN`, Ctrl-Z, `fg`/`bg` in dash, `tty.c:95` and `process.c:1072`); `SIGSEGV` and `SIGBUS` delivered to handlers (`idt.c:124`, needed by V8 in M34b-0) and `-EFAULT` from syscalls through an exception table (`idt.c:156`); `SA_SIGINFO` with a `ucontext_t`; `SIGPIPE` on sockets; `O_NONBLOCK` on every file; `fcntl` record locks; supplementary groups and `setgroups`; `MSG_PEEK` and `SOCK_DGRAM` on AF_UNIX; `SA_RESTART` (read, write, waitpid, open, accept, recv/send, ioctl and lock waits go on after the handler; libuv in cmake relies on it) | `make test` checks that an fd opened without `O_CLOEXEC` is not seen after `execve` of a setuid program when it is closed-on-exec; `sleep 100`, Ctrl-Z, `bg`, `fg` works in the terminal; a program catches its own `SIGSEGV` and goes on |
 | M45b | Done (numbers left) | Kernel: memory and speed | Measure first with a small profiler (timer-interrupt sampling of RIP per CPU into `/proc/profile`, symbolized with the table from M30a), then: a slab allocator for the kernel heap (`heap.c:12`, first-fit O(n)); ELF pages mapped from the page cache on first touch instead of read at `execve` (`elf.c:72`); 2 MiB pages for the direct map and big mappings (`vmm.c:110`); bootloader memory reclaimed (`pmm.c:57`); page-cache eviction under pressure and an OOM killer that picks the biggest user process instead of failing the allocation that happened to come last; IRQs spread over CPUs (`apic.c:315`); shared anonymous memory (`MAP_SHARED` with `MAP_ANONYMOUS`, `shm_open`, SysV `shmget`; today only `SYS_SHM`, `uspace.c:294`), which PostgreSQL, Wine, QEMU and Steam need. All of it is in; the before-and-after boot and `make -j` times were not written down (the profiler is there for when they matter) | Boot-to-desktop time and a `make -j` of the kernel on VEL OS are written down before and after; a program that allocates past RAM is killed while the desktop keeps working |
 | M45c | Done | Filesystems: journal and tmpfs | ext2 survives a power cut only through M29's `e2fsck`: add ext3/ext4's journal (jbd2 format, metadata journalling; replay at mount), then extents and 64-bit block numbers so images made by today's `mkfs.ext4` mount read-write; `tmpfs` for `/tmp` and `/run`; exFAT for USB sticks and SD cards (read-write) | A test cuts the power (QEMU killed) in the middle of a write loop and the next boot mounts cleanly without a full check; an image made by Linux `mkfs.ext4` with default options mounts read-write and Linux's `e2fsck -f` finds it clean afterwards **As built:** jbd2 metadata journal with replay at mount (`make test-powercut`), each commit waiting for the write-back block cache (M26c) between its steps, and ext3's orphan list for files unlinked while open; ext4 extents, 64-bit, checksums and flex_bg read-write (kernel/fs/ext2.c); tmpfs on `/tmp` and `/run`; exFAT read-write (kernel/fs/exfat.c, `tools/mkexfat.py` makes and checks test images; with exfatprogs' `mkfs.exfat` and `fsck.exfat` on PATH, `tools/fs-test-disk.sh` makes the exFAT partition with `mkfs.exfat` and has `fsck.exfat` check it too, both clean on 2026-12-15 with exfatprogs 1.2.9); a third test disk with an ext4 and an exFAT partition, auto-mounted under `/media`. readdir keeps its place while entries are removed (rm -rf) on ext2, FAT, exFAT and tmpfs |
@@ -172,7 +172,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M48 | Partly done | Releases and project | The licence (MIT, `LICENSE`) and a third-party notice file in the image for the GPL programs; CI (left in M30c) that runs `make test` on every push and builds the ports once a day with a cached tree; versioned releases: a tag builds an ISO and a raw USB image, a changelog from the milestone rows, and the update manifest of M36b from the same build; man pages for VEL OS's own commands (mandoc, M35a) | A pushed tag produces a release with an ISO, a USB image, a changelog and signed update files, without a manual step **As built:** §7, "How M48 works". **Left:** the workflows have not run on GitHub yet (they need a push, and the signing secrets for a release); man pages for the older commands |
 | M49a | Done | Swift: cross-compiled programs | A Swift SDK for the build host (`ports/swift`): Swift 6.2's standard library, concurrency, regular expressions, Synchronization, `libdispatch` and Foundation with `URLSession`, built from source against mlibc by the prebuilt Linux compiler, all static. *Left:* `FoundationXML` (needs libxml2), signal sources of Dispatch (no `signalfd`), `Host` addresses (no `getifaddrs`) | `make test-swift`: a package built on the host with `swift build --swift-sdk velos` uses Foundation (files, JSON, dates, processes, `URLSession` over https), a C target and async/await, and runs on VEL OS |
 | M49b | Partly done | Swift: native toolchain and apps | *Done:* a Swift package `VelUI` over libvui (`user/swift/VelUI`: windows, widgets and keys with closures in place of a callback and a pointer; the C functions stay in reach), and the calculator of M37f rewritten in Swift as the proof (`user/swift/Calculator`). *Left:* `swiftc`, `swift-driver` and SwiftPM running on VEL OS. That is a build of Swift's own LLVM fork (swiftlang/llvm-project, not downloaded yet), then the compiler, about the size of the Rust port (M35b), and SwiftPM with `sqlite` (M47b) and git | `make test-swift` builds the Swift calculator and checks its arithmetic on VEL OS; by hand, its bundle opens and shows in the dock. Not yet: `swift build` on VEL OS builds a package with a dependency fetched from git |
-| M50a | Partly done | Linux binaries: 64-bit ABI | Steam and Linux games are glibc programs built for Linux; recompiling them is not possible. A Linux personality in the kernel, like FreeBSD's Linuxulator (which runs Steam): ELF binaries with a Linux ABI note (or under `/compat/linux`) get Linux's syscall numbers, structs, errno values and signal layout; a Linux root in `/compat/linux` with glibc and `ld-linux-x86-64.so.2` from a distribution; `/proc` and `/sys` with what glibc, SDL and Mesa read (`/proc/self/maps`, `/proc/cpuinfo`, `/sys/devices/system/cpu`); `futex_waitv`, `memfd_create`, `timerfd`, `signalfd`, `inotify`, `prctl`, `clone3`. Needs M45a and M45b's shared anonymous memory | An unmodified Linux build of a SDL2 game and of `python3` from a distribution run from `/compat/linux` **As built (inotify, pulled forward for M53d and M54a):** `kernel/fs/inotify.c`: `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` with Linux's masks and `struct inotify_event` (mlibc's copy needs its whole Linux option, so VEL OS has its own `<sys/inotify.h>` and `user/mlibc/inotify.cpp`). The VFS reports create, delete, a paired move (one cookie), attribute changes, writes and the close after a write; the directory hears them with the name, the file itself without. Works with poll and epoll. **As built (the ABI):** `kernel/core/linux.c`, see "How M50a works": unmodified glibc programs, dynamic and static, run with their files in `/compat/linux`: python3 (threads, sockets, asyncio, subprocess), bash, coreutils, tar and git from Ubuntu (`make test-linux`). **Added with M50b and M50c:** an unmodified SDL game (sopwith), `memfd_create` with seals, `timerfd`, the itimers, `timer_create`, `/dev/shm`, one-shot epoll, `SO_PEERCRED`, `statfs` with real sizes, `shmctl(IPC_STAT)`. **Left:** edge-triggered epoll (`EPOLLET` is accepted but works level-triggered), `signalfd`, `sendfile`, `splice`, `waitid`, `seccomp`, `fchmodat2`, `ptrace` and `mincore` (they answer ENOSYS, the kernel log names each once, and C libraries fall back where they can); untried: Go and Rust programs, musl |
+| M50a | Partly done | Linux binaries: 64-bit ABI | Steam and Linux games are glibc programs built for Linux; recompiling them is not possible. A Linux personality in the kernel, like FreeBSD's Linuxulator (which runs Steam): ELF binaries with a Linux ABI note (or under `/compat/linux`) get Linux's syscall numbers, structs, errno values and signal layout; a Linux root in `/compat/linux` with glibc and `ld-linux-x86-64.so.2` from a distribution; `/proc` and `/sys` with what glibc, SDL and Mesa read (`/proc/self/maps`, `/proc/cpuinfo`, `/sys/devices/system/cpu`); `futex_waitv`, `memfd_create`, `timerfd`, `signalfd`, `inotify`, `prctl`, `clone3`. Needs M45a and M45b's shared anonymous memory | An unmodified Linux build of a SDL2 game and of `python3` from a distribution run from `/compat/linux` **As built (inotify, pulled forward for M53d and M54a):** `kernel/fs/inotify.c`: `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` with Linux's masks and `struct inotify_event` (mlibc's copy needs its whole Linux option, so VEL OS has its own `<sys/inotify.h>` and `user/mlibc/inotify.cpp`). The VFS reports create, delete, a paired move (one cookie), attribute changes, writes and the close after a write; the directory hears them with the name, the file itself without. Works with poll and epoll. **As built (the ABI):** `kernel/core/linux.c`, see "How M50a works": unmodified glibc programs, dynamic and static, run with their files in `/compat/linux`: python3 (threads, sockets, asyncio, subprocess), bash, coreutils, tar and git from Ubuntu (`make test-linux`). **Added with M50b and M50c:** an unmodified SDL game (sopwith), `memfd_create` with seals, `timerfd`, the itimers, `timer_create`, `/dev/shm`, one-shot epoll, `SO_PEERCRED`, `statfs` with real sizes, `shmctl(IPC_STAT)`. **Added for Go programs:** real edge-triggered epoll, `signalfd`, `sendfile`, `waitid`, `statx`, `fchmodat2`, `mincore`, `madvise` that gives memory back, `getcpu`, `preadv2`, `pwritev2`, `mount` of FUSE; Docker's own client (static, Go 1.26) runs unchanged and starts a container on a Docker engine over TCP. **Left:** `splice`, `seccomp`, `ptrace`, `copy_file_range`, `pidfd_*`, `clone3` and `rseq` (they answer ENOSYS, the kernel log names each once, and C libraries fall back where they can); untried: Rust programs, musl |
 | M50b | Partly done | Linux binaries: 32-bit and desktop services | 32-bit x86 code: the Steam client for Linux has long needed 32-bit libraries, and older games are 32-bit (check what Valve ships when this starts). Compatibility mode in the kernel (a 32-bit code segment in the GDT, `int 0x80` and `sysenter` entries, a compat syscall table with 32-bit structs, 32-bit signal frames, addresses below 4 GiB); `/compat/linux` gets the i386 libraries. Then what Linux desktop programs expect around them: evdev-compatible `/dev/input/event*` (Linux `input_event`, `EVIOC*` ioctls, gamepads through USB HID) with a `libudev` that enumerates them, a PulseAudio-compatible server in front of soundd (or PipeWire's pulse server), D-Bus | A 32-bit Linux program runs; a USB gamepad works in a Linux SDL2 game with sound. **As built:** 32-bit programs (see "How M50b works"), sound through `/bin/pulsed`, which speaks PulseAudio's protocol, and a D-Bus session bus (the distribution's own dbus-daemon). **Left, needs real hardware:** gamepads, and with them `/dev/input/event*` and `libudev`: QEMU has no gamepad to test with. Untried: a 32-bit program with a window (its libraries were not in the test tree) |
 | M50c | Partly done | Linux binaries: X11 for compatibility | §7 keeps X11 and Wayland out of VEL OS's own desktop; for Linux programs there is no way around it, since Steam and nearly every game open an X11 or Wayland window. A rootless X server as a wm client (each X window a wm window, as XQuartz does on macOS) from Xorg's server code, with GLX and Vulkan's X11 surface on the M40 drivers; Wayland (Xwayland inside a small compositor in a wm window) only if X11 is not enough. It lives in `/compat/linux` and nothing of VEL OS uses it | A Linux X11 program and a Vulkan game from `/compat/linux` open as ordinary wm windows with the clipboard shared. **As built:** `linux PROGRAM`, see "How M50c works": GTK 3 and 4, SDL and X11 programs from Ubuntu as wm windows, with the clipboard and sound. Not Xorg's server code as planned: the distribution's Xwayland runs as it is, in front of a small compositor that Wayland programs use directly. **Left, needs real hardware:** 3D on a GPU and the Vulkan game (M40b, M40d); programs draw with the CPU |
 | M50d | Needs real hardware | Steam | The Steam client in `/compat/linux`. Its runtime (pressure-vessel) starts games in a container made with bubblewrap, which needs user and mount namespaces (M38b); Proton (Wine) wants `futex_waitv` or `/dev/ntsync`, Vulkan (M40d), shared memory and 32-bit (M50b) for older games. Games with kernel anti-cheat will not run, and Valve does not support the platform: say so. Real hardware with an Intel or AMD GPU (M40b) is required; QEMU with venus is only for bring-up | Steam installs, logs in and updates; a native Linux game and a Windows game through Proton start and play with sound and a gamepad |
@@ -196,12 +196,12 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M57a | Partly done | Cluster: nodes and jobs | Several VEL OS machines that trust each other and take work. Not a single system image (one kernel spread over machines, as MOSIX or Kerrighed tried): sharing RAM over a network is a hundred times slower than local RAM and one machine's crash takes the rest with it, so work moves to where the memory is instead. A node agent (a vsvc service, M53a) on each machine: membership by explicit join (an admin adds a node's ed25519 key; mutual TLS with mbedTLS between agents, or SSH from M55d), discovery on the LAN through mDNS (M43), each node's CPUs, free RAM, disk and load reported from `/proc`; jobs (a command, its input files by hash, the toolchain it needs, CPU and memory it asks for) placed on the least busy node that has room, outputs returned and cached by hash; a node that disappears has its jobs run again elsewhere. `vcluster nodes/run/status` and a page in Task manager | `vcluster run` on four machines spreads 100 jobs over them, a node pulled from the network mid-run has its jobs redone elsewhere, and an unjoined machine's agent is refused **As built:** §7, "How M57 works"; `make test-cluster` does this with five virtual machines. **Left:** finding machines on the network through mDNS (the line that joins them is carried by hand) |
 | M57b | Partly done | Cluster: distributed builds | `make repo` (all of VEL OS and its ports) on the cluster, two levels: **whole ports** on different nodes (the graph from each recipe's `#depends=` lines; LLVM, Python and the rest are independent until they install), and **single compiles** of the big ports through distcc or icecream (icecream also ships the toolchain to the nodes); a content-addressed cache (inputs' hashes → the built `.vpkg`), so an unchanged port is never built again by any node. Needs **reproducible builds** first (fixed timestamps with `SOURCE_DATE_EPOCH`, sorted tar entries, no build paths in binaries), so two nodes produce the same bytes and a cache hit can be trusted; the build machine's own sysroot hash is part of every job. Works with WSL hosts as nodes too | `make repo` on four machines is at least three times faster than on one, written down; building twice on different nodes gives byte-identical packages; a second run with nothing changed takes minutes **As built:** §7, "How M57 works": `make repo CLUSTER=1`. Six ports built by two nodes are byte for byte the same (`make test-cluster-local`: 33 s, and 1 s from the cache). **Left:** the time of a whole `make repo` on four machines, which needs four machines |
 | M57c | Proposed | Cluster: general computing | For other work than builds: MPI (MPICH or Open MPI port) for programs written for clusters, and a batch queue on M57a (submit a script with its CPU and memory needs, it runs when room is free); remote memory and process migration stay out | An MPI example program runs on all nodes; a queued job waits until a node has the memory it asked for |
-| M58a | Planned | Cluster storage: prerequisites | What any shared storage needs on each node: **FUSE** in the kernel (user-space filesystems: sshfs, a cluster filesystem's client; a `/dev/fuse` device and the FUSE protocol, so existing FUSE programs port unchanged), the NFS and SMB servers and an NFS client (M51c), M45c's journal, the mirror block layer (M51c), extended attributes (M54b), and a **Go** port or the Linux ABI (M50a), since most modern storage software (SeaweedFS, MinIO) is written in Go (Go binaries are static, so `GOOS=linux` builds run under M50a without porting Go itself) | `sshfs` mounts another VEL OS machine's folder; a Linux Go binary runs |
-| M58b | Planned | Cluster storage: replicated files | Files spread over the nodes' disks, every piece on at least two machines, one namespace for all. Two ways, to choose after M58a: **port** SeaweedFS (Apache 2.0, Go, small, file and S3 access, FUSE mount) through M50a, or GlusterFS (C, FUSE); or **write** a small one: a content-addressed chunk store on each node, a metadata service replicated with Raft (three nodes, so one can fail), N-way replication with repair when a node is gone, exported over NFS, SMB and an S3-style HTTP API. Writing it is more work but stays in C and in VEL OS's trust model; porting gets a proven system sooner. Ceph is out (far too large) | Files written through the mount are readable from every node; pulling the power from any one node loses nothing and the missing copies are rebuilt; Windows mounts the same files over SMB |
+| M58a | Done | Cluster storage: prerequisites | What any shared storage needs on each node: **FUSE** in the kernel (user-space filesystems: sshfs, a cluster filesystem's client; a `/dev/fuse` device and the FUSE protocol, so existing FUSE programs port unchanged), the NFS and SMB servers and an NFS client (M51c), M45c's journal, the mirror block layer (M51c), extended attributes (M54b), and a **Go** port or the Linux ABI (M50a), since most modern storage software (SeaweedFS, MinIO) is written in Go (Go binaries are static, so `GOOS=linux` builds run under M50a without porting Go itself) | `sshfs` mounts another VEL OS machine's folder; a Linux Go binary runs. **As built:** `/dev/fuse` (`kernel/fs/fuse.c`, protocol 7.31), `user/fuse.h` for filesystems of our own, `sshfs` (tested against a second SSH server on the same machine, not yet between two), Go through M50a, `nfsd` (NFS 3) and `smbd` (SMB 2.1), both tried with Linux's own clients, not yet with Windows and macOS |
+| M58b | Done | Cluster storage: replicated files | Files spread over the nodes' disks, every piece on at least two machines, one namespace for all. Two ways, to choose after M58a: **port** SeaweedFS (Apache 2.0, Go, small, file and S3 access, FUSE mount) through M50a, or GlusterFS (C, FUSE); or **write** a small one: a content-addressed chunk store on each node, a metadata service replicated with Raft (three nodes, so one can fail), N-way replication with repair when a node is gone, exported over NFS, SMB and an S3-style HTTP API. Writing it is more work but stays in C and in VEL OS's trust model; porting gets a proven system sooner. Ceph is out (far too large) | Files written through the mount are readable from every node; pulling the power from any one node loses nothing and the missing copies are rebuilt; Windows mounts the same files over SMB **As built:** the second way, `vstore` (`user/vstore.c`), without an HTTP API; exported by `nfsd` and `smbd` like any folder. `make test-cluster` pulls one of three machines |
 | M59a | Partly done | Disks: partitioning and formatting | M14 reads GPT; writing it is new. Kernel: partitions as their own block devices (`/dev/nvme0n1p2`-style names, which M29's installer needs too), re-reading a disk's table while running (`BLKRRPART`), hot-plugged disks appearing (M53c). Tools: a GPT editor (`vpart`: list, create, delete, resize, set type; or `sfdisk`/`gdisk` ports), `mke2fs` and `resize2fs` from e2fsprogs (M29 brings `e2fsck` from it), `mkfs.fat`, exFAT tools. A **Disk utility** app (libvui, like macOS's): disks and partitions drawn to scale, format, resize, check (fsck), mount and eject, S.M.A.R.T. health (M51c), encrypt with M36g, make and restore disk images; the installer uses the same code | A blank second disk is partitioned, formatted ext2 and FAT, mounted and used from Disk utility without a reboot; a partition grows into free space with its files intact **As built:** §7, "How M59a works". **Left:** exFAT tools on VEL OS, making partitions smaller |
-| M59b | Planned | Disks: TRIM and fragmentation | On SSDs the work is **TRIM**, not defragmentation: tell the drive which blocks are free so it keeps its speed and wear even (NVMe Dataset Management deallocate, ATA DATA SET MANAGEMENT through AHCI, virtio-blk discard), a `discard` mount option and a weekly `fstrim` timer (M53a). On hard disks, **prevent fragmentation** rather than repair it: ext2's allocator keeps a file's blocks in its group and next to each other (preallocation for growing files), extents (M45c) describe long runs cheaply; `filefrag`/`e2freefrag` reports; an online defragmenter (ext4's `e4defrag`, moving extents) only if the reports show a need | `fstrim /` frees the blocks of a deleted 1 GiB file on a virtio disk with discard (the image file shrinks on the host); a disk filled and emptied many times shows little fragmentation in the report |
-| M60a | Planned | Containers: native | Isolation for VEL OS's own programs, lighter than a VM: M38b's namespaces plus what Docker-style containers add, **resource groups** (a cgroups-like tree: CPU shares and limits, memory limit with its own OOM, process count, disk I/O weight; M55a's per-user fairness is the same mechanism), an **overlay filesystem** (read-only image layers plus a writable top, as overlayfs does), **veth pairs and a bridge** with NAT from M56, and a small runtime (`vrun`, C, following the OCI runtime spec: a `config.json` and a root folder) pulling OCI images from a registry (HTTPS, layers as tar). Images hold VEL OS binaries; Linux images need M60b or M60c | A VEL OS nginx image runs in a container with its own network address, a memory limit that kills only it, and a read-only base layer shared by two containers |
-| M60b | Planned | Containers: Docker through a Linux VM | What macOS and Windows do: Docker images are Linux programs, so run them in a small Linux VM (M52b's hypervisor, an Alpine-based image with dockerd) with the `docker` CLI on VEL OS talking to it over a virtio-vsock socket, folders shared through virtio-fs or 9p, published ports forwarded through M56. The CLI is a static Go binary, so it runs through M50a without a Go port. The quickest way to real Docker, and Docker Compose comes with it | `docker run -p 8080:80 nginx` on VEL OS serves a page reachable from the host, and `docker compose up` starts a two-container app with a shared folder |
+| M59b | Done | Disks: TRIM and fragmentation | On SSDs the work is **TRIM**, not defragmentation: tell the drive which blocks are free so it keeps its speed and wear even (NVMe Dataset Management deallocate, ATA DATA SET MANAGEMENT through AHCI, virtio-blk discard), a weekly `fstrim` timer (M53a). On hard disks, **prevent fragmentation** rather than repair it: ext2's allocator keeps a file's blocks in its group and next to each other (preallocation for growing files), extents (M45c) describe long runs cheaply; `filefrag`/`e2freefrag` reports; an online defragmenter (ext4's `e4defrag`, moving extents) only if the reports show a need | `fstrim /` frees the blocks of a deleted 1 GiB file on a virtio disk with discard (the image file shrinks on the host); a disk filled and emptied many times shows little fragmentation in the report |
+| M60a | Done | Containers: native | Isolation for VEL OS's own programs, lighter than a VM: M38b's namespaces plus what Docker-style containers add, **resource groups** (a cgroups-like tree: CPU shares and limits, memory limit with its own OOM, process count, disk I/O limit in bytes a second; M55a's per-user fairness is the same mechanism), an **overlay filesystem** (read-only image layers plus a writable top, as overlayfs does), **an address for each container** (instead of veth pairs and a bridge: there is one network stack, so its programs are kept to their own address), and a small runtime (`vrun`, C, following the OCI runtime spec: a `config.json` and a root folder) pulling OCI images from a registry (HTTPS, layers as tar). Images hold VEL OS binaries; Linux images need M60b or M60c. Not yet: `vrun exec`, logins at registries | A VEL OS nginx image runs in a container with its own network address, a memory limit that kills only it, and a read-only base layer shared by two containers |
+| M60b | Partly done | Containers: Docker through a Linux VM | What macOS and Windows do: Docker images are Linux programs, so run them in a small Linux VM (M52b's hypervisor, an Alpine-based image with dockerd) with the `docker` CLI on VEL OS talking to it over a virtio-vsock socket, folders shared through virtio-fs or 9p, published ports forwarded through M56. The CLI is a static Go binary, so it runs through M50a without a Go port. The quickest way to real Docker, and Docker Compose comes with it | `docker run -p 8080:80 nginx` on VEL OS serves a page reachable from the host, and `docker compose up` starts a two-container app with a shared folder **As built:** `dockervm`, with 9P and QEMU's own network instead of vsock and M56; both sentences hold when it runs on Linux. On VEL OS (itself emulated, so an emulator inside an emulator: 23 minutes until Docker answers) `docker import`, `run`, a folder shared both ways and a published port have been seen, with an image of our own; not yet nginx or Compose. **Left:** QEMU on `/dev/kvm` (M52b), without which containers are emulated, and a package with the image (`tools/dockervm-image.sh`, not run yet) |
 | M60c | Proposed | Containers: Docker without a VM | Only if M60b's VM is the complaint: Linux containers directly on the Linux ABI of M50a, with namespaces (M38b), resource groups and overlay (M60a) exposed as Linux expects them (`/sys/fs/cgroup`, `clone` flags, `mount -t overlay`, netlink for the network setup) so `runc` and `dockerd` run unchanged. FreeBSD has not got this far with its Linux layer: expect a long tail of missing pieces | `runc` starts an Alpine container on VEL OS without a VM |
 | M61a | Partly done | Installation | Takes over M29's "install to disk". **Live system**: the USB stick or ISO boots into a working desktop without touching the disk (the root as a read-only image with a tmpfs overlay (M45c, M60a's overlay), since the kernel reads no ISO 9660 today), so the machine can be tried and its Wi-Fi, sound and screen checked first. An **Installer** app (libvui; a text-mode version for servers): language and keyboard first (to type the rest); a disk: **erase and use the whole disk**, **install into free space** next to another system (reusing an existing ESP, Limine chainloads Windows Boot Manager), or **custom** through Disk utility (M59a); encryption with a passphrase (M36g); the layout written by the same code as Disk utility (ESP FAT32 512 MiB, root ext2 or ext4 from M45c), files copied from the image with a progress bar and checked against their hashes, `vboot.efi` and Limine installed, Secure Boot keys if M36f is on; a **UEFI boot entry** through runtime services (`SetVariable`: new in the kernel, which today does not call UEFI after boot) with the fallback path `EFI/BOOT/BOOTX64.EFI` kept; per-machine secrets made on the target (SSH host keys, the random seed, a machine id), never copied from the image. **Unattended install** from an answer file on the stick (disk, user, network, services; for servers and cluster nodes, M51a and M57a); an **OEM mode** (install now, the buyer meets onboarding at first boot); a **Recovery** Limine entry that reinstalls the system and keeps `/home` | In QEMU and on the real machine: installs from the USB image onto an empty disk, and next to Windows on a disk with free space (both still boot from the Limine menu); an encrypted install asks for its passphrase at boot; an answer file installs with no keys pressed; Recovery reinstalls and the user's files are still there **As built (part 1: live system, text installer, answer file):** §7, "How M61a works". **As built (part 2: the Installer app, beside another system, encryption, the firmware's boot entry, OEM mode, Recovery):** same section. **Left:** an installation disk that itself starts with Secure Boot on. **The real-machine half is skipped: needs real hardware** |
 | M61b | Partly done | First-boot onboarding | On the first boot after M61a (or after OEM mode), the greeter runs a **Welcome** assistant instead of the login screen, one step per page, back and forward, each step skippable and each one changeable later in Settings, because it writes the same `~/.config/vel/settings` and system files through the same code (M37d), with no separate path. Steps: **accessibility** from the first page (larger text, high contrast, keyboard only, as macOS offers; the screen reader once M64 is there); **language and region** (the languages M63 has translations for; country → suggested time zone, keyboard, date and number formats); **keyboard** with a field to try it; **network** (wired is automatic, Wi-Fi from M33b, can be skipped); **date and time** (set automatically by SNTP on or off, time zone from a list or a map, 24-hour clock); **location** only with consent (a time zone guess from the IP, nothing stored otherwise); **account** (full name, a username derived from it and editable, password with a strength hint and a confirmation, a picture, "log in automatically" off by default, the first account is an admin); **appearance** (dark or light, wallpaper from the picker, interface size); **privacy and updates** (check for updates, send crash reports, remote login: all shown, the last two off by default); **restore** from a backup (M53d) or skip; then the desktop with a short optional tour (vel menu, dock, store). The system part runs once; a new user made later gets only the personal steps (appearance, picture, privacy) at their first login | A fresh install boots into the assistant, every step's choice shows up in Settings afterwards, skipping all optional steps still leaves a working account, and a second user created later sees only the personal steps **As built:** see "How M61b works". **Left:** the network, location and privacy pages (a wired network needs none, and nothing here sends data), the user picture (nothing shows one yet), the tour, and OEM mode as an installer option of its own |
@@ -1077,7 +1077,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
 - **Futexes.** `SYS_FUTEX` WAIT/WAKE: 64 buckets keyed by the word's physical address, so a futex in
   shared memory works across processes. WAIT compares the value under the uspace lock and the
   bucket's spinlock (a WAKE in between can't be missed), and takes a timeout. mlibc's mutexes,
-  condition variables and `pthread_join` use them.
+  condition variables and `pthread_join` use them. A WAKE wakes everyone who waits for the word, but
+  not the others in its bucket. An mlibc mutex goes to the kernel only when someone waits for it
+  (`tools/mlibc-patch.sh`; it used to on every unlock, which kept QEMU's timer loop from ever catching up).
 - **Signals per thread.** Each thread has its own mask (`sigprocmask` and the handler frame's
   saved mask are the thread's) and its own pending set for `SYS_TGKILL`; a signal sent to the process
   is taken by the first thread that doesn't block it, claimed with an atomic bit clear so two threads
@@ -1674,6 +1676,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - A Linux tree: `sh tools/linux-root.sh DIR python3 bash ...` on a Linux machine copies programs with their libraries; put it on
   an ext2 partition and mount that on `/compat/linux`, or copy it there. Symlinks in it must be relative: absolute ones lead
   into VEL OS's own tree.
+- Go: its scheduler waits in an edge-triggered epoll. `epoll.c` counts, per descriptor, what has been told: a descriptor is told
+  again only after its readiness went away and came back, or after a read, write or accept used some of it up (`epoll_used`,
+  called from the system calls). A regular file can't be added (EPERM), as on Linux.
 - `strace` shows VEL OS's names for the numbers, so its output for a Linux program is wrong.
 - `make test-linux`: `tools/linux-test/check.c` (dynamic and static: threads, cancellation, alternate stacks, masks, vfork,
   paths), `check.sh` (find, grep, tar, diff, sed, git) and `check.py`, all with the build machine's own binaries.
@@ -1891,6 +1896,85 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - `secret set|get|delete|list NAME`, or `user/keyring.h` from C. Any program of the user can read all of it: it protects
   against other users and against whoever has the disk.
 
+### How M60a works
+
+`vrun` (`user/vrun.c`, root only) runs a container: a process tree with its own root, process numbers, address and limits. `vrun run` writes an OCI `config.json` and then does what `vrun bundle DIRECTORY NAME` does with one written elsewhere.
+
+- **Resource groups** (`kernel/core/group.c`, `SYS_GROUP`): a tree of groups held by file descriptors; a process is in one and its children start there. A limit holds for everything below it. Memory is counted a page at a time where a process gets one (`add_resident`) and for tmpfs files; when a page would pass the limit, the kernel ends the biggest process *of that group* and tries again. CPU and disk are paid afterwards: a process that used more than its group may waits before it returns to user mode (`pay_group`), with 50 ms of slack. Weights order the run queue by the CPU time each group had, divided by its weight.
+- **Overlay** (`kernel/fs/overlay.c`, `SYS_OVERLAY`): `top:layer:...:base` shown as one tree. A file is copied up when it is first opened for writing. Whiteouts are files named `.wh.NAME`, as in an OCI layer, so unpacking a layer with `tar` is all the work there is. The page cache looks through to the file below (`vnode_ops.real`), so ten containers of an image have its libraries in memory once.
+- **Bind** (`SYS_BIND_DIR`) shows a file or directory at a second place. The container's `/proc` and device files are bound into its root from outside; `/dev/vda` is not among them. In a container `/proc`'s settings can't be written, and `reboot`, setting the clock and logging in as somebody are refused, even for its root.
+- **Address** (`kernel/net/container.c`): each container has one of 10.88.0.0/24, on a loopback interface of its own in the machine's one lwIP. Its sockets bind to and send from that address only: 0.0.0.0 and 127.0.0.1 both mean it. So two containers each have a port 80, and the machine's own services on 127.0.0.1 can't be reached from inside. Card traffic never carries these addresses (`net.c`); outgoing connections use the machine's address, as with NAT. A published port (`-p`) is a relay in `vrun`.
+  Known gaps: System V shared memory ids are the same for every container, and everything of `/proc` can be read.
+- **Images** are in `/var/lib/vrun`: `layers/` (by digest, shared), `images/` and `containers/NAME/changes`. A layer is checked against its SHA-256 before it is unpacked. An image whose `os` isn't `velos` is refused, with the reason.
+
+### How M60b works
+
+- **`dockervm`** (`user/dockervm.c`) starts a small Linux in QEMU with Docker's daemon in it, one for each user, and as `docker` it does so
+  when needed and then runs Docker's own command (`/compat/linux/usr/bin/docker`, through M50a). `dockervm start | stop | status | log`.
+  Settings are in `~/.config/dockervm`: `memory=` (MB), `cpus=`, `disk=` (GB), `share=FOLDER` (the home directory if there is none).
+- **The socket** `$XDG_RUNTIME_DIR/docker/api.sock` is only the user's. Each connection is passed to the daemon in the machine.
+- **Folders** have the same path in Linux as here, so `-v ~/site:/www` just works. Each is served over 9P (9P2000.L) by a process that has the
+  folder as its root and no network, so a container that breaks out into its Linux still sees only shared folders, with the user's rights.
+- **Published ports** (`-p 8080:80`): dockervm follows Docker's events and has QEMU open the same ports here, on the same addresses.
+- **In the machine** (`tools/dockervm/init`): a read-only system, a disk for `/var/lib/docker` that grows in `~/.local/share/dockervm`, and
+  firewall rules that keep containers away from the daemon's port and the folders' servers. `host.docker.internal` is VEL OS, whose
+  services on 127.0.0.1 containers can reach, as with Docker Desktop.
+- What doesn't work in shared folders: `inotify` for changes made outside, `chown` (ignored), and writable `mmap`.
+- **Slow machines:** the machine's `init` waits for its network card and disk, and starts containerd itself, since dockerd gives it only 15
+  seconds. When Docker's daemon ends, so does the machine, and `docker` shows its log.
+- `tools/dockervm-image.sh` makes the system image from Alpine's and Docker's downloads.
+
+### How M58a works
+
+- **FUSE** (`kernel/fs/fuse.c`): `/dev/fuse` and Linux's protocol, version 7.31, so programs written for Linux need no change.
+  Opening the device makes a connection, mounting ties it to a directory, and each operation becomes a request that the
+  program reads and answers. Whoever waits for an answer can be killed. When the program ends, everything answers ENOTCONN
+  until it is unmounted.
+- Who may: any user, on a directory of their own. Then only that user sees in, not even root, because the program decides what is
+  read there and how long it takes. Setuid bits and devices don't count in it. root can open one to everybody (`-A`).
+- The answers are checked like any untrusted input: lengths, names with "/", errors outside errno's range.
+- `user/fuse.h`: a filesystem as a struct of functions by path, for VEL OS's own programs.
+- **sshfs** (`user/sshfs.c`): SFTP version 3 through `dbclient`, which does the keys and passwords. What a file is stays known for a
+  second; small writes are gathered up to 128 KiB and go out on close, or before somebody looks at the file; an error in one
+  of them is reported by the next write or by close. Reads fetch 128 KiB at a time.
+- Found on the way: lwIP held back an acknowledgement for up to 250 ms, which made every small write
+  over SSH that slow. It is 50 ms now (`TCP_TMR_INTERVAL`, lwipopts.h).
+- **nfsd** (`user/nfsd.c`, service `nfs`): NFS 3, the mount protocol and the port mapper, over TCP. `/etc/exports` has a line for each
+  folder: `/srv/films 192.168.1.0/24 user ro`. Who the client says is asking is ignored: everybody from that network has that
+  user's rights. Each folder is served by a process of its own with that user's rights and the folder as its root, and the one
+  that talks to the network can open nothing. On Linux: `mount -t nfs -o vers=3,nolock MACHINE:/srv/films /mnt`.
+- **smbd** (`user/smbd.c`, service `smb`): SMB 2.0.2 and 2.1 for Windows, macOS and Linux. `/etc/shares`: `films /srv/films anna,user ro`.
+  A user needs a second password, set with `sudo smbd -p USER`: NTLM needs a hash of its own (MD4 without salt, so
+  `/etc/smbpasswd` is for root only, and the password shouldn't be used elsewhere). Until the login the other side talks to a
+  process without rights and files, which only passes the login on to be checked; after it the connection runs as that user, and
+  every message is signed (HMAC-SHA256). SMB 1 isn't there. Nothing is encrypted: for networks one trusts.
+
+### How M58b works
+
+- **`vstore`** (`user/vstore.c`, service `vstore`) shows the same directory, `/cluster`, on every machine that belongs to it, through
+  `user/fuse.h`. To set it up: `vcluster` first (M57a), **each machine joined with each other**; on the first `sudo vstore init`; the service
+  on all of them (`sudo mv /etc/vsvc/vstore.off /etc/vsvc/vstore`); then on the first `sudo vstore add NAME` for each other. `/etc/vstore`:
+  `copies=2`, `grace=300`. Three machines are the least with which one may fail.
+- **Pieces.** A file is cut into pieces of 1 MiB, each named by its BLAKE2b hash. A new piece is written here and sent to the next
+  machine (chosen by the hash, so they spread evenly) before the file's change is made. The hash is checked at every read and
+  arrival, so a damaged piece is noticed and fetched from elsewhere. Equal pieces are kept once.
+- **Names, sizes and who has which piece** are in memory on every machine, and change in the same order everywhere: a change goes to
+  the leader, into its log, to the others' logs, and counts once more than half have it on disk (Raft: elections, log, snapshots,
+  machines let in one at a time). Every change has a number of its own, so one that is asked for again after the leader was
+  lost happens once. Before an answer about names, a machine asks the leader how far the log is, unless it did in the last 0.1 s.
+- **Fewer than half left:** files can be read, not written. **A machine away for longer than `grace`:** the leader has its pieces
+  copied to others; when it comes back, the copies too many are dropped. Pieces nobody needs are deleted later, by each machine.
+- **The links** are SSH, through `vcluster`: `vcluster connect NAME store` here, `vcluster serve` there, which passes them to the service.
+- What it doesn't do: locks between machines (the last to close a file wins), names in more memory than one machine has, S3.
+- How it was tried, besides `make test-cluster`: three stores on Linux with writers on each while machines were killed and lines cut
+  at random; every file a writer was told is safe was there, the same on all three.
+
+### How M59b works
+
+- **TRIM**: `block_trim` drops the sectors from the block cache and passes the range to the disk's driver: virtio-blk's discard, NVMe's dataset management (deallocate), ATA's DATA SET MANAGEMENT through AHCI; a mirror passes it to both halves. USB disks are not told. `fstrim` (`user/fstrim.c`) asks through Linux's `FITRIM`; the ext2/ext4 driver goes through the block groups, holding its lock for one group at a time, and first makes sure that the bitmap saying these blocks are free is on the disk. The service `fstrim` does it for every filesystem once a week. There is no `discard` mount option: telling the disk at every delete costs more than it brings, and Linux distributions use the weekly timer too. On an encrypted partition the disk learns which sectors are free, though not what was in them.
+- **Keeping files in one piece**: a file that grows keeps a run of free blocks after its end for itself (`file_block`, `keep`): 8 at first, then as many as it has, up to 1024. Two files written at the same time no longer take turns block by block. The run is only in memory and is let go of at the last close; when nothing else is free, others may take it.
+- `filefrag` says in how many pieces a file is (Linux's `FIEMAP`), `e2freefrag /dev/vda2` how the free space is cut up. There is no online defragmenter: the reports show no need for one.
+
 ### How M51a works
 
 - **No screen.** Without a framebuffer from Limine the kernel no longer panics: `/dev/fb0` gives `ENXIO`, and init shows the
@@ -1955,12 +2039,14 @@ With Limine, the kernel sees the same environment on both. Differences that stil
   (`O_DIRECTORY`, `O_NOFOLLOW`, `struct epoll_event`, the signal frame, ptrace's registers) `core/syscall.h` follows it.
 - **The screen.** The firmware of QEMU's `virt` draws through virtio-gpu itself and has no framebuffer to hand over, so the
   driver makes one (`make_framebuffer`), and the console starts then.
+- **Ports** use the same recipes: `VELOS_ARCH` names the target, and `tools/port.sh` takes a source archive that the x86_64 build has
+  already fetched. The llvm port builds only libc++, libc++abi and libunwind here.
 - **The clock** is read with the firmware's `GetTime`; the serial console is where ACPI's SPCR table says.
 
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-24: 314 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-24: 339 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -1970,8 +2056,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vcluster.c:14` | no search for machines on the network, the line is carried by hand; when mDNS answers for this machine |
 | `kernel/arch/x86_64/kvm.c:8` | no VT-x: it could not be tried here; when it runs on Intel hardware |
 | `kernel/arch/x86_64/kvm.c:9` | a guest's breakpoints don't stop it, and no task switches; when a guest needs them |
-| `kernel/arch/x86_64/kvm.c:327` | taking one memory slot away maps all of them anew; when a guest's devices move their memory often |
-| `kernel/arch/x86_64/kvm.c:1350` | the dirty log says every page was written; when a guest's screen updates too slowly |
+| `kernel/arch/x86_64/kvm.c:332` | taking one memory slot away maps all of them anew; when a guest's devices move their memory often |
+| `kernel/arch/x86_64/kvm.c:1354` | the dirty log says every page was written; when a guest's screen updates too slowly |
 | `kernel/drivers/mirror.c` | a write goes to one disk after the other, so it takes as long as both; a full copy after a power cut, whatever was written then (no map of what changed); an unreadable sector on the only full disk ends the copy; a disk that never answers holds it up |
 | `kernel/arch/x86_64/apic.c:174` | xAPIC (MMIO) only; firmware that leaves x2APIC on needs the MSR interface |
 | `kernel/arch/x86_64/apic.c:337` | IRQs are spread over CPUs round robin, not by load (no irqbalance); pin busy devices to CPUs if it matters |
@@ -1989,37 +2075,37 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | Where | Shortcut |
 |---|---|
 | `kernel/core/elf.c:133` | a program's file written in place (not renamed, as vpkg does) while it runs changes the pages it has not touched yet; ETXTBSY on opening it for writing if that bites |
-| `kernel/core/process.c:613` | polls each tick; only kmain waits this way, for init |
-| `kernel/core/process.c:1173` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
-| `kernel/core/process.c:1092` | tgkill reaches only the caller's own threads; add others' when a program needs it |
-| `kernel/core/process.c:2645` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
-| `kernel/core/process.c:2663` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
-| `kernel/core/process.h:52` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
-| `kernel/core/sched.c:126` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
-| `kernel/core/sched.c:131` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
+| `kernel/core/process.c:616` | polls each tick; only kmain waits this way, for init |
+| `kernel/core/process.c:1193` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
+| `kernel/core/process.c:1112` | tgkill reaches only the caller's own threads; add others' when a program needs it |
+| `kernel/core/process.c:2702` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
+| `kernel/core/process.c:2720` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
+| `kernel/core/process.h:53` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
+| `kernel/core/sched.c:129` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
+| `kernel/core/sched.c:134` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
 | `kernel/core/spinlock.c:14` | LOCK_ANY locks taken in both orders (ABBA) aren't caught; give subsystem locks levels of their own when that bites |
-| `kernel/core/syscall.c:958` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
-| `kernel/core/syscall.c:1055` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
-| `kernel/core/syscall.c:896` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
-| `kernel/core/syscall.h:629` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
-| `kernel/core/syscall.c:1333` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
-| `kernel/core/syscall.c:1389` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
+| `kernel/core/syscall.c:1014` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
+| `kernel/core/syscall.c:1111` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
+| `kernel/core/syscall.c:952` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
+| `kernel/core/syscall.h:660` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
+| `kernel/core/syscall.c:1389` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
+| `kernel/core/syscall.c:1445` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
 | `kernel/core/elf.h:30` | a static Linux program that doesn't say so (Go's) counts as one only under `/compat/linux` |
-| `kernel/core/process.c:329` | a process with a system call filter can't start Linux programs; judge both sets of numbers when a sandbox needs them |
-| `kernel/core/sched.c:230` | users take turns on each cpu, with equal shares; add weights and run times when they should differ |
-| `kernel/core/linux.c:107` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
-| `kernel/core/linux.c:206` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
-| `kernel/core/linux.c:425` | setresuid and setresgid do only what VEL OS's own calls can |
-| `kernel/core/linux.c:561` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
-| `kernel/core/linux.c:1070` | a robust mutex whose owner died stays locked |
-| `kernel/core/linux.c:680` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
-| `kernel/core/linux.c:750` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
-| `kernel/core/linux.c:908` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
+| `kernel/core/process.c:331` | a process with a system call filter can't start Linux programs; judge both sets of numbers when a sandbox needs them |
+| `kernel/core/sched.c:251` | users take turns on each cpu, with equal shares; add weights and run times when they should differ |
+| `kernel/core/linux.c:110` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
+| `kernel/core/linux.c:213` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
+| `kernel/core/linux.c:458` | setresuid and setresgid do only what VEL OS's own calls can |
+| `kernel/core/linux.c:594` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
+| `kernel/core/linux.c:1271` | a robust mutex whose owner died stays locked |
+| `kernel/core/linux.c:713` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
+| `kernel/core/linux.c:783` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
+| `kernel/core/linux.c:1106` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
 | `kernel/core/linux32.c:56` | a 32-bit program's old time calls wrap after 2038, as on Linux |
 | `kernel/core/linux32.c:392` | set_thread_area: data segments only (an old DOS emulator or Wine's 16-bit part needs code) |
-| `kernel/core/linux32.c:514` | System V semaphores and message queues are missing |
-| `kernel/core/process.c:1725` | a 32-bit signal handler can't look at the x87 and SSE registers |
-| `kernel/core/process.c:1815` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
+| `kernel/core/linux32.c:515` | System V semaphores and message queues are missing |
+| `kernel/core/process.c:1781` | a 32-bit signal handler can't look at the x87 and SSE registers |
+| `kernel/core/process.c:1871` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
 
 ### Memory
 
@@ -2029,31 +2115,30 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/profile.c:3` | the profiler samples only on timer interrupts (one-shot: slice ends and sleepers' deadlines), so idle CPUs are barely sampled and short paths between ticks can be missed |
 | `kernel/mm/pmm.c:212` | reclaiming bootloader memory would also free ACPI tables that firmware put in boot services memory (UEFI says they don't go there); keep the ranges uACPI maps if a machine shows otherwise |
 | `kernel/mm/pmm.c:206` | two cpus can both pass the check; the reserve absorbs that |
-| `kernel/mm/uspace.c:482` | ignores the address hint |
 | `kernel/mm/vmm.c:509` | emptied page tables stay until the process exits |
 | `kernel/mm/swap.c:20` | one swap device; a list with priorities when somebody has two |
 | `kernel/mm/swap.c:196` | swap reads one page a fault; its neighbours too when a slow disk matters |
 | `kernel/mm/swap.c:311` | a machine that does nothing but swap goes on slowly until swap is full |
-| `kernel/mm/uspace.c:226` | a failing swap disk looks like no memory |
+| `kernel/mm/uspace.c:235` | a failing swap disk looks like no memory |
 | `kernel/mm/vmm.c:599` | pages shared since a fork stay in memory |
 
 ### Storage and block layer
 
 | Where | Shortcut |
 |---|---|
-| `kernel/drivers/ahci.c:249` | a 32-bit-only HBA panics if the pages land above 4 GiB; add a low-memory allocator then |
-| `kernel/drivers/ahci.c:272` | the port stays in ports[] and its pages allocated |
-| `kernel/drivers/ahci.c:304` | no BIOS/OS handoff (BOHC); firmware that keeps the HBA needs it on real hardware |
-| `kernel/drivers/block.c:23` | pages are mostly empty with 512-byte sectors |
-| `kernel/drivers/block.c:317` | a failed write keeps the entries dirty and is retried at the next flush forever; report it to the filesystem if a disk ever fails that way |
-| `kernel/drivers/block.c:425` | no timeout; a device that never answers hangs its caller (make test's timeout catches it) |
-| `kernel/drivers/block.c:509` | the backup header at the end of the disk is never read |
-| `kernel/drivers/nvme.c:279` | stays in ctrls[] with its pages and irq; the controller is left idle |
-| `kernel/drivers/nvme.c:293` | any queue pages already allocated stay allocated |
+| `kernel/drivers/ahci.c:266` | a 32-bit-only HBA panics if the pages land above 4 GiB; add a low-memory allocator then |
+| `kernel/drivers/ahci.c:289` | the port stays in ports[] and its pages allocated |
+| `kernel/drivers/ahci.c:326` | no BIOS/OS handoff (BOHC); firmware that keeps the HBA needs it on real hardware |
+| `kernel/drivers/block.c:26` | pages are mostly empty with 512-byte sectors |
+| `kernel/drivers/block.c:353` | a failed write keeps the entries dirty and is retried at the next flush forever; report it to the filesystem if a disk ever fails that way |
+| `kernel/drivers/block.c:461` | no timeout; a device that never answers hangs its caller (make test's timeout catches it) |
+| `kernel/drivers/block.c:545` | the backup header at the end of the disk is never read |
+| `kernel/drivers/nvme.c:297` | stays in ctrls[] with its pages and irq; the controller is left idle |
+| `kernel/drivers/nvme.c:313` | any queue pages already allocated stay allocated |
 | `kernel/drivers/usb_storage.c:14` | no reset recovery; a stalled endpoint ends the device's use until reboot |
 | `kernel/drivers/usb_storage.c:136` | names stop making sense past usb9 |
 | `kernel/drivers/usb_storage.c:144` | endpoints already configured stay configured |
-| `kernel/drivers/virtio_blk.c:133` | the pages and irq stay allocated |
+| `kernel/drivers/virtio_blk.c:149` | the pages and irq stay allocated |
 | `kernel/lib/aes.h:8` | AES without AES-NI uses table lookups, which leak through cache timing: only for local disks |
 
 ### USB, input and terminals
@@ -2103,43 +2188,43 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `kernel/fs/ext2.c:182` | the journal: every operation is its own transaction, written at the journal's start and checkpointed at once, waiting for the disk three times; one bigger than a descriptor block commits in parts. Batch transactions when metadata writes get slow; one transaction per operation when a cut between parts matters |
-| `kernel/fs/tmpfs.c:36` | one lock for every tmpfs, held while copying to or from the caller: a write from a mapping of a not-yet-touched tmpfs file would wait for itself. Copy through a kernel buffer when a program does that |
-| `kernel/fs/ext2.c:373` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
-| `kernel/fs/ext2.c:1975` | devices and fifos are listed but can't be opened; add them when a program needs one |
-| `kernel/fs/ext2.c:1995` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
-| `kernel/fs/ext2.c:2668` | leaks the half-made fs; only a broken disk gets here |
-| `kernel/fs/ext2.c:1009` | ext4: writing into a preallocated (unwritten) extent zeroes all of it (up to 128 MiB) instead of splitting it |
-| `kernel/fs/ext2.c:1056` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
+| `kernel/fs/ext2.c:186` | the journal: every operation is its own transaction, written at the journal's start and checkpointed at once, waiting for the disk three times; one bigger than a descriptor block commits in parts. Batch transactions when metadata writes get slow; one transaction per operation when a cut between parts matters |
+| `kernel/fs/tmpfs.c:39` | one lock for every tmpfs, held while copying to or from the caller: a write from a mapping of a not-yet-touched tmpfs file would wait for itself. Copy through a kernel buffer when a program does that |
+| `kernel/fs/ext2.c:377` | bookkeeping writes (counts, bitmap bits) only log an I/O error; a fsck fixes what is left. Propagate them if disks start failing for real |
+| `kernel/fs/ext2.c:2047` | devices and fifos are listed but can't be opened; add them when a program needs one |
+| `kernel/fs/ext2.c:2067` | walks from the start for every entry, so listing is quadratic; fine for small directories, keep a position in the open file if big ones show up |
+| `kernel/fs/ext2.c:2797` | leaks the half-made fs; only a broken disk gets here |
+| `kernel/fs/ext2.c:1080` | ext4: writing into a preallocated (unwritten) extent zeroes all of it (up to 128 MiB) instead of splitting it |
+| `kernel/fs/ext2.c:1127` | ext4: a block taken for an extent that then fails to insert stays taken; a fsck frees it |
 | `kernel/fs/exfat.c:1001` | exFAT: the allocation bitmap must be one run of clusters (mkfs.exfat and Windows make it so) |
 | `kernel/core/kernel.c:329` | every partition of the other disks is mounted at boot on /media, owned by root; M53c's devices daemon mounts them for the console's user |
-| `kernel/core/syscall.c:1864` | two threads installing system call filters at once may lose one; filter before starting threads |
+| `kernel/core/syscall.c:1919` | two threads installing system call filters at once may lose one; filter before starting threads |
 | `kernel/fs/fat.c:389` | no times for stat |
 | `kernel/fs/fat.c:576` | "." and ".." in subdirectories are not followed (they would need the parent's entry, not just its cluster); paths from the VFS don't need them yet |
 | `kernel/fs/fat.c:796` | long entries already written stay behind without their short entry; a reader ignores them and fsck.fat removes them. Only a full or failing disk gets here |
-| `kernel/fs/file.c:342` | devices ignore the access mode (a read-only /dev/null can be written) |
-| `kernel/fs/file.c:397` | stops at a NUL byte in the data; fine for text |
-| `kernel/fs/epoll.c:41` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
-| `kernel/net/net.c:325` | a port in TIME_WAIT is reused for IPv4 only |
+| `kernel/fs/file.c:391` | devices ignore the access mode (a read-only /dev/null can be written) |
+| `kernel/fs/file.c:446` | stops at a NUL byte in the data; fine for text |
+| `kernel/fs/epoll.c:46` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
+| `kernel/net/net.c:326` | a port in TIME_WAIT is reused for IPv4 only |
 | `kernel/net/nat.h:10` | NAT has no fragments and passes no ICMP errors on |
 | `kernel/mm/swap.c:44` | what is in the compressed pool stays until somebody wants it, so once it is full new pages go to the disk though older ones lie idle |
 | `kernel/core/kcov.c:11` | coverage of one thread at a time |
 | `kernel/fs/pcache.c:26` | one lock for every file's page cache (not held while a page is read in), so lookups in different files contend for it; give each vnode a lock if that shows |
-| `kernel/fs/pcache.c:180` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
+| `kernel/fs/pcache.c:194` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
 | `kernel/fs/procfs.c:197` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
 | `kernel/fs/procfs.c:337` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
 | `kernel/fs/rlock.c:25` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
 | `kernel/fs/rlock.c:115` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
 | `kernel/fs/sysvshm.c:29` | SysV shm: a fixed table of 128 segments and one lock |
-| `kernel/fs/vfs.c:367` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
-| `kernel/fs/vfs.h:137` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
+| `kernel/fs/vfs.c:463` | a directory we may not search reads as missing (ENOENT, not EACCES); return the error if a program needs it |
+| `kernel/fs/vfs.h:151` | ".." after a symlink goes back past the link's name, not to the target's parent (Linux's "logical" path, as cd does in a shell) |
 
 ### Networking
 
 | Where | Shortcut |
 |---|---|
 | `kernel/net/firewall.c:32` | connections are remembered in a table by hash with no chains: two busy ones in the same place push each other out |
-| `kernel/net/net.c:395` | link state is not watched; a card is assumed plugged in |
+| `kernel/net/net.c:402` | link state is not watched; a card is assumed plugged in |
 | `kernel/net/unix.c:300` | AF_UNIX: no autobind (an abstract name) at listen; bind first |
 | `kernel/net/unix.c:379` | a full backlog refuses at once instead of waiting for room |
 
@@ -2150,20 +2235,19 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vinstall.c:515` | hard links become separate files |
 | `user/crashd.c:14` | one crash at a time: two at once may mix their frames |
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
-| `user/mlibc/sysdeps.cpp:258` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
-| `user/mlibc/sysdeps.cpp:230` | AT_SYMLINK_NOFOLLOW is ignored by fchmodat too (a symlink's target changes mode) |
-| `user/mlibc/sysdeps.cpp:286` | the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow |
-| `user/mlibc/sysdeps.cpp:730` | AT_EACCESS is ignored (the real ids are checked) |
-| `user/mlibc/sysdeps.cpp:771` | AT_SYMLINK_FOLLOW is ignored: a hard link to a symlink links the symlink |
-| `user/mlibc/sysdeps.cpp:838` | no resource accounting; wait4 callers get the struct unchanged |
-| `user/mlibc/sysdeps.cpp:871` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
+| `user/mlibc/sysdeps.cpp:781` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
+| `user/mlibc/sysdeps.cpp:296` | the block cache writes back, and the kernel can only flush all of it; per-file sync if that's slow |
+| `user/mlibc/sysdeps.cpp:740` | AT_EACCESS is ignored (the real ids are checked) |
+| `user/mlibc/sysdeps.cpp:992` | AT_SYMLINK_FOLLOW is ignored: a hard link to a symlink links the symlink |
+| `user/mlibc/sysdeps.cpp:848` | no resource accounting; wait4 callers get the struct unchanged |
+| `user/mlibc/sysdeps.cpp:881` | sigpending reports no signal pending (the kernel has no call for it); add a SYS_SIGPENDING when a program depends on the answer |
 | `user/mlibc/sysdeps.cpp:186` | the *at calls use the path a directory was opened by (SYS_FDPATH): one renamed while open leaves the old path; real kernel *at calls if a program depends on that |
-| `user/mlibc/sysdeps.cpp:895` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
-| `user/mlibc/sysdeps.cpp:923` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
+| `user/mlibc/sysdeps.cpp:905` | getloadavg reads 0 (the kernel keeps no load average); cmake and `make -l` only pace jobs with it |
+| `user/mlibc/sysdeps.cpp:933` | sigaltstack is remembered and reported, but handlers run on the normal stack (M30c makes the kernel switch to it) |
 | `kernel/arch/x86_64/percpu.c:37` | M46a: no KPTI, retpolines, IBRS or STIBP; the kernel trusts that whoever shares the cpu is the machine's owner |
 | `user/pdf.h:3` | M43: printed text is ASCII in Courier (other characters print as `?`) and pictures go uncompressed |
 | `kernel/fs/inotify.c:17` | inotify: no IN_DELETE_SELF, IN_MOVE_SELF or IN_UNMOUNT; truncates and writes through a mapping are not reported; a watch follows its path, not the file |
-| `kernel/core/syscall.c:62` | M38b: absolute symlinks and directories opened before `pivot_root` lead out of the new root |
+| `kernel/core/syscall.c:64` | M38b: absolute symlinks and directories opened before `pivot_root` lead out of the new root |
 | `user/vsvc.c:553` | M53b: a service file edited in place keeps its old settings until vsvc restarts |
 | `user/backup.c:8` | M53d: restore is a command, not the file manager's; no setup window for the disk and the timer |
 | `tools/velapp:9` | M54a: no `ports/` template, and the store does not install bundles |
@@ -2196,7 +2280,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:974` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
 | `user/passwd.c:5` | passwd takes no lock on `/etc/shadow` and `/etc/passwd`: two runs at once can lose one change. Add a lock file if several users change passwords at once |
 | `user/wm.c:50` | M37e: the pointer stays at 100 %, and SDL programs draw at 100 % in a window of the same size. Scale them when someone uses 200 % daily |
-| `kernel/fs/file.c:360` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
+| `kernel/fs/file.c:409` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
 | `user/files.c:7` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept only until the folder changes. A cache in ~/.cache and a background queue when folders of photos get big |
@@ -2208,7 +2292,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:67` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:15` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:2007` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `user/test.c:2008` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1716` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:301` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
@@ -2217,7 +2301,6 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `aarch64.mk:8` | the desktop, a shell and the tools; the other ports' recipes still say x86_64 |
 | `boot/vboot.c:14` | any error reading or writing the ESP is ignored: Limine starts regardless, so a bug here cannot stop the machine booting. |
 | `kernel/arch/aarch64/arch/cpu.h:52` | no PAN, so a stray kernel pointer into user memory is not caught as SMAP does; set PSTATE.PAN outside these two on cpus that have it (ARMv8.1) |
 | `kernel/arch/aarch64/arch/pte.h:14` | a writable page counts as written, so msync writes more than it must |
@@ -2231,30 +2314,30 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/arch/aarch64/rtc.c:5` | the firmware's clock is taken as UTC, and there is none without UEFI |
 | `kernel/arch/aarch64/smp.c:78` | an ordinary interrupt, so a cpu stuck with them off goes on; the GIC's pseudo-NMIs reach those too |
 | `kernel/arch/aarch64/smp.c:109` | device interrupts stay on the first cpu (irq.c) |
-| `kernel/arch/x86_64/kvm.c:731` | a page that isn't there loses it |
-| `kernel/arch/x86_64/kvm.c:941` | NMIs aren't held back until its IRET; when a guest gets many |
-| `kernel/arch/x86_64/kvm.c:1011` | pages a fork made copy-on-write part from the guest's; when a VM's program forks |
-| `kernel/arch/x86_64/kvm.c:1297` | also the other slots; only this one's entries when a guest's devices move their memory often |
+| `kernel/arch/x86_64/kvm.c:736` | a page that isn't there loses it |
+| `kernel/arch/x86_64/kvm.c:946` | NMIs aren't held back until its IRET; when a guest gets many |
+| `kernel/arch/x86_64/kvm.c:1015` | pages a fork made copy-on-write part from the guest's; when a VM's program forks |
+| `kernel/arch/x86_64/kvm.c:1301` | also the other slots; only this one's entries when a guest's devices move their memory often |
 | `kernel/core/kprintf.c:199` | a counted loop, about a second per 300 million turns on a 3 GHz cpu; the timer is off in a panic |
-| `kernel/core/process.c:326` | linux.c knows x86_64's system call numbers only |
-| `kernel/core/process.c:1225` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
-| `kernel/core/process.c:1269` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
-| `kernel/core/process.c:1942` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
-| `kernel/core/process.c:2285` | whole register sets only (Linux copies part of one) |
-| `kernel/core/process.c:2342` | no debug registers, so no hardware watchpoints |
-| `kernel/core/process.c:2483` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
-| `kernel/core/syscall.c:1220` | AF_UNIX sockets take and ignore options |
+| `kernel/core/process.c:328` | linux.c knows x86_64's system call numbers only |
+| `kernel/core/process.c:1248` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
+| `kernel/core/process.c:1292` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
+| `kernel/core/process.c:1998` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
+| `kernel/core/process.c:2341` | whole register sets only (Linux copies part of one) |
+| `kernel/core/process.c:2398` | no debug registers, so no hardware watchpoints |
+| `kernel/core/process.c:2540` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
+| `kernel/core/syscall.c:1276` | AF_UNIX sockets take and ignore options |
 | `kernel/drivers/mirror.c:175` | one after the other, so a write takes as long as both; at the same time when that is too slow |
-| `kernel/drivers/mirror.c:248` | one unreadable sector ends the copy; skip it when a disk like that has to be saved |
-| `kernel/fs/epoll.c:253` | no epoll inside epoll |
-| `kernel/fs/epoll.c:392` | a full counter never blocks the writer |
+| `kernel/drivers/mirror.c:260` | one unreadable sector ends the copy; skip it when a disk like that has to be saved |
+| `kernel/fs/epoll.c:293` | no epoll inside epoll |
+| `kernel/fs/epoll.c:439` | a full counter never blocks the writer |
 | `kernel/fs/pcache.h:26` | a file renamed since shows its old path; names in the filesystem if that misleads someone |
-| `kernel/fs/vfs.c:106` | for the moment until a busy one is back in the table, paths under it lead to the directory it covers |
-| `kernel/fs/vfs.c:125` | m.path stays allocated: a mount made at boot has a constant there |
+| `kernel/fs/vfs.c:109` | for the moment until a busy one is back in the table, paths under it lead to the directory it covers |
+| `kernel/fs/vfs.c:135` | m.path stays allocated: a mount made at boot has a constant there |
 | `kernel/lib/aes.c:207` | aarch64's AES instructions are not used yet |
-| `kernel/mm/uspace.c:18` | the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow |
-| `kernel/mm/uspace.c:654` | future areas are not counted against the limit; when users share a machine that swaps |
-| `kernel/net/net.c:118` | IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot) |
+| `kernel/mm/uspace.c:20` | the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow |
+| `kernel/mm/uspace.c:706` | future areas are not counted against the limit; when users share a machine that swaps |
+| `kernel/net/net.c:119` | IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot) |
 | `ports/netsurf/velos.patch:241` | all of the text or nothing; part of it, if the address bar ever selects one |
 | `ports/netsurf/velos.patch:513` | more windows open, but get no tab until others close |
 | `ports/qt/velos/velos.cpp:83` | the roles are in English; a catalogue in the Qt programs when one of ours is written with Qt |
@@ -2275,12 +2358,11 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/linux.c:1212` | the box around everything added; holes are not kept |
 | `user/linux.c:1294` | a subsurface's changes show at once, not with its parent's next commit |
 | `user/linux.c:1537` | an open popup changes its size, not its place |
-| `user/mlibc/sysdeps.cpp:882` | checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it |
-| `user/mlibc/sysdeps.cpp:968` | madvise is only a hint and DONTNEED/FREE do not give the pages back |
-| `user/mlibc/sysdeps.cpp:982` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
-| `user/mlibc/sysdeps.cpp:990` | only time is counted, all of it as user time; count the kernel's apart when a profile needs it |
-| `user/mlibc/sysdeps.cpp:1022` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
-| `user/mlibc/sysdeps.cpp:1123` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
+| `user/mlibc/sysdeps.cpp:892` | checked and dropped, the kernel keeps one name per process; give SYS_THREAD a name when a debugger wants it |
+| `user/mlibc/sysdeps.cpp:978` | madvise is only a hint and DONTNEED/FREE do not give the pages back |
+| `user/mlibc/sysdeps.cpp:1000` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
+| `user/mlibc/sysdeps.cpp:1032` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
+| `user/mlibc/sysdeps.cpp:1133` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
 | `user/netconf.c:4` | no way to ask which cards there are (cat /proc/net/status), and the setting is lost at reboot. |
 | `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
 | `user/pdf.h:85` | at most 512 pages |
@@ -2293,7 +2375,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:6511` | 8 bytes sent at once come at once |
+| `user/test.c:7202` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2324,14 +2406,43 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:2010` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2156` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 | `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
-| `kernel/core/process.c:2147` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
+| `kernel/core/process.c:2203` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
 | `kernel/fs/procfs.c:101` | a thread's directory is its process's; when ps should list threads, give it the thread's own state and time |
 | `kernel/core/coredump.c:62` | only its registers, and the process's other threads run on meanwhile; stop them first and write a note for each when a crash is hard to understand without them |
 | `kernel/fs/procfs.c:262` | page faults, times of children, the start time and the memory's size are 0; count them when a program asks |
 | `ports/swift/include/ifaddrs.h:4` | no list of addresses, so Foundation's Host has none; write it when the kernel answers SIOCGIFCONF |
 | `user/mlibc/thread.cpp:72` | a thread knows only its own name (another's: ENOENT), and the kernel none; keep it in the kernel when a tool shows threads |
-| `kernel/arch/x86_64/kvm.c:337` | no PSE-36 |
 | `user/swift/VelUI/Sources/VelUI/VelUI.swift:69` | kept until the window closes, also those of widgets and timers that are gone; tie them to theirs for a window that makes widgets all day |
+| `kernel/core/sched.c:234` | each cpu weighs what waits there; busy threads still move between cpus by steal |
+| `kernel/drivers/virtio_gpu3d.c:19` | no fences and no blob resources, upgrade when a program is held up by the round trips |
+| `kernel/drivers/virtio_gpu3d.c:20` | the pictures go through the program's memory to wm (user/wm.c composes on the cpu), upgrade with a compositor on the GPU |
+| `kernel/fs/overlay.c:15` | held while a file is copied up |
+| `kernel/fs/overlay.c:82` | a file copied up gets another number, as Linux's overlayfs did at first |
+| `kernel/fs/overlay.c:239` | extended attributes stay below; copy them when an image comes with some |
+| `kernel/net/socket.c:309` | its 127.0.0.1 is its address too, so other containers reach what listens there |
+| `user/mlibc/sysdeps.cpp:230` | a link has no mode, owner or times that can be set |
+| `user/vrun.c:20` | no logins at registries, no "exec" into a running container |
+| `user/vrun.c:856` | names would be the image's /etc/passwd's |
+| `aarch64.mk:8` | not all of them: no compiler, perl, databases or media programs yet; when somebody misses one there |
+| `kernel/core/linux.c:826` | who sent it isn't kept |
+| `kernel/core/linux.c:865` | no P_PIDFD, and no waiting for stops alone |
+| `kernel/core/linux.c:969` | everything is said to be in memory; it is advice, and what is in the page cache is nobody's business |
+| `kernel/fs/epoll.c:19` | more data for a pipe that was never read since the last event is no new event, as it is on Linux |
+| `kernel/fs/fuse.c:14` | so an error of the last flush is lost, and one of open comes from the first read or write |
+| `kernel/fs/fuse.c:419` | no devices, sockets and pipes there |
+| `ports/llvm/recipe:31` | for aarch64 (M44) only the C++ libraries, no compiler there yet; when the system is to build itself on it |
+| `user/dockervm.c:8` | containers' file changes from VEL OS's side cause no inotify events in them, and chown in a shared folder does nothing |
+| `user/dockervm.c:441` | locks hold between the containers (Linux keeps those itself), not against VEL OS's programs |
+| `user/dockervm.c:792` | published on IPv6 addresses only stays closed |
+| `user/nfsd.c:7` | no locks between machines (NLM; mount with nolock), one request at a time in each folder, no NFS 4 |
+| `user/nfsd.c:194` | all of them; an index by directory if renames get slow with many files |
+| `user/nfsd.c:644` | no pipes, sockets and devices from a client |
+| `user/smbd.c:7` | no encryption (SMB 3) and no caching by clients (oplocks, leases); share modes, change notices, alternate streams and ACLs are not there; names match regardless of case in ASCII only |
+| `user/smbd.c:1006` | without the length it should be |
+| `user/sshfs.c:7` | a lost connection is not made again; unmount and mount to do so |
+| `user/vstore.c:12` | all names and sizes are in memory (about 200 bytes a file and 100 a MiB); what a program has written is on two machines when it closes the file or calls fsync, and others see it when they open it 0.1 s later; no locks between machines, no S3 access |
+| `user/vstore.c:2151` | this machine's disk, as if all were like it |
+| `kernel/arch/x86_64/kvm.c:342` | no PSE-36 |
 
 ## 11. Suggested additions
 
@@ -2481,8 +2592,8 @@ where they are done. The roadmap now has a status column.
   - *A cluster that shares CPU and disks:* M53a, M55d or mutual TLS, M57a (nodes and jobs), reproducible
     builds, then M57b (`make repo` spread over machines: whole ports on different nodes, distcc or
     icecream inside the big ones, a cache by hash). RAM is not shared: jobs go to the memory. Storage:
-    M51c, M45c, M58a (FUSE, Go through M50a), then M58b (replicated files: port SeaweedFS or write a
-    small store with Raft).
+    M51c, M45c, M58a (FUSE, Go through M50a), then M58b (replicated files: a small store
+    of our own with Raft).
   - *Disks:* M59a (writing GPT, partitions as devices, mkfs and resize tools, a Disk utility app), M59b
     (TRIM for SSDs; on hard disks an allocator that avoids fragmentation, defragmentation only if needed).
   - *Docker:* M60b first (a small Linux VM on M52b, as Docker Desktop does on macOS and Windows), M60a for

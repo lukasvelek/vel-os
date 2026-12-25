@@ -12,9 +12,13 @@
 // epoll and eventfd (M30b). lwIP's sockets tell which of them has an event (epoll_socket_event), so an epoll_wait looks
 // only at those, however many idle connections it has (M51b); everything else it holds (pipes, ptys, AF_UNIX) it asks each
 // time, as poll(2) does. As on Linux an entry goes when the last descriptor of its file is closed: it holds no reference.
-// EPOLLONESHOT works; EPOLLET is accepted and ignored (level-triggered), which a program that drains each fd it is told
-// about does not notice.
+//
+// EPOLLET (Go, tokio and libuv need it: they never look away from a socket that can be written to). lwIP's events are edges
+// already. The other files are asked, so an entry remembers what it has `told` and says nothing of it again until the program
+// has used the file that way (epoll_used) or it was not ready in between.
+// shortcut: more data for a pipe that was never read since the last event is no new event, as it is on Linux
 #define ONESHOT (1u << 30) // an entry with no more than this has had its event, until EPOLL_CTL_MOD
+#define EDGE    (1u << 31) // EPOLLET
 #define SOCKET_LISTS 4096
 
 struct entry {
@@ -23,6 +27,7 @@ struct entry {
     struct file *file;
     uint32_t events;
     uint64_t data;
+    int16_t told;           // EDGE, and no socket of lwIP's
     bool queued;            // in ep's queue
     struct entry *next, **at;             // in ep->others or the socket's list
     struct entry *file_next, **file_at;   // the file's entries
@@ -41,6 +46,7 @@ struct epoll {
 // shortcut: one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it
 static spinlock_t lock = SPINLOCK_INIT;
 static struct entry *by_socket[SOCKET_LISTS];
+static uint32_t edges; // entries with `told`: without any, epoll_used has nothing to do
 
 static void enqueue(struct entry *e)
 {
@@ -87,6 +93,7 @@ static void unlink_entry(struct entry *e) // the caller frees it, without the lo
     if (e->file_next != NULL)
         e->file_next->file_at = e->file_at;
     e->ep->nothers -= e->sock < 0;
+    edges -= e->sock < 0 && (e->events & EDGE);
     e->ep->by_fd[e->fd] = NULL;
 }
 
@@ -138,7 +145,7 @@ static uint32_t take_sockets(struct epoll *ep, struct sys_epoll_event *out, uint
                 e->events = ONESHOT;
         }
         count++;
-        if (e->events != ONESHOT)
+        if (out == NULL || (e->events != ONESHOT && !(e->events & EDGE)))
             enqueue(e);
     }
     spin_unlock_irqrestore(&lock, flags);
@@ -188,6 +195,17 @@ static uint32_t take_others(struct epoll *ep, struct sys_epoll_event *out, uint3
     for (uint32_t i = 0; i < s.n && count < max; i++)
     {
         int16_t got = ask(&s.e[i]);
+        if (s.e[i].events & EDGE)
+        {
+            uint64_t flags = spin_lock_irqsave(&lock);
+            struct entry *e = ep->by_fd[s.e[i].fd];
+            bool ours = e != NULL && e->file == s.e[i].file, fresh = ours && (got & ~e->told);
+            if (ours && (out != NULL || !fresh))
+                e->told = got;
+            spin_unlock_irqrestore(&lock, flags);
+            if (!fresh)
+                continue;
+        }
         if (got == 0)
             continue;
         if ((s.e[i].events & ONESHOT) && out != NULL) // one thread gets it, once
@@ -196,7 +214,10 @@ static uint32_t take_others(struct epoll *ep, struct sys_epoll_event *out, uint3
             struct entry *e = ep->by_fd[s.e[i].fd];
             bool ours = e != NULL && e->file == s.e[i].file && e->events == s.e[i].events && e->data == s.e[i].data;
             if (ours)
+            {
+                edges -= !!(e->events & EDGE);
                 e->events = ONESHOT;
+            }
             spin_unlock_irqrestore(&lock, flags);
             if (!ours)
                 continue;
@@ -242,6 +263,25 @@ struct file *epoll_new(void)
     return f;
 }
 
+static const struct file_ops eventfd_ops;
+
+bool epoll_edges(void) { return __atomic_load_n(&edges, __ATOMIC_ACQUIRE) != 0; }
+
+void epoll_used(struct file *f, int16_t how)
+{
+    if (f->ops == &eventfd_ops)
+        how = SYS_POLLIN | SYS_POLLOUT; // one file for both sides: a write is news to who reads
+    uint64_t flags = spin_lock_irqsave(&lock);
+    for (struct entry *e = f->watchers; e != NULL; e = e->file_next)
+        if (e->told & how)
+        {
+            e->told &= ~how;
+            if (e->ep->waiters > 0)
+                poll_notify_key(e->ep);
+        }
+    spin_unlock_irqrestore(&lock, flags);
+}
+
 static bool is_epoll(struct file *f)
 {
     return f->ops == &epoll_ops;
@@ -251,6 +291,8 @@ int64_t epoll_control(struct file *epf, int op, int fd, struct file *target, uin
 {
     if (!is_epoll(epf) || target == epf || is_epoll(target))
         return -EINVAL; // shortcut: no epoll inside epoll
+    if (op == SYS_EPOLL_ADD && target->ops->poll == NULL)
+        return -EPERM; // as on Linux: a file of a disk is always ready, and Go asks this way whether it is one
     struct epoll *ep = epf->priv;
     int64_t result = 0;
     struct entry *spare = NULL, *drop = NULL, **grown = NULL;
@@ -291,13 +333,18 @@ int64_t epoll_control(struct file *epf, int op, int fd, struct file *target, uin
             spare = NULL;
             ep->by_fd[fd] = e;
             ep->nothers += e->sock < 0;
+            edges += e->sock < 0 && (events & EDGE);
             insert(e, e->sock < 0 ? &ep->others : &by_socket[e->sock % SOCKET_LISTS]);
         }
     }
     else if (e == NULL || e->file != target)
         result = -ENOENT;
     else if (op == SYS_EPOLL_MOD)
+    {
+        edges += e->sock < 0 ? (int)!!(events & EDGE) - (int)!!(e->events & EDGE) : 0;
         e->events = events, e->data = data;
+        e->told = 0;
+    }
     else // SYS_EPOLL_DEL
         unlink_entry(e), drop = e;
     bool tell = result == 0 && op != SYS_EPOLL_DEL;

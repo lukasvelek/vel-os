@@ -6,6 +6,8 @@
 #include "arch/percpu.h"
 #include "arch/switch.h"
 #include "arch/smp.h"
+#include "core/group.h"
+#include "core/process.h"
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/kprintf.h"
@@ -38,6 +40,7 @@ struct thread {
     struct thread *wait_next;
     struct thread_segs segs; // a 32-bit program's, as of when the thread was switched out
     uint64_t fs_base;       // user TLS pointer (FS base msr), switched with the thread
+    uint64_t wait_key;      // what it waits for in a queue that several things share: wake_key
     uint64_t wake_at;       // in wait_on_until: the timer_ns() it is woken at
     struct thread *timed_next; // in the list of threads in wait_on_until
     int errno_value;        // thread_errno()
@@ -227,13 +230,34 @@ static void enqueue(struct runq *rq, struct thread *t)
 
 // The first waiting thread of another user than the one that ran last, if there is one (M55a): users take turns, and
 // so do each user's threads, so one user's 16 compilers leave the other's desktop half the cpu.
+// M60a: with resource groups about, of the group that had least cpu time for its weight, and only then of another user. The
+// kernel's own threads go first. shortcut: each cpu weighs what waits there; busy threads still move between cpus by steal
+static struct thread *lightest(struct runq *rq, struct thread **before)
+{
+    struct thread *best = NULL;
+    uint64_t least = 0;
+    for (struct thread *t = rq->head, *b = NULL; t != NULL; b = t, t = t->next)
+    {
+        uint64_t v = t->process != NULL ? group_vtime(t->process->group) : 0;
+        if (best == NULL || v < least || (best->process != NULL && t->process != NULL && t->process->group == best->process->group
+                                          && best->uid == rq->last_uid && t->uid != rq->last_uid))
+            best = t, least = v, *before = b;
+        if (t->process == NULL)
+            break;
+    }
+    return best;
+}
+
 // shortcut: equal shares per cpu, and three busy users only take turns about evenly; add weights and run times when
 // someone needs a guaranteed share
 static struct thread *dequeue(struct runq *rq)
 {
     struct thread *t = rq->head, *before = NULL;
-    while (t != NULL && t->uid == rq->last_uid)
-        before = t, t = t->next;
+    if (groups_exist())
+        t = lightest(rq, &before);
+    else
+        while (t != NULL && t->uid == rq->last_uid)
+            before = t, t = t->next;
     if (t == NULL)
         t = rq->head, before = NULL;
     if (t != NULL) {
@@ -643,6 +667,18 @@ static void unblock(struct thread *t)
     make_runnable(t, t->cpu);
 }
 
+void wake_key(struct waitq *wq, uint64_t key)
+{
+    uint64_t flags = spin_lock_irqsave(&waitq_lock);
+    for (struct thread *t = wq->head, *next; t != NULL; t = next)
+    {
+        next = t->wait_next;
+        if (t->wait_key == key)
+            unblock(t);
+    }
+    spin_unlock_irqrestore(&waitq_lock, flags);
+}
+
 void thread_wake(struct thread *t)
 {
     uint64_t flags = spin_lock_irqsave(&waitq_lock);
@@ -675,6 +711,12 @@ void wait_on_until(struct waitq *wq, spinlock_t *lock, uint64_t deadline)
         link = &(*link)->timed_next;
     *link = t->timed_next;
     spin_unlock(&waitq_lock);
+}
+
+void wait_on_key(struct waitq *wq, spinlock_t *lock, uint64_t deadline, uint64_t key)
+{
+    cpu_current()->wait_key = key;
+    wait_on_until(wq, lock, deadline);
 }
 
 void sched_wake_expired(uint64_t now)

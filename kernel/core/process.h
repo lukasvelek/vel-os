@@ -48,6 +48,7 @@ struct process {
     int report;                 // a stop (W_STOPCODE) or continue (W_CONTINUED) not yet seen by waitpid, or 0
     struct waitq continued;     // its threads sleep here while it is stopped
     // written by any cpu with __atomic:
+    bool signalfds;             // it has made a signalfd (M50a): a blocked signal is news to poll
     uint64_t pending;           // bit n: signal n was sent to the process and no thread took it yet
     // shortcut: only touched by the process's threads, which don't lock them against each other
     // (actions, cwd, cred); give them a lock when programs share fds across threads heavily
@@ -75,6 +76,7 @@ struct process {
     bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
     bool root_rdonly;           // nothing under root may be changed
     struct pathrules *paths;    // M54c: the directories closed to it, or NULL
+    struct group *group;        // M60a: its resource group (a reference), or NULL; changed by its own only thread
     char root[VFS_PATH_MAX];    // "" or the canonical directory that is "/" for it; cwd is inside it, written without it
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
@@ -187,6 +189,8 @@ const struct cred *current_cred(void);
 
 // True if the current process has a signal to act on (end it or run a handler):
 // blocking calls then return -EINTR.
+uint64_t process_pending(void); // bit n: signal n waits for the calling thread, blocked or not
+bool process_dying(void); // the current thread is about to end, by a signal or another thread's exit
 bool signal_pending(void);
 // Acts on pending signals before returning to user mode (f): exits if one is fatal, or
 // changes f to run its handler.

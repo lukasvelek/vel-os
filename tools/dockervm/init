@@ -1,0 +1,83 @@
+#!/bin/sh
+# The first program in the Linux of dockervm (M60b, user/dockervm.c): mounts, the shared folders, dockerd. Commands come over the
+# console: "stop". /dev/vda is this system, read-only; /dev/vdb the user's images and volumes.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+if [ "$1" != 2 ]; then
+	# changes to the system are kept in memory only
+	mount -t proc proc /proc
+	mount -t tmpfs tmpfs /run
+	mkdir /run/up /run/work /run/root
+	mount -t overlay -o lowerdir=/,upperdir=/run/up,workdir=/run/work overlay /run/root
+	umount /proc
+	cd /run/root
+	mkdir -p old
+	mount -t devtmpfs dev dev 2> /dev/null
+	pivot_root . old
+	exec chroot . /init 2
+fi
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mkdir -p /dev/pts /dev/shm /var/lib/docker
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+chmod 1777 /tmp
+mount -t devpts devpts /dev/pts
+mount -t tmpfs shm /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+for m in overlay br_netfilter 9p 9pnet_fd bridge iptable_nat iptable_raw ip6table_nat xt_MASQUERADE veth; do modprobe -q $m 2> /dev/null; done
+echo 1 > /proc/sys/net/ipv4/ip_forward
+rm -f /etc/resolv.conf
+echo nameserver 10.0.2.3 > /etc/resolv.conf
+hostname docker
+ip link set lo up
+i=0 # Linux may still be looking for its devices on a slow machine
+until [ -e /sys/class/net/eth0 ] && [ -e /dev/vdb ] || [ $i -ge 600 ]; do sleep 0.1; i=$((i + 1)); done
+# QEMU's network is always the same
+ip addr add 10.0.2.15/24 dev eth0
+ip link set eth0 up
+ip route add default via 10.0.2.2
+
+if ! mount -t ext4 /dev/vdb /var/lib/docker 2> /dev/null; then
+	# new: nothing but zeros at its start. Anything else is somebody's data that doesn't mount, and stays as it is
+	if [ "$(head -c 1048576 /dev/vdb | tr -d '\0' | wc -c)" -eq 0 ]; then
+		mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1 /dev/vdb && mount -t ext4 /dev/vdb /var/lib/docker
+	else
+		fsck.ext4 -p /dev/vdb && mount -t ext4 /dev/vdb /var/lib/docker
+	fi || echo "dockervm: the disk for images and volumes can't be mounted"
+fi
+
+# containers reach neither Docker's API nor the folders' servers, only what is mounted into them
+iptables -I INPUT -p tcp --dport 2375 ! -i eth0 -j DROP
+iptables -t raw -I PREROUTING ! -i eth0 -d 10.0.2.100 -j DROP
+
+port=564
+for word in $(cat /proc/cmdline); do
+	case $word in vel.share=*)
+		dir=${word#vel.share=}
+		mkdir -p "$dir"
+		mount -t 9p -o trans=tcp,port=$port,version=9p2000.L,msize=131072,cache=none,access=any 10.0.2.100 "$dir" || echo "dockervm: $dir is not shared"
+		port=$((port + 1)) ;;
+	esac
+done
+
+echo "dockervm: up after $(cut -d' ' -f1 /proc/uptime) s"
+# containerd first: dockerd would give it 15 seconds to start, which a slow machine needs more of. Its files are where dockerd has them
+printf 'version = 2\ndisabled_plugins = ["io.containerd.grpc.v1.cri"]\n' > /run/containerd.toml
+containerd -c /run/containerd.toml -l warn -a /run/containerd.sock --root /var/lib/docker/containerd/daemon --state /run/docker/containerd/daemon &
+containerd=$!
+until [ -S /run/containerd.sock ] || [ ! -e /proc/$containerd ]; do sleep 0.1; done
+dockerd --containerd /run/containerd.sock -H tcp://10.0.2.15:2375 --tls=false --host-gateway-ip=10.0.2.2 --userland-proxy-path=/usr/bin/vel-proxy --log-level=warn &
+docker=$!
+(while [ -e /proc/$docker ]; do sleep 1; done; echo "dockervm: Docker's daemon ended"; sync; echo b > /proc/sysrq-trigger) &
+watch=$!
+while read -r command; do
+	[ "$command" = stop ] && break
+done
+kill $watch $docker
+wait $docker
+kill $containerd
+wait $containerd
+umount -a -t 9p 2> /dev/null
+umount /var/lib/docker || mount -o remount,ro /var/lib/docker
+sync
+echo b > /proc/sysrq-trigger # QEMU's -no-reboot ends there
