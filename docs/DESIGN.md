@@ -2151,8 +2151,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/process.c:2702` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
 | `kernel/core/process.c:2720` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
 | `kernel/core/process.h:53` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
-| `kernel/core/sched.c:129` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
-| `kernel/core/sched.c:134` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
+| `kernel/core/sched.c:130` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
+| `kernel/core/sched.c:135` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
 | `kernel/core/spinlock.c:14` | LOCK_ANY locks taken in both orders (ABBA) aren't caught; give subsystem locks levels of their own when that bites |
 | `kernel/core/syscall.c:1014` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
 | `kernel/core/syscall.c:1111` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
@@ -2349,7 +2349,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/ime.c:7` | M39b: the pinyin table is a small hand-written one of common syllables and words, nine candidates with no paging, not clickable; a full open table (libpinyin's, Unihan's readings) when someone types Chinese daily |
 | `user/vui/vui.c:3205` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
 | `kernel/drivers/virtio_gpu.c:21` | only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory); a bigger one needs a new framebuffer and a console that can move |
-| `user/wm.c:983` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
+| `user/wm.c:984` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
 | `user/passwd.c:5` | passwd takes no lock on `/etc/shadow` and `/etc/passwd`: two runs at once can lose one change. Add a lock file if several users change passwords at once |
 | `user/wm.c:51` | M37e: the pointer stays at 100 %, and SDL programs draw at 100 % in a window of the same size. Scale them when someone uses 200 % daily |
 | `kernel/fs/file.c:409` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
@@ -2364,7 +2364,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:103` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:16` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:2165` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `user/test.c:2197` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1680` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:301` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
@@ -2442,7 +2442,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7555` | 8 bytes sent at once come at once |
+| `user/test.c:7624` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2469,9 +2469,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `tools/base.sh:4` | a new service file in `/etc/vsvc` reaches new installations only; when a release needs one, vpkg must add files there that were never there before |
 | `user/vpkg.c:501` | the free space a package needs is counted as if none of the files it replaces made room |
 | `user/vupdate.c:25` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
-| `user/wm.c:371` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
-| `user/wm.c:2059` | nearest neighbour; the whole picture is decoded again only when the path changes |
-| `user/wm.c:2201` | a second screenshot in the same second replaces the first, and nothing says it was taken |
+| `user/wm.c:372` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
+| `user/wm.c:2075` | nearest neighbour; the whole picture is decoded again only when the path changes |
+| `user/wm.c:2217` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 | `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
 | `kernel/core/process.c:2203` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
 | `kernel/fs/procfs.c:101` | a thread's directory is its process's; when ps should list threads, give it the thread's own state and time |

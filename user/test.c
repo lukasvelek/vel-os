@@ -1010,11 +1010,30 @@ static int wm_two_client(void)
 
 static bool dnd_wait(const struct wm_window *w, int type, int ms, struct wm_event *out);
 
-// test --wm-kill, run by wm (M37b): as the panel, it starts a program with a window (--wm-victim) and force quits it
-// (WM_REQ_KILL): the window goes away
+// the id of the window that opens next, -1 if none does; and whether window id goes away
+static int opened_window(const struct wm_window *me)
+{
+    struct wm_event e;
+    for (int i = 0; i < 50; i++)
+        if (dnd_wait(me, WM_WINDOW, 200, &e) && e.b != 0)
+            return e.a;
+    return -1;
+}
+
+static bool window_goes(const struct wm_window *me, int id)
+{
+    struct wm_event e;
+    for (int i = 0; i < 25; i++)
+        if (dnd_wait(me, WM_WINDOW, 200, &e) && e.a == id && e.b == 0)
+            return true;
+    return false;
+}
+
+// test --wm-kill, run by wm (M37b): as the panel, it force quits (WM_REQ_KILL) a program wm started (--wm-victim) and one
+// that opened its window itself, as a program started in the terminal does. Its own second window must not end it
 static int wm_kill_client(void)
 {
-    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, own;
     size_t size;
     uint32_t *px = wm_pixels(&size);
     if (px == NULL || wm_panel() < 0)
@@ -1022,19 +1041,32 @@ static int wm_kill_client(void)
     memset(px, 0, 64 * 20 * 4);
     wm_present(64, 20);
     wm_spawn("/bin/test --wm-victim");
-    struct wm_event e;
-    int id = -1;
-    for (int i = 0; i < 50 && id < 0; i++)
-        if (dnd_wait(&me, WM_WINDOW, 200, &e) && e.b != 0)
-            id = e.a;
-    if (id < 0)
-        return printf("wm-kill: the program's window never came\n"), 1;
-    wm_kill(id);
-    bool gone = false;
-    for (int i = 0; i < 25 && !gone; i++)
-        gone = dnd_wait(&me, WM_WINDOW, 200, &e) && e.a == id && e.b == 0;
-    printf(gone ? "wm-kill: ok\n" : "wm-kill: window %d still open\n", id);
-    return !gone;
+    int id = opened_window(&me);
+    wm_kill((uint32_t)id);
+    if (id < 0 || !window_goes(&me, id))
+        return printf("wm-kill: window %d of a program wm started is still open\n", id), 1;
+    int pid = fork(), status = 0;
+    if (pid == 0)
+    {
+        if (wm_open_window(&own) == 0)
+            wm_window_present_rows(&own, 32, 24, 0, 0);
+        sleep(30); // until force quit
+        _exit(0);
+    }
+    id = opened_window(&me);
+    wm_kill((uint32_t)id);
+    bool gone = id >= 0 && window_goes(&me, id);
+    if (!gone)
+        kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    if (!gone || !WIFSIGNALED(status))
+        return printf("wm-kill: window %d a program opened itself is still open\n", id), 1;
+    if (wm_open_window(&own) < 0 || wm_window_present_rows(&own, 32, 24, 0, 0) < 0 || (id = opened_window(&me)) < 0)
+        return printf("wm-kill: no window of its own\n"), 1;
+    wm_kill((uint32_t)id);
+    usleep(300000);
+    printf("wm-kill: ok\n"); // still here
+    return 0;
 }
 
 // test --wm-menu, run by wm: as the panel, it picks a menu item of a window that was opened with wm_open_window (as
@@ -2405,7 +2437,7 @@ static void test_graphics(void)
         printf("%s", out);
     char *killwm[] = { "/bin/wm", "/bin/test", "--wm-kill", NULL };
     status = run_capture(killwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
+    check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program, also one that opened its window itself, and its window goes (WM_REQ_KILL); never the panel");
     printf("%s", out);
     printf("%s", out);
     char *menuwm[] = { "/bin/wm", "/bin/test", "--wm-menu", NULL };

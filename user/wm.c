@@ -66,6 +66,7 @@ struct anchor { bool set; int parent, x, y, w, h; char side; };
 
 struct client {
     int pid;            // 0: slot free, -1: a window its program opened itself (wm_open_window)
+    int owner;          // the process that opened it itself, 0 if it can't be told
     int events, requests, acks; // our ends of its pipes
     uint32_t *pixels;   // its buffer, which it draws into
     size_t size;
@@ -1072,15 +1073,19 @@ static int send_fd(int s, int fd)
     return sendmsg(s, &msg, 0) == 1 ? 0 : -1;
 }
 
-// M54c: whether the program at the other end of a connection is one whose files are closed. If it can't be told, it is
-static bool confined_peer(int conn)
+// the process at the other end of a connection, 0 if it can't be told
+static int peer_pid(int conn)
 {
     struct ucred who;
     socklen_t len = sizeof(who);
+    return getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &who, &len) < 0 ? 0 : (int)who.pid;
+}
+
+// M54c: whether a process is one whose files are closed. If it can't be told, it is
+static bool confined_process(int pid)
+{
     char path[40], line[160];
-    if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &who, &len) < 0)
-        return true;
-    snprintf(path, sizeof(path), "/proc/%d/status", (int)who.pid);
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
     FILE *f = fopen(path, "re");
     bool confined = true;
     while (f != NULL && fgets(line, sizeof(line), f) != NULL)
@@ -1107,7 +1112,8 @@ static void accept_window(void)
             int fds[4];
             if (open_channel(idx, fds) < 0)
                 break;
-            clients[idx].confined = confined_peer(conn);
+            clients[idx].owner = peer_pid(conn);
+            clients[idx].confined = confined_process(clients[idx].owner);
             bool ok = true;
             for (int i = 0; i < 4; i++)
                 ok = ok && send_fd(conn, fds[i]) == 0;
@@ -1125,6 +1131,17 @@ static bool for_confined(uint32_t type)
 {
     return type == WM_REQ_PRESENT || type == WM_REQ_TITLE || type == WM_REQ_CURSOR || type == WM_REQ_MAXIMIZE || type == WM_REQ_POPUP || type == WM_REQ_POPUP_AT
         || type == WM_REQ_DRAG || type == WM_REQ_NOTIFY || type == WM_REQ_MENU || type == WM_REQ_APP || type == WM_REQ_CARET || type == WM_REQ_CONFINE;
+}
+
+// ends the program of a window, but never the panel or the lock screen, whose dialogs are windows they opened themselves
+static void force_quit(const struct client *c)
+{
+    int pid = c->pid > 0 ? c->pid : c->pid < 0 ? c->owner : 0;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].pid != 0 && (clients[i].panel || clients[i].lock) && (clients[i].pid == pid || clients[i].owner == pid))
+            return;
+    if (pid > 0)
+        kill(pid, SIGKILL);
 }
 
 // WM_REQ_SPAWN: a program named by a line of words
@@ -1420,9 +1437,8 @@ static void read_requests(int idx)
                     minimize_window(r.width);
                 break;
             case WM_REQ_KILL: // M37b: Force quit; wm notices the death as for any program that exits
-                if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && !clients[r.width].panel
-                    && !clients[r.width].lock)
-                    kill(clients[r.width].pid, SIGKILL);
+                if (is_shell(idx) && r.width < MAX_CLIENTS)
+                    force_quit(&clients[r.width]);
                 break;
             case WM_REQ_LOCK:
                 if (idx == panel_idx && !locked)
