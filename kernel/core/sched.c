@@ -116,6 +116,7 @@ struct runq {
     struct thread *zombies;       // exited on this cpu, waiting to be freed
     uint64_t since;               // when the last schedule() here was (timer_ns), 0: none yet
     uint64_t busy_ns, idle_ns;    // before that
+    bool idle;                    // its idle thread runs since then; idle_cpus is cleared before that ends
 };
 static struct runq rqs[MAX_CPUS];
 static spinlock_t waitq_lock = SPINLOCK_INIT_LEVEL(LOCK_WAITQ);
@@ -191,10 +192,9 @@ size_t sched_format_stat(char *buf, size_t size)
     {
         struct runq *rq = &rqs[c];
         uint64_t flags = spin_lock_irqsave(&rq->lock);
-        bool idle = __atomic_load_n(&idle_cpus, __ATOMIC_RELAXED) >> c & 1;
         uint64_t rest = rq->since != 0 && now > rq->since ? now - rq->since : 0; // an idle cpu may sleep for long
-        all[c][0] = rq->busy_ns + (idle ? 0 : rest);
-        all[c][1] = rq->idle_ns + (idle ? rest : 0);
+        all[c][0] = rq->busy_ns + (rq->idle ? 0 : rest);
+        all[c][1] = rq->idle_ns + (rq->idle ? rest : 0);
         spin_unlock_irqrestore(&rq->lock, flags);
         sum[0] += all[c][0], sum[1] += all[c][1];
     }
@@ -511,6 +511,7 @@ static void schedule_locked(void)
     if (next == NULL)
         next = cpu->idle;
     rq->last_uid = next->uid;
+    rq->idle = next == cpu->idle;
     if (next == cpu->idle)
         __atomic_fetch_or(&idle_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
     else

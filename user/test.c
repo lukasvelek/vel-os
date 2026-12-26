@@ -4311,6 +4311,43 @@ static void test_services(void)
     printf("%s", out);
     check(read_file("/proc/meminfo", out, sizeof(out)) > 0 && strncmp(out, "MemTotal: ", 10) == 0
           && strstr(out, "MemFree: ") != NULL && strstr(out, "MemAvailable: ") != NULL, "/proc/meminfo");
+    // the busy time in /proc/stat never falls: not when a cpu that slept is woken, which one process does while another reads
+    int wake[2], st = -1;
+    check(pipe(wake) == 0, "a pipe to wake a cpu with");
+    pid_t sleeper = fork();
+    if (sleeper == 0) {
+        close(wake[1]);
+        while (read(wake[0], out, 1) == 1)
+            ;
+        _exit(0);
+    }
+    close(wake[0]);
+    pid_t waker = fork();
+    if (waker == 0) {
+        struct timespec from, now;
+        for (int i = 0; i < 50; i++) {
+            clock_gettime(CLOCK_MONOTONIC, &from);
+            do // not usleep: its timer would wake the other cpus too
+                clock_gettime(CLOCK_MONOTONIC, &now);
+            while (elapsed_ns(&from, &now) < 30000000);
+            write(wake[1], "", 1);
+        }
+        _exit(0);
+    }
+    close(wake[1]);
+    int statfd = open("/proc/stat", O_RDONLY), fell = 0, reads = 0;
+    for (long last = 0, busy; waitpid(waker, &st, WNOHANG) == 0; last = busy, reads++) {
+        ssize_t len = pread(statfd, out, sizeof(out) - 1, 0);
+        out[len > 0 ? len : 0] = '\0';
+        busy = -1;
+        sscanf(out, "cpu %ld", &busy);
+        fell += busy < last;
+    }
+    close(statfd);
+    waitpid(sleeper, NULL, 0);
+    if (fell > 0)
+        printf("test: it fell %d times in %d reads\n", fell, reads);
+    check(fell == 0 && reads > 100, "/proc/stat's busy time never falls");
     check(read_file("/proc/mounts", out, sizeof(out)) > 0 && strstr(out, " / ext2 rw") != NULL
           && strstr(out, "proc /proc proc rw") != NULL && strstr(out, " /boot vfat rw") != NULL, "/proc/mounts");
     char path[32], pidline[32];
