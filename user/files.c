@@ -1,6 +1,6 @@
 // File manager (M28f): the folder's entries in a list; a double click or Enter opens a folder, anything else in the program
 // its extension is associated with (M32b, /usr/share/associations; edit by default). Up goes to the parent.
-// shortcut: names with spaces cannot be passed on (wm's spawn splits at spaces); no copy or move; delete is the trash (Actions).
+// `files FOLDER` starts there. shortcut: no copy or move; delete is the trash (Actions).
 // M37f: places on the left (home, its usual folders, the trash, the whole disk), and Grid shows the folder as tiles, an
 // image's tile its thumbnail. Thumbnails come from /bin/thumb, a child process under a system call filter, so a bad
 // image only loses its own thumbnail. files --selftest DIR checks the thumbnails and places (make test).
@@ -405,7 +405,7 @@ int main(int argc, char **argv)
     const char *home = getenv("HOME");
     if (test && argc > 2)
         home = argv[2];
-    if (home && chdir(home) != 0)
+    if ((test || argc < 2 || chdir(argv[1]) != 0) && home && chdir(home) != 0)
         chdir("/");
     vui_widget *root = vui_root(win);
     vui_widget *bar = vui_hbox(root);

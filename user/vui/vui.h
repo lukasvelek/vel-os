@@ -354,6 +354,7 @@ void vui_on_event(vui_window *win, vui_event_cb cb, void *ctx);
 void vui_window_panel(vui_window *win);
 void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM_REQ_DOCK); again to change auto-hide
 void vui_window_fit(vui_window *win);   // its size follows its content again at the next update
+void vui_window_overlay(vui_window *win); // the same, but in the middle of the screen, a fifth down, and with the keys: the search
 void vui_window_popup(vui_window *win); // before its first update: no bar, at the pointer, closed by a click elsewhere (M37b)
 
 // timers and descriptors, so that programs never write their own loop. Callbacks run from vui_run.

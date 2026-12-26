@@ -253,6 +253,7 @@ msgstr "Vypnout počítač? Neuložená práce v otevřených oknech se ztratí.
 
 msgid ""
 "Super or Alt+F1: this menu\n"
+"Alt+Space: search\n"
 "Alt+Tab: the next window\n"
 "Alt+F4: close the window\n"
 "Tab, Shift+Tab: the next control\n"
@@ -265,6 +266,7 @@ msgid ""
 "X cut, C copy, V paste, A all, F find, G go to line"
 msgstr ""
 "Super nebo Alt+F1: tato nabídka\n"
+"Alt+Space: hledání\n"
 "Alt+Tab: další okno\n"
 "Alt+F4: zavřít okno\n"
 "Tab, Shift+Tab: další prvek\n"
@@ -935,6 +937,9 @@ msgstr "nelze zapsat, kdo aplikaci podepsal"
 
 msgid "%s (in the text)"
 msgstr "%s (v textu)"
+
+msgid "Search the web for \"%s\""
+msgstr "Hledat „%s“ na webu"
 
 msgid "%s is back."
 msgstr "%s je zpět."

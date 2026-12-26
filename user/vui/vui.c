@@ -2251,7 +2251,7 @@ static void list_draw(vui_widget *w)
             vui_icon(win, l->icons[i], rtl ? x1 - 14 : x0, y + (l->row_h - 14) / 2, 14, vui_theme.icon);
             x0 += rtl ? 0 : 22, x1 -= rtl ? 22 : 0;
         }
-        vui_text(win, rtl ? x1 - vui_text_width(l->items[i]) : x0, ty, l->items[i], sel ? vui_theme.strong : vui_theme.field_fg);
+        vui_text_fit(win, VUI_NORMAL, rtl ? imax(x0, x1 - vui_text_width(l->items[i])) : x0, ty, l->items[i], x1 - x0, sel ? vui_theme.strong : vui_theme.field_fg);
     }
     if (l->n > l->rows) // a scroll bar: where the visible rows are among all of them
     {
@@ -2671,6 +2671,13 @@ static void popup_anchor(vui_window *win, int x, int y, int w, int h, char side)
 void vui_window_popup(vui_window *win)
 {
     wm_window_send(&win->wm, WM_REQ_POPUP, 0, NULL);
+}
+
+void vui_window_overlay(vui_window *win)
+{
+    popup_anchor(win, 0, 0, 0, 0, 'c');
+    wm_window_send(&win->wm, WM_REQ_POPUP, 1, NULL);
+    vui_box_colour(win->root, VUI_COLOUR(menu));
 }
 
 void vui_quit(vui_window *win)
@@ -3534,7 +3541,7 @@ int vui_bundles(struct vui_bundle *out, int max)
 
 const char *vui_association(const char *path)
 {
-    static char program[320];
+    static char program[sizeof(((struct vui_bundle *)0)->path) * 2 + 8];
     const char *ext = strrchr(path, '.');
     strcpy(program, "edit");
     FILE *f = ext && !strchr(ext, '/') ? fopen("/usr/share/associations", "r") : NULL;
@@ -3556,16 +3563,17 @@ const char *vui_association(const char *path)
         {
             end = t + strcspn(t, " ");
             if ((size_t)(end - t) == strlen(ext + 1) && strncasecmp(t, ext + 1, end - t) == 0)
-                snprintf(program, sizeof(program), "velrun %s", bundles[i].path), found = true; // M54c: its permissions
+                strcpy(program, "velrun "), wm_quote(program + 7, sizeof(program) - 7, bundles[i].path), found = true; // M54c: its permissions
         }
     return program;
 }
 
-// shortcut: wm's spawn splits its command at spaces, so a path with one can't be opened
 int vui_open_file(const char *path)
 {
-    char cmd[PATH_MAX + 80];
-    snprintf(cmd, sizeof(cmd), "%s %s", vui_association(path), path);
+    char word[2 * PATH_MAX], cmd[sizeof(word) + 512];
+    struct stat st;
+    bool folder = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    snprintf(cmd, sizeof(cmd), "%s %s", folder ? "files" : vui_association(path), wm_quote(word, sizeof(word), path));
     return wm_spawn(cmd);
 }
 

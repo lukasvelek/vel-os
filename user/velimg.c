@@ -614,13 +614,13 @@ static void install_here(int everyone)
         return;
     if (everyone) // /Applications is root's: vauth asks for the administrator password (M53c)
     {
-        char cmd[PATH_MAX * 2];
+        char cmd[PATH_MAX * 2 + 64], word[PATH_MAX * 2];
         struct stat st;
         snprintf(ui.dest, sizeof(ui.dest), "/Applications");
         snprintf(cmd, sizeof(cmd), "%s/%s", ui.dest, ui.name);
         if (stat(cmd, &st) == 0)
             return finished(N_("an app of that name is there already"));
-        snprintf(cmd, sizeof(cmd), "vauth /bin/velimg install %s /Applications --accept", image_path);
+        snprintf(cmd, sizeof(cmd), "vauth /bin/velimg install %s /Applications --accept", wm_quote(word, sizeof(word), image_path));
         wm_spawn(cmd);
         vui_label_set_text(ui.status, _("Installing for everyone once the password is given."));
         vui_timer(ui.win, 500, false, wait_everyone, NULL);
@@ -671,8 +671,9 @@ static void on_everyone(vui_widget *w, void *ctx) { (void)w, (void)ctx; install_
 static void on_open(vui_widget *w, void *ctx)
 {
     (void)ctx;
-    char cmd[PATH_MAX + 100];
-    snprintf(cmd, sizeof(cmd), "velrun %s/%s", ui.dest, ui.name);
+    char path[PATH_MAX + 100], word[2 * sizeof(path)], cmd[sizeof(word) + 16];
+    snprintf(path, sizeof(path), "%s/%s", ui.dest, ui.name);
+    snprintf(cmd, sizeof(cmd), "velrun %s", wm_quote(word, sizeof(word), path));
     wm_spawn(cmd);
     vui_quit(w->win);
 }
