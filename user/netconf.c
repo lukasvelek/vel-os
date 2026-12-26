@@ -1,9 +1,9 @@
 // netconf (M32c): sets a network card's address through /proc/net/config, which only root may write, so it is setuid
 // root like ping. `netconf en1 dhcp`, or `netconf en1 10.0.2.20/24 10.0.2.2 [10.0.2.3]` (address/prefix, gateway,
 // DNS; without one, the server in use now). The kernel checks the numbers; any user may run it, as on a desktop whose
-// owner sets the network. A fixed address is kept in /etc/network, a line a card, and `netconf load` (/etc/vsvc/network)
+// owner sets the network. A fixed address is kept in /etc/network, a line a card by its MAC (its name, en1, follows the
+// order the kernel finds the cards in), and `netconf load` (/etc/vsvc/network)
 // sets it again at boot. `netconf` alone shows the cards.
-// shortcut: a card is known by its name, which follows the order the kernel finds them in; by its MAC when cards move
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
@@ -25,23 +25,36 @@ static int set(const char *line)
     return r;
 }
 
+static bool is_for(const char *line, const char *card)
+{
+    size_t n = strlen(card);
+    return strncmp(line, card, n) == 0 && line[n] == ' ';
+}
+
 // the lines of KEPT, with this one in place of the card's (a card on DHCP needs none)
 static int keep(const char *card, const char *line, bool dhcp)
 {
-    char tmp[64], old[160];
+    char tmp[64], old[160], mac[24] = "";
+    FILE *cards = fopen("/proc/net/config", "re");
+    while (cards && fgets(old, sizeof(old), cards))
+        if (is_for(old, card))
+            snprintf(mac, sizeof(mac), "%.*s", (int)strcspn(old + strlen(card) + 1, "\n"), old + strlen(card) + 1);
+    if (cards)
+        fclose(cards);
+    if (mac[0] == '\0')
+        return -1;
     snprintf(tmp, sizeof(tmp), KEPT ".%d", (int)getpid());
     umask(022); // not the caller's
     FILE *in = fopen(KEPT, "re"), *out = fopen(tmp, "we");
     if (out == NULL)
         return in ? fclose(in), -1 : -1;
-    size_t n = strlen(card);
     while (in && fgets(old, sizeof(old), in))
-        if (strncmp(old, card, n) != 0 || old[n] != ' ')
+        if (!is_for(old, mac) && !is_for(old, card)) // by name: kept by an older netconf
             fputs(old, out);
     if (in)
         fclose(in);
     if (!dhcp)
-        fprintf(out, "%s\n", line);
+        fprintf(out, "%s%s\n", mac, line + strlen(card));
     bool ok = fflush(out) == 0 && fsync(fileno(out)) == 0;
     ok = fclose(out) == 0 && ok;
     if (!ok || rename(tmp, KEPT) < 0)

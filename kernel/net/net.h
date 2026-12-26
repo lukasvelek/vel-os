@@ -35,4 +35,5 @@ int net_configured(void); // cards that got an address so far
 // terminated; the length they need (/proc/net/resolv.conf, M26f)
 size_t net_format_resolv(char *buf, size_t size);
 size_t net_format_status(char *buf, size_t size); // /proc/net/status
-int net_configure(const char *line); // /proc/net/config
+size_t net_format_cards(char *buf, size_t size); // /proc/net/config, read
+int net_configure(const char *line);              // and written

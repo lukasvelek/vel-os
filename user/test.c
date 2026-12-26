@@ -4325,13 +4325,20 @@ static void test_services(void)
           "/proc/net/status shows the fixed address");
     // it is kept, with the DNS server in use, and set again as at boot
     struct stat kept;
-    check(read_file("/etc/network", out, sizeof(out)) > 0 && strcmp(out, "en3 10.0.2.99/24 10.0.2.2 10.0.2.3\n") == 0 && stat("/etc/network", &kept) == 0
-          && (kept.st_mode & 0777) == 0644, "netconf keeps a fixed address in /etc/network");
+    check(read_file("/etc/network", out, sizeof(out)) > 0 && strlen(out) > 17 && out[2] == ':' && strcmp(out + 17, " 10.0.2.99/24 10.0.2.2 10.0.2.3\n") == 0 && stat("/etc/network", &kept) == 0
+          && (kept.st_mode & 0777) == 0644, "netconf keeps a fixed address in /etc/network, by the card's MAC");
     char *load[] = { "/bin/netconf", "load", NULL };
     write_file("/proc/net/config", "en3 10.0.2.98/24 10.0.2.2");
     status = run_capture(load, out, sizeof(out));
     check(exited_with(status, 0) && read_file("/proc/net/status", out, sizeof(out)) > 0 && strstr(out, "en3 10.0.2.99/24 10.0.2.2\n") != NULL
           && read_file("/etc/resolv.conf", out, sizeof(out)) > 0 && strcmp(out, "nameserver 10.0.2.3\n") == 0, "netconf load sets it again");
+    // a line of an older netconf has the card's name: it works, and the next address takes its place
+    write_file("/etc/network", "en3 10.0.2.96/24 10.0.2.2 10.0.2.3\n");
+    status = run_capture(load, out, sizeof(out));
+    bool named = exited_with(status, 0) && read_file("/proc/net/status", out, sizeof(out)) > 0 && strstr(out, "en3 10.0.2.96/24 10.0.2.2\n") != NULL;
+    status = run_capture(fixed, out, sizeof(out));
+    check(named && exited_with(status, 0) && read_file("/etc/network", out, sizeof(out)) > 0 && strstr(out, "en3") == NULL && strchr(out, '\n')[1] == '\0',
+          "netconf load takes a card's name too, and one line a card is kept");
     char *two[] = { "/bin/netconf", "en3", "10.0.2.97/24\nen1", "10.0.2.2", NULL };
     status = run_capture(two, out, sizeof(out));
     check(exited_with(status, 1) && read_file("/etc/network", out, sizeof(out)) > 0 && strstr(out, "97") == NULL, "netconf takes one card at a time");

@@ -2276,15 +2276,15 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/file.c:391` | devices ignore the access mode (a read-only /dev/null can be written) |
 | `kernel/fs/file.c:446` | stops at a NUL byte in the data; fine for text |
 | `kernel/fs/epoll.c:46` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
-| `kernel/net/net.c:326` | a port in TIME_WAIT is reused for IPv4 only |
-| `kernel/net/net.c:119` | a fixed address through /proc/net/config is IPv4 only |
+| `kernel/net/net.c:352` | a port in TIME_WAIT is reused for IPv4 only |
+| `kernel/net/net.c:145` | a fixed address through /proc/net/config is IPv4 only |
 | `kernel/net/nat.h:10` | NAT has no fragments and passes no ICMP errors on |
 | `kernel/mm/swap.c:44` | what is in the compressed pool stays until somebody wants it, so once it is full new pages go to the disk though older ones lie idle |
 | `kernel/core/kcov.c:11` | coverage of one thread at a time |
 | `kernel/fs/pcache.c:28` | one spinlock for finding a cached page of any file (one mutex for everything else, not held while a page is read in); give each vnode its own if it shows in a measurement |
 | `kernel/fs/pcache.c:203` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
 | `kernel/fs/procfs.c:197` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
-| `kernel/fs/procfs.c:337` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
+| `kernel/fs/procfs.c:339` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
 | `kernel/fs/rlock.c:25` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
 | `kernel/fs/rlock.c:115` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
 | `kernel/fs/sysvshm.c:29` | SysV shm: a fixed table of 128 segments and one lock |
@@ -2296,7 +2296,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | Where | Shortcut |
 |---|---|
 | `kernel/net/firewall.c:32` | connections are remembered in a table by hash with no chains: two busy ones in the same place push each other out |
-| `kernel/net/net.c:402` | link state is not watched; a card is assumed plugged in |
+| `kernel/net/net.c:428` | link state is not watched; a card is assumed plugged in |
 | `kernel/net/unix.c:300` | AF_UNIX: no autobind (an abstract name) at listen; bind first |
 | `kernel/net/unix.c:379` | a full backlog refuses at once instead of waiting for room |
 
@@ -2432,7 +2432,6 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/mlibc/sysdeps.cpp:1000` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
 | `user/mlibc/sysdeps.cpp:1032` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
 | `user/mlibc/sysdeps.cpp:1133` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
-| `user/netconf.c:6` | a kept fixed address belongs to a card's name, which follows the order the kernel finds the cards in; by its MAC when cards move |
 | `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
 | `user/pdf.h:85` | at most 512 pages |
 | `user/png.h:2` | the image data is a zlib stream of stored (uncompressed) blocks, so a file is as big as the raw pixels (3 bytes each); compress it (zlib is a port) when the files matter. |
@@ -2443,7 +2442,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7513` | 8 bytes sent at once come at once |
+| `user/test.c:7520` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2477,7 +2476,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/process.c:2203` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
 | `kernel/fs/procfs.c:101` | a thread's directory is its process's; when ps should list threads, give it the thread's own state and time |
 | `kernel/core/coredump.c:62` | only its registers, and the process's other threads run on meanwhile; stop them first and write a note for each when a crash is hard to understand without them |
-| `kernel/fs/procfs.c:262` | page faults, times of children, the start time and the memory's size are 0; count them when a program asks |
+| `kernel/fs/procfs.c:264` | page faults, times of children, the start time and the memory's size are 0; count them when a program asks |
 | `ports/swift/include/ifaddrs.h:4` | no list of addresses, so Foundation's Host has none; write it when the kernel answers SIOCGIFCONF |
 | `user/mlibc/thread.cpp:72` | a thread knows only its own name (another's: ENOENT), and the kernel none; keep it in the kernel when a tool shows threads |
 | `user/swift/VelUI/Sources/VelUI/VelUI.swift:69` | kept until the window closes, also those of widgets and timers that are gone; tie them to theirs for a window that makes widgets all day |

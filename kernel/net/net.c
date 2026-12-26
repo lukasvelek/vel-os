@@ -114,8 +114,34 @@ size_t net_format_status(char *buf, size_t size)
     return n;
 }
 
-// /proc/net/config, written by root: "NAME dhcp" asks DHCP again, "NAME ADDR/PREFIX GATEWAY [DNS]" sets a fixed
-// address (DHCP stops on that card). 0, -EINVAL for a line that doesn't parse, -ENODEV for an unknown card.
+static void card_names(const struct netif *f, char name[8], char mac[18])
+{
+    const uint8_t *m = f->hwaddr;
+    ksnprintf(name, 8, "%c%c%u", f->name[0], f->name[1], f->num);
+    ksnprintf(mac, 18, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+// /proc/net/config, read: a line per card, "name mac"
+size_t net_format_cards(char *buf, size_t size)
+{
+    size_t n = 0;
+    if (size > 0)
+        buf[0] = '\0';
+    LOCK_TCPIP_CORE();
+    for (int i = 0; i < ncards; i++)
+    {
+        char name[8], mac[18];
+        if (cards[i]->nic == NULL)
+            continue;
+        card_names(&cards[i]->netif, name, mac);
+        n += ksnprintf(buf + (n < size ? n : size), n < size ? size - n : 0, "%s %s\n", name, mac);
+    }
+    UNLOCK_TCPIP_CORE();
+    return n;
+}
+
+// /proc/net/config, written by root: "CARD dhcp" asks DHCP again, "CARD ADDR/PREFIX GATEWAY [DNS]" sets a fixed
+// address (DHCP stops on that card). CARD is its name or its MAC address. 0, -EINVAL for a line that doesn't parse, -ENODEV for an unknown card.
 // shortcut: IPv4 only (user/netconf.c keeps a fixed address and sets it again at boot)
 int net_configure(const char *line)
 {
@@ -141,10 +167,10 @@ int net_configure(const char *line)
     {
         if (cards[i]->nic == NULL)
             continue;
-        char name[8];
+        char name[8], mac[18];
         struct netif *f = &cards[i]->netif;
-        ksnprintf(name, sizeof(name), "%c%c%u", f->name[0], f->name[1], f->num);
-        if (strcmp(name, tok[0]) == 0)
+        card_names(f, name, mac);
+        if (strcmp(name, tok[0]) == 0 || strcmp(mac, tok[0]) == 0)
             n = f;
     }
     if (n == NULL)
