@@ -2181,7 +2181,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 
 | Where | Shortcut |
 |---|---|
-| `kernel/mm/heap.c:16` | one lock for the slabs and the big blocks, and slab pages never go back; per-cpu caches and freeing empty slabs if a profile or a long uptime shows the need |
+| `kernel/mm/heap.c:17` | one lock for the slabs and the big blocks, and slab pages never go back; per-cpu caches and freeing empty slabs if a profile or a long uptime shows the need |
 | `kernel/core/profile.c:3` | the profiler samples only on timer interrupts (one-shot: slice ends and sleepers' deadlines), so idle CPUs are barely sampled and short paths between ticks can be missed |
 | `kernel/mm/pmm.c:212` | reclaiming bootloader memory would also free ACPI tables that firmware put in boot services memory (UEFI says they don't go there); keep the ranges uACPI maps if a machine shows otherwise |
 | `kernel/mm/pmm.c:206` | two cpus can both pass the check; the reserve absorbs that |
