@@ -704,8 +704,8 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   `O_APPEND`), `pread`/`pwrite`, `pipe2`/`dup3`, `stat` with device, inode, link count and times,
   read-only and private file mappings (copied in at `mmap` time), up to 16384 arguments
   (256 KiB) to `execve`, `#!` scripts (one level, one argument, as on Linux) and `getrandom` (RDRAND).
-- **Ports:** GNU make (`/usr/bin/make`), dash (`/bin/dash`, the shell for scripts and make; VEL OS's
-  own `/bin/sh` stays the login shell), zlib (a static library for git) and git (`/usr/bin/git`
+- **Ports:** GNU make (`/usr/bin/make`), dash (`/bin/dash`, the shell for scripts, make and
+  typing: VEL OS's own `/bin/sh`, the login shell, greets and starts it), zlib (a static library for git) and git (`/usr/bin/git`
   alone: its built-in commands need no other files; no http remotes, threads or Perl).
 - **Self-hosting.** The kernel build lives in `kernel.mk`, which the Makefile includes and which
   needs only make, a shell, clang and ld.lld (no `find`: make's wildcard lists the sources). Every
@@ -2443,7 +2443,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7467` | 8 bytes sent at once come at once |
+| `user/test.c:7479` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |

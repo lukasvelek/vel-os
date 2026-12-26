@@ -1,10 +1,12 @@
-// The shell: runs commands and pipelines (a | b | c), with output to a file (> file replaces it,
+// The shell. With dash installed (it is on every image) this only sets up dash, a POSIX shell: ~, ;, &, $VAR, quotes, cd.
+// The rest is for a system without it.
+// Runs commands and pipelines (a | b | c), with output to a file (> file replaces it,
 // >> file appends to it). Commands without a slash are looked up in /bin.
 // Each pipeline is a process group in the foreground, so Ctrl-C ends it, not the shell.
 // Job control: Ctrl-Z stops the foreground pipeline; jobs lists them, fg [N] and bg [N] go on
 // with one in the foreground or the background.
 //   sh            interactive, reads lines from stdin
-//   sh -c LINE    runs LINE and exits with its status
+//   sh -c LINE    runs LINE and exits with its status (dash: also sh FILE, and commands from a pipe)
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -379,11 +381,28 @@ static void report(int status, const char *cmd)
         printf("[%s: exit code %d]\n", cmd, WEXITSTATUS(status));
 }
 
+static void greet(void)
+{
+    printf("VEL OS shell. Programs are in /bin and /usr/bin (try ls /bin). Ctrl-C stops a program, Ctrl-Z pauses it (fg, bg, jobs); exit or Ctrl-D leaves.\n");
+    if (access("/usr/lib/vel-boot/boot/kernel", F_OK) == 0) // M61a
+        printf("This is the live system: nothing you do here is kept. To install VEL OS: sudo vinstall (the password is: user)\n");
+    fflush(stdout); // before an exec
+}
+
 int main(int argc, char **argv)
 {
+    if (access("/bin/dash", X_OK) == 0)
+    {
+        if (argc == 1 && isatty(STDIN_FILENO))
+        {
+            greet();
+            setenv("PATH", "/bin:/usr/bin", 0); // dash's own puts /usr/bin first, and programs are not told of it
+            setenv("PS1", "$PWD $ ", 0);
+        }
+        execv("/bin/dash", argv);
+    }
     if (argc >= 3 && strcmp(argv[1], "-c") == 0)
     {
-        execv("/bin/dash", argv); // a program's system() or popen() means a POSIX shell: quotes, variables, "&&". This one is for typing
         int status = run_line(argv[2]);
         if (status == -1)
             return 0;
@@ -399,10 +418,7 @@ int main(int argc, char **argv)
     setpgid(0, 0);
     tcsetpgrp(STDIN_FILENO, getpid());
 
-    printf("VEL OS shell. Programs are in /bin and /usr/bin (try ls /bin). Ctrl-C stops a program, Ctrl-Z pauses it (fg, bg, jobs); exit or Ctrl-D leaves.\n");
-    if (access("/usr/lib/vel-boot/boot/kernel", F_OK) == 0) // M61a
-        printf("This is the live system: nothing you do here is kept. To install VEL OS: sudo vinstall (the password is: user)\n");
-
+    greet();
     for (;;)
     {
         char line[LINE_MAX];

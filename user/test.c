@@ -2851,16 +2851,18 @@ static void test_jobs(void)
     write(m, "sleep 100\r", 10);
     usleep(300000);
     write(m, "\x1a", 1); // Ctrl-Z
-    ok = ok && pty_expect(m, acc, sizeof(acc), &len, "[1]+ Stopped  sleep 100");
+    ok = ok && pty_expect(m, acc, sizeof(acc), &len, "[1] + SIGTSTP");
     check(ok, "Ctrl-Z stops the shell's foreground job");
-    write(m, "jobs\r", 5);
-    check(pty_expect(m, acc, sizeof(acc), &len, "[1]  Stopped  sleep 100"), "jobs lists it as stopped");
-    write(m, "bg\r", 3);
-    check(pty_expect(m, acc, sizeof(acc), &len, "[1] sleep 100 &"), "bg continues it in the background");
     len = 0;
     acc[0] = '\0';
     write(m, "jobs\r", 5);
-    check(pty_expect(m, acc, sizeof(acc), &len, "[1]  Running  sleep 100"), "jobs lists it as running");
+    check(pty_expect(m, acc, sizeof(acc), &len, "[1] + SIGTSTP"), "jobs lists it as stopped");
+    write(m, "bg\r", 3);
+    check(pty_expect(m, acc, sizeof(acc), &len, "[1] sleep 100"), "bg continues it in the background");
+    len = 0;
+    acc[0] = '\0';
+    write(m, "jobs\r", 5);
+    check(pty_expect(m, acc, sizeof(acc), &len, "[1] + Running"), "jobs lists it as running");
     write(m, "fg\r", 3);
     ok = pty_expect(m, acc, sizeof(acc), &len, "fg\r\nsleep 100\r\n");
     usleep(300000);
@@ -2871,6 +2873,16 @@ static void test_jobs(void)
     ok = ok && pty_expect(m, acc, sizeof(acc), &len, "end\r\n");
     char *after = strstr(acc, "^C");
     check(ok && after != NULL && strstr(after, "[1]") == NULL, "fg brings it back; Ctrl-C ends it");
+    // what is typed is a POSIX shell's: the home directory, variables, two commands, one in the background, cd
+    len = 0;
+    acc[0] = '\0';
+    static const char line[] = "cd /tmp; x=a.b; echo \"<$x>\" ~root & wait; pwd\r";
+    write(m, line, sizeof(line) - 1);
+    check(pty_expect(m, acc, sizeof(acc), &len, "<a.b> /root\r\n") && pty_expect(m, acc, sizeof(acc), &len, "\r\n/tmp\r\n")
+          && pty_expect(m, acc, sizeof(acc), &len, "\r\n/tmp $ "),
+          "the shell knows ~, ;, &, $VAR and cd, and says where it is");
+    if (strstr(acc, "\r\n/tmp $ ") == NULL)
+        printf("test: shell output: %s\n", acc);
     write(m, "exit\r", 5);
     waitpid(sh, &status, 0);
     check(exited_with(status, 0), "the shell exits");

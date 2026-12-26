@@ -475,7 +475,7 @@ cflags='-DLUA_USE_C89'                          # extra compiler flags
    A change of mlibc (or of `kernel/core/syscall.h`) does not: ports link `libc.so` and get it at run
    time. Delete `build/ports/<name>/installed` to rebuild one anyway.
    Installed scripts starting `#!/bin/sh`, `#! /usr/bin/env sh` or `#!/bin/bash` get `#!/bin/dash` when packed:
-   VEL OS's `/bin/sh` is not a POSIX shell and there is no bash.
+   VEL OS's `/bin/sh` only starts dash, and there is no bash.
    Every port is also a package (`tools/pack.sh`, DESIGN.md, How M25 works): raise the `-N`
    revision when what it installs changes but the upstream version doesn't, so `vpkg update` sees it.
 3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.
