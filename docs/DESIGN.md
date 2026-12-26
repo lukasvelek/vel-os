@@ -2362,7 +2362,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/settings.c:612` | the output device row lists the one card the kernel drives; list them when soundd has more |
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
-| `user/thumb.c:71` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
+| `user/thumb.c:103` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:16` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
 | `user/test.c:2134` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
@@ -2443,7 +2443,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7479` | 8 bytes sent at once come at once |
+| `user/test.c:7513` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |

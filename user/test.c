@@ -5365,6 +5365,39 @@ static void test_databases(void)
 }
 
 // M35a, M35c, M35d
+// a photo with each of Exif's eight orientations is the same picture turned or mirrored
+static void photo_turned(void)
+{
+    int w = 0, h = 0, tw, th, bad = 0;
+    works("cd /tmp && ffmpeg -v error -i /usr/share/images/gradient.png -y t.jpg");
+    uint32_t *plain = vui_thumbnail("/tmp/t.jpg", 0, &w, &h);
+    for (int o = 1; plain && o <= 8; o++)
+    {
+        char cmd[400]; // big-endian for the odd ones, little-endian for the others
+        snprintf(cmd, sizeof(cmd), "cd /tmp && { head -c 2 t.jpg; printf '\\377\\341\\0\\042Exif\\0\\0%s'; tail -c +3 t.jpg; } > o.jpg",
+                 o % 2 ? "MM\\0\\052\\0\\0\\0\\010\\0\\001\\001\\022\\0\\003\\0\\0\\0\\001\\0\\00N\\0\\0\\0\\0\\0\\0" : "II\\052\\0\\010\\0\\0\\0\\001\\0\\022\\001\\003\\0\\001\\0\\0\\0\\00N\\0\\0\\0\\0\\0\\0\\0");
+        char *digit = strchr(cmd, 'N'); // of the octal \00N
+        digit[0] = (char)('0' + o % 8);
+        digit[-1] = (char)('0' + o / 8);
+        works(cmd);
+        uint32_t *px = vui_thumbnail("/tmp/o.jpg", 0, &tw, &th);
+        bool ok = px && tw == (o > 4 ? h : w) && th == (o > 4 ? w : h);
+        for (int y = 0; ok && y < h; y++)
+            for (int x = 0; x < w && ok; x++) // where the file's x, y is seen (Exif: where its first row and column are)
+            {
+                int rx = w - 1 - x, ry = h - 1 - y;
+                int at[9][2] = { { 0 }, { x, y }, { rx, y }, { rx, ry }, { x, ry }, { y, x }, { ry, x }, { ry, rx }, { y, rx } };
+                ok = px[at[o][1] * tw + at[o][0]] == plain[y * w + x];
+            }
+        if (!ok)
+            bad++, printf("test: orientation %d is wrong (%dx%d)\n", o, tw, th);
+        free(px);
+    }
+    check(plain && w == 160 && h == 120 && bad == 0, "a photo is turned the way its camera was held");
+    free(plain);
+    works("rm -f /tmp/t.jpg /tmp/o.jpg");
+}
+
 static void test_media_ports(void)
 {
     check(works("set -e; mkdir -p /tmp/mp; cd /tmp/mp\n"
@@ -5372,6 +5405,7 @@ static void test_media_ports(void)
                 "[ \"$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 v.mp4 | tr '\\n' ' ')\" = 'mpeg4 aac ' ]\n"
                 "ffmpeg -v error -ss 0.5 -i v.mp4 -frames:v 1 -y f.png; file f.png | grep -q '160 x 120'"),
           "ffmpeg writes a film with sound, and takes a picture out of it");
+    photo_turned();
     write_file("/tmp/mp/page", "%%MediaBox 0 0 200 100\n%%Font F Helvetica\nBT /F 20 Tf 10 40 Td (Hello page) Tj ET\n");
     check(works("set -e; cd /tmp/mp; mutool create -o a.pdf page page; mutool draw -F txt a.pdf | grep -q 'Hello page'; mutool draw -r 72 -o p.png a.pdf; file p.png | grep -q '200 x 100'"),
           "mutool makes a PDF, reads its text and draws it");
