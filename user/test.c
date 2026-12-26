@@ -1037,6 +1037,37 @@ static int wm_kill_client(void)
     return !gone;
 }
 
+// test --wm-menu, run by wm: as the panel, it picks a menu item of a window that was opened with wm_open_window (as
+// a program started in the terminal does) and logs out: that window is told both, and wm ends when it is gone
+static int wm_menu_client(void)
+{
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, second;
+    size_t size, size2;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL || wm_panel() < 0 || wm_present(64, 20) < 0 || wm_open_window(&second) < 0)
+        return printf("wm-menu: no windows\n"), 1;
+    uint32_t *px2 = wm_window_pixels(&second, &size2);
+    struct wm_request item = { .type = WM_REQ_MENU, .y0 = 1, .text = "File\tOpen" };
+    if (px2 == NULL || write(second.requests, &item, sizeof(item)) != sizeof(item) || wm_window_present_rows(&second, 32, 24, 0, 0) < 0)
+        return printf("wm-menu: no second window\n"), 1;
+    struct wm_event e;
+    int id = -1;
+    for (int i = 0; i < 25 && id < 0; i++)
+        if (dnd_wait(&me, WM_MENU, 200, &e) && e.a == 0)
+            id = e.b;
+    if (id < 0)
+        return printf("wm-menu: the panel never got the menu\n"), 1;
+    wm_menu_pick((uint32_t)id, 0);
+    bool picked = dnd_wait(&second, WM_MENU, 3000, &e) && e.a == 0 && e.c == 1;
+    wm_quit(0);
+    bool asked = dnd_wait(&second, WM_CLOSE, 3000, &e);
+    printf(picked && asked ? "wm-menu: ok\n" : "wm-menu: picked %d asked to close %d\n", picked, asked);
+    fflush(stdout);
+    wm_close_window(&second);
+    sleep(10); // wm ends now, and this with it
+    return 1;
+}
+
 // test --wm-browser, run by wm (M34a): as the panel, it starts NetSurf on a page and looks at the screen: the style sheet's
 // background, and a box that only the page's script writes
 static int wm_browser_client(void)
@@ -2376,6 +2407,10 @@ static void test_graphics(void)
     status = run_capture(killwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
     printf("%s", out);
+    printf("%s", out);
+    char *menuwm[] = { "/bin/wm", "/bin/test", "--wm-menu", NULL };
+    status = run_capture(menuwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-menu: ok\n") == 0, "wm: a window a program opened itself gets its menu picks from the panel, and is asked to close at log out");
     printf("%s", out);
     char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
     status = run_capture(max, out, sizeof(out));
@@ -9312,6 +9347,8 @@ int main(int argc, char **argv)
         return wm_browser_client();
     if (argc == 2 && strncmp(argv[1], "--wm-child", 10) == 0)
         return wm_child(argv[1][10] != '\0');
+    if (argc == 2 && strcmp(argv[1], "--wm-menu") == 0)
+        return wm_menu_client();
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
     if (argc == 2 && strcmp(argv[1], "--wm-victim") == 0)

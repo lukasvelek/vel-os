@@ -65,7 +65,7 @@ static int ui_scale = 4;
 struct anchor { bool set; int parent, x, y, w, h; char side; };
 
 struct client {
-    int pid;            // 0: slot free
+    int pid;            // 0: slot free, -1: a window its program opened itself (wm_open_window)
     int events, requests, acks; // our ends of its pipes
     uint32_t *pixels;   // its buffer, which it draws into
     size_t size;
@@ -736,6 +736,12 @@ static void show_note(const char *text)
 }
 
 // ---- clients ----
+
+// a window that a log out asks to close and waits for
+static bool closes_first(const struct client *c)
+{
+    return c->pid != 0 && !c->panel && !c->lock && !c->popup;
+}
 
 static void send_event(struct client *c, uint32_t type, int a, int b, int d, const char *text)
 {
@@ -1481,7 +1487,7 @@ static void read_requests(int idx)
                     exit_status = (int)r.width;
                     quit_deadline = now_ms() + 30000;
                     for (int i = 0; i < MAX_CLIENTS; i++)
-                        if (clients[i].pid > 0 && !clients[i].panel && !clients[i].lock)
+                        if (closes_first(&clients[i]))
                             tell(&clients[i], WM_CLOSE, 0, 0, 0);
                 }
                 break;
@@ -1557,7 +1563,7 @@ static void read_requests(int idx)
                     ime_place();
                 break;
             case WM_REQ_MENU_PICK:
-                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && r.height < (uint32_t)clients[r.width].nmenus)
+                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && r.height < (uint32_t)clients[r.width].nmenus)
                     tell(&clients[r.width], WM_MENU, (int)r.height, 0, 1);
                 break;
             default:
@@ -2713,7 +2719,7 @@ int main(int argc, char **argv)
         {
             int left = 0;
             for (int i = 0; i < MAX_CLIENTS; i++)
-                left += clients[i].pid > 0 && !clients[i].panel && !clients[i].lock;
+                left += closes_first(&clients[i]);
             if (left == 0)
                 break;
             if (now_ms() >= quit_deadline)
