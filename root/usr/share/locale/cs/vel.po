@@ -122,6 +122,9 @@ msgstr "Přejít na řádek…"
 msgid "Line numbers"
 msgstr "Čísla řádků"
 
+msgid "Wrap long lines"
+msgstr "Zalamovat dlouhé řádky"
+
 msgid "File"
 msgstr "Soubor"
 

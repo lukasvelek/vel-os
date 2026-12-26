@@ -2357,7 +2357,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
 | `user/files.c:8` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
 | `user/term.c:11` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
-| `user/edit.c:7` | M37d: the Editor always wraps long lines (there is no switch), keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
+| `user/edit.c:7` | M37d: the Editor keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
 | `user/settings.c:6` | M37d: a section's rows are rebuilt on every change of section or search |
 | `user/settings.c:612` | the output device row lists the one card the kernel drives; list them when soundd has more |
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |

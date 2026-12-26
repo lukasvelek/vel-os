@@ -121,6 +121,9 @@ msgstr "מעבר לשורה…"
 msgid "Line numbers"
 msgstr "מספרי שורות"
 
+msgid "Wrap long lines"
+msgstr "גלישת שורות ארוכות"
+
 msgid "File"
 msgstr "קובץ"
 
