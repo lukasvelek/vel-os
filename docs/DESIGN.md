@@ -2276,6 +2276,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/file.c:391` | devices ignore the access mode (a read-only /dev/null can be written) |
 | `kernel/fs/file.c:446` | stops at a NUL byte in the data; fine for text |
 | `kernel/fs/epoll.c:46` | one lock for every epoll and entry; a lock per epoll when many CPUs serve connections and wait for it |
+| `kernel/net/net.c:326` | a port in TIME_WAIT is reused for IPv4 only |
 | `kernel/net/net.c:119` | a fixed address through /proc/net/config is IPv4 only |
 | `kernel/net/nat.h:10` | NAT has no fragments and passes no ICMP errors on |
 | `kernel/mm/swap.c:44` | what is in the compressed pool stays until somebody wants it, so once it is full new pages go to the disk though older ones lie idle |
@@ -2358,12 +2359,12 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/term.c:11` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
 | `user/edit.c:7` | M37d: the Editor always wraps long lines (there is no switch), keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
 | `user/settings.c:6` | M37d: a section's rows are rebuilt on every change of section or search |
-| `user/settings.c:604` | the output device row lists the one card the kernel drives; list them when soundd has more |
+| `user/settings.c:612` | the output device row lists the one card the kernel drives; list them when soundd has more |
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:71` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:16` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
-| `user/test.c:2035` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
+| `user/test.c:2134` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
 | `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1680` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:301` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
@@ -2408,7 +2409,6 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/lib/aes.c:207` | aarch64's AES instructions are not used yet |
 | `kernel/mm/uspace.c:20` | the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow |
 | `kernel/mm/uspace.c:706` | future areas are not counted against the limit; when users share a machine that swaps |
-| `kernel/net/net.c:119` | IPv4 only, and nothing is kept past a reboot (the card asks DHCP again at boot) |
 | `ports/netsurf/velos.patch:241` | all of the text or nothing; part of it, if the address bar ever selects one |
 | `ports/netsurf/velos.patch:513` | more windows open, but get no tab until others close |
 | `ports/qt/velos/velos.cpp:83` | the roles are in English; a catalogue in the Qt programs when one of ours is written with Qt |
@@ -2443,7 +2443,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7295` | 8 bytes sent at once come at once |
+| `user/test.c:7467` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |

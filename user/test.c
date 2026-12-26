@@ -51,6 +51,7 @@
 #include "raw_syscall.h"
 #include "png.h"
 #include "session.h"
+#include "seat.h"
 #include "vui/files.h"
 static int sh(const char *command);
 #include "sound.h"
@@ -8927,6 +8928,231 @@ static void test_kvm(void) {} // no /dev/kvm on this cpu
 
 static const char *only; // the groups to run, comma separated and without test_, or NULL for all
 
+// ---- a long desktop session (make test-desktop): soak=SECONDS on the kernel's command line ----
+
+struct soak_seen { long free_kb, wm_kb, panel_kb, processes; };
+
+// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps. What they
+// are is counted in *all; sig is sent to the apps. The number of apps.
+static int soak_apps(int sig, struct soak_seen *seen)
+{
+    int apps = 0, wm = getppid();
+    DIR *d = opendir("/proc");
+    for (struct dirent *e; d && (e = readdir(d));)
+    {
+        char path[300], text[512];
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        snprintf(path, sizeof(path), "/proc/%s/status", e->d_name);
+        if (read_file(path, text, sizeof(text)) <= 0 || strstr(text, "\nState:\tZ") != NULL) // init collects the ended ones; here nobody does
+            continue;
+        const char *parent = strstr(text, "\nPPid:\t"), *rss = strstr(text, "\nVmRSS:\t"), *uid = strstr(text, "\nUid:\t");
+        long kb = rss ? atol(rss + 8) : 0;
+        int pid = atoi(e->d_name);
+        seen->processes++;
+        if (pid == wm)
+            seen->wm_kb = kb;
+        else if (strncmp(text, "Name:\tpanel\n", 12) == 0)
+            seen->panel_kb = kb;
+        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0 && parent && uid && atoi(uid + 6) == (int)getuid()
+                 && atoi(parent + 7) != getpid())
+        {
+            apps++;
+            if (sig == SIGTERM) // it did not close when it was asked to
+                printf("test: soak: ending %.*s\n", (int)strcspn(text + 6, "\n"), text + 6);
+            if (sig)
+                kill(pid, sig);
+        }
+    }
+    if (d)
+        closedir(d);
+    return apps;
+}
+
+static unsigned soak_seed;
+static int soak_rnd(int n)
+{
+    soak_seed = soak_seed * 1103515245 + 12345;
+    return (int)((soak_seed >> 16 & 0x7FFF) % (unsigned)n);
+}
+
+static void soak_super(int key)
+{
+    lock_key(125, 1);
+    lock_tap(key);
+    lock_key(125, 0);
+}
+
+// one thing a user might do; the panel and the dock are left alone (log out, shut down)
+static void soak_act(int w, int h, bool careful)
+{
+    static const int arrows[] = { 103, 105, 106, 108 }, commands[] = { 46, 47, 45, 44, 21, 30, 33, 35, 49 }; // Ctrl C V X Z Y A F H N
+    int x = 10 + soak_rnd(w - 20), y = 40 + soak_rnd(h - 130), what = soak_rnd(careful ? 5 : 16);
+    switch (what)
+    {
+    case 0: case 1: soak_super(arrows[soak_rnd(12) ? soak_rnd(3) : 3]); break; // down hides windows: seldom
+    case 2: // Alt+Tab
+        lock_key(56, 1);
+        lock_tap(15);
+        lock_key(56, 0);
+        break;
+    case 3: case 4: // the wheel
+    {
+        struct sys_input_event e[2] = { { .type = 2, .code = 8, .value = soak_rnd(2) ? 3 : -3 }, { .type = 0 } };
+        dnd_abs(x, y);
+        write(lock_input, e, sizeof(e));
+        break;
+    }
+    case 5: case 6: case 7: // a click, some of them double, some with the right button
+    {
+        int button = 0x110 + (soak_rnd(6) == 0);
+        dnd_abs(x, y);
+        for (int i = soak_rnd(4) == 0 ? 2 : 1; i > 0; i--)
+            lock_tap(button);
+        break;
+    }
+    case 8: case 9: // a drag: windows move and resize, text is selected, files are dragged
+        dnd_abs(x, y);
+        lock_key(0x110, 1);
+        for (int i = 0; i < 5; i++)
+        {
+            x += soak_rnd(200) - 100, y += soak_rnd(160) - 80;
+            dnd_abs(x < 0 ? 0 : x >= w ? w - 1 : x, y < 40 ? 40 : y >= h ? h - 1 : y);
+            usleep(15000);
+        }
+        lock_key(0x110, 0);
+        break;
+    case 10: // Ctrl and a letter
+        lock_key(29, 1);
+        lock_tap(commands[soak_rnd(9)]);
+        lock_key(29, 0);
+        break;
+    case 11: lock_tap(soak_rnd(40) ? 1 : 99); break; // Escape, now and then a screenshot
+    case 12: lock_tap((int[]){ 28, 15, 14, 111, 102, 107, 104, 109 }[soak_rnd(8)]); break;
+    default: // some letters, a space, a digit
+        for (int i = 1 + soak_rnd(8); i > 0; i--)
+            lock_tap(soak_rnd(6) ? 16 + soak_rnd(10) : soak_rnd(2) ? 57 : 2 + soak_rnd(10));
+    }
+}
+
+static long soak_free(void)
+{
+    char text[256] = "";
+    read_file("/proc/meminfo", text, sizeof(text));
+    char *at = strstr(text, "MemFree:");
+    return at ? atol(at + 8) : 0;
+}
+
+// test --soak SECONDS SEED, run by wm beside the panel, as the user: opens apps, works in them at random, closes
+// them, round after round. Says what wm, the panel and the system use; ends wm when the time is up.
+static int soak_client(int seconds, unsigned seed)
+{
+    static const char *const apps[] = { "term", "files soak", "edit soak/a.txt soak/b.c", "view soak/a.png", "calc", "calendar", "settings", "logs",
+                                        "diskuse", "archive", "paint", "search", "store", "disks", "taskman", "netsurf-fb" };
+    enum { APPS = sizeof(apps) / sizeof(apps[0]), ROUNDS = 20000 };
+    static struct soak_seen seen[ROUNDS];
+    uint32_t screen[4] = { 1280, 800 };
+    int info = open("/dev/fbinfo", O_RDONLY), n = 0, stubborn = 0, wm = getppid();
+    if (info >= 0)
+        read(info, screen, sizeof(screen)), close(info);
+    lock_input = open("/dev/input", O_WRONLY | O_CLOEXEC); // here: a change of its owner ends what was open
+    soak_seed = seed;
+    sleep(3);
+    time_t start = time(NULL), said = start;
+    for (; time(NULL) - start < seconds && n < ROUNDS && getppid() == wm; n++)
+    {
+        works("rm -rf soak .trash screenshot-* /tmp/screenshot-*; mkdir -p soak/deep; cp /usr/share/images/gradient.png soak/a.png; cp soak/a.png soak/b.png;"
+              "i=0; while [ $i -lt 60 ]; do echo \"line $i of a text that is long enough to need more than one row in the editor when its window is half the screen\"; i=$((i+1)); done > soak/a.txt;"
+              "echo 'int main(void) { return 0; } // C' > soak/b.c");
+        bool careful = false;
+        for (int i = 1 + soak_rnd(4); i > 0; i--)
+        {
+            int a = soak_rnd(APPS);
+            careful |= strcmp(apps[a], "taskman") == 0; // no clicks: it could end this test
+            wm_spawn(apps[a]);
+            usleep(300000);
+        }
+        usleep(1200000);
+        for (int i = 30 + soak_rnd(40); i > 0 && getppid() == wm; i--)
+        {
+            soak_act((int)screen[0], (int)screen[1], careful);
+            usleep(20000 + soak_rnd(60000));
+        }
+        struct soak_seen none = { 0 };
+        for (int i = 0; i < 12 && soak_apps(0, &none) > 0; i++) // Alt+F4, also to what asks about unsaved text
+        {
+            lock_tap(1);
+            lock_key(56, 1);
+            lock_tap(62);
+            lock_key(56, 0);
+            usleep(300000);
+        }
+        if (soak_apps(SIGTERM, &none) > 0)
+            stubborn++, usleep(1000000);
+        for (int i = 0; i < 30 && soak_apps(i > 10 ? SIGKILL : 0, &none) > 0; i++)
+            usleep(200000);
+        usleep(300000);
+        soak_apps(0, &seen[n]);
+        seen[n].free_kb = soak_free();
+        if (time(NULL) - said >= 300 || n == 0)
+        {
+            said = time(NULL);
+            printf("test: soak: %ld s, round %d: %ld KB free, wm %ld, panel %ld, %ld processes\n", (long)(said - start), n + 1, seen[n].free_kb,
+                   seen[n].wm_kb, seen[n].panel_kb, seen[n].processes);
+            fflush(stdout);
+        }
+    }
+    bool alive = getppid() == wm;
+    struct soak_seen was = { 0 }, is = { 0 }; // the second quarter of the rounds and the last one: the first fills the caches
+    int q = n / 4;
+    for (int i = 0; i < q; i++)
+    {
+        struct soak_seen *a = &seen[q + i], *b = &seen[n - q + i];
+        was.free_kb += a->free_kb, was.wm_kb += a->wm_kb, was.panel_kb += a->panel_kb, was.processes += a->processes;
+        is.free_kb += b->free_kb, is.wm_kb += b->wm_kb, is.panel_kb += b->panel_kb, is.processes += b->processes;
+    }
+    q = q ? q : 1;
+    printf("test: soak: %d rounds, %d with an app that had to be ended; from the second quarter to the last: free %ld -> %ld KB, wm %ld -> %ld, panel %ld -> %ld, processes %ld -> %ld\n",
+           n, stubborn, was.free_kb / q, is.free_kb / q, was.wm_kb / q, is.wm_kb / q, was.panel_kb / q, is.panel_kb / q, was.processes / q, is.processes / q);
+    check(alive, "soak: the window server lived through it");
+    check((was.free_kb - is.free_kb) / q < 8192 && (is.wm_kb - was.wm_kb) / q < 1024 && (is.panel_kb - was.panel_kb) / q < 1024
+          && is.processes / q <= was.processes / q + 1, "soak: memory and processes stay level");
+    fflush(stdout);
+    if (alive)
+        kill(wm, SIGTERM);
+    return failures;
+}
+
+static void test_soak(void)
+{
+    static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input" };
+    char cmdline[512] = "", seconds[16], seed[16];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    char *at = strstr(cmdline, " soak="), *port = strstr(cmdline, "fwport=");
+    struct passwd *pw = getpwnam("user");
+    if (at == NULL || pw == NULL)
+        return;
+    snprintf(seconds, sizeof(seconds), "%d", atoi(at + 6));
+    snprintf(seed, sizeof(seed), "%d", port ? atoi(port + 7) : 1); // each machine of test-late.sh does other things
+    for (int i = 0; i < 4; i++)
+        chown(devices[i], pw->pw_uid, pw->pw_gid);
+    long login = session_open(pw);
+    int pid = fork(), status = -1;
+    if (pid == 0)
+    {
+        session_become(pw, login);
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    waitpid(pid, &status, 0);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM, "soak: the session ran until it was told to end");
+    session_signal(login, SIGKILL);
+    session_close(pw->pw_uid, login);
+    for (int i = 0; i < 4; i++)
+        chown(devices[i], 0, 0);
+}
+
 static bool wanted(const char *group)
 {
     size_t len = strlen(group + 5);
@@ -9004,6 +9230,8 @@ int main(int argc, char **argv)
             printf(vui_trn("Save changes to %d file?", "Save changes to %d files?", "125"[i] - '0'), "125"[i] - '0'), fputs(i < 2 ? "|" : "\n", stdout);
         return 0;
     }
+    if (argc == 4 && strcmp(argv[1], "--soak") == 0)
+        return soak_client(atoi(argv[2]), (unsigned)atoi(argv[3]));
     if (argc == 2 && strcmp(argv[1], "--wm-mode") == 0)
         return wm_mode_client();
     if (argc == 2 && strcmp(argv[1], "--autostarted") == 0)
@@ -9055,6 +9283,7 @@ int main(int argc, char **argv)
     }
 
     GROUP(test_exec);
+    GROUP(test_soak);
     GROUP(test_fork);
     GROUP(test_pipes);
     GROUP(test_files);

@@ -640,6 +640,12 @@ test-install-net: repo # from the small ISO, the packages from build/repo
 # the slow groups at the end of /bin/test alone (userland, sandbox, vsvc, build tools), to debug them in minutes
 test-late: $(B)/vel-os.img
 	sh tools/test-late.sh $(B)/vel-os.img $(OVMF)
+# a long desktop session, SOAK seconds in three machines at once: apps are opened, used at random and closed; nothing may
+# crash, and memory and processes stay level. SEEDS="soak" runs one machine
+.PHONY: test-desktop
+test-desktop: $(B)/vel-os.img
+	SOAK=$(or $(SOAK),3600) TESTS="$(or $(SEEDS),soak soak soak)" sh tools/test-late.sh $(B)/vel-os.img $(OVMF)
+	@! grep -a "killed (pid\|runtime error" $(B)/test-late?.log
 # M51b: speed and 10 000 connections over a tap
 test-net-load: $(B)/vel-os.img
 	sh tools/net-load-test.sh $(B)/vel-os.img $(OVMF)

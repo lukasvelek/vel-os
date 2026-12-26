@@ -88,7 +88,7 @@ static void show(void)
     vui_list_clear(list);
     for (int i = 0; i < nentries; i++)
     {
-        char bar[24] = "";
+        char bar[20 * sizeof("█")] = "";
         int n = total ? (int)(entries[i].bytes * 20 / total) : 0;
         for (int k = 0; k < 20; k++)
             strcat(bar, k < n ? "█" : "·"); // shortcut: a text bar, 20 steps

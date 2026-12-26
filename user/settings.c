@@ -199,6 +199,13 @@ static void on_pw_change(vui_widget *w, void *ctx)
         vui_message_box(_("Password"), _("The current password is wrong, or the new ones differ."));
 }
 
+static void pw_closed(vui_window *win, void *ctx) // its close box
+{
+    (void)ctx;
+    vui_window_close(win);
+    pw_win = NULL;
+}
+
 static void on_password(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
@@ -207,6 +214,7 @@ static void on_password(vui_widget *w, void *ctx)
     pw_win = vui_window_new(_("Change password"), 0, 0);
     if (pw_win == NULL)
         return;
+    vui_on_close(pw_win, pw_closed, NULL);
     vui_widget *root = vui_root(pw_win);
     vui_label(root, _("Current password"));
     pw_old = vui_textbox(root, 24);
@@ -868,6 +876,13 @@ static bool matches(const char *text, const char *filter) // case-insensitive su
 
 static bool row_shown(const struct row *r, const char *filter)
 {
+    if (filter[0] && r->section == NETWORK) // all or none: its buttons read the boxes of the other rows
+    {
+        bool any = false;
+        for (int i = 0; i < NROWS; i++)
+            any |= rows[i].section == NETWORK && (matches(_(rows[i].label), filter) || matches(_(section_names[NETWORK]), filter));
+        return any;
+    }
     return filter[0] ? matches(_(r->label), filter) || matches(_(section_names[r->section]), filter) : r->section == current;
 }
 
@@ -991,6 +1006,12 @@ static int selftest(vui_window *win)
         found += w->first != NULL;
     if (found != 1)
         printf("settings-selftest: the search found %d rows\n", found), cut++;
+    for (int i = 0; i < NROWS; i++) // each row as a search shows it, without its neighbours
+    {
+        vui_textbox_set_text(search, _(rows[i].label));
+        show();
+        vui_update(win);
+    }
     vui_textbox_set_text(search, "");
     for (current = 0; current < NSECTIONS; current++)
     {
