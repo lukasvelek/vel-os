@@ -228,6 +228,11 @@ static void test_pipes(void)
     for (int c; (c = getopt(7, args, "abo:c:")) != -1; )
         snprintf(got + strlen(got), sizeof(got) - strlen(got), "%c%s,", c, c == 'o' || c == 'c' ? optarg : "");
     check(strcmp(got, "a,b,o-k 1,cv,") == 0 && strcmp(args[optind], "word") == 0, "getopt: grouped options, and an argument that starts with -");
+    double d1, d2, d3, d4;
+    float f1, f2;
+    long double ld;
+    check(sscanf("-12.5 0x1.8p3 2.5e2 1.25e-1 nan -inf 7.75", "%lf %lf %lf %lf %f %f %Lf", &d1, &d2, &d3, &d4, &f1, &f2, &ld) == 7 && d1 == -12.5
+          && d2 == 12 && d3 == 250 && d4 == 0.125 && f1 != f1 && f2 < -3e38f && ld == 7.75L, "scanf reads numbers with a fraction");
     int in[2];
     if (pipe(in) == 0 && write(in[1], "abc", 3) == 3)
     {

@@ -128,9 +128,11 @@ mode kills only that process (`[name killed: ...]`) and the kernel keeps going.
 
 **Emulator bugs.** QEMU 10.2.1 without KVM writes part of an 80-bit float into the wrong page when `fstpt` stores it across
 a page boundary: the bytes past the boundary go to the page that follows the first one in physical memory, whoever's that is
-(8- and 16-byte stores are right). `scanf` keeps such constants on its stack, so where a stack happens to lie, a `scanf` can
-damage another program's code or data. When something breaks at the same place every time and four bytes at a page's start
-became `00 00 00 c0`, it is this and not the kernel.
+(8- and 16-byte stores are right). So where a stack happens to lie, a program that works with `long double` can damage another
+program's code, data or page tables. Every `scanf` did, `%s` too, and one in 60 desktop starts lost a program to it, until
+`tools/mlibc-patch.sh` kept it to reading numbers with a fraction; `strtod` and `printf("%f")` may still. When something breaks
+and four bytes at a page's start became `00 00 00 c0` (or the first entry of a page table did, and all the pages under it are
+gone), it is this and not the kernel. Real processors and KVM are fine.
 
 ## 4. Source tree
 
