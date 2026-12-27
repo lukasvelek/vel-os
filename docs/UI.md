@@ -282,6 +282,8 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 - **Press:** the tile turns `TILE_PRESSED` while the mouse button is down.
 - **Hover** for 600ms shows the app's name in a small tooltip 8px above the tile (`MENU` background, 1px `OUTLINE`, radius 5, UI 12px).
 - **Starting feedback:** the running dot blinks every 400ms until the app's first window appears, for at most 10 seconds.
+- **Drag** a tile along the dock to move it, or well off the dock (more than a tile's size) to unpin it; a running app's tile stays until it quits. A running app's tile dragged along the dock is pinned there. Settings can't be dragged.
+- **Drop** an app on the dock to pin it at that place: from Applications in Files, or an `.app` bundle from any folder that holds installed ones.
 - No magnification and no bouncing.
 - The pinned list lives in a plain text file, one app id per line, for example `~/.config/dock`. The app list comes from `/usr/share/apps`, as the M27 plan says.
 

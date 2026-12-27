@@ -1731,3 +1731,9 @@ msgstr "Celý"
 
 msgid "The address is set, but it could not be kept for the next start."
 msgstr "Adresa je nastavená, ale nepodařilo se ji uložit pro příští spuštění."
+
+msgid "Applications"
+msgstr "Aplikace"
+
+msgid "Applications can be opened from here, or dragged to the dock."
+msgstr "Aplikace odsud lze otevřít nebo přetáhnout do doku."

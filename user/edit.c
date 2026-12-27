@@ -1424,7 +1424,7 @@ static void on_drop(vui_window *w, int x, int y, void *ctx)
 {
     (void)w, (void)x, (void)y, (void)ctx;
     char *path = vui_drop_payload();
-    if (path[0])
+    if (path[0] == '/') // not an app
         opened(path, NULL);
     free(path);
 }

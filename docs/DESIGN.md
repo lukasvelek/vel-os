@@ -878,7 +878,8 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   pointer; when the button goes up over another window it gets `WM_DROP` with the position in it. The
   payload is a string in `/tmp/drag-<uid>` (`vui_drag_start`, `vui_drop_payload`, `vui_on_drop`); a
   list can report a row dragged out (`vui_list_on_drag`). The file manager drags a file's path and the
-  editor opens what is dropped on it. `make test` checks the trash functions, a menu driven by keys,
+  editor opens what is dropped on it. The dock takes drops too: an app's payload is `app:` and its file in
+  `/usr/share/apps` (or its bundle's path), from a dock tile or the file manager's Applications. `make test` checks the trash functions, a menu driven by keys,
   and, with a wm fed pointer events through `/dev/input`, a drop landing at the right place in the
   other window (and not in the first), a popup at the pointer receiving it, and a popup closed by a
   click elsewhere and by Escape.
@@ -2355,7 +2356,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/file.c:409` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
-| `user/files.c:9` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
+| `user/files.c:10` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
 | `user/term.c:11` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
 | `user/edit.c:7` | M37d: the Editor keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
 | `user/search.c:91` | the indexes are read from the disk (or its cache) for every search; keep them in memory when that is slow |

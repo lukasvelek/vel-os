@@ -2086,7 +2086,7 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
-// M32b: the left button went up: a drag ends. The window under the pointer gets WM_DROP (the one it started in too).
+// M32b: the left button went up: a drag ends. The window or dock under the pointer gets WM_DROP (the one it started in too).
 static void finish_drag(void)
 {
     if (drag_src < 0)
@@ -2098,6 +2098,8 @@ static void finish_drag(void)
         t = popup_at(px, py);
     else if (shell_at(px, py) < 0)
         t = window_at(px, py);
+    else if (shell_at(px, py) == dock_idx) // an app to pin
+        t = dock_idx;
     if (t >= 0 && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
 }

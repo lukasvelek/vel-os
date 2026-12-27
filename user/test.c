@@ -1651,7 +1651,24 @@ static int wm_dnd_client(void)
     if (!snaps)
         printf("wm-dnd: a snap failed: last %d x %d, outline %ld\n", e.a, e.b, outline);
 
-    bool ok = snaps && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
+    // the dock gets drops too (an app to pin): 100 x 40, centred, 10 px and its outline above the bottom
+    struct wm_window dock;
+    uint32_t *p5 = wm_open_window(&dock) == 0 ? wm_window_pixels(&dock, &size3) : NULL;
+    if (p5 == NULL || wm_window_send(&dock, WM_REQ_DOCK, 0, NULL) < 0 || wm_window_present_rows(&dock, 100, 40, 0, 0) < 0)
+        return printf("wm-dnd: no dock\n"), 1;
+    dnd_abs(half + 20, 31 + 30); // the first window fills the right half
+    usleep(100000);
+    dnd_button(1);
+    wm_window_send(&one, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(((int)screen[0] - 100) / 2 + 7, (int)screen[1] - 51 + 9);
+    usleep(100000);
+    dnd_button(0);
+    bool docked = dnd_wait(&dock, WM_DROP, 1000, &e) && e.a == 7 && e.b == 9;
+    if (!docked)
+        printf("wm-dnd: the dock got no drop\n");
+
+    bool ok = snaps && docked && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -2542,7 +2559,7 @@ static void test_graphics(void)
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window or its own; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
+    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
     printf("%s", out);
     char *welcome[] = { "/bin/wm", "/bin/welcome", "--selftest", NULL };
     status = run_capture(welcome, out, sizeof(out));
@@ -2656,9 +2673,19 @@ static void test_graphics(void)
         write_file("/tmp/thumbs/\u65e5\u672c\u8a9e.txt", "M39a\n");
         sh("mkdir -p /tmp/thumbs/.config/vsvc /tmp/thumbs-backup/2027-01-15-080000 && echo back > /tmp/thumbs-backup/2027-01-15-080000/lost.txt");
         write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
+        char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+        sh("mkdir -p /tmp/dockhome");
+        setenv("HOME", "/tmp/dockhome", 1);
+        char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
+        status = run_capture(docktest, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, apps dropped on it are pinned; a long path stays whole");
+        printf("%s", out);
+        old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
+        free(old_home);
+        sh("rm -rf /tmp/dockhome");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications");
         printf("%s", out);
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));

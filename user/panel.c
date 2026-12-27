@@ -589,19 +589,20 @@ static vui_window *open_calendar(vui_widget *w, void *ctx)
 
 // ---- the dock (M37c) ----
 // ~/.config/dock: a line per pinned program (its file in /usr/share/apps); dock-autohide in the settings hides it until
-// the pointer reaches the bottom
+// the pointer reaches the bottom. A tile dragged along the dock changes places, dragged off it is unpinned; an app dragged
+// here from Files is pinned
 #define TILE 38 // and 8 px under it for the dot
 
 static vui_widget *dock_row;
 static int npinned;
-static char pinned[MAX_APPS][32];
+static char pinned[MAX_APPS][sizeof(apps[0].file)];
 static long long launched_ms[MAX_APPS]; // the dock started it: its dot blinks until a window shows, 10 s at most
 
 struct tile {
     vui_widget w;
     int app;        // in apps[], or -1: a running program that has no entry
     char prog[24], label[32];
-    bool pressed;
+    bool pressed, dragged;
 };
 static vui_window *tile_menu_win; // the open right-click menu, and the program it is for
 static char tile_menu_prog[24];
@@ -655,7 +656,7 @@ static int app_of_prog(const char *prog)
 
 static void load_pins(void)
 {
-    char path[PATH_MAX + 32], line[64];
+    char path[PATH_MAX + 32], line[sizeof(pinned[0]) + 1];
     npinned = 0;
     FILE *f = home_file(path, sizeof(path), "dock") ? fopen(path, "r") : NULL;
     if (f == NULL) // the first log in
@@ -697,6 +698,23 @@ static int pin_index(const char *file)
         if (strcmp(pinned[i], file) == 0)
             return i;
     return -1;
+}
+
+// pins file (again) before the pin that is number `at` now; -1: unpins it
+static void set_pin(const char *file, int at)
+{
+    int old = pin_index(file);
+    if (old >= 0)
+        memmove(pinned[old], pinned[old + 1], (size_t)(--npinned - old) * sizeof(pinned[0]));
+    if (old >= 0 && old < at)
+        at--;
+    if (at >= 0 && npinned < MAX_APPS)
+    {
+        memmove(pinned[at + 1], pinned[at], (size_t)(npinned++ - at) * sizeof(pinned[0]));
+        snprintf(pinned[at], sizeof(pinned[0]), "%s", file);
+    }
+    save_pins();
+    build_dock();
 }
 
 // ~/.config/autostart (M32c): a command line per line
@@ -826,15 +844,7 @@ static void on_tile_menu(int id, void *ctx)
     else if (id == ACT_LOGIN)
         at_login(apps[app].exec, true);
     else
-    {
-        int at = pin_index(apps[app].file);
-        if (at >= 0)
-            memmove(pinned[at], pinned[at + 1], (size_t)(--npinned - at) * sizeof(pinned[0]));
-        else if (npinned < MAX_APPS)
-            snprintf(pinned[npinned++], sizeof(pinned[0]), "%s", apps[app].file);
-        save_pins();
-        build_dock();
-    }
+        set_pin(apps[app].file, pin_index(apps[app].file) >= 0 ? -1 : npinned);
 }
 
 static void tile_menu_closed(vui_window *menu, void *ctx)
@@ -885,6 +895,40 @@ static void tile_menu(struct tile *t)
     tile_menu_win = menu;
 }
 
+static bool can_pin(int app) { return app >= 0 && strcmp(apps[app].file, "settings") != 0; } // Settings is always there, last
+
+// an app was dropped at x: "app:" and its file (a tile, or Files' Applications), or a bundle's path; a line each
+static void on_dock_drop(vui_window *w, int x, int y, void *ctx)
+{
+    (void)w, (void)y, (void)ctx;
+    int at = npinned;
+    for (vui_widget *c = dock_row->first; c && at == npinned; c = c->next)
+    {
+        int app = ((struct tile *)c)->app, pin = can_pin(app) ? pin_index(apps[app].file) : -1;
+        if (pin >= 0 && (vui_rtl() ? x > c->x + TILE / 2 : x < c->x + TILE / 2))
+            at = pin;
+    }
+    char *text = vui_drop_payload();
+    for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n"))
+    {
+        int app = app_named(strncmp(line, "app:", 4) == 0 ? line + 4 : line);
+        if (!can_pin(app))
+            continue;
+        set_pin(apps[app].file, at);
+        at = pin_index(apps[app].file) + 1;
+    }
+    free(text);
+}
+
+static char dragged_off[sizeof(apps[0].file)];
+
+static void unpin(vui_window *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    if (pin_index(dragged_off) >= 0)
+        set_pin(dragged_off, -1);
+}
+
 static int tile_event(vui_widget *w, const struct vui_event *e)
 {
     struct tile *t = (struct tile *)w;
@@ -897,8 +941,22 @@ static int tile_event(vui_widget *w, const struct vui_event *e)
     }
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
         t->pressed = true;
+    else if (e->type == VUI_POINTER_MOVE && t->pressed && !in && can_pin(t->app))
+    {
+        char payload[sizeof(apps[0].file) + 4];
+        snprintf(payload, sizeof(payload), "app:%s", apps[t->app].file);
+        vui_drag_start(dock, t->label, payload);
+        t->pressed = false;
+        t->dragged = true;
+    }
     else if (e->type == VUI_POINTER_UP && e->button == 0)
     {
+        if (t->dragged && (e->x < -TILE || e->x > vui_root(dock)->w + TILE || e->y < -TILE)) // well off the dock
+        {
+            snprintf(dragged_off, sizeof(dragged_off), "%s", apps[t->app].file);
+            vui_timer(dock, 1, false, unpin, NULL); // not from here: it destroys this tile
+        }
+        t->dragged = false;
         if (t->pressed && in)
             tile_click(t);
         t->pressed = false;
@@ -1064,7 +1122,67 @@ static void watch_background(vui_window *w)
         close(fd);
 }
 
-int main(void)
+// ---- panel --selftest, run by wm: what make test checks of the dock ----
+
+static void drag_tile(const char *file, int x, int y, bool drop) // as wm sends it; drop: (x, y) is on the dock
+{
+    vui_update(dock);
+    vui_widget *w = dock_row->first;
+    while (w && (((struct tile *)w)->app < 0 || strcmp(apps[((struct tile *)w)->app].file, file) != 0))
+        w = w->next;
+    if (w == NULL)
+        return;
+    struct wm_event e = { .type = WM_POINTER, .a = w->x + 5, .b = w->y + 5, .c = 1 }, d = { .type = WM_DROP, .a = x, .b = y };
+    vui_handle_event(dock, &e);
+    e.a = x, e.b = y;
+    vui_handle_event(dock, &e);
+    if (drop)
+        vui_handle_event(dock, &d);
+    e.c = 0;
+    vui_handle_event(dock, &e);
+}
+
+static bool pins_are(const char *want) // in the file too
+{
+    char got[1024] = "";
+    load_pins();
+    for (int i = 0; i < npinned; i++)
+        snprintf(got + strlen(got), sizeof(got) - strlen(got), "%s ", pinned[i]);
+    if (strcmp(got, want) != 0)
+        printf("panel-selftest: pinned '%s', expected '%s'\n", got, want);
+    return strcmp(got, want) == 0;
+}
+
+static void end_test(vui_window *w, void *ctx) { (void)ctx, vui_quit(w); }
+
+static int selftest(void)
+{
+    static const char far[] = "/home/somebody/Applications/An app with a long name.app";
+    npinned = 0;
+    set_pin("terminal", 0), set_pin("files", 1), set_pin("calc", 2);
+    bool ok = pins_are("terminal files calc ");
+    drag_tile("calc", dock_row->first->x - 3, 10, true);
+    ok = pins_are("calc terminal files ") && ok;
+    drag_tile("calc", vui_root(dock)->w - 1, 10, true); // past the last one, which is Settings
+    ok = pins_are("terminal files calc ") && ok;
+    drag_tile("files", 10, -10, false); // not far enough
+    vui_drag_start(dock, "", "app:calendar\n/no/such.app\napp:settings\napp:edit"); // as Files does; Settings stays the last
+    struct wm_event d = { .type = WM_DROP, .a = dock_row->first->x - 3, .b = 10 };
+    vui_handle_event(dock, &d);
+    ok = pins_are("calendar edit terminal files calc ") && ok;
+    set_pin(far, 0);
+    load_pins();
+    ok = pin_index(far) == 0 && ok;
+    set_pin(far, -1);
+    drag_tile("terminal", 10, -2 * TILE, false);
+    vui_timer(dock, 200, false, end_test, NULL);
+    vui_run(dock);
+    ok = pins_are("calendar edit files calc ") && ok;
+    printf(ok ? "panel-selftest: ok\n" : "panel-selftest: FAILED\n");
+    return !ok;
+}
+
+int main(int argc, char **argv)
 {
     int screen_w = getenv("WM_SCREEN") ? atoi(getenv("WM_SCREEN")) : 0; // "WIDTHxHEIGHT", from wm
     win = vui_window_new("panel", 0, THEME_PANEL_H);
@@ -1108,6 +1226,7 @@ int main(void)
     if (dock)
     {
         vui_window_dock(dock, autohide);
+        vui_on_drop(dock, on_dock_drop, NULL);
         vui_widget *root = vui_root(dock), *middle;
         vui_box_set(root, 0, 0);
         vui_box_colour(root, VUI_COLOUR(chrome));
@@ -1122,6 +1241,8 @@ int main(void)
         vui_gap(middle, 8);
     }
     tick(win, NULL);
+    if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
+        return dock == NULL || selftest();
     vui_timer(win, 1000, true, tick, NULL);
     watch_background(win);
     return vui_run(win) < 0;
