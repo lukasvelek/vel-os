@@ -1662,13 +1662,17 @@ static int wm_dnd_client(void)
     wm_window_send(&one, WM_REQ_DRAG, 0, "label");
     usleep(100000);
     dnd_abs(((int)screen[0] - 100) / 2 + 7, (int)screen[1] - 51 + 9);
+    bool hovered = dnd_wait(&dock, WM_DROP, 1000, &e) && e.c == 1, docked;
     usleep(100000);
     dnd_button(0);
-    bool docked = dnd_wait(&dock, WM_DROP, 1000, &e) && e.a == 7 && e.b == 9;
-    if (!docked)
-        printf("wm-dnd: the dock got no drop\n");
+    while ((docked = dnd_wait(&dock, WM_DROP, 1000, &e)) && e.c == 1 && e.a >= 0)
+        ;
+    docked = docked && hovered && e.c == 0 && e.a == 7 && e.b == 9;
+    bool left = dnd_wait(&dock, WM_DROP, 1000, &e) && e.c == 1 && e.a == -1;
+    if (!docked || !left)
+        printf("wm-dnd: the dock got no drop, or did not hear of the drag: over %d left %d\n", hovered, left);
 
-    bool ok = snaps && docked && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
+    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -2678,14 +2682,14 @@ static void test_graphics(void)
         setenv("HOME", "/tmp/dockhome", 1);
         char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
         status = run_capture(docktest, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, apps dropped on it are pinned; a long path stays whole");
+        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, apps dropped on it are pinned, a mark shows where; a long path stays whole");
         printf("%s", out);
         old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
         free(old_home);
         sh("rm -rf /tmp/dockhome");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
         printf("%s", out);
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));

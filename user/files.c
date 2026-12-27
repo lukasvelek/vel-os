@@ -1,7 +1,7 @@
 // File manager (M28f): the folder's entries as rows or (Grid, M37f) as tiles; a double click or Enter opens a folder,
 // anything else in the program its extension is associated with (M32b, /usr/share/associations; edit by default).
 // `files FOLDER` starts there. In /usr/share/apps (the place Applications) it shows the programs, the bundles too, to open
-// or to drag to the dock.
+// or to drag to the dock; a bundle dropped there is installed for the user, in ~/Applications.
 // Click, Ctrl or Shift and click, or Shift and the arrows select; what is selected can be cut, copied, pasted, renamed,
 // moved to the trash, or dragged into a folder, a place or another window. Copies are made by a child process (cp and mv),
 // so the window goes on; a name that is taken gets a number, so nothing is ever replaced.
@@ -782,6 +782,43 @@ static void on_place(vui_widget *w, void *ctx)
 
 #define PLACE_H 26 // vui_list_sidebar's rows
 
+// bundles (M54a) dropped on Applications go to the user's own; one that is there already stays as it is
+static void install_apps(const char *paths)
+{
+    char dir[PATH_MAX], app[PATH_MAX], path[PATH_MAX * 2], text[PATH_MAX + 80];
+    struct stat from = { 0 }, to;
+    snprintf(dir, sizeof(dir), "%s/Applications", getenv("HOME") ? getenv("HOME") : "");
+    mkdir(dir, 0755);
+    if (stat(dir, &to) < 0)
+    {
+        vui_message_box(_("Applications"), strerror(errno));
+        return;
+    }
+    for (const char *p = paths, *end; *p; p = *end ? end + 1 : end)
+    {
+        end = strchrnul(p, '\n');
+        snprintf(app, sizeof(app), "%.*s", (int)(end - p), p);
+        const char *name = strrchr(app, '/') ? strrchr(app, '/') + 1 : app;
+        size_t n = strlen(name);
+        snprintf(path, sizeof(path), "%s/Info", app);
+        if (n < 5 || strcmp(name + n - 4, ".app") != 0 || access(path, R_OK) != 0 || stat(app, &from) < 0)
+        {
+            snprintf(text, sizeof(text), _("%s is not an application."), name);
+            vui_message_box(_("Applications"), text);
+            return;
+        }
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        struct stat st;
+        if (lstat(path, &st) == 0 || strncmp(app, "/Applications/", 14) == 0)
+        {
+            snprintf(text, sizeof(text), _("%s is in Applications already."), name);
+            vui_message_box(_("Applications"), text);
+            return;
+        }
+    }
+    start_transfer(from.st_dev == to.st_dev, paths, dir);
+}
+
 // something was dropped on the window: into the folder or place under the pointer, else into this folder. On the same disk
 // it moves, from another it is copied
 static void on_drop(vui_window *win, int x, int y, void *ctx)
@@ -798,7 +835,9 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
     snprintf(first, sizeof(first), "%.*s", (int)strcspn(paths, "\n"), paths);
     char *slash = strrchr(first, '/');
     bool here = slash && strlen(dest) == (size_t)(slash - first) && strncmp(dest, first, slash - first) == 0;
-    if (first[0] != '/' || here || strcmp(dest, APPS) == 0 || lstat(first, &from) < 0 || stat(dest, &to) < 0)
+    if (first[0] == '/' && strcmp(dest, APPS) == 0)
+        install_apps(paths);
+    else if (first[0] != '/' || here || lstat(first, &from) < 0 || stat(dest, &to) < 0)
         ; // text, a program, or back where it was
     else if (trash_dir(trash, sizeof(trash)) == 0 && strcmp(dest, trash) == 0)
     {
@@ -994,8 +1033,41 @@ static int test_copying(const char *home) // the keys, a real child, and the nam
     press(files_win, 46, 'c', true);
     select_name("two words.txt");
     press(files_win, 47, 'v', true); // the folder beside itself
+    char bundle[PATH_MAX];
+    snprintf(bundle, sizeof(bundle), "%s/A test.app", home);
+    mkdir(bundle, 0755);
+    f = fopen("A test.app/Info", "w");
+    if (f)
+        fputs("id=org.velos.test\nname=A test\nexec=bin/test\n", f), fclose(f);
+    FCHECK(chdir(APPS) == 0);
+    show();
+    vui_drag_start(files_win, "", bundle);
+    on_drop(files_win, -1, -1, NULL); // installed
+    FCHECK(jobs == 2);
     vui_timer(files_win, 50, true, when_copied, NULL);
     vui_run(files_win);
+    bool listed = false;
+    for (int i = 0; i < nents; i++)
+        listed |= strcmp(ents[i].name, "A test") == 0;
+    FCHECK(listed);
+    FCHECK(access(bundle, F_OK) != 0);
+    FCHECK(chdir(home) == 0 && access("Applications/A test.app/Info", F_OK) == 0);
+    show();
+    mkdir(bundle, 0755), close(creat("A test.app/Info", 0644));
+    FCHECK(chdir(APPS) == 0);
+    show();
+    const char *refused[] = { bundle, "/etc/passwd" }; // it is there, and no application
+    for (int i = 0; i < 2; i++)
+    {
+        vui_drag_start(files_win, "", refused[i]);
+        on_drop(files_win, -1, -1, NULL);
+        FCHECK(jobs == 0 && vui_modal_window() != NULL);
+        if (vui_modal_window())
+            vui_window_close(vui_modal_window());
+    }
+    FCHECK(access(bundle, F_OK) == 0 && chdir(home) == 0);
+    trash_remove_tree("A test.app"), trash_remove_tree("Applications");
+    show();
     FCHECK(stat("a folder (2)/deep/one.txt", &st) == 0 && (st.st_mode & 0777) == 0640);
     char paths[PATH_MAX * 2 + 40], dest[PATH_MAX + 20];
     snprintf(paths, sizeof(paths), "%s/two words.txt", home);
@@ -1131,7 +1203,7 @@ int main(int argc, char **argv)
         snprintf(want, sizeof(want), "%s/lost.txt", home);
         ok = ok && access(want, F_OK) == 0 && chdir(home) == 0;
         show();
-        ok = test_copying(cwd) == 0 && ok;
+        ok = test_copying(getenv("HOME")) == 0 && ok; // not cwd, which changes
         printf(ok ? "files-selftest: ok\n" : "files-selftest: good %d bad %d places %d\n", good, bad, nplaces);
         return !ok;
     }

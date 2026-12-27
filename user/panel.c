@@ -606,6 +606,7 @@ struct tile {
 };
 static vui_window *tile_menu_win; // the open right-click menu, and the program it is for
 static char tile_menu_prog[24];
+static int mark_x = -1; // where the app that is dragged over the dock would go; -1: none is
 
 static long long now_ms(void)
 {
@@ -766,6 +767,8 @@ static void tile_draw(vui_widget *w)
         vui_icon(w->win, "app", w->x + 9, w->y + 9, 20, tint);
     if (windows_of(t->prog, NULL) > 0 || (launching(t->app) && now_ms() / 400 % 2 == 0))
         vui_fill_round(w->win, w->x + TILE / 2 - 2, w->y + TILE + 3, 4, 4, 2, c->dot);
+    if (mark_x >= 0 && w == dock_row->first) // in the gap beside a tile
+        vui_fill_round(w->win, mark_x, w->y, 3, TILE, 1, c->accent);
 }
 
 static void blink(vui_window *w, void *ctx) // while a program starts: its dot, then its window's or none
@@ -897,22 +900,55 @@ static void tile_menu(struct tile *t)
 
 static bool can_pin(int app) { return app >= 0 && strcmp(apps[app].file, "settings") != 0; } // Settings is always there, last
 
-// an app was dropped at x: "app:" and its file (a tile, or Files' Applications), or a bundle's path; a line each
-static void on_dock_drop(vui_window *w, int x, int y, void *ctx)
+// what is dragged is "app:" and an app's file (from a tile, search or Files' Applications), or a bundle's path; a line each
+static int dragged_app(const char *line) // in apps[], or -1
 {
-    (void)w, (void)y, (void)ctx;
+    int app = app_named(strncmp(line, "app:", 4) == 0 ? line + 4 : line);
+    return can_pin(app) ? app : -1;
+}
+
+static int drop_place(int x, int *mark) // among the pins; mark: the x of the gap there
+{
+    vui_widget *before = NULL, *last = NULL;
     int at = npinned;
-    for (vui_widget *c = dock_row->first; c && at == npinned; c = c->next)
+    for (vui_widget *c = dock_row->first; c && !before; c = c->next)
     {
         int app = ((struct tile *)c)->app, pin = can_pin(app) ? pin_index(apps[app].file) : -1;
         if (pin >= 0 && (vui_rtl() ? x > c->x + TILE / 2 : x < c->x + TILE / 2))
-            at = pin;
+            before = c, at = pin;
+        else if (pin >= 0)
+            last = c;
     }
+    vui_widget *beside = before ? before : last ? last : dock_row->first;
+    *mark = beside == NULL ? -1 : (beside == last) != vui_rtl() ? beside->x + TILE + 3 : beside->x - 6;
+    return at;
+}
+
+static void on_dock_event(vui_window *w, const struct wm_event *e, void *ctx)
+{
+    (void)ctx;
+    if (e->type != WM_DROP)
+        return;
+    int old = mark_x;
+    mark_x = -1;
+    char *text = e->a >= 0 ? vui_drop_payload() : NULL;
+    for (char *line = text ? strtok(text, "\n") : NULL; line && mark_x < 0; line = strtok(NULL, "\n"))
+        if (dragged_app(line) >= 0)
+            drop_place(e->a, &mark_x);
+    free(text);
+    if (mark_x != old)
+        vui_invalidate(vui_root(w));
+}
+
+static void on_dock_drop(vui_window *w, int x, int y, void *ctx)
+{
+    (void)w, (void)y, (void)ctx;
+    int mark, at = drop_place(x, &mark);
     char *text = vui_drop_payload();
     for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n"))
     {
-        int app = app_named(strncmp(line, "app:", 4) == 0 ? line + 4 : line);
-        if (!can_pin(app))
+        int app = dragged_app(line);
+        if (app < 0)
             continue;
         set_pin(apps[app].file, at);
         at = pin_index(apps[app].file) + 1;
@@ -1153,6 +1189,14 @@ static bool pins_are(const char *want) // in the file too
     return strcmp(got, want) == 0;
 }
 
+static int mark_at(int x) // while a drag is over the dock at x
+{
+    vui_update(dock);
+    struct wm_event e = { .type = WM_DROP, .a = x, .b = x < 0 ? -1 : 10, .c = 1 };
+    vui_handle_event(dock, &e);
+    return mark_x;
+}
+
 static void end_test(vui_window *w, void *ctx) { (void)ctx, vui_quit(w); }
 
 static int selftest(void)
@@ -1170,6 +1214,13 @@ static int selftest(void)
     struct wm_event d = { .type = WM_DROP, .a = dock_row->first->x - 3, .b = 10 };
     vui_handle_event(dock, &d);
     ok = pins_are("calendar edit terminal files calc ") && ok;
+    vui_drag_start(dock, "", "app:logs");
+    vui_update(dock);
+    vui_widget *one = dock_row->first, *two = one->next;
+    if (mark_at(one->x) != one->x - 6 || mark_at(two->x) != two->x - 6 || mark_at(vui_root(dock)->w - 1) != dock_row->last->x - 6 || mark_at(-1) != -1)
+        printf("panel-selftest: the mark is at %d\n", mark_x), ok = false;
+    vui_drag_start(dock, "", "/etc/passwd");
+    ok = mark_at(one->x) == -1 && pins_are("calendar edit terminal files calc ") && ok; // not an app, and nothing was dropped
     set_pin(far, 0);
     load_pins();
     ok = pin_index(far) == 0 && ok;
@@ -1227,6 +1278,7 @@ int main(int argc, char **argv)
     {
         vui_window_dock(dock, autohide);
         vui_on_drop(dock, on_dock_drop, NULL);
+        vui_on_event(dock, on_dock_event, NULL);
         vui_widget *root = vui_root(dock), *middle;
         vui_box_set(root, 0, 0);
         vui_box_colour(root, VUI_COLOUR(chrome));
