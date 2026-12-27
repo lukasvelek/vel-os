@@ -539,11 +539,39 @@ int64_t syscall_linux32(struct interrupt_frame *f)
         case 180: return L64(17, fd, a2, a3, TWO(a4, a5));
         case 181: return L64(18, fd, a2, a3, TWO(a4, a5));
         case 186: return sigaltstack(s, a1, a2);
+        case 187: // sendfile: a 32-bit offset
+        {
+            int32_t off = 0;
+            at = room(s, 8);
+            if (a3 != 0 && (copy_from_user(&off, a3, 4) < 0 || copy_to_user(at, &(int64_t){ off }, 8) < 0))
+                return -EFAULT;
+            r = L64(40, fd, (int32_t)a2, a3 != 0 ? at : 0, a4);
+            if (r < 0 || a3 == 0)
+                return r;
+            return copy_from_user(&off, at, 4) < 0 || copy_to_user(a3, &off, 4) < 0 ? -EFAULT : r;
+        }
         case 192: return L64(9, a1, a2, a3, a4, (int32_t)a5, a6 << 12); // mmap2
         case 194: return L64(77, fd, TWO(a2, a3)); // ftruncate64
         case 195: at = room(s, sizeof(struct linux_stat)); return put_stat64(a2, at, L64(4, a1, at));
         case 196: at = room(s, sizeof(struct linux_stat)); return put_stat64(a2, at, L64(6, a1, at));
         case 197: at = room(s, sizeof(struct linux_stat)); return put_stat64(a2, at, L64(5, fd, at));
+        case 284: // waitid: what follows si_code starts 4 bytes earlier in a 32-bit siginfo_t
+        {
+            uint32_t info[32];
+            at = room(s, sizeof(info));
+            r = L64(247, a1, (int32_t)a2, a3 != 0 ? at : 0, a4);
+            if (r < 0)
+                return r;
+            if (a3 != 0)
+            {
+                if (copy_from_user(info, at, sizeof(info)) < 0)
+                    return -EFAULT;
+                memmove(&info[3], &info[4], 28 * sizeof(info[0]));
+                if (copy_to_user(a3, info, sizeof(info)) < 0)
+                    return -EFAULT;
+            }
+            return a5 != 0 && copy_to_user(a5, zeros, 72) < 0 ? -EFAULT : r;
+        }
         case 300: at = room(s, sizeof(struct linux_stat)); return put_stat64(a3, at, L64(262, a1, a2, at, a4));
         case 225: return 0; // readahead
         case 240: // futex: a time only when waiting
