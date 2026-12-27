@@ -145,16 +145,32 @@ The UI uses one sans-serif font at three sizes and one monospace font. Shapes co
 
 | Role | Font | Size | Weight | Used for |
 | --- | --- | --- | --- | --- |
-| UI | Inter (or another open sans, OFL licensed) | 12px | Regular | Menus, panel, labels, body text |
+| UI | Noto Sans (OFL) | 12px | Regular | Menus, panel, labels, body text |
 | UI strong | Same | 12px | Medium (500) | Window titles, app name in the panel, the vel menu |
 | Small | Same | 11px | Regular | Status bars, section labels in menus, badges |
 | Heading | Same | 15px | Medium | Section headings inside apps |
 | Mono | JetBrains Mono or DejaVu Sans Mono | 12px, line height 20px | Regular | Terminal, editor |
 
-- Render with M28's libschrift or stb\_truetype, with grayscale anti-aliasing blended onto the known background color. Cache each glyph per size.
+- Render with grayscale anti-aliasing, blended in linear light onto the background. Letters start at quarters of a pixel. Cache each glyph per size and quarter.
+- DejaVu Sans is there for the symbols Noto Sans lacks, and is the UI font where the Noto port is not installed.
 - **Until fonts land:** use one built-in 8×16 bitmap font (the one flanterm uses is fine) for everything. Layouts below leave enough height for it.
 - Text is always sentence case: "Show all windows", not "Show All Windows".
 - Menu and button labels use an ellipsis (…) when the action opens a dialog or needs confirmation, as in "Shut down…".
+
+### Motion
+
+Short, and never in the way: a window or a list is at its new place at once for clicks and keys, only the picture follows. Everything starts fast and slows down.
+
+| What | How | Time |
+| --- | --- | --- |
+| A window opens or comes back | Fades in, 12px up | 160ms |
+| A window closes | Fades out, 8px down | 120ms |
+| A window is minimized | Fades out, 56px down | 180ms |
+| A menu or tooltip opens | Fades in | 90ms |
+| The dock hides itself or comes back | Slides | 160ms |
+| The wheel scrolls (lists, scroll areas, Files, Editor) | Glides | 130ms |
+
+**Settings → Appearance → Animations** turns all of it off (`animations=0`). Windows shown over the network (VNC, Remote Desktop) do not move: each step would be a picture to send.
 
 ### Corner radii
 
@@ -322,7 +338,7 @@ The vel menu, the app menus, the dock menu and right-click menus inside apps are
 | Section label | Small 11px, `TEXT_MUTED`, not clickable |
 | Check mark | 13px check in place of the icon |
 
-- **Opening:** the menu appears at once, with no animation. It flips to the other side when it would go off screen.
+- **Opening:** the menu fades in over 90 ms (at once with animations off) and takes clicks from the first. It flips to the other side when it would go off screen.
 - **Mouse:** an item acts on button release, so press-drag-release works. A submenu opens after 200ms of hovering, or at once on click.
 - **Keyboard:** Up and Down move the highlight, Enter picks, Right opens a submenu, Left or Esc closes one level.
 - Only one menu tree is open at a time. Opening another closes the first.
@@ -445,4 +461,4 @@ As M26e lands, these messages can move from pipes to AF\_UNIX sockets without ch
 
 ### Open questions
 
-None. DejaVu Sans and DejaVu Sans Mono are shipped, and the shadow is on by default: a dragged frame takes about 0.7 ms more in QEMU without KVM (`shadow=0` in `~/.config/vel/settings` turns it off).
+None. Noto Sans, DejaVu Sans and DejaVu Sans Mono are shipped, and the shadow is on by default: a dragged frame takes about 0.7 ms more in QEMU without KVM (`shadow=0` in `~/.config/vel/settings` turns it off).

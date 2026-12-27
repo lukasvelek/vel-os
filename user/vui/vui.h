@@ -16,8 +16,8 @@
 // vui_widget and has four operations (struct vui_ops): measure (preferred size), layout (place
 // the children), draw and event. Changing a widget invalidates the part of the window it covers;
 // vui_run (or vui_update) draws only that and presents only the rows it touches.
-// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (DejaVu Sans, 12 pixels, lines of
-// VUI_FONT_H = 16) when /usr/share/fonts/DejaVuSans.ttf is there, else in Flanterm's 8x16 bitmap font (ASCII).
+// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (Noto Sans, 12 pixels, lines of
+// VUI_FONT_H = 16) when /usr/share/fonts has it (or DejaVu Sans), else in Flanterm's 8x16 bitmap font (ASCII).
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -320,7 +320,7 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
 int vui_text_width(const char *text);
 // M39a: where the character at byte starts on the screen (logical pixels; a right-to-left one's right edge, where a caret
-// before it goes), and whether every character of text has a glyph in one of the fonts (DejaVu Sans, then the Noto set)
+// before it goes), and whether every character of text has a glyph in one of the fonts (Noto Sans, DejaVu Sans, then the other Noto ones)
 int vui_text_x(const char *text, int byte);
 bool vui_text_covered(const char *text);   // pixels
 
@@ -356,6 +356,10 @@ void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM
 void vui_window_fit(vui_window *win);   // its size follows its content again at the next update
 void vui_window_overlay(vui_window *win); // the same, but in the middle of the screen, a fifth down, and with the keys: the search
 void vui_window_popup(vui_window *win); // before its first update: no bar, at the pointer, closed by a click elsewhere (M37b)
+
+// call before a scroll changes what is in this rectangle of w: what moves up by dy (down: negative) then glides there. Nothing
+// else changes: the widget is drawn, and gets its clicks, at the new place at once. Not if the `animations` setting is 0
+void vui_glide(vui_widget *w, int x, int y, int width, int height, int dy);
 
 // timers and descriptors, so that programs never write their own loop. Callbacks run from vui_run.
 int vui_timer(vui_window *win, int ms, bool repeat, vui_window_cb cb, void *ctx); // returns an id, or -1 when full

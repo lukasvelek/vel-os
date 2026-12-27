@@ -2344,7 +2344,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/xwm.h:411` | X11 text above 64 KiB is not copied |
 | `user/pulsed.c:10` | Linux programs' sound is about 100 ms late |
 | `user/pulsed.c:12` | no recording, no stored samples, no notices of volume changes |
-| `user/wm.c:36` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
+| `user/wm.c:36` | M39a: wm's title bars draw Noto Sans and DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
 | `ports/qt/velos/velos.cpp:5` | M41: Qt windows have no drag and drop, cursor shapes or HiDPI scale, popups open where wm puts them (at the pointer), and global positions are window-local (wm does not tell a window where it is) |
 | `user/ime.c:7` | M39b: the pinyin table is a small hand-written one of common syllables and words, nine candidates with no paging, not clickable; a full open table (libpinyin's, Unihan's readings) when someone types Chinese daily |
 | `user/vui/vui.c:3212` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |

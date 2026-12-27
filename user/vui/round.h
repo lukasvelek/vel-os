@@ -1,4 +1,4 @@
-// Rounded corners (UI.md: a coverage mask per radius), for libvui and wm.
+// Blending for libvui and wm: rounded corners (UI.md: a coverage mask per radius) and text.
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
@@ -32,4 +32,24 @@ static inline uint32_t mix(uint32_t bg, uint32_t fg, unsigned a)
     return (((fg >> 16 & 255) * a + (bg >> 16 & 255) * b + 127) / 255) << 16
          | (((fg >> 8 & 255) * a + (bg >> 8 & 255) * b + 127) / 255) << 8
          | ((fg & 255) * a + (bg & 255) * b + 127) / 255;
+}
+
+// mix for the edges of text and icons: in light, not in the pixels' values (a display's gamma taken as 2), so that thin
+// strokes look equally heavy in dark on light and light on dark
+static inline uint32_t mix_text(uint32_t bg, uint32_t fg, unsigned a)
+{
+    static unsigned char root[1024]; // of i * 64
+    if (a == 255)
+        return fg & 0xFFFFFF;
+    if (root[1023] == 0)
+        for (unsigned i = 0, r = 0; i < 1024; root[i++] = (unsigned char)r)
+            while (r < 255 && (r + 1) * (r + 1) <= i * 64 + 32)
+                r++;
+    uint32_t out = 0;
+    for (int shift = 0; shift < 24; shift += 8)
+    {
+        unsigned f = fg >> shift & 255, b = bg >> shift & 255;
+        out |= (uint32_t)root[(f * f * a + b * b * (255 - a)) / 255 / 64] << shift;
+    }
+    return out;
 }
