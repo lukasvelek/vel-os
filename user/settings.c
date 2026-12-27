@@ -26,7 +26,6 @@
 #include <velos/vui.h>
 #include <velos/wm.h>
 #include "vui/round.h"
-#include "vui/stb_image.h" // built once, in stbi.o
 
 static void keep(const char *key, const char *value) // stored, and everyone reads it again
 {
@@ -88,7 +87,7 @@ static void on_slider(vui_widget *w, void *key) { keep_int(key, vui_slider_value
 static void on_volume(vui_widget *w, void *ctx) { (void)ctx; sound_set_master(vui_slider_value(w)); }
 
 // the network (M32c): the cards and their addresses from /proc/net/status; a fixed address or DHCP through the setuid
-// helper netconf (the kernel's /proc/net/config is root's). shortcut: nothing remembers the choice across a reboot
+// helper netconf (the kernel's /proc/net/config is root's), which keeps it for the next boot
 static vui_widget *net_status, *net_card, *net_addr, *net_gw, *net_dns;
 
 static void net_refresh(void)
@@ -102,6 +101,26 @@ static void net_refresh(void)
     if (text[0])
         text[strlen(text) - 1] = '\0'; // a line for each card, without the last line's end
     vui_label_set_text(net_status, text[0] ? text : _("no network card"));
+}
+
+// the boxes start with what the first card has now, so that only what differs is typed
+static void net_fill(void)
+{
+    char line[128], card[8] = "en1", addr[24] = "", gw[20] = "", dns[48] = "";
+    FILE *f = fopen("/proc/net/status", "r");
+    if (f && fgets(line, sizeof(line), f) && sscanf(line, "%7s %23s %19s", card, addr, gw) != 3)
+        addr[0] = gw[0] = '\0'; // "en1 none"
+    if (f)
+        fclose(f);
+    f = fopen("/etc/resolv.conf", "r");
+    if (f && fgets(line, sizeof(line), f))
+        sscanf(line, "nameserver %47s", dns);
+    if (f)
+        fclose(f);
+    vui_textbox_set_text(net_card, card);
+    vui_textbox_set_text(net_addr, addr);
+    vui_textbox_set_text(net_gw, gw);
+    vui_textbox_set_text(net_dns, dns);
 }
 
 // runs a program with `input` on its stdin; its exit status, or -1
@@ -133,7 +152,10 @@ static void on_net_apply(vui_widget *w, void *ctx)
     const char *dns = vui_textbox_text(net_dns);
     char *argv[] = { "/bin/netconf", (char *)vui_textbox_text(net_card), (char *)vui_textbox_text(net_addr),
                      (char *)vui_textbox_text(net_gw), dns[0] ? (char *)dns : NULL, NULL };
-    if (run(argv, NULL) != 0)
+    int status = run(argv, NULL);
+    if (status == 3)
+        vui_message_box(_("Network"), _("The address is set, but it could not be kept for the next start."));
+    else if (status != 0)
         vui_message_box(_("Network"), _("That address was not accepted (card name, ADDRESS/PREFIX, gateway)."));
     net_refresh();
 }
@@ -177,6 +199,13 @@ static void on_pw_change(vui_widget *w, void *ctx)
         vui_message_box(_("Password"), _("The current password is wrong, or the new ones differ."));
 }
 
+static void pw_closed(vui_window *win, void *ctx) // its close box
+{
+    (void)ctx;
+    vui_window_close(win);
+    pw_win = NULL;
+}
+
 static void on_password(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
@@ -185,6 +214,7 @@ static void on_password(vui_widget *w, void *ctx)
     pw_win = vui_window_new(_("Change password"), 0, 0);
     if (pw_win == NULL)
         return;
+    vui_on_close(pw_win, pw_closed, NULL);
     vui_widget *root = vui_root(pw_win);
     vui_label(root, _("Current password"));
     pw_old = vui_textbox(root, 24);
@@ -386,19 +416,16 @@ static void load_thumb(void) // wallpaper-image, scaled to cover the tile
     snprintf(thumb_of, sizeof(thumb_of), "%s", path);
     free(thumb);
     thumb = NULL;
-    int w, h, n;
-    unsigned char *img = path[0] ? stbi_load(path, &w, &h, &n, 3) : NULL;
+    int w, h;
+    uint32_t *img = path[0] ? vui_thumbnail(path, 0, &w, &h) : NULL;
     if (img && (thumb = malloc(THUMB_W * THUMB_H * 4)))
     {
         long cw = (long)w * THUMB_H > (long)h * THUMB_W ? (long)h * THUMB_W / THUMB_H : w, ch = cw * THUMB_H / THUMB_W; // the part used
         for (long y = 0; y < THUMB_H; y++)
             for (long x = 0; x < THUMB_W; x++)
-            {
-                const unsigned char *p = img + 3 * (((h - ch) / 2 + y * ch / THUMB_H) * w + (w - cw) / 2 + x * cw / THUMB_W);
-                thumb[y * THUMB_W + x] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
-            }
+                thumb[y * THUMB_W + x] = img[((h - ch) / 2 + y * ch / THUMB_H) * w + (w - cw) / 2 + x * cw / THUMB_W] & 0xFFFFFF;
     }
-    stbi_image_free(img);
+    free(img);
 }
 
 static int thumbs(void) { return COUNT(wallpapers) + (thumb ? 1 : 0) + 1; } // the last one adds
@@ -609,13 +636,13 @@ static void row_net_address(vui_widget *r)
 {
     net_card = vui_textbox(r, 5);
     net_addr = vui_textbox(r, 16);
-    vui_textbox_set_text(net_card, "en1");
 }
 
 static void row_net_gateway(vui_widget *r)
 {
     net_gw = vui_textbox(r, 14);
     net_dns = vui_textbox(r, 14);
+    net_fill();
 }
 
 static void row_net_buttons(vui_widget *r)
@@ -849,6 +876,13 @@ static bool matches(const char *text, const char *filter) // case-insensitive su
 
 static bool row_shown(const struct row *r, const char *filter)
 {
+    if (filter[0] && r->section == NETWORK) // all or none: its buttons read the boxes of the other rows
+    {
+        bool any = false;
+        for (int i = 0; i < NROWS; i++)
+            any |= rows[i].section == NETWORK && (matches(_(rows[i].label), filter) || matches(_(section_names[NETWORK]), filter));
+        return any;
+    }
     return filter[0] ? matches(_(r->label), filter) || matches(_(section_names[r->section]), filter) : r->section == current;
 }
 
@@ -966,12 +1000,30 @@ static void open_at(const char *name)
 static int selftest(vui_window *win)
 {
     int cut = 0, found = 0;
+    const char *was = getenv("HOME");
+    char *home = strdup(was ? was : "/"); // the wallpaper tile shows the picture: in a home of its own
+    mkdir("/tmp/settings-home", 0700);
+    setenv("HOME", "/tmp/settings-home", 1);
+    vel_setting_set("wallpaper-image", "/usr/share/images/gradient.png");
+    load_thumb();
+    if (thumb == NULL || thumb[0] == thumb[THUMB_W - 1])
+        printf("settings-selftest: no picture in the wallpaper tile\n"), cut++;
+    vel_setting_set("wallpaper-image", "");
+    load_thumb();
+    setenv("HOME", home, 1);
+    free(home);
     vui_textbox_set_text(search, _("Wallpaper"));
     show();
     for (vui_widget *w = content->first; w; w = w->next)
         found += w->first != NULL;
     if (found != 1)
         printf("settings-selftest: the search found %d rows\n", found), cut++;
+    for (int i = 0; i < NROWS; i++) // each row as a search shows it, without its neighbours
+    {
+        vui_textbox_set_text(search, _(rows[i].label));
+        show();
+        vui_update(win);
+    }
     vui_textbox_set_text(search, "");
     open_at("Network");
     if (current != NETWORK || vui_textbox_text(search)[0])

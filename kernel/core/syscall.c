@@ -24,6 +24,7 @@
 #include "lib/string.h"
 #include "net/socket.h"
 #include "fs/epoll.h"
+#include "fs/ext2.h"
 #include "fs/inotify.h"
 #include "net/unix.h"
 #include "mm/heap.h"
@@ -2034,7 +2035,11 @@ int64_t syscall_native(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint
         case SYS_LINK:        result = sys_link(a1, a2); break;
         case SYS_SYMLINK:     result = sys_symlink(a1, a2); break;
         case SYS_READLINK:    result = sys_readlink(a1, a2, a3); break;
-        case SYS_SYNC:        block_sync(); result = 0; break;
+        case SYS_SYNC: // fsync too
+            if (!ext2_sync()) // a commit has written all there was
+                block_sync();
+            result = 0;
+            break;
         case SYS_PAGE_PHYS:   result = sys_page_phys(a1); break;
         case SYS_IOCTL:       result = sys_ioctl((int64_t)a1, a2, a3); break;
         case SYS_SETSID:      result = process_setsid(); break;

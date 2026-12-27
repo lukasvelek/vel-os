@@ -1,21 +1,25 @@
 // Editor (M37d): edit [FILE...]. Files in tabs (a dot marks unsaved changes), line numbers, the current line, syntax
-// colours for C, shell and Lua, a selection (Shift with the arrows, Ctrl A), cut, copy and paste, undo and redo, a find
-// bar (Ctrl F), go to line (Ctrl G), and a status bar whose indent, line ending and language a click changes. Closing
+// colours for C, shell and Lua, long lines on several rows (View > Wrap long lines), a selection (Shift with the arrows,
+// a double click for a word, a triple one for the line, Ctrl A), cut, copy and paste, undo and redo, a find
+// bar (Ctrl F), replace (Ctrl H), go to line (Ctrl G), and a status bar whose indent, line ending and language a click changes. Closing
 // a tab or the window with unsaved changes asks first. edit --selftest FILE... (run by make test under wm) checks
 // itself on the files it opened.
-// shortcut: lines do not wrap, the whole text is one buffer per file, and undo keeps whole copies (64 steps)
+// shortcut: the whole text is one buffer per file, and undo keeps whole copies (64 steps)
 #define _GNU_SOURCE
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <velos/settings.h>
 #include <velos/theme.h>
 #include <velos/vui.h>
 #include <wchar.h>
 #include "ipp.h"
 #include "pdf.h"
 #include "vui/round.h"
+#include "vui/word.h"
 
 #define ROW 20
 #define PAD 8        // over the first line
@@ -25,6 +29,8 @@
 #define TABS_H 28
 #define STATUS_H 22
 #define MAX_DOCS 16
+#define PAGE_UP 104  // keys vui.h has no name for
+#define PAGE_DOWN 109
 #define MAX_UNDO 64
 
 enum { LANG_PLAIN, LANG_C, LANG_SHELL, LANG_LUA, NLANGS };
@@ -37,7 +43,8 @@ struct doc {
     char path[256];
     char *buf;
     size_t len, cap, cur, anchor; // anchor != cur: the selection between them
-    int top;                      // the first line shown
+    size_t top;                   // where the first row shown starts
+    int left;                     // columns out of view on the left, when lines do not wrap
     bool unsaved, crlf;
     int indent;                   // spaces a Tab inserts, 0: a tab character
     int lang;
@@ -50,9 +57,9 @@ struct doc {
 static struct doc *docs[MAX_DOCS];
 static int ndocs, current;
 static vui_window *win;
-static vui_widget *tabs_w, *area_w, *status_w, *bars, *find_box;
-static bool line_numbers = true;
-static int bar_mode; // the bar shown: 0 none, 1 find, 2 go to line
+static vui_widget *tabs_w, *area_w, *status_w, *bars, *find_box, *replace_box;
+static bool line_numbers = true, wrapping = true;
+static int bar_mode; // the bar shown: 0 none, 1 find, 2 go to line, 3 find and replace
 #define D (docs[current])
 
 static const struct vel_theme *pal(void) { return vui_palette(); }
@@ -111,9 +118,62 @@ static int cols_of(const char *s, size_t n) // of a line's first n bytes
 static int px(int cols) { return cols * vui_text_width_as(VUI_MONO, "0000000000", 10) / 10; } // VUI_MONO_W, or what the scale rounds it to
 static int text_w(const char *s, size_t n) { return px(cols_of(s, n)); }
 
-static size_t at_x(struct doc *d, size_t start, int x) // the byte of the line nearest x
+// A line too long for the window goes on in the next row, from its last space that fits.
+static int room = 80; // columns in a row; without wrapping no line reaches it
+static int view = 80; // columns the window has room for
+
+static size_t row_end(struct doc *d, size_t i) // of the row that starts at i: a newline, the text's end, or the next row
 {
-    size_t end = line_end(d, start), i = start;
+    size_t k = i, space = 0;
+    for (int col = 0, c; k < d->len && d->buf[k] != '\n'; col += c)
+    {
+        int len = char_at(d->buf + k, d->len - k, col, &c);
+        bool blank = d->buf[k] == ' ' || d->buf[k] == '\t'; // it may hang over the edge
+        if (col + c > room && !blank && k > i)
+            return space ? space : k;
+        k += len;
+        if (blank)
+            space = k;
+    }
+    return k;
+}
+
+static bool wraps(struct doc *d, size_t end) { return end < d->len && d->buf[end] != '\n'; } // a row that ends here
+
+static size_t row_start(struct doc *d, size_t i) // of the row i is in
+{
+    size_t s = line_start(d, i), e;
+    while ((e = row_end(d, s)) <= i && wraps(d, e))
+        s = e;
+    return s;
+}
+
+static size_t step_rows(struct doc *d, size_t s, int n) // the start of the row n below this one (above: negative)
+{
+    for (; n < 0 && s > 0; n++)
+        s = row_start(d, s - 1);
+    for (; n > 0; n--)
+    {
+        size_t e = row_end(d, s);
+        if (e == d->len)
+            break;
+        s = e + !wraps(d, e);
+    }
+    return s;
+}
+
+static size_t row_last(struct doc *d, size_t s) // the last place in the row for the cursor
+{
+    size_t e = row_end(d, s);
+    if (wraps(d, e)) // e itself is in the next row
+        while (e > s && cont(d->buf[--e]))
+            ;
+    return e;
+}
+
+static size_t at_x(struct doc *d, size_t start, int x) // the place in the row nearest x
+{
+    size_t end = row_last(d, start), i = start;
     int col = 0, c;
     while (i < end)
     {
@@ -128,7 +188,7 @@ static size_t at_x(struct doc *d, size_t start, int x) // the byte of the line n
 
 static int x_of(struct doc *d, size_t i)
 {
-    size_t s = line_start(d, i);
+    size_t s = row_start(d, i);
     return text_w(d->buf + s, i - s);
 }
 
@@ -176,7 +236,9 @@ static void colour_line(int lang, const char *s, size_t n, bool *in_comment, uns
     size_t i = 0;
     if (lang == LANG_C && !*in_comment) // #include
     {
-        size_t j = strspn(s, " \t");
+        size_t j = 0;
+        while (j < n && (s[j] == ' ' || s[j] == '\t'))
+            j++;
         if (j < n && s[j] == '#')
         {
             i = j + 1 + strspn(s + j + 1, " \t");
@@ -382,6 +444,46 @@ static bool find_next(struct doc *d, const char *text)
                 return true;
             }
     return false;
+}
+
+static bool selected_is(struct doc *d, const char *text)
+{
+    char *s = selection(d);
+    bool same = s && strcmp(s, text) == 0;
+    free(s);
+    return same;
+}
+
+static int replace_all(struct doc *d, const char *text, const char *with) // in one undo step; how many
+{
+    size_t n = strlen(text), m = strlen(with), count = 0, w = 0;
+    for (size_t i = 0; n > 0 && i + n <= d->len;)
+        if (memcmp(d->buf + i, text, n) == 0)
+            count++, i += n;
+        else
+            i++;
+    if (count == 0)
+        return 0;
+    remember(d, OP_OTHER);
+    size_t cap = d->len - count * n + count * m + 1, cur = 0;
+    char *out = malloc(cap);
+    for (size_t i = 0; i < d->len;)
+    {
+        if (i <= d->cur)
+            cur = w;
+        if (i + n <= d->len && memcmp(d->buf + i, text, n) == 0)
+            memcpy(out + w, with, m), w += m, i += n;
+        else
+            out[w++] = d->buf[i++];
+    }
+    d->cur = d->anchor = d->cur == d->len ? w : cur;
+    free(d->buf);
+    d->buf = out;
+    d->cap = cap;
+    d->len = w;
+    d->unsaved = true;
+    d->last_op = OP_OTHER;
+    return (int)count;
 }
 
 // ---- files ----
@@ -698,14 +800,27 @@ static int gutter(void) // up to the text: the numbers with 10 px on each side
 
 static int rows(void) { return (area_w->h - PAD) / ROW; }
 
+static void fit_rows(void) // to the window's width; the top is the start of a row again
+{
+    view = area_w->w > 0 ? (area_w->w - gutter() - 4) / px(1) : 80;
+    view = view < 8 ? 8 : view;
+    room = wrapping ? view : INT_MAX - TAB;
+    D->left = wrapping ? 0 : D->left;
+    D->top = row_start(D, D->top < D->len ? D->top : D->len);
+}
+
 static void blink(vui_window *w, void *ctx)
 {
     (void)w, (void)ctx;
-    int y = PAD + (line_of(D, D->cur) - D->top) * ROW;
-    if (!vui_has_focus(area_w) || y < 0 || y > area_w->h)
+    size_t at = row_start(D, D->cur), s = D->top;
+    int y = PAD;
+    for (; s < at && y < area_w->h; y += ROW)
+        s = step_rows(D, s, 1);
+    int x = x_of(D, D->cur) - px(D->left);
+    if (!vui_has_focus(area_w) || s != at || x < 0)
         return;
     caret_on = !caret_on;
-    vui_canvas_invalidate(area_w, gutter() + x_of(D, D->cur), y, 2, ROW);
+    vui_canvas_invalidate(area_w, gutter() + x, y, 2, ROW);
 }
 
 static void restart_blink(void) // a caret that moves stays visible
@@ -719,11 +834,18 @@ static void restart_blink(void) // a caret that moves stays visible
 
 static void show_cursor(void)
 {
-    int line = line_of(D, D->cur);
-    if (line < D->top)
-        D->top = line;
-    if (line >= D->top + rows())
-        D->top = line - rows() + 1;
+    fit_rows();
+    size_t at = row_start(D, D->cur);
+    if (at < D->top)
+        D->top = at;
+    size_t first = step_rows(D, at, -(rows() > 1 ? rows() - 1 : 0)); // with the cursor in the last row
+    if (D->top < first)
+        D->top = first;
+    int col = wrapping ? 0 : cols_of(D->buf + at, D->cur - at), near = view / 4; // sideways a few columns at once
+    if (col < D->left)
+        D->left = col > near ? col - near : 0;
+    else if (col > D->left + view)
+        D->left = col - view + near;
     restart_blink();
     vui_invalidate(area_w);
     vui_invalidate(status_w);
@@ -737,16 +859,22 @@ static void area_draw(vui_widget *w)
     const struct vel_theme *t = pal();
     struct doc *d = D;
     vui_fill(w->win, w->x, w->y, w->w, w->h, t->content_dark);
+    fit_rows();
     int gx = gutter(), x0 = w->x + gx;
     bool in_comment = false;
-    unsigned char cls[1024];
-    size_t i = 0;
-    for (int line = 0; line < d->top && i <= d->len; line++) // the comment state at the first line shown
+    static unsigned char *cls; // the line's colours
+    static size_t cls_cap;
+    if (cls_cap < d->len + 1)
+        cls = realloc(cls, cls_cap = d->len + 1);
+    size_t i = d->top, ls = line_start(d, i);
+    int line = 0;
+    for (size_t k = 0; k < ls; line++) // the comment state at the first line shown
     {
-        size_t end = line_end(d, i), n = end - i < sizeof(cls) ? end - i : sizeof(cls);
-        colour_line(d->lang, d->buf + i, n, &in_comment, cls);
-        i = end + 1;
+        size_t end = line_end(d, k);
+        colour_line(d->lang, d->buf + k, end - k, &in_comment, cls);
+        k = end + 1;
     }
+    colour_line(d->lang, d->buf + ls, line_end(d, ls) - ls, &in_comment, cls);
     int cur_line = line_of(d, d->cur);
     size_t lo = d->anchor < d->cur ? d->anchor : d->cur, hi = d->anchor < d->cur ? d->cur : d->anchor;
     const uint32_t colours[] = { [CL_TEXT] = t->text, [CL_TYPE] = t->accent, [CL_KEYWORD] = t->sand, [CL_STRING] = t->sage,
@@ -754,11 +882,13 @@ static void area_draw(vui_widget *w)
     uint32_t selected = mix(t->content_dark, t->accent, t == &vel_theme_light ? 51 : 77); // 20 %, 30 %
     for (int r = 0; r < rows() + 1 && i <= d->len; r++)
     {
-        int y = w->y + PAD + r * ROW, line = d->top + r;
-        size_t end = line_end(d, i), n = end - i < sizeof(cls) ? end - i : sizeof(cls);
+        int y = w->y + PAD + r * ROW;
+        size_t end = row_end(d, i), n = end - i;
+        bool more = wraps(d, end);
+        const unsigned char *cl = cls + (i - ls);
         if (line == cur_line)
             vui_fill(w->win, w->x, y, w->w, ROW, t->current_line);
-        if (line_numbers)
+        if (line_numbers && i == ls)
         {
             char num[16];
             snprintf(num, sizeof(num), "%d", line + 1);
@@ -767,16 +897,21 @@ static void area_draw(vui_widget *w)
         if (hi > lo && hi > i && lo <= end) // the selected part of this line
         {
             size_t a = lo > i ? lo : i, b = hi < end ? hi : end;
-            int from = text_w(d->buf + i, a - i);
-            vui_fill(w->win, x0 + from, y, text_w(d->buf + i, b - i) - from + (hi > end ? 4 : 0), ROW, selected);
+            int from = text_w(d->buf + i, a - i) - px(d->left), to = text_w(d->buf + i, b - i) - px(d->left) + (hi > end && !more ? 4 : 0);
+            from = from < 0 ? 0 : from;
+            to = to > area_w->w - gx ? area_w->w - gx : to;
+            if (to > from)
+                vui_fill(w->win, x0 + from, y, to - from, ROW, selected);
         }
-        colour_line(d->lang, d->buf + i, n, &in_comment, cls);
         int col = 0, c;
-        for (size_t k = 0; k < n;) // a run of one colour, up to a tab or a wide character
+        size_t k = 0;
+        while (k < n && col < d->left)
+            k += char_at(d->buf + i + k, n - k, col, &c), col += c;
+        while (k < n && col <= d->left + view) // a run of one colour, up to a tab or a wide character
         {
             size_t j = k;
             int at = col;
-            while (j < n && cls[j] == cls[k] && d->buf[i + j] != '\t')
+            while (j < n && cl[j] == cl[k] && d->buf[i + j] != '\t' && col <= d->left + view)
             {
                 int len = char_at(d->buf + i + j, n - j, col, &c);
                 if (c > 1 && j > k)
@@ -787,14 +922,24 @@ static void area_draw(vui_widget *w)
                     break;
             }
             if (j > k)
-                vui_text_as(w->win, VUI_MONO, x0 + px(at), y + 2, d->buf + i + k, (int)(j - k), colours[cls[k]]);
+                vui_text_as(w->win, VUI_MONO, x0 + px(at - d->left), y + 2, d->buf + i + k, (int)(j - k), colours[cl[k]]);
             else
                 k++, col += TAB - col % TAB;
             k = j > k ? j : k;
         }
-        if (caret_on && d->cur >= i && d->cur <= end && vui_has_focus(w))
-            vui_fill(w->win, x0 + text_w(d->buf + i, d->cur - i), y + 1, 2, ROW - 2, t->text_strong);
-        i = end + 1;
+        if (caret_on && d->cur >= i && d->cur < end + !more && vui_has_focus(w))
+        {
+            int x = x0 + text_w(d->buf + i, d->cur - i) - px(d->left);
+            if (x >= x0)
+                vui_fill(w->win, x < w->x + w->w - 2 ? x : w->x + w->w - 2, y + 1, 2, ROW - 2, t->text_strong);
+        }
+        i = end + !more;
+        if (!more && i <= d->len) // the next line
+        {
+            ls = i;
+            line++;
+            colour_line(d->lang, d->buf + ls, line_end(d, ls) - ls, &in_comment, cls);
+        }
     }
 }
 
@@ -810,7 +955,7 @@ static int utf8(char *u, int ch)
 }
 
 enum { CMD_NEW, CMD_OPEN, CMD_SAVE, CMD_CLOSE_TAB, CMD_NONE, CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE,
-       CMD_ALL, CMD_FIND, CMD_GOTO, CMD_SAVE_AS, CMD_NUMBERS, CMD_PRINT };
+       CMD_ALL, CMD_FIND, CMD_GOTO, CMD_SAVE_AS, CMD_NUMBERS, CMD_PRINT, CMD_REPLACE, CMD_WRAP };
 static void show_bar(int mode);
 static void command(int item);
 
@@ -818,6 +963,8 @@ static bool shortcut_key(const struct vui_event *e) // the menus'
 {
     static const char keys[] = "nosw zyxcvafg"; // CMD_NEW and on
     const char *k = (e->mods & VUI_CTRL) && e->ch > ' ' && e->ch < 128 ? strchr(keys, e->ch | 0x20) : NULL;
+    if ((e->mods & VUI_CTRL) && (e->ch | 0x20) == 'h')
+        return command(CMD_REPLACE), true;
     if (k == NULL)
         return false;
     bool shift = e->mods & VUI_SHIFT;
@@ -832,14 +979,26 @@ static void on_key(vui_window *w, const struct vui_event *e, void *ctx) // what 
         show_bar(0);
 }
 
+static bool third_press(const struct vui_event *e) // soon after a double click, at the same place
+{
+    static long long word_ms = -1; // of the double click
+    static int x, y;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long long now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+    bool third = e->clicks == 1 && word_ms >= 0 && now - word_ms < vel_setting_int("double-click", 400) && abs(e->x - x) <= 4 && abs(e->y - y) <= 4;
+    word_ms = e->clicks == 2 ? now : -1;
+    x = e->x, y = e->y;
+    return third;
+}
+
 static int area_event_input(vui_widget *w, const struct vui_event *e)
 {
     struct doc *d = D;
     if (e->type == VUI_SCROLL)
     {
-        d->top -= e->delta * 3;
-        int last = line_of(d, d->len);
-        d->top = d->top < 0 ? 0 : d->top > last ? last : d->top;
+        fit_rows();
+        d->top = step_rows(d, d->top, -e->delta * 3);
         vui_invalidate(w);
         return 1;
     }
@@ -854,9 +1013,23 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
         bool extend = e->type == VUI_POINTER_MOVE || (e->mods & VUI_SHIFT);
         dragging = true;
         vui_focus(w);
-        int line = d->top + (e->y - w->y - PAD) / ROW;
-        size_t s = start_of_line(d, line < 0 ? 0 : line);
-        d->cur = at_x(d, s, e->x - w->x - gutter());
+        fit_rows();
+        size_t s = step_rows(d, d->top, (e->y - w->y - PAD) / ROW);
+        d->cur = at_x(d, s, e->x - w->x - gutter() + px(d->left));
+        if (e->type == VUI_POINTER_DOWN && third_press(e)) // the line; the cursor at its start, which is in view
+        {
+            d->anchor = line_end(d, d->cur);
+            d->anchor += d->anchor < d->len;
+            d->cur = line_start(d, d->cur);
+            dragging = false;
+            extend = true;
+        }
+        else if (e->type == VUI_POINTER_DOWN && e->clicks == 2) // the word there
+        {
+            word_around(d->buf, d->len, d->cur, &d->anchor, &d->cur);
+            dragging = false;
+            extend = true;
+        }
         if (!extend)
             d->anchor = d->cur;
         d->last_op = 0;
@@ -865,41 +1038,39 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
     }
     if (e->type != VUI_KEY)
         return 0;
-    if (e->mods & VUI_CTRL)
-        return shortcut_key(e);
+    bool by_word = e->mods & VUI_CTRL; // with the arrows, Backspace and Delete; Home and End: the text's
+    if (by_word && shortcut_key(e))
+        return 1;
     bool shift = e->mods & VUI_SHIFT, moved = true;
+    fit_rows();
     switch (e->key)
     {
     case VUI_KEY_LEFT:
-        if (d->cur > 0)
+        if (by_word)
+            d->cur = word_left(d->buf, d->cur);
+        else
             while (d->cur > 0 && cont(d->buf[--d->cur]))
                 ;
         break;
     case VUI_KEY_RIGHT:
-        if (d->cur < d->len)
+        if (by_word)
+            d->cur = word_right(d->buf, d->len, d->cur);
+        else if (d->cur < d->len)
             while (++d->cur < d->len && cont(d->buf[d->cur]))
                 ;
         break;
-    case VUI_KEY_HOME: d->cur = line_start(d, d->cur); break;
-    case VUI_KEY_END: d->cur = line_end(d, d->cur); break;
+    case VUI_KEY_HOME: d->cur = by_word ? 0 : row_start(d, d->cur); break;
+    case VUI_KEY_END: d->cur = by_word ? d->len : row_last(d, row_start(d, d->cur)); break;
     case VUI_KEY_UP:
     case VUI_KEY_DOWN:
+    case PAGE_UP:
+    case PAGE_DOWN:
     {
-        size_t s = line_start(d, d->cur), t;
-        int x = x_of(d, d->cur);
-        if (e->key == VUI_KEY_UP)
-        {
-            if (s == 0)
-                break;
-            t = line_start(d, s - 1);
-        }
-        else
-        {
-            t = line_end(d, d->cur) + 1;
-            if (t > d->len)
-                break;
-        }
-        d->cur = at_x(d, t, x);
+        size_t s = row_start(d, d->cur);
+        int page = rows() > 2 ? rows() - 1 : 1;
+        size_t t = step_rows(d, s, e->key == VUI_KEY_UP ? -1 : e->key == VUI_KEY_DOWN ? 1 : e->key == PAGE_UP ? -page : page);
+        if (t != s)
+            d->cur = at_x(d, t, x_of(d, d->cur));
         break;
     }
     default:
@@ -918,8 +1089,8 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
     case VUI_KEY_BACKSPACE:
         if (d->cur > 0 || d->anchor != d->cur)
         {
-            size_t from = d->cur;
-            while (from > 0 && cont(d->buf[--from]))
+            size_t from = by_word ? word_left(d->buf, d->cur) : d->cur;
+            while (!by_word && from > 0 && cont(d->buf[--from]))
                 ;
             erase(d, from, d->cur);
         }
@@ -927,7 +1098,7 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
     case VUI_KEY_DELETE:
         if (d->cur < d->len || d->anchor != d->cur)
         {
-            size_t to = d->cur < d->len ? d->cur + 1 : d->cur;
+            size_t to = by_word ? word_right(d->buf, d->len, d->cur) : d->cur < d->len ? d->cur + 1 : d->cur;
             while (to < d->len && cont(d->buf[to]))
                 to++;
             erase(d, d->cur, to);
@@ -952,7 +1123,7 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
         break;
     default:
     {
-        if (e->ch < 32 || (e->mods & VUI_ALT))
+        if (e->ch < 32 || (e->mods & (VUI_ALT | VUI_CTRL)))
             return 0;
         char u[4];
         insert(d, u, utf8(u, e->ch), OP_TYPE);
@@ -1080,13 +1251,42 @@ static int status_event(vui_widget *w, const struct vui_event *e)
 
 static const struct vui_ops status_ops = { status_measure, NULL, status_draw, status_event, NULL };
 
-// ---- the find and go-to-line bar ----
+// ---- the find, replace and go-to-line bar ----
+
+static void on_replace(vui_widget *w, void *all)
+{
+    (void)w;
+    const char *text = vui_textbox_text(find_box), *with = vui_textbox_text(replace_box);
+    if (all)
+    {
+        char said[48];
+        int n = replace_all(D, text, with);
+        snprintf(said, sizeof(said), _("Replaced: %d"), n);
+        vui_message_box(_("Find and replace"), said);
+    }
+    else
+    {
+        if (text[0] && selected_is(D, text)) // the match found last; else only look for one
+        {
+            if (with[0])
+                insert(D, with, strlen(with), OP_OTHER);
+            else
+                erase_selection(D);
+        }
+        if (!find_next(D, text))
+            vui_message_box(_("Find and replace"), _("Not found."));
+    }
+    refresh();
+    show_cursor();
+}
+
+static void on_replace_enter(vui_widget *w, void *ctx) { (void)ctx; on_replace(w, NULL); }
 
 static void on_bar_enter(vui_widget *w, void *ctx)
 {
     (void)ctx;
     const char *text = vui_textbox_text(w);
-    if (bar_mode == 1)
+    if (bar_mode != 2)
     {
         if (!find_next(D, text))
             vui_message_box(_("Find"), _("Not found."));
@@ -1111,19 +1311,31 @@ static void show_bar(int mode)
 {
     while (bars->first)
         vui_destroy(bars->first);
+    char *chosen = mode == 1 || mode == 3 ? selection(D) : NULL; // what is selected is looked for
     bar_mode = mode;
-    find_box = NULL;
+    find_box = replace_box = NULL;
     if (mode)
     {
         vui_widget *row = vui_hbox(bars);
-        vui_label(row, mode == 1 ? _("Find:") : _("Go to line:"));
-        find_box = vui_textbox(row, mode == 1 ? 24 : 6);
+        vui_label(row, mode != 2 ? _("Find:") : _("Go to line:"));
+        find_box = vui_textbox(row, mode == 1 ? 24 : mode == 3 ? 16 : 6);
+        if (chosen && strlen(chosen) < 200 && !strchr(chosen, '\n'))
+            vui_textbox_set_text(find_box, chosen);
         vui_textbox_on_enter(find_box, on_bar_enter, NULL);
+        if (mode == 3)
+        {
+            vui_label(row, _("Replace with:"));
+            replace_box = vui_textbox(row, 16);
+            vui_textbox_on_enter(replace_box, on_replace_enter, NULL);
+            vui_button(row, _("Replace"), on_replace, NULL);
+            vui_button(row, _("All"), on_replace, "");
+        }
         vui_button(row, _("Done"), on_bar_close, NULL);
         vui_focus(find_box);
     }
     else
         vui_focus(area_w);
+    free(chosen);
     vui_changed(bars);
 }
 
@@ -1179,7 +1391,9 @@ static void command(int item)
     case CMD_ALL: d->anchor = 0; d->cur = d->len; break;
     case CMD_FIND: show_bar(1); break;
     case CMD_GOTO: show_bar(2); break;
+    case CMD_REPLACE: show_bar(3); break;
     case CMD_NUMBERS: line_numbers = !line_numbers; break;
+    case CMD_WRAP: wrapping = !wrapping; break;
     }
     refresh();
     show_cursor();
@@ -1195,14 +1409,14 @@ static void on_file(int item, void *ctx)
 static void on_edit(int item, void *ctx)
 {
     (void)ctx;
-    static const int map[] = { CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_ALL, CMD_FIND, CMD_GOTO };
+    static const int map[] = { CMD_UNDO, CMD_REDO, CMD_CUT, CMD_COPY, CMD_PASTE, CMD_ALL, CMD_FIND, CMD_REPLACE, CMD_GOTO };
     command(map[item]);
 }
 
 static void on_view(int item, void *ctx)
 {
-    (void)ctx, (void)item;
-    command(CMD_NUMBERS);
+    (void)ctx;
+    command(item == 0 ? CMD_NUMBERS : CMD_WRAP);
 }
 
 // a file dragged here from the file manager opens in a tab (M32b)
@@ -1264,6 +1478,63 @@ static int selftest(void)
     ECHECK(shortcut_key(&undo_key) && memcmp(d->buf, "ab", 2) != 0 && shortcut_key(&redo_key) && memcmp(d->buf, "ab", 2) == 0);
     size_t second = start_of_line(d, 0);
     ECHECK(at_x(d, second, px(1) - 1) == second + 1 && at_x(d, second, 1) == second); // the nearer side of a character
+    // rows: from the last space that fits, a long word anywhere, spaces hang over, a newline ends one
+    command(CMD_NEW);
+    d = D;
+    static const char text[] = "one two three\nabcdefghijklm   x\n";
+    insert(d, text, sizeof(text) - 1, OP_OTHER);
+    room = 8;
+    ECHECK(row_end(d, 0) == 8 && row_end(d, 8) == 13 && row_end(d, 14) == 22 && row_end(d, 22) == 30 && row_end(d, 30) == 31);
+    ECHECK(row_start(d, 7) == 0 && row_start(d, 8) == 8 && row_start(d, 13) == 8 && row_start(d, d->len) == d->len);
+    ECHECK(step_rows(d, 0, 2) == 14 && step_rows(d, 0, 99) == d->len && step_rows(d, d->len, -99) == 0 && step_rows(d, 14, -1) == 8);
+    ECHECK(row_last(d, 0) == 7 && row_last(d, 8) == 13 && at_x(d, 0, 9999) == 7);
+    // a word at a time, and replacing
+    ECHECK(word_left(d->buf, 6) == 4 && word_right(d->buf, d->len, 3) == 7);
+    size_t from, to;
+    word_around(d->buf, d->len, 5, &from, &to);
+    ECHECK(from == 4 && to == 7);
+    ECHECK(replace_all(d, "e", "EE") == 4 && strncmp(d->buf, "onEE two thrEEEE\nabcdEEf", 23) == 0 && d->cur == d->len);
+    undo(d);
+    ECHECK(d->len == sizeof(text) - 1 && memcmp(d->buf, text, d->len) == 0 && replace_all(d, "none", "") == 0);
+    d->cur = d->anchor = 0;
+    command(CMD_REPLACE);
+    vui_textbox_set_text(find_box, "two");
+    vui_textbox_set_text(replace_box, "2");
+    on_replace(NULL, NULL); // finds it
+    ECHECK(selected_is(d, "two"));
+    on_bar_enter(find_box, NULL); // once more around: the same one
+    ECHECK(selected_is(d, "two"));
+    vui_textbox_set_text(replace_box, "");
+    // without wrapping a line is one row, and the window follows the cursor sideways
+    show_bar(0);
+    command(CMD_NEW);
+    d = D;
+    for (int i = 0; i < 500; i++)
+        insert(d, "word ", 5, OP_OTHER);
+    insert(d, "\nlast", 5, OP_OTHER);
+    command(CMD_WRAP);
+    vui_update(win);
+    ECHECK(row_end(d, 0) == 2500 && step_rows(d, 0, 1) == 2501 && d->left == 0);
+    d->cur = d->anchor = 1200;
+    show_cursor();
+    vui_update(win);
+    ECHECK(d->left > 0 && d->left <= 1200 && d->left + view >= 1200);
+    // a press at a place, the second and the third in it: the cursor, the word, the line
+    struct vui_event press = { .type = VUI_POINTER_DOWN, .x = area_w->x + gutter() + px(1202 - d->left), .y = area_w->y + PAD + 3, .clicks = 1 };
+    area_event(area_w, &press);
+    ECHECK(d->cur == 1202 && d->anchor == 1202);
+    press.clicks = 2;
+    area_event(area_w, &press);
+    ECHECK(d->anchor == 1200 && d->cur == 1204);
+    press.clicks = 1;
+    area_event(area_w, &press);
+    ECHECK(d->cur == 0 && d->anchor == 2501 && d->left == 0);
+    press.y += ROW, press.x = area_w->x + gutter() + 1; // elsewhere: the first press again
+    area_event(area_w, &press);
+    ECHECK(d->cur == 2501 && d->anchor == 2501);
+    d->left = 7;
+    command(CMD_WRAP);
+    ECHECK(d->left == 0 && row_end(d, 0) < 2500);
     free(before);
     printf(bad ? "edit-selftest: %d failed\n" : "edit-selftest: ok\n", bad);
     return bad != 0;
@@ -1292,11 +1563,11 @@ int main(int argc, char **argv)
     static const char *const file_items[] = { N_("New") "\tCtrl N", N_("Open…") "\tCtrl O", "-" N_("Save") "\tCtrl S",
                                               N_("Save As…") "\tCtrl Shift S", "-" N_("Print…"), "-" N_("Close tab") "\tCtrl W" };
     static const char *const edit_items[] = { N_("Undo") "\tCtrl Z", N_("Redo") "\tCtrl Shift Z", "-" N_("Cut") "\tCtrl X", N_("Copy") "\tCtrl C",
-                                              N_("Paste") "\tCtrl V", N_("Select all") "\tCtrl A", "-" N_("Find…") "\tCtrl F", N_("Go to line…") "\tCtrl G" };
-    static const char *const view_items[] = { N_("Line numbers") };
+                                              N_("Paste") "\tCtrl V", N_("Select all") "\tCtrl A", "-" N_("Find…") "\tCtrl F", N_("Find and replace…") "\tCtrl H", N_("Go to line…") "\tCtrl G" };
+    static const char *const view_items[] = { N_("Line numbers"), N_("Wrap long lines") };
     vui_menubar_add(bar, N_("File"), file_items, 6, on_file, NULL);
-    vui_menubar_add(bar, N_("Edit"), edit_items, 8, on_edit, NULL);
-    vui_menubar_add(bar, N_("View"), view_items, 1, on_view, NULL);
+    vui_menubar_add(bar, N_("Edit"), edit_items, 9, on_edit, NULL);
+    vui_menubar_add(bar, N_("View"), view_items, 2, on_view, NULL);
     tabs_w = calloc(1, sizeof(vui_widget));
     vui_widget_init(tabs_w, root, &tabs_ops);
     bars = vui_vbox(root);

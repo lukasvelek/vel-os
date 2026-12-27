@@ -93,6 +93,8 @@ DOOM's game data isn't included. Put your own WAD at `root/doom/doom.wad` before
 | Super or Alt+F1 | Open the vel menu |
 | Alt+Space | Search programs, settings, files, words in documents, and the web |
 | Alt+Tab | Next window |
+| Super+Left, Super+Right | Fill the left or right half of the screen |
+| Super+Up, Super+Down | Maximize; restore, then minimize |
 | Alt+F4 | Close the window |
 | Ctrl+Alt+L | Lock the screen |
 | Ctrl+Alt+Esc | Force quit |

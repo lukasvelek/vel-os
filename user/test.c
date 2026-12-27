@@ -51,6 +51,7 @@
 #include "raw_syscall.h"
 #include "png.h"
 #include "session.h"
+#include "seat.h"
 #include "vui/files.h"
 static int sh(const char *command);
 #include "sound.h"
@@ -227,6 +228,11 @@ static void test_pipes(void)
     for (int c; (c = getopt(7, args, "abo:c:")) != -1; )
         snprintf(got + strlen(got), sizeof(got) - strlen(got), "%c%s,", c, c == 'o' || c == 'c' ? optarg : "");
     check(strcmp(got, "a,b,o-k 1,cv,") == 0 && strcmp(args[optind], "word") == 0, "getopt: grouped options, and an argument that starts with -");
+    double d1, d2, d3, d4;
+    float f1, f2;
+    long double ld;
+    check(sscanf("-12.5 0x1.8p3 2.5e2 1.25e-1 nan -inf 7.75", "%lf %lf %lf %lf %f %f %Lf", &d1, &d2, &d3, &d4, &f1, &f2, &ld) == 7 && d1 == -12.5
+          && d2 == 12 && d3 == 250 && d4 == 0.125 && f1 != f1 && f2 < -3e38f && ld == 7.75L, "scanf reads numbers with a fraction");
     int in[2];
     if (pipe(in) == 0 && write(in[1], "abc", 3) == 3)
     {
@@ -482,6 +488,9 @@ static void test_fs_ops(const char *dir, const char *fs)
     check(lseek(fd, 10000, SEEK_SET) == 10000 && write(fd, "!", 1) == 1 && fstat(fd, &st) == 0
           && st.st_size == 10001 && lseek(fd, 3, SEEK_SET) == 3 && read(fd, buf, 100) == 100
           && buf[0] == 0 && buf[99] == 0, what);
+    snprintf(what, sizeof(what), "%s: what is written after shrinking is there after a sync", fs);
+    check(ftruncate(fd, 3) == 0 && lseek(fd, 3, SEEK_SET) == 3 && write(fd, "p me", 4) == 4 && fsync(fd) == 0
+          && read_file(path, buf, sizeof(buf)) == 7 && strcmp(buf, "help me") == 0, what);
     close(fd);
 
     fd = open(path, O_WRONLY | O_TRUNC);
@@ -1006,11 +1015,30 @@ static int wm_two_client(void)
 
 static bool dnd_wait(const struct wm_window *w, int type, int ms, struct wm_event *out);
 
-// test --wm-kill, run by wm (M37b): as the panel, it starts a program with a window (--wm-victim) and force quits it
-// (WM_REQ_KILL): the window goes away
+// the id of the window that opens next, -1 if none does; and whether window id goes away
+static int opened_window(const struct wm_window *me)
+{
+    struct wm_event e;
+    for (int i = 0; i < 50; i++)
+        if (dnd_wait(me, WM_WINDOW, 200, &e) && e.b != 0)
+            return e.a;
+    return -1;
+}
+
+static bool window_goes(const struct wm_window *me, int id)
+{
+    struct wm_event e;
+    for (int i = 0; i < 25; i++)
+        if (dnd_wait(me, WM_WINDOW, 200, &e) && e.a == id && e.b == 0)
+            return true;
+    return false;
+}
+
+// test --wm-kill, run by wm (M37b): as the panel, it force quits (WM_REQ_KILL) a program wm started (--wm-victim) and one
+// that opened its window itself, as a program started in the terminal does. Its own second window must not end it
 static int wm_kill_client(void)
 {
-    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, own;
     size_t size;
     uint32_t *px = wm_pixels(&size);
     if (px == NULL || wm_panel() < 0)
@@ -1018,19 +1046,63 @@ static int wm_kill_client(void)
     memset(px, 0, 64 * 20 * 4);
     wm_present(64, 20);
     wm_spawn("/bin/test --wm-victim");
+    int id = opened_window(&me);
+    wm_kill((uint32_t)id);
+    if (id < 0 || !window_goes(&me, id))
+        return printf("wm-kill: window %d of a program wm started is still open\n", id), 1;
+    int pid = fork(), status = 0;
+    if (pid == 0)
+    {
+        if (wm_open_window(&own) == 0)
+            wm_window_present_rows(&own, 32, 24, 0, 0);
+        sleep(30); // until force quit
+        _exit(0);
+    }
+    id = opened_window(&me);
+    wm_kill((uint32_t)id);
+    bool gone = id >= 0 && window_goes(&me, id);
+    if (!gone)
+        kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+    if (!gone || !WIFSIGNALED(status))
+        return printf("wm-kill: window %d a program opened itself is still open\n", id), 1;
+    if (wm_open_window(&own) < 0 || wm_window_present_rows(&own, 32, 24, 0, 0) < 0 || (id = opened_window(&me)) < 0)
+        return printf("wm-kill: no window of its own\n"), 1;
+    wm_kill((uint32_t)id);
+    usleep(300000);
+    printf("wm-kill: ok\n"); // still here
+    return 0;
+}
+
+// test --wm-menu, run by wm: as the panel, it picks a menu item of a window that was opened with wm_open_window (as
+// a program started in the terminal does) and logs out: that window is told both, and wm ends when it is gone
+static int wm_menu_client(void)
+{
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, second;
+    size_t size, size2;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL || wm_panel() < 0 || wm_present(64, 20) < 0 || wm_open_window(&second) < 0)
+        return printf("wm-menu: no windows\n"), 1;
+    uint32_t *px2 = wm_window_pixels(&second, &size2);
+    struct wm_request item = { .type = WM_REQ_MENU, .y0 = 1, .text = "File\tOpen" };
+    if (px2 == NULL || write(second.requests, &item, sizeof(item)) != sizeof(item) || wm_window_present_rows(&second, 32, 24, 0, 0) < 0)
+        return printf("wm-menu: no second window\n"), 1;
     struct wm_event e;
     int id = -1;
-    for (int i = 0; i < 50 && id < 0; i++)
-        if (dnd_wait(&me, WM_WINDOW, 200, &e) && e.b != 0)
-            id = e.a;
+    for (int i = 0; i < 25 && id < 0; i++)
+        if (dnd_wait(&me, WM_MENU, 200, &e) && e.a == 0)
+            id = e.b;
     if (id < 0)
-        return printf("wm-kill: the program's window never came\n"), 1;
-    wm_kill(id);
-    bool gone = false;
-    for (int i = 0; i < 25 && !gone; i++)
-        gone = dnd_wait(&me, WM_WINDOW, 200, &e) && e.a == id && e.b == 0;
-    printf(gone ? "wm-kill: ok\n" : "wm-kill: window %d still open\n", id);
-    return !gone;
+        return printf("wm-menu: the panel never got the menu\n"), 1;
+    wm_menu_pick((uint32_t)id, 0);
+    bool picked = dnd_wait(&second, WM_MENU, 3000, &e) && e.a == 0 && e.c == 1;
+    wm_quit(0);
+    bool asked = dnd_wait(&second, WM_CLOSE, 3000, &e);
+    printf(picked && asked ? "wm-menu: ok\n" : "wm-menu: picked %d asked to close %d\n", picked, asked);
+    fflush(stdout);
+    wm_close_window(&second);
+    sleep(10); // wm ends now, and this with it
+    return 1;
 }
 
 // test --wm-browser, run by wm (M34a): as the panel, it starts NetSurf on a page and looks at the screen: the style sheet's
@@ -1486,6 +1558,15 @@ static int wm_dnd_client(void)
     bool dropped = dnd_wait(&two, WM_DROP, 1000, &e);
     int dx = e.a, dy = e.b;
     bool stray = dnd_wait(&one, WM_DROP, 200, &e);
+    dnd_abs(screen[0] / 2, screen[1] / 2 + 15); // and one that ends in its own window
+    usleep(100000);
+    dnd_button(1);
+    wm_window_send(&one, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(screen[0] / 2 - 4, screen[1] / 2 + 15);
+    usleep(100000);
+    dnd_button(0);
+    bool own = dnd_wait(&one, WM_DROP, 1000, &e);
 
     // a popup: at the pointer, the pointer reaches it, a click elsewhere closes it
     dnd_abs(200, 200);
@@ -1545,13 +1626,40 @@ static int wm_dnd_client(void)
             closedir(d);
     }
 
-    bool ok = dropped && dx == 10 && dy == 12 && !stray && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
-    printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray,
+    // Super and an arrow: half of the screen, all of it, back; and a drag of the bar to an edge
+    bool snaps = true;
+    int half = (int)screen[0] / 2, wide[] = { half, (int)screen[0] - half, (int)screen[0], 300 };
+    dnd_abs(screen[0] / 2, screen[1] / 2 + 15); // onto the first window, which comes up
+    dnd_button(1), dnd_button(0);
+    wm_window_present_rows(&one, 300, 100, 0, 0);
+    for (int i = 0; i < 4; i++)
+    {
+        lock_key(125, 1);
+        lock_tap((int[]){ 105, 106, 103, 108 }[i]);
+        lock_key(125, 0);
+        snaps = dnd_wait(&one, WM_RESIZE, 1000, &e) && e.a == wide[i] && snaps;
+        wm_window_present_rows(&one, 300, 100, 0, 0);
+    }
+    dnd_abs(screen[0] / 2 - 16 + 200, top - 15);
+    usleep(100000);
+    dnd_button(1);
+    dnd_abs(screen[0] - 1, 300);
+    usleep(300000);
+    long outline = count_on_screen(0x8FA9C4) + count_on_screen(0x5F7D9C);
+    dnd_button(0);
+    snaps = dnd_wait(&one, WM_RESIZE, 1000, &e) && e.a == wide[1] && snaps;
+    if (!snaps)
+        printf("wm-dnd: a snap failed: last %d x %d, outline %ld\n", e.a, e.b, outline);
+
+    bool ok = snaps && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
+    printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
         printf("wm-dnd: toast pixels %ld screenshot %d bar pixels %ld close pixels %ld\n", toast, shot, bar, closes);
     return !ok;
 }
+
+static int works(const char *script);
 
 // the screen's "WxH BOOTWxBOOTH" from /dev/fbmode, or "" without a virtio-gpu's answer
 static void read_fbmode(char *text, size_t size)
@@ -1785,7 +1893,7 @@ static int vui_client(void)
     uint32_t *px = wm_pixels(&size);
     int bx = button->x + button->w / 2, by = button->y + button->h / 2;
     px[label->y * root->w + 1] = 0x765432;        // a row the click will not present
-    px[(button->y + 3) * root->w + 1] = 0x765433; // a row it will (whole rows go), though nothing draws there
+    px[(button->y + 3) * root->w + 1] = 0x765433; // beside the button, in its rows: only the button goes
     vui_send(win, WM_POINTER, bx, by, 1);
     VCHECK(vui_clicks == 0); // not before the button is released
     VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 >= button->y && y1 <= button->y + button->h);
@@ -1793,7 +1901,16 @@ static int vui_client(void)
     VCHECK(vui_clicks == 1 && vui_has_focus(button));
     VCHECK(vui_update(win) == 0);
     usleep(300000); // wm draws it
-    VCHECK(count_on_screen(0x765432) == 0 && count_on_screen(0x765433) == 1);
+    VCHECK(count_on_screen(0x765432) == 0 && count_on_screen(0x765433) == 0);
+    // two widgets far apart change: what is between them is neither drawn nor sent
+    uint32_t *between = &px[(button->y + 3) * root->w + button->x + button->w / 2], *above = &px[(label->y + 1) * root->w + label->x + label->w - 1];
+    *between = 0x765434, *above = 0x765435;
+    vui_invalidate(label);
+    vui_invalidate(list);
+    VCHECK(vui_update(win) == 0 && vui_last_present(win, &y0, &y1) && y0 <= label->y && y1 >= list->y + list->h);
+    usleep(300000);
+    VCHECK(*between == 0x765434 && *above != 0x765435 && count_on_screen(0x765434) == 0);
+    vui_invalidate(button);
     vui_send(win, WM_POINTER, bx, by, 1); // down, then up somewhere else: no click
     vui_send(win, WM_POINTER, 1, 1, 0);
     VCHECK(vui_clicks == 1);
@@ -1827,6 +1944,40 @@ static int vui_client(void)
     VCHECK(second != NULL && vui_update(second) == 0);
     if (second)
         vui_window_close(second);
+    // undo in a text box: typing is one step, erasing another, a new edit ends redo, a set text or a password has none
+    vui_textbox_set_text(text, "");
+    vui_focus(text);
+    vui_key(win, 30), vui_key(win, 48), vui_key(win, 46); // abc
+    vui_key(win, 14), vui_key(win, 14);                   // Backspace twice
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 44); // Ctrl+Z
+    VCHECK(strcmp(vui_textbox_text(text), "abc") == 0);
+    vui_key(win, 44), vui_key(win, 44); // (one more than there is)
+    VCHECK(strcmp(vui_textbox_text(text), "") == 0);
+    vui_key(win, 21); // Ctrl+Y
+    VCHECK(strcmp(vui_textbox_text(text), "abc") == 0);
+    vui_send(win, WM_KEY, 42, 1, 0); // Ctrl+Shift+Z
+    vui_key(win, 44);
+    vui_send(win, WM_KEY, 42, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "a") == 0);
+    vui_key(win, 44);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    vui_key(win, 45); // x
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 21);
+    VCHECK(strcmp(vui_textbox_text(text), "abcx") == 0);
+    vui_textbox_set_text(text, "set");
+    vui_key(win, 44);
+    VCHECK(strcmp(vui_textbox_text(text), "set") == 0);
+    vui_textbox_set_password(text, true);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    vui_key(win, 30);
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 44);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "seta") == 0);
+    vui_textbox_set_password(text, false);
+
     vui_textbox_set_text(text, "hello");
     vui_focus(text);
     vui_send(win, WM_KEY, 29, 1, 0); // Ctrl+A, Ctrl+C
@@ -1846,6 +1997,22 @@ static int vui_client(void)
     vui_key(win, 45);
     vui_send(win, WM_KEY, 29, 0, 0);
     VCHECK(strcmp(vui_textbox_text(text), "") == 0);
+
+    // a double click takes a word, Ctrl with Left and Backspace too
+    vui_textbox_set_text(text, "one two-three");
+    vui_update(win);
+    int word_x = text->x + 8 + vui_text_width("one t"), word_y = text->y + text->h / 2;
+    for (int i = 0; i < 2; i++)
+        vui_send(win, WM_POINTER, word_x, word_y, 1), vui_send(win, WM_POINTER, word_x, word_y, 0);
+    vui_key(win, 45); // x
+    VCHECK(strcmp(vui_textbox_text(text), "one x-three") == 0);
+    vui_key(win, 107); // End
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 105);
+    vui_key(win, 14); // before "three": "x-" goes
+    vui_send(win, WM_KEY, 29, 0, 0);
+    VCHECK(strcmp(vui_textbox_text(text), "one three") == 0);
+    vui_textbox_set_text(text, "");
 
     // M28d: UTF-8 in a textbox: one key, two bytes, one character to delete
     strcpy(k.text, "ě"); // e with a caron
@@ -2311,8 +2478,12 @@ static void test_graphics(void)
         printf("%s", out);
     char *killwm[] = { "/bin/wm", "/bin/test", "--wm-kill", NULL };
     status = run_capture(killwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program and its window goes (WM_REQ_KILL)");
+    check(exited_with(status, 0) && strcmp(out, "wm-kill: ok\n") == 0, "wm: the panel's Force quit kills a program, also one that opened its window itself, and its window goes (WM_REQ_KILL); never the panel");
     printf("%s", out);
+    printf("%s", out);
+    char *menuwm[] = { "/bin/wm", "/bin/test", "--wm-menu", NULL };
+    status = run_capture(menuwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-menu: ok\n") == 0, "wm: a window a program opened itself gets its menu picks from the panel, and is asked to close at log out");
     printf("%s", out);
     char *spawnwm[] = { "/bin/wm", "/bin/test", "--wm-spawn", NULL };
     status = run_capture(spawnwm, out, sizeof(out));
@@ -2371,7 +2542,7 @@ static void test_graphics(void)
     printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
+    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window or its own; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
     printf("%s", out);
     char *welcome[] = { "/bin/wm", "/bin/welcome", "--selftest", NULL };
     status = run_capture(welcome, out, sizeof(out));
@@ -2431,9 +2602,17 @@ static void test_graphics(void)
     if (no_key)
         unlink("/run/ssh-fingerprint");
 
+    char *viewwm[] = { "/bin/wm", "/bin/view", "--selftest", "/tmp/pics/a.png", NULL };
+    works("mkdir -p /tmp/pics; cp /usr/share/images/gradient.png /tmp/pics/a.png; cp /tmp/pics/a.png /tmp/pics/b.PNG; echo no > /tmp/pics/c.jpg; echo no > /tmp/pics/n.txt");
+    status = run_capture(viewwm, out, sizeof(out));
+    check(exited_with(status, 0) && strstr(out, "view-selftest: ok\n") != NULL, "view: the folder's pictures in turn, zoom at the pointer, dragging, averages when smaller");
+    if (strstr(out, "view-selftest: ok\n") == NULL)
+        printf("%s", out);
+    works("rm -r /tmp/pics");
+
     char *editwm[] = { "/bin/wm", "/bin/edit", "--selftest", "/tmp/e1.txt", "/tmp/e2.txt", "/tmp/hello.c", NULL };
     status = run_capture(editwm, out, sizeof(out));
-    check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, undo past a paste, cut and paste");
+    check(exited_with(status, 0) && strstr(out, "edit-selftest: ok\n") != NULL, "edit: three files in tabs, C colours, find, replace, long lines on several rows, undo past a paste, cut and paste");
     printf("%s", out);
     // M37f: the new apps check themselves under wm
     {
@@ -2479,7 +2658,8 @@ static void test_graphics(void)
         write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened");
+        printf("%s", out);
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
@@ -2784,16 +2964,18 @@ static void test_jobs(void)
     write(m, "sleep 100\r", 10);
     usleep(300000);
     write(m, "\x1a", 1); // Ctrl-Z
-    ok = ok && pty_expect(m, acc, sizeof(acc), &len, "[1]+ Stopped  sleep 100");
+    ok = ok && pty_expect(m, acc, sizeof(acc), &len, "[1] + SIGTSTP");
     check(ok, "Ctrl-Z stops the shell's foreground job");
-    write(m, "jobs\r", 5);
-    check(pty_expect(m, acc, sizeof(acc), &len, "[1]  Stopped  sleep 100"), "jobs lists it as stopped");
-    write(m, "bg\r", 3);
-    check(pty_expect(m, acc, sizeof(acc), &len, "[1] sleep 100 &"), "bg continues it in the background");
     len = 0;
     acc[0] = '\0';
     write(m, "jobs\r", 5);
-    check(pty_expect(m, acc, sizeof(acc), &len, "[1]  Running  sleep 100"), "jobs lists it as running");
+    check(pty_expect(m, acc, sizeof(acc), &len, "[1] + SIGTSTP"), "jobs lists it as stopped");
+    write(m, "bg\r", 3);
+    check(pty_expect(m, acc, sizeof(acc), &len, "[1] sleep 100"), "bg continues it in the background");
+    len = 0;
+    acc[0] = '\0';
+    write(m, "jobs\r", 5);
+    check(pty_expect(m, acc, sizeof(acc), &len, "[1] + Running"), "jobs lists it as running");
     write(m, "fg\r", 3);
     ok = pty_expect(m, acc, sizeof(acc), &len, "fg\r\nsleep 100\r\n");
     usleep(300000);
@@ -2804,6 +2986,16 @@ static void test_jobs(void)
     ok = ok && pty_expect(m, acc, sizeof(acc), &len, "end\r\n");
     char *after = strstr(acc, "^C");
     check(ok && after != NULL && strstr(after, "[1]") == NULL, "fg brings it back; Ctrl-C ends it");
+    // what is typed is a POSIX shell's: the home directory, variables, two commands, one in the background, cd
+    len = 0;
+    acc[0] = '\0';
+    static const char line[] = "cd /tmp; x=a.b; echo \"<$x>\" ~root & wait; pwd\r";
+    write(m, line, sizeof(line) - 1);
+    check(pty_expect(m, acc, sizeof(acc), &len, "<a.b> /root\r\n") && pty_expect(m, acc, sizeof(acc), &len, "\r\n/tmp\r\n")
+          && pty_expect(m, acc, sizeof(acc), &len, "\r\n/tmp $ "),
+          "the shell knows ~, ;, &, $VAR and cd, and says where it is");
+    if (strstr(acc, "\r\n/tmp $ ") == NULL)
+        printf("test: shell output: %s\n", acc);
     write(m, "exit\r", 5);
     waitpid(sh, &status, 0);
     check(exited_with(status, 0), "the shell exits");
@@ -4197,6 +4389,43 @@ static void test_services(void)
     printf("%s", out);
     check(read_file("/proc/meminfo", out, sizeof(out)) > 0 && strncmp(out, "MemTotal: ", 10) == 0
           && strstr(out, "MemFree: ") != NULL && strstr(out, "MemAvailable: ") != NULL, "/proc/meminfo");
+    // the busy time in /proc/stat never falls: not when a cpu that slept is woken, which one process does while another reads
+    int wake[2], st = -1;
+    check(pipe(wake) == 0, "a pipe to wake a cpu with");
+    pid_t sleeper = fork();
+    if (sleeper == 0) {
+        close(wake[1]);
+        while (read(wake[0], out, 1) == 1)
+            ;
+        _exit(0);
+    }
+    close(wake[0]);
+    pid_t waker = fork();
+    if (waker == 0) {
+        struct timespec from, now;
+        for (int i = 0; i < 50; i++) {
+            clock_gettime(CLOCK_MONOTONIC, &from);
+            do // not usleep: its timer would wake the other cpus too
+                clock_gettime(CLOCK_MONOTONIC, &now);
+            while (elapsed_ns(&from, &now) < 30000000);
+            write(wake[1], "", 1);
+        }
+        _exit(0);
+    }
+    close(wake[1]);
+    int statfd = open("/proc/stat", O_RDONLY), fell = 0, reads = 0;
+    for (long last = 0, busy; waitpid(waker, &st, WNOHANG) == 0; last = busy, reads++) {
+        ssize_t len = pread(statfd, out, sizeof(out) - 1, 0);
+        out[len > 0 ? len : 0] = '\0';
+        busy = -1;
+        sscanf(out, "cpu %ld", &busy);
+        fell += busy < last;
+    }
+    close(statfd);
+    waitpid(sleeper, NULL, 0);
+    if (fell > 0)
+        printf("test: it fell %d times in %d reads\n", fell, reads);
+    check(fell == 0 && reads > 100, "/proc/stat's busy time never falls");
     check(read_file("/proc/mounts", out, sizeof(out)) > 0 && strstr(out, " / ext2 rw") != NULL
           && strstr(out, "proc /proc proc rw") != NULL && strstr(out, " /boot vfat rw") != NULL, "/proc/mounts");
     char path[32], pidline[32];
@@ -4244,6 +4473,25 @@ static void test_services(void)
     check(exited_with(status, 0), "netconf sets a fixed address through /proc/net/config");
     check(read_file("/proc/net/status", out, sizeof(out)) > 0 && strstr(out, "en3 10.0.2.99/24 10.0.2.2\n") != NULL,
           "/proc/net/status shows the fixed address");
+    // it is kept, with the DNS server in use, and set again as at boot
+    struct stat kept;
+    check(read_file("/etc/network", out, sizeof(out)) > 0 && strlen(out) > 17 && out[2] == ':' && strcmp(out + 17, " 10.0.2.99/24 10.0.2.2 10.0.2.3\n") == 0 && stat("/etc/network", &kept) == 0
+          && (kept.st_mode & 0777) == 0644, "netconf keeps a fixed address in /etc/network, by the card's MAC");
+    char *load[] = { "/bin/netconf", "load", NULL };
+    write_file("/proc/net/config", "en3 10.0.2.98/24 10.0.2.2");
+    status = run_capture(load, out, sizeof(out));
+    check(exited_with(status, 0) && read_file("/proc/net/status", out, sizeof(out)) > 0 && strstr(out, "en3 10.0.2.99/24 10.0.2.2\n") != NULL
+          && read_file("/etc/resolv.conf", out, sizeof(out)) > 0 && strcmp(out, "nameserver 10.0.2.3\n") == 0, "netconf load sets it again");
+    // a line of an older netconf has the card's name: it works, and the next address takes its place
+    write_file("/etc/network", "en3 10.0.2.96/24 10.0.2.2 10.0.2.3\n");
+    status = run_capture(load, out, sizeof(out));
+    bool named = exited_with(status, 0) && read_file("/proc/net/status", out, sizeof(out)) > 0 && strstr(out, "en3 10.0.2.96/24 10.0.2.2\n") != NULL;
+    status = run_capture(fixed, out, sizeof(out));
+    check(named && exited_with(status, 0) && read_file("/etc/network", out, sizeof(out)) > 0 && strstr(out, "en3") == NULL && strchr(out, '\n')[1] == '\0',
+          "netconf load takes a card's name too, and one line a card is kept");
+    char *two[] = { "/bin/netconf", "en3", "10.0.2.97/24\nen1", "10.0.2.2", NULL };
+    status = run_capture(two, out, sizeof(out));
+    check(exited_with(status, 1) && read_file("/etc/network", out, sizeof(out)) > 0 && strstr(out, "97") == NULL, "netconf takes one card at a time");
     char *bad[] = { "/bin/netconf", "en9", "dhcp", NULL };
     status = run_capture(bad, out, sizeof(out));
     char *worse[] = { "/bin/netconf", "en3", "10.0.2.99/40", "10.0.2.2", NULL };
@@ -4251,7 +4499,8 @@ static void test_services(void)
     check(exited_with(status, 1) && exited_with(status2, 1), "netconf refuses an unknown card and a prefix that is not one");
     char *again[] = { "/bin/netconf", "en3", "dhcp", NULL };
     status = run_capture(again, out, sizeof(out));
-    check(exited_with(status, 0), "netconf gives a card back to DHCP");
+    check(exited_with(status, 0) && read_file("/etc/network", out, sizeof(out)) == 0, "netconf gives a card back to DHCP, and forgets the address");
+    unlink("/etc/network");
 
     // hashed passwords
     char hash[SHA512_CRYPT_MAX];
@@ -5060,7 +5309,6 @@ static void test_userland(void)
 }
 
 // M47b: projects build on VEL OS itself, with its own cc, from their usual one-line recipes
-static int works(const char *script);
 
 // M51c, M35b: nginx serves a page over TLS with a certificate openssl made, python fetches it and checks the certificate
 static void test_web_server(void)
@@ -5274,6 +5522,39 @@ static void test_databases(void)
 }
 
 // M35a, M35c, M35d
+// a photo with each of Exif's eight orientations is the same picture turned or mirrored
+static void photo_turned(void)
+{
+    int w = 0, h = 0, tw, th, bad = 0;
+    works("cd /tmp && ffmpeg -v error -i /usr/share/images/gradient.png -y t.jpg");
+    uint32_t *plain = vui_thumbnail("/tmp/t.jpg", 0, &w, &h);
+    for (int o = 1; plain && o <= 8; o++)
+    {
+        char cmd[400]; // big-endian for the odd ones, little-endian for the others
+        snprintf(cmd, sizeof(cmd), "cd /tmp && { head -c 2 t.jpg; printf '\\377\\341\\0\\042Exif\\0\\0%s'; tail -c +3 t.jpg; } > o.jpg",
+                 o % 2 ? "MM\\0\\052\\0\\0\\0\\010\\0\\001\\001\\022\\0\\003\\0\\0\\0\\001\\0\\00N\\0\\0\\0\\0\\0\\0" : "II\\052\\0\\010\\0\\0\\0\\001\\0\\022\\001\\003\\0\\001\\0\\0\\0\\00N\\0\\0\\0\\0\\0\\0\\0");
+        char *digit = strchr(cmd, 'N'); // of the octal \00N
+        digit[0] = (char)('0' + o % 8);
+        digit[-1] = (char)('0' + o / 8);
+        works(cmd);
+        uint32_t *px = vui_thumbnail("/tmp/o.jpg", 0, &tw, &th);
+        bool ok = px && tw == (o > 4 ? h : w) && th == (o > 4 ? w : h);
+        for (int y = 0; ok && y < h; y++)
+            for (int x = 0; x < w && ok; x++) // where the file's x, y is seen (Exif: where its first row and column are)
+            {
+                int rx = w - 1 - x, ry = h - 1 - y;
+                int at[9][2] = { { 0 }, { x, y }, { rx, y }, { rx, ry }, { x, ry }, { y, x }, { ry, x }, { ry, rx }, { y, rx } };
+                ok = px[at[o][1] * tw + at[o][0]] == plain[y * w + x];
+            }
+        if (!ok)
+            bad++, printf("test: orientation %d is wrong (%dx%d)\n", o, tw, th);
+        free(px);
+    }
+    check(plain && w == 160 && h == 120 && bad == 0, "a photo is turned the way its camera was held");
+    free(plain);
+    works("rm -f /tmp/t.jpg /tmp/o.jpg");
+}
+
 static void test_media_ports(void)
 {
     check(works("set -e; mkdir -p /tmp/mp; cd /tmp/mp\n"
@@ -5281,6 +5562,7 @@ static void test_media_ports(void)
                 "[ \"$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 v.mp4 | tr '\\n' ' ')\" = 'mpeg4 aac ' ]\n"
                 "ffmpeg -v error -ss 0.5 -i v.mp4 -frames:v 1 -y f.png; file f.png | grep -q '160 x 120'"),
           "ffmpeg writes a film with sound, and takes a picture out of it");
+    photo_turned();
     write_file("/tmp/mp/page", "%%MediaBox 0 0 200 100\n%%Font F Helvetica\nBT /F 20 Tf 10 40 Td (Hello page) Tj ET\n");
     check(works("set -e; cd /tmp/mp; mutool create -o a.pdf page page; mutool draw -F txt a.pdf | grep -q 'Hello page'; mutool draw -r 72 -o p.png a.pdf; file p.png | grep -q '200 x 100'"),
           "mutool makes a PDF, reads its text and draws it");
@@ -5383,6 +5665,9 @@ static void test_media(void)
 {
     static const char *const vols[] = { "/media/vdc1", "/media/vdc2" };
     static const char *const names[] = { "ext4", "exFAT" };
+    char cut[32] = { 0 };
+    read_file("/media/vdc3/replayed", cut, sizeof(cut) - 1);
+    check(strncmp(cut, "from the journ", 14) == 0, "ext3: what a power cut left in the journal is on the disk after mounting"); // the file keeps its length
     for (int v = 0; v < 2; v++)
     {
         char path[128], what[160];
@@ -8331,6 +8616,15 @@ static void test_sandbox(void)
           "no_new_privs: a setuid program keeps the caller's uid");
     unlink("/tmp/id-suid");
 
+    // no window program has a picture decoder of its own, and what draws documents for view can only read
+    check(works("grep -qa 'bad png sig' /bin/thumb && ! grep -qa 'bad png sig' /bin/view /bin/wm /bin/settings /bin/files"), "only the sandboxed thumb decodes pictures");
+    check(works("cd /tmp; : > t.pdf; VIEW_TEST_TOOL=/bin/test view --page t.pdf 1 | grep -q 'view: 7 pages'; r=$?; rm t.pdf; [ $r = 0 ]"),
+          "view: what draws a document can't write files, connect or start others");
+    int iw = 0, ih = 0, tw = 0, th = 0;
+    uint32_t *whole = vui_thumbnail("/usr/share/images/gradient.png", 0, &iw, &ih), *small = vui_thumbnail("/usr/share/images/gradient.png", 32, &tw, &th);
+    check(whole && small && iw > 32 && ih > 0 && (tw == 32 || th == 32) && whole[0] == small[0], "a picture decoded whole in the sandbox");
+    free(whole), free(small);
+
     // the thumbnailer decodes under a filter: it makes thumbnails, and a taken-over decoder can't open files
     char *thumb[] = { "/bin/thumb", "/usr/share/images/gradient.png", "16", NULL };
     status = run_capture(thumb, out, sizeof(out));
@@ -8738,12 +9032,21 @@ static void test_guided_fuzz(void)
 }
 
 // make test-powercut (M45c): --powercut writes, renames and removes files in /root/powercut until
-// QEMU is killed; --powercheck, on the next boot, reads back everything left and removes it
+// QEMU is killed; --powercheck, on the next boot, reads back everything left and removes it. Every word of
+// file i is i: a block of another file's, given away before the cut had both sides on the disk, shows
 static int powercut(bool check_only)
 {
-    char path[64], to[64], buf[4096];
+    char path[64], to[64];
+    unsigned buf[1024];
     if (check_only)
     {
+        int m = open("/root/powermark", O_RDONLY);
+        unsigned mark = 0;
+        if (m >= 0)
+            read(m, &mark, sizeof(mark));
+        close(m);
+        unlink("/root/powermark");
+        printf("powercheck: mark %u\n", mark); // the script compares it with the last one that was synced
         DIR *d = opendir("/root/powercut");
         if (d == NULL)
             return 1;
@@ -8757,8 +9060,17 @@ static int powercut(bool check_only)
             struct stat st;
             int fd = open(path, O_RDONLY);
             long total = 0, n;
+            unsigned whose = 0;
+            bool mixed = false;
             while (fd >= 0 && (n = read(fd, buf, sizeof(buf))) > 0)
+            {
+                whose = total == 0 ? buf[0] : whose;
+                for (long k = 0; k < n / 4; k++)
+                    mixed |= buf[k] != whose || whose % 64 != (unsigned)atoi(e->d_name + 1);
                 total += n;
+            }
+            if (mixed)
+                bad++, printf("powercheck: %s has another file's blocks\n", path);
             if (fd < 0 || fstat(fd, &st) != 0 || total != st.st_size)
                 bad++, printf("powercheck: %s unreadable\n", path);
             close(fd);
@@ -8772,10 +9084,23 @@ static int powercut(bool check_only)
         return bad != 0;
     }
     mkdir("/root/powercut", 0755);
-    memset(buf, 'v', sizeof(buf));
     printf("powercut: writing\n");
+    struct timespec from, t;
+    clock_gettime(CLOCK_MONOTONIC, &from);
     for (unsigned i = 0;; i++)
     {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if (i % 64 == 63 && t.tv_sec - from.tv_sec >= 2)
+        {
+            printf("powercut: %u files a second\n", i / (unsigned)(t.tv_sec - from.tv_sec));
+            int m = open("/root/powermark", O_WRONLY | O_CREAT, 0600);
+            pwrite(m, &i, sizeof(i), 0);
+            if (fsync(m) == 0)
+                printf("powercut: synced %u\n", i);
+            close(m);
+        }
+        for (unsigned k = 0; k < 1024; k++)
+            buf[k] = i;
         snprintf(path, sizeof(path), "/root/powercut/f%u", i % 64);
         snprintf(to, sizeof(to), "/root/powercut/g%u", i % 64);
         int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -8819,6 +9144,231 @@ static void test_kvm(void) {} // no /dev/kvm on this cpu
 
 static const char *only; // the groups to run, comma separated and without test_, or NULL for all
 
+// ---- a long desktop session (make test-desktop): soak=SECONDS on the kernel's command line ----
+
+struct soak_seen { long free_kb, wm_kb, panel_kb, processes; };
+
+// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps. What they
+// are is counted in *all; sig is sent to the apps. The number of apps.
+static int soak_apps(int sig, struct soak_seen *seen)
+{
+    int apps = 0, wm = getppid();
+    DIR *d = opendir("/proc");
+    for (struct dirent *e; d && (e = readdir(d));)
+    {
+        char path[300], text[512];
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        snprintf(path, sizeof(path), "/proc/%s/status", e->d_name);
+        if (read_file(path, text, sizeof(text)) <= 0 || strstr(text, "\nState:\tZ") != NULL) // init collects the ended ones; here nobody does
+            continue;
+        const char *parent = strstr(text, "\nPPid:\t"), *rss = strstr(text, "\nVmRSS:\t"), *uid = strstr(text, "\nUid:\t");
+        long kb = rss ? atol(rss + 8) : 0;
+        int pid = atoi(e->d_name);
+        seen->processes++;
+        if (pid == wm)
+            seen->wm_kb = kb;
+        else if (strncmp(text, "Name:\tpanel\n", 12) == 0)
+            seen->panel_kb = kb;
+        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0 && parent && uid && atoi(uid + 6) == (int)getuid()
+                 && atoi(parent + 7) != getpid())
+        {
+            apps++;
+            if (sig == SIGTERM) // it did not close when it was asked to
+                printf("test: soak: ending %.*s\n", (int)strcspn(text + 6, "\n"), text + 6);
+            if (sig)
+                kill(pid, sig);
+        }
+    }
+    if (d)
+        closedir(d);
+    return apps;
+}
+
+static unsigned soak_seed;
+static int soak_rnd(int n)
+{
+    soak_seed = soak_seed * 1103515245 + 12345;
+    return (int)((soak_seed >> 16 & 0x7FFF) % (unsigned)n);
+}
+
+static void soak_super(int key)
+{
+    lock_key(125, 1);
+    lock_tap(key);
+    lock_key(125, 0);
+}
+
+// one thing a user might do; the panel and the dock are left alone (log out, shut down)
+static void soak_act(int w, int h, bool careful)
+{
+    static const int arrows[] = { 103, 105, 106, 108 }, commands[] = { 46, 47, 45, 44, 21, 30, 33, 35, 49 }; // Ctrl C V X Z Y A F H N
+    int x = 10 + soak_rnd(w - 20), y = 40 + soak_rnd(h - 130), what = soak_rnd(careful ? 5 : 16);
+    switch (what)
+    {
+    case 0: case 1: soak_super(arrows[soak_rnd(12) ? soak_rnd(3) : 3]); break; // down hides windows: seldom
+    case 2: // Alt+Tab
+        lock_key(56, 1);
+        lock_tap(15);
+        lock_key(56, 0);
+        break;
+    case 3: case 4: // the wheel
+    {
+        struct sys_input_event e[2] = { { .type = 2, .code = 8, .value = soak_rnd(2) ? 3 : -3 }, { .type = 0 } };
+        dnd_abs(x, y);
+        write(lock_input, e, sizeof(e));
+        break;
+    }
+    case 5: case 6: case 7: // a click, some of them double, some with the right button
+    {
+        int button = 0x110 + (soak_rnd(6) == 0);
+        dnd_abs(x, y);
+        for (int i = soak_rnd(4) == 0 ? 2 : 1; i > 0; i--)
+            lock_tap(button);
+        break;
+    }
+    case 8: case 9: // a drag: windows move and resize, text is selected, files are dragged
+        dnd_abs(x, y);
+        lock_key(0x110, 1);
+        for (int i = 0; i < 5; i++)
+        {
+            x += soak_rnd(200) - 100, y += soak_rnd(160) - 80;
+            dnd_abs(x < 0 ? 0 : x >= w ? w - 1 : x, y < 40 ? 40 : y >= h ? h - 1 : y);
+            usleep(15000);
+        }
+        lock_key(0x110, 0);
+        break;
+    case 10: // Ctrl and a letter
+        lock_key(29, 1);
+        lock_tap(commands[soak_rnd(9)]);
+        lock_key(29, 0);
+        break;
+    case 11: lock_tap(soak_rnd(40) ? 1 : 99); break; // Escape, now and then a screenshot
+    case 12: lock_tap((int[]){ 28, 15, 14, 111, 102, 107, 104, 109 }[soak_rnd(8)]); break;
+    default: // some letters, a space, a digit
+        for (int i = 1 + soak_rnd(8); i > 0; i--)
+            lock_tap(soak_rnd(6) ? 16 + soak_rnd(10) : soak_rnd(2) ? 57 : 2 + soak_rnd(10));
+    }
+}
+
+static long soak_free(void)
+{
+    char text[256] = "";
+    read_file("/proc/meminfo", text, sizeof(text));
+    char *at = strstr(text, "MemFree:");
+    return at ? atol(at + 8) : 0;
+}
+
+// test --soak SECONDS SEED, run by wm beside the panel, as the user: opens apps, works in them at random, closes
+// them, round after round. Says what wm, the panel and the system use; ends wm when the time is up.
+static int soak_client(int seconds, unsigned seed)
+{
+    static const char *const apps[] = { "term", "files soak", "edit soak/a.txt soak/b.c", "view soak/a.png", "calc", "calendar", "settings", "logs",
+                                        "diskuse", "archive", "paint", "search", "store", "disks", "taskman", "netsurf-fb" };
+    enum { APPS = sizeof(apps) / sizeof(apps[0]), ROUNDS = 20000 };
+    static struct soak_seen seen[ROUNDS];
+    uint32_t screen[4] = { 1280, 800 };
+    int info = open("/dev/fbinfo", O_RDONLY), n = 0, stubborn = 0, wm = getppid();
+    if (info >= 0)
+        read(info, screen, sizeof(screen)), close(info);
+    lock_input = open("/dev/input", O_WRONLY | O_CLOEXEC); // here: a change of its owner ends what was open
+    soak_seed = seed;
+    sleep(3);
+    time_t start = time(NULL), said = start;
+    for (; time(NULL) - start < seconds && n < ROUNDS && getppid() == wm; n++)
+    {
+        works("rm -rf soak .trash screenshot-* /tmp/screenshot-*; mkdir -p soak/deep; cp /usr/share/images/gradient.png soak/a.png; cp soak/a.png soak/b.png;"
+              "i=0; while [ $i -lt 60 ]; do echo \"line $i of a text that is long enough to need more than one row in the editor when its window is half the screen\"; i=$((i+1)); done > soak/a.txt;"
+              "echo 'int main(void) { return 0; } // C' > soak/b.c");
+        bool careful = false;
+        for (int i = 1 + soak_rnd(4); i > 0; i--)
+        {
+            int a = soak_rnd(APPS);
+            careful |= strcmp(apps[a], "taskman") == 0; // no clicks: it could end this test
+            wm_spawn(apps[a]);
+            usleep(300000);
+        }
+        usleep(1200000);
+        for (int i = 30 + soak_rnd(40); i > 0 && getppid() == wm; i--)
+        {
+            soak_act((int)screen[0], (int)screen[1], careful);
+            usleep(20000 + soak_rnd(60000));
+        }
+        struct soak_seen none = { 0 };
+        for (int i = 0; i < 12 && soak_apps(0, &none) > 0; i++) // Alt+F4, also to what asks about unsaved text
+        {
+            lock_tap(1);
+            lock_key(56, 1);
+            lock_tap(62);
+            lock_key(56, 0);
+            usleep(300000);
+        }
+        if (soak_apps(SIGTERM, &none) > 0)
+            stubborn++, usleep(1000000);
+        for (int i = 0; i < 30 && soak_apps(i > 10 ? SIGKILL : 0, &none) > 0; i++)
+            usleep(200000);
+        usleep(300000);
+        soak_apps(0, &seen[n]);
+        seen[n].free_kb = soak_free();
+        if (time(NULL) - said >= 300 || n == 0)
+        {
+            said = time(NULL);
+            printf("test: soak: %ld s, round %d: %ld KB free, wm %ld, panel %ld, %ld processes\n", (long)(said - start), n + 1, seen[n].free_kb,
+                   seen[n].wm_kb, seen[n].panel_kb, seen[n].processes);
+            fflush(stdout);
+        }
+    }
+    bool alive = getppid() == wm;
+    struct soak_seen was = { 0 }, is = { 0 }; // the second quarter of the rounds and the last one: the first fills the caches
+    int q = n / 4;
+    for (int i = 0; i < q; i++)
+    {
+        struct soak_seen *a = &seen[q + i], *b = &seen[n - q + i];
+        was.free_kb += a->free_kb, was.wm_kb += a->wm_kb, was.panel_kb += a->panel_kb, was.processes += a->processes;
+        is.free_kb += b->free_kb, is.wm_kb += b->wm_kb, is.panel_kb += b->panel_kb, is.processes += b->processes;
+    }
+    q = q ? q : 1;
+    printf("test: soak: %d rounds, %d with an app that had to be ended; from the second quarter to the last: free %ld -> %ld KB, wm %ld -> %ld, panel %ld -> %ld, processes %ld -> %ld\n",
+           n, stubborn, was.free_kb / q, is.free_kb / q, was.wm_kb / q, is.wm_kb / q, was.panel_kb / q, is.panel_kb / q, was.processes / q, is.processes / q);
+    check(alive, "soak: the window server lived through it");
+    check((was.free_kb - is.free_kb) / q < 8192 && (is.wm_kb - was.wm_kb) / q < 1024 && (is.panel_kb - was.panel_kb) / q < 1024
+          && is.processes / q <= was.processes / q + 1, "soak: memory and processes stay level");
+    fflush(stdout);
+    if (alive)
+        kill(wm, SIGTERM);
+    return failures;
+}
+
+static void test_soak(void)
+{
+    static const char *const devices[] = { "/dev/fb0", "/dev/fbmode", "/dev/fbcursor", "/dev/input" };
+    char cmdline[512] = "", seconds[16], seed[16];
+    read_file("/proc/cmdline", cmdline, sizeof(cmdline));
+    char *at = strstr(cmdline, " soak="), *port = strstr(cmdline, "fwport=");
+    struct passwd *pw = getpwnam("user");
+    if (at == NULL || pw == NULL)
+        return;
+    snprintf(seconds, sizeof(seconds), "%d", atoi(at + 6));
+    snprintf(seed, sizeof(seed), "%d", port ? atoi(port + 7) : 1); // each machine of test-late.sh does other things
+    for (int i = 0; i < 4; i++)
+        chown(devices[i], pw->pw_uid, pw->pw_gid);
+    long login = session_open(pw);
+    int pid = fork(), status = -1;
+    if (pid == 0)
+    {
+        session_become(pw, login);
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    waitpid(pid, &status, 0);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM, "soak: the session ran until it was told to end");
+    session_signal(login, SIGKILL);
+    session_close(pw->pw_uid, login);
+    for (int i = 0; i < 4; i++)
+        chown(devices[i], 0, 0);
+}
+
 static bool wanted(const char *group)
 {
     size_t len = strlen(group + 5);
@@ -8861,6 +9411,19 @@ int main(int argc, char **argv)
         return files_probe(argv[0], argv[2]);
     if (argc == 2 && strcmp(argv[1], "--socket") == 0) // test_app_updates: may this program open a socket
         return socket(AF_INET, SOCK_STREAM, 0) >= 0 ? 0 : 1;
+    if (argc > 2 && strcmp(argv[1], "draw") == 0) // test_sandbox: in mutool's place for view; as many pages as things refused
+    {
+        int fd = open("/etc/passwd", O_RDONLY), no = 0;
+        no += fd >= 0; // the one that must work
+        no += open("/tmp/view-wrote", O_WRONLY | O_CREAT, 0600) < 0;
+        no += open("/tmp/t.pdf", O_RDWR) < 0;
+        no += unlink("/tmp/t.pdf") < 0;
+        no += socket(AF_INET, SOCK_STREAM, 0) < 0;
+        no += fork() < 0;
+        no += kill(getppid(), 0) < 0;
+        printf("id=\"page%d\"", no);
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--crash") == 0) // test_desktop_agents: a program that crashes
         crash_outer();
     if (argc == 2 && strcmp(argv[1], "--late") == 0) // make test-late: the slow groups, or testonly='s
@@ -8883,6 +9446,8 @@ int main(int argc, char **argv)
             printf(vui_trn("Save changes to %d file?", "Save changes to %d files?", "125"[i] - '0'), "125"[i] - '0'), fputs(i < 2 ? "|" : "\n", stdout);
         return 0;
     }
+    if (argc == 4 && strcmp(argv[1], "--soak") == 0)
+        return soak_client(atoi(argv[2]), (unsigned)atoi(argv[3]));
     if (argc == 2 && strcmp(argv[1], "--wm-mode") == 0)
         return wm_mode_client();
     if (argc == 2 && strcmp(argv[1], "--autostarted") == 0)
@@ -8910,6 +9475,8 @@ int main(int argc, char **argv)
         return wm_browser_client();
     if (argc == 2 && strncmp(argv[1], "--wm-child", 10) == 0)
         return wm_child(argv[1][10] != '\0');
+    if (argc == 2 && strcmp(argv[1], "--wm-menu") == 0)
+        return wm_menu_client();
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
     if (argc == 2 && strcmp(argv[1], "--wm-spawn") == 0)
@@ -8938,6 +9505,7 @@ int main(int argc, char **argv)
     }
 
     GROUP(test_exec);
+    GROUP(test_soak);
     GROUP(test_fork);
     GROUP(test_pipes);
     GROUP(test_files);

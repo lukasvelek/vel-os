@@ -212,6 +212,7 @@ Every window has a 30px title bar with three round controls on the left and a ce
 - **Close** sends `WM_CLOSE` to the program, as today. The program decides whether to exit or ask to save.
 - **Minimize** hides the window. Its app keeps the running dot in the dock. Click the dock tile, or pick the window in the dock menu, to bring it back.
 - **Maximize** fills the work area exactly (between panel and dock). Clicking again restores the previous size and place. Dragging a maximized window's title bar restores it under the pointer.
+- **Halves:** a window dropped at the left or right edge of the screen fills that half of the work area, at the top all of it; an outline shows where it would go. Super+Left, Right and Up do the same, Super+Down goes back, then minimizes. Super alone opens the vel menu when it is let go.
 - **Resize** from any edge or corner. The grab area is 6px wide, half outside and half inside the outline. Minimum window size: 200 × 120. The pointer changes to a resize arrow over the grab area.
 - **Keyboard:** Alt+Tab cycles windows, Alt+F4 or Ctrl+W asks the focused window to close, Ctrl+Q quits the focused app.
 

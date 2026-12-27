@@ -23,8 +23,10 @@ struct pcache {
 };
 
 // One lock for every file's cache (not held while a page is read in: see pcache_get).
-// shortcut: lookups in different files contend for it; give each vnode a lock if that shows
 static struct mutex lock = MUTEX_INIT;
+// Held as well while a page joins or leaves a bucket, so that finding one that is there (most page faults) takes only this.
+// shortcut: one for every file; give each vnode its own if it shows in a measurement
+static spinlock_t links = SPINLOCK_INIT;
 static struct pcache *caches;
 static uint64_t cached; // pages in every cache (lock held to change it)
 
@@ -89,15 +91,19 @@ int64_t pcache_get(struct vnode *v, uint64_t index)
 {
     v = real(v);
 again:
-    mutex_lock(&lock);
-    cache_of(v);
-    struct cpage *c = *slot(v, index);
-    if (c != NULL)
+    if (__atomic_load_n(&v->cache, __ATOMIC_ACQUIRE) != NULL)
     {
-        pmm_ref(c->phys); // the caller's
-        mutex_unlock(&lock);
-        return (int64_t)c->phys;
+        uint64_t irq = spin_lock_irqsave(&links);
+        struct cpage *c = *slot(v, index);
+        int64_t found = c != NULL ? (int64_t)c->phys : -1;
+        if (c != NULL)
+            pmm_ref(c->phys); // the caller's
+        spin_unlock_irqrestore(&links, irq);
+        if (found >= 0)
+            return found;
     }
+    mutex_lock(&lock); // one that came meanwhile is found below, after a read for nothing
+    cache_of(v);
     uint64_t changes = v->cache->changes;
     mutex_unlock(&lock);
 
@@ -126,8 +132,11 @@ again:
         pmm_free(phys);
     else
     {
-        *p = kmalloc(sizeof(**p));
-        **p = (struct cpage){ .index = index, .phys = phys };
+        struct cpage *c = kmalloc(sizeof(*c));
+        *c = (struct cpage){ .index = index, .phys = phys };
+        uint64_t irq = spin_lock_irqsave(&links);
+        *p = c;
+        spin_unlock_irqrestore(&links, irq);
         cached++;
     }
     phys = (*p)->phys;
@@ -192,7 +201,9 @@ void pcache_truncate(struct vnode *v, uint64_t size)
             if (start >= size)
             {
                 // shortcut: a mapping of it keeps the page, no longer the file's; Linux would SIGBUS on access
+                uint64_t irq = spin_lock_irqsave(&links);
                 *p = c->next;
+                spin_unlock_irqrestore(&links, irq);
                 pmm_free(c->phys);
                 kfree(c);
                 cached--;
@@ -240,6 +251,8 @@ uint64_t pcache_evict(void)
     mutex_lock(&lock);
     for (struct pcache *c = caches; c != NULL; c = c->next)
         for (int b = 0; b < BUCKETS; b++)
+        {
+            uint64_t irq = spin_lock_irqsave(&links); // nobody finds a page between the count and its end
             for (struct cpage **p = &c->buckets[b]; *p != NULL;)
             {
                 struct cpage *page = *p;
@@ -254,6 +267,8 @@ uint64_t pcache_evict(void)
                 cached--;
                 freed++;
             }
+            spin_unlock_irqrestore(&links, irq);
+        }
     mutex_unlock(&lock);
     return freed;
 }

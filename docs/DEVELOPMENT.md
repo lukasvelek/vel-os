@@ -33,13 +33,14 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make run-bios` | Same, legacy BIOS |
 | `make test` | Builds a fresh `build/test.img` (kernel cmdline `test`), boots it headless and runs `/bin/test` twice; passes only if every check passes, the second run leaks no pages, both sound cards' recordings (`build/*.wav`) aren't silent, and Linux's fsck and tools accept the disk afterwards (`tools/check-disk.sh`); then boots the disk again with cmdline `overflow`, where a kernel stack overflow must panic cleanly (M26a). About 15 minutes (UBSan, M26a, about doubles it; the build-tool checks of M47b run in the first pass only); times out after 1500 s. The serial output of the last boot is in `build/serial.log` |
 | `make selfhost-test` | M22: VEL OS rebuilds its own kernel and boots it. Boots a fresh `build/selfhost.img` (cmdline `selfhost`), where `/bin/selfhost` builds `/usr/src/vel-os` with VEL OS's clang and installs the kernel on `/boot`; checks it differs from the host's build, then boots it with `make test`'s command line and checks the disk as `make test` does. Slow: the build is emulated, about 37 minutes without KVM; times out after 2 hours |
-| `make test-powercut` | M45c: boots `build/vel-os.img` with `powercut` (`/bin/test --powercut` writes, renames and removes files in `/root/powercut`), kills QEMU after 5 s of it, boots again with `powercheck`: the root must mount with its journal (replayed if a transaction was cut) and no complaint, the files must read back, and Linux's `e2fsck -fn` must find the root clean (tools/powercut-test.sh) |
+| `make test-powercut` | M45c: boots `build/vel-os.img` with `powercut` (`/bin/test --powercut` writes, renames and removes files in `/root/powercut`), kills QEMU `CUT` seconds (3) after its first `fsync`, boots again with `powercheck`: the root must mount with its journal (replayed if a transaction was cut), what was synced must be there, no file may have another's blocks and no complaint, the files must read back, and Linux's `e2fsck -fn` must find the root clean (tools/powercut-test.sh) |
 | `make test-aarch64`, `make run-aarch64` | builds everything for 64-bit ARM under `build/aarch64` and tests it, or opens it in a window, on QEMU's `virt` machine (needs `qemu-system-arm` and `qemu-efi-aarch64`; the llvm port's sources must be there). `make ARCH=aarch64 <target>` builds any one file |
 | `make test-rust` | M35b: builds the rust port (hours the first time) and has rustc and cargo compile programs on VEL OS, on a copy of the image with a larger root |
 | `make test-gpu` | M40a: builds the mesa port (about 10 minutes the first time; needs `python3-mako` and `python3-yaml`) and runs OpenGL programs on VEL OS, on the host's OpenGL and on llvmpipe |
 | `make run GL=1` | `make run` with 3D for VEL OS's programs, on the host's OpenGL |
 | `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the Swift calculator, and runs them on VEL OS |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
+| `make test-desktop` | A long desktop session in three machines at once, an hour each (`SOAK=600` for ten minutes, `SEEDS=soak` for one machine): apps are opened, used at random (keys, clicks, drags, halves of the screen) and closed, round after round (`/bin/test --soak`). Fails if anything crashes, or if memory or processes grow between the second quarter of the time and the last |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
 | `make test-vnc` | M55b: logs in to the desktop over VNC through an SSH tunnel, types, resizes, reconnects, logs out (tools/vnc-test.sh). Pictures in `build/vnc.d`. Two minutes without KVM; needs OpenSSH's clients and Python |
 | `make test-rdp` | M55c: the same over Remote Desktop's protocol, with sound (tools/rdp-test.sh). Pictures in `build/rdp.d` |
@@ -124,6 +125,14 @@ thread ...`, `lock order: lock <address> (level n) taken from <address> ...` or 
 RIP and registers, then stop all CPUs. Turn the RIP into a source line with
 `llvm-addr2line -e build/kernel.elf <rip>` (or `addr2line`). A fault in user
 mode kills only that process (`[name killed: ...]`) and the kernel keeps going.
+
+**Emulator bugs.** QEMU 10.2.1 without KVM writes part of an 80-bit float into the wrong page when `fstpt` stores it across
+a page boundary: the bytes past the boundary go to the page that follows the first one in physical memory, whoever's that is
+(8- and 16-byte stores are right). So where a stack happens to lie, a program that works with `long double` can damage another
+program's code, data or page tables. Every `scanf` did, `%s` too, and one in 60 desktop starts lost a program to it, until
+`tools/mlibc-patch.sh` kept it to reading numbers with a fraction; `strtod` and `printf("%f")` may still. When something breaks
+and four bytes at a page's start became `00 00 00 c0` (or the first entry of a page table did, and all the pages under it are
+gone), it is this and not the kernel. Real processors and KVM are fine.
 
 ## 4. Source tree
 
@@ -468,7 +477,7 @@ cflags='-DLUA_USE_C89'                          # extra compiler flags
    A change of mlibc (or of `kernel/core/syscall.h`) does not: ports link `libc.so` and get it at run
    time. Delete `build/ports/<name>/installed` to rebuild one anyway.
    Installed scripts starting `#!/bin/sh`, `#! /usr/bin/env sh` or `#!/bin/bash` get `#!/bin/dash` when packed:
-   VEL OS's `/bin/sh` is not a POSIX shell and there is no bash.
+   VEL OS's `/bin/sh` only starts dash, and there is no bash.
    Every port is also a package (`tools/pack.sh`, DESIGN.md, How M25 works): raise the `-N`
    revision when what it installs changes but the upstream version doesn't, so `vpkg update` sees it.
 3. Add a `run_capture` check to `test_ports` in `user/test.c`, unless it can only be checked by hand.

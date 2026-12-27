@@ -101,7 +101,7 @@ TEXT_LIBS := $(B)/ports/harfbuzz/root/usr/lib/libharfbuzz.a $(B)/ports/freetype/
 TEXT_CFLAGS := -I$(B)/ports/freetype/root/usr/include/freetype2 -I$(B)/ports/harfbuzz/root/usr/include/harfbuzz \
 	-I$(B)/ports/fribidi/root/usr/include/fribidi
 $(TEXT_LIBS): $(TEXT_PORTS:%=$(B)/ports/%/installed)
-$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/round.h user/vui/icons.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=$(B)/ports/%/installed)
+$(VUI_OBJ): user/vui/vui.c user/vui/vui.h user/vui/theme.h user/vui/round.h user/vui/word.h user/vui/icons.h user/vui/settings.h user/vui/reader.h user/vui/font8x16.h $(SYSROOT)/include/velos/wm.h $(MLIBC) $(TEXT_PORTS:%=$(B)/ports/%/installed)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -fPIE -Iuser/vui $(TEXT_CFLAGS) -c $< -o $@ # PIE: ports that link it are (M34a)
 $(VUI_STB): user/vui/stb.c user/vui/stb_truetype.h $(MLIBC)
@@ -130,22 +130,20 @@ $(SYSROOT)/include/velos/reader.h: user/vui/reader.h | $(MLIBC)
 $(addprefix $(B)/user/,vinstall.o passwd.o welcome.o): user/account.h
 $(B)/user/reader.o: user/vui/reader.h user/sound.h
 $(B)/user/edit.o $(B)/user/settings.o: user/vui/round.h
-$(B)/root/bin/settings: LINK_EXTRA += $(B)/user/vui/stbi.o # the wallpaper picker
-$(B)/root/bin/settings: $(B)/user/vui/stbi.o
+$(B)/user/edit.o: user/vui/word.h
 $(B)/user/wm.o: user/vui/theme.h user/vui/round.h user/vui/settings.h user/vui/reader.h
 $(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
 $(VUI_BINS:%=$(B)/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=$(B)/root/bin/%): $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=$(B)/user/%.o): $(SYSROOT)/include/velos/vui.h $(SYSROOT)/include/velos/settings.h $(SYSROOT)/include/velos/theme.h
-# the image viewer: stb_image, built without warnings, into the viewer only
+# stb_image, built without warnings, only into programs that run it in a sandbox (user/vui/picture.h)
+$(B)/user/thumb.o $(B)/user/wm.o $(B)/user/vui/vui.o: user/vui/picture.h
+$(B)/user/wm.o $(B)/user/vui/vui.o: user/areas.h
 $(B)/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@
-$(B)/root/bin/view: LINK_EXTRA += $(B)/user/vui/stbi.o
-$(B)/root/bin/view: $(B)/user/vui/stbi.o
-$(B)/user/view.o: USER_CFLAGS += -Iuser/vui
-$(B)/root/bin/wm: LINK_EXTRA += $(B)/user/vui/stbi.o $(VUI_STB) # the desktop picture (M32c), the titles' font (M37a)
-$(B)/root/bin/wm: $(B)/user/vui/stbi.o $(VUI_STB)
+$(B)/root/bin/wm: LINK_EXTRA += $(VUI_STB) # the titles' font (M37a)
+$(B)/root/bin/wm: $(VUI_STB)
 $(B)/user/wm.o: USER_CFLAGS += -Iuser/vui
 $(B)/root/bin/doctext: LINK_EXTRA += $(B)/user/vui/stbi.o # its inflate (M53d)
 $(B)/root/bin/doctext: $(B)/user/vui/stbi.o
@@ -642,6 +640,12 @@ test-install-net: repo # from the small ISO, the packages from build/repo
 # the slow groups at the end of /bin/test alone (userland, sandbox, vsvc, build tools), to debug them in minutes
 test-late: $(B)/vel-os.img
 	sh tools/test-late.sh $(B)/vel-os.img $(OVMF)
+# a long desktop session, SOAK seconds in three machines at once: apps are opened, used at random and closed; nothing may
+# crash, and memory and processes stay level. SEEDS="soak" runs one machine
+.PHONY: test-desktop
+test-desktop: $(B)/vel-os.img
+	SOAK=$(or $(SOAK),3600) TESTS="$(or $(SEEDS),soak soak soak)" sh tools/test-late.sh $(B)/vel-os.img $(OVMF)
+	@! grep -a "killed (pid\|runtime error" $(B)/test-late?.log
 # M51b: speed and 10 000 connections over a tap
 test-net-load: $(B)/vel-os.img
 	sh tools/net-load-test.sh $(B)/vel-os.img $(OVMF)

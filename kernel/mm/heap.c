@@ -11,7 +11,8 @@
 
 // Two allocators share the heap's pages (M45b). Up to SMALL_MAX bytes: slabs, a free list per
 // power-of-two size class, O(1) both ways; a class takes a page (or a few) at a time and keeps it.
-// Bigger: first fit among the free blocks; a freed one merges with its neighbours, O(1). The 8 bytes before
+// Bigger: the smallest free block that fits (the first one split the big blocks execve needs, and the heap grew for hours:
+// make test-desktop); a freed one merges with its neighbours, O(1). The 8 bytes before
 // every payload say which it came from (and catch double frees).
 // shortcut: one lock for both and slab pages never go back to the big blocks; per-cpu caches and
 // freeing empty slabs if a profile or a long uptime shows the need
@@ -118,10 +119,12 @@ static void *big_alloc(size_t size)
 {
     for (;;)
     {
-        for (struct block *b = free_blocks; b != NULL; b = b->free_next)
+        struct block *b = NULL;
+        for (struct block *f = free_blocks; f != NULL; f = f->free_next)
+            if (f->size >= size && (b == NULL || f->size < b->size))
+                b = f;
+        if (b != NULL)
         {
-            if (b->size < size)
-                continue;
             set_free(b, false);
             // splits off the rest if it can hold another block
             if (b->size >= size + sizeof(struct block) + 16)

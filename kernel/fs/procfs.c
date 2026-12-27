@@ -228,6 +228,8 @@ static size_t render(struct proc_node *n, char *buf, size_t size)
             return vfs_format_mounts(buf, size);
         case NETSTATUS:
             return net_format_status(buf, size);
+        case NETCONFIG:
+            return net_format_cards(buf, size);
         case FIREWALL:
             return firewall_format(buf, size);
         case SOCKETS:

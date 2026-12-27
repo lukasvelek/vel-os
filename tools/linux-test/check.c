@@ -28,6 +28,7 @@
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/time.h>
 #include <sys/timerfd.h>
@@ -252,6 +253,8 @@ static void check_servers(void)
     int l = socket(AF_INET, SOCK_STREAM, 0), one = socket(AF_INET, SOCK_STREAM, 0);
     CHECK(bind(l, (void *)&a, sizeof(a)) == 0 && listen(l, 1) == 0 && getsockname(l, (void *)&a, &al) == 0 && connect(one, (void *)&a, al) == 0);
     int two = accept(l, NULL, NULL);
+    // the second of two small writes would wait for the first one's acknowledgement, longer than events() does
+    setsockopt(one, IPPROTO_TCP, TCP_NODELAY, &(int){ 1 }, sizeof(int));
     CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, two, &(struct epoll_event){ .events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET }) == 0);
     CHECK(events(ep, &what) == 1 && (what & EPOLLOUT) && !(what & EPOLLIN) && events(ep, &what) == 0);
     CHECK(write(one, "x", 1) == 1 && readable(ep));
@@ -284,7 +287,6 @@ static void check_servers(void)
     sigprocmask(SIG_SETMASK, &old, NULL);
     close(sfd), close(ep);
 
-#ifndef __i386__
     // waitid: look, then take
     siginfo_t info = { 0 };
     pid_t pid = fork();
@@ -292,7 +294,6 @@ static void check_servers(void)
         _exit(9);
     CHECK(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0 && info.si_pid == pid && info.si_code == CLD_EXITED && info.si_status == 9);
     CHECK(waitid(P_ALL, 0, &info, WEXITED) == 0 && info.si_pid == pid && waitid(P_PID, pid, &info, WEXITED) == -1 && errno == ECHILD);
-#endif
 
     // memory given back reads as zeros; an address asked for is the one that comes, if it is free
     char *m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

@@ -116,6 +116,7 @@ struct runq {
     struct thread *zombies;       // exited on this cpu, waiting to be freed
     uint64_t since;               // when the last schedule() here was (timer_ns), 0: none yet
     uint64_t busy_ns, idle_ns;    // before that
+    bool idle;                    // its idle thread runs since then; idle_cpus is cleared before that ends
 };
 static struct runq rqs[MAX_CPUS];
 static spinlock_t waitq_lock = SPINLOCK_INIT_LEVEL(LOCK_WAITQ);
@@ -191,10 +192,9 @@ size_t sched_format_stat(char *buf, size_t size)
     {
         struct runq *rq = &rqs[c];
         uint64_t flags = spin_lock_irqsave(&rq->lock);
-        bool idle = __atomic_load_n(&idle_cpus, __ATOMIC_RELAXED) >> c & 1;
         uint64_t rest = rq->since != 0 && now > rq->since ? now - rq->since : 0; // an idle cpu may sleep for long
-        all[c][0] = rq->busy_ns + (idle ? 0 : rest);
-        all[c][1] = rq->idle_ns + (idle ? rest : 0);
+        all[c][0] = rq->busy_ns + (rq->idle ? 0 : rest);
+        all[c][1] = rq->idle_ns + (rq->idle ? rest : 0);
         spin_unlock_irqrestore(&rq->lock, flags);
         sum[0] += all[c][0], sum[1] += all[c][1];
     }
@@ -511,6 +511,7 @@ static void schedule_locked(void)
     if (next == NULL)
         next = cpu->idle;
     rq->last_uid = next->uid;
+    rq->idle = next == cpu->idle;
     if (next == cpu->idle)
         __atomic_fetch_or(&idle_cpus, 1ULL << cpu->id, __ATOMIC_SEQ_CST);
     else
@@ -667,6 +668,17 @@ static void unblock(struct thread *t)
     make_runnable(t, t->cpu);
 }
 
+static void wake_one(struct waitq *wq) // the one that has waited longest
+{
+    uint64_t flags = spin_lock_irqsave(&waitq_lock);
+    struct thread *t = wq->head;
+    while (t != NULL && t->wait_next != NULL)
+        t = t->wait_next;
+    if (t != NULL)
+        unblock(t);
+    spin_unlock_irqrestore(&waitq_lock, flags);
+}
+
 void wake_key(struct waitq *wq, uint64_t key)
 {
     uint64_t flags = spin_lock_irqsave(&waitq_lock);
@@ -781,12 +793,28 @@ uint64_t thread_fs_base(void)
     return TLS_SET_BY_USER ? tls_get() : cpu_current()->fs_base;
 }
 
+#define MUTEX_SPIN_NS 100000
+
+// Waits, without the lock, for as long as the holder runs on another cpu, MUTEX_SPIN_NS at most. The holder may let go
+// and end meanwhile: what is read of it then is stale (the heap never unmaps memory), which only ends the wait early or late.
+static void mutex_spin(struct mutex *m)
+{
+    struct thread *owner = __atomic_load_n(&m->owner, __ATOMIC_ACQUIRE);
+    uint64_t until = timer_ns() + MUTEX_SPIN_NS;
+    while (owner != NULL && __atomic_load_n(&m->owner, __ATOMIC_ACQUIRE) == owner && __atomic_load_n(&owner->running, __ATOMIC_ACQUIRE)
+           && timer_ns() < until)
+        cpu_relax();
+}
+
 void mutex_lock(struct mutex *m)
 {
+    if (__atomic_load_n(&m->held, __ATOMIC_RELAXED))
+        mutex_spin(m);
     uint64_t flags = spin_lock_irqsave(&m->lock);
     while (m->held)
         wait_on(&m->wq, &m->lock); // not interruptible: holders only wait for disks
     m->held = true;
+    __atomic_store_n(&m->owner, cpu_current(), __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&m->lock, flags);
 }
 
@@ -794,6 +822,8 @@ void mutex_unlock(struct mutex *m)
 {
     uint64_t flags = spin_lock_irqsave(&m->lock);
     m->held = false;
-    wake_all(&m->wq);
+    __atomic_store_n(&m->owner, NULL, __ATOMIC_RELEASE);
+    if (m->wq.head != NULL) // nobody joins it without m->lock
+        wake_one(&m->wq); // whoever takes the lock before it wakes the next one in turn
     spin_unlock_irqrestore(&m->lock, flags);
 }

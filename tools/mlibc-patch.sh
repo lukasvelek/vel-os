@@ -92,3 +92,15 @@ grep -q "errno = e, nullptr" $f
 f=internal/generic/threads.cpp
 sed -i 's/&expected, this_tid | __mlibc_mutex::mutex_waiters_bit, false,/\&expected, this_tid, false,/' $f
 ! grep -q "this_tid | __mlibc_mutex::mutex_waiters_bit" $f
+
+# every scanf, "%s" too, began with storing the constants of %f as 80-bit floats, which QEMU without KVM may write into another
+# program's page (docs/DEVELOPMENT.md, "Emulator bugs"). The compiler moves no asm volatile, so now they are made where a number is read
+f=ansi/generic/stdio.cpp
+if ! grep -q "VEL OS: late" $f; then
+	sed -i 's|^void store_float(void \*dest, .*|static inline long double late(float f) { asm volatile("" : "+m"(f)); return f; } // VEL OS: late\n\n&|
+		s/^\(\t*long double divisor = \)10;/\1late(10);/; s/^\(\t*divisor = \)16;/\1late(16);/
+		s/divisor \*= base;/divisor *= late(base);/; s/result = result \* base + character_value;/result = result * late(base) + character_value;/
+		s/store_float(dest, type, NAN);/store_float(dest, type, late(NAN));/
+		s/store_float(dest, type, is_negative ? -INFINITY : INFINITY);/store_float(dest, type, late(is_negative ? -INFINITY : INFINITY));/' $f
+	[ "$(grep -c '[( ]late(' $f)" = 7 ]
+fi

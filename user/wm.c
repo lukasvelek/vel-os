@@ -30,7 +30,7 @@
 #include "raw_syscall.h"
 #include "layout.h"
 #include "png.h"
-#include "stb_image.h" // the desktop picture (M32c); the viewer's stb_image, built once (build/user/vui/stbi.o)
+#include "picture.h" // the desktop picture (M32c)
 #include "vui/font8x16.h"
 // the titles' font (M37a): stb_truetype, built once (build/user/vui/stb.o)
 // shortcut: titles are DejaVu Sans alone (no fallback fonts, shaping or right to left, M39a), so a Japanese title
@@ -41,6 +41,7 @@
 #include "theme.h"
 #include "round.h"
 #include "wm.h"
+#include "areas.h"
 #include "remote.h"
 #include "keysym.h"
 
@@ -65,7 +66,8 @@ static int ui_scale = 4;
 struct anchor { bool set; int parent, x, y, w, h; char side; };
 
 struct client {
-    int pid;            // 0: slot free
+    int pid;            // 0: slot free, -1: a window its program opened itself (wm_open_window)
+    int owner;          // the process that opened it itself, 0 if it can't be told
     int events, requests, acks; // our ends of its pipes
     uint32_t *pixels;   // its buffer, which it draws into
     size_t size;
@@ -80,7 +82,8 @@ struct client {
     bool dock;          // M37c: the dock: like the panel, centred at the bottom
     bool confined;      // M54c: an app without the permission for the user's files (WM_REQ_CONFINE)
     char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
-    bool minimized, maximized;
+    bool minimized;
+    int maximized;      // FREE, or what of the screen it fills: WHOLE, or its LEFT or RIGHT half
     bool popup;         // M32b: a popup menu: no bar, at the pointer, on top, closed (WM_CLOSE) by a click elsewhere
     bool keys, tip;     // a popup that gets the keys while it is open; one that is a tooltip (only shown)
     struct anchor anchor;
@@ -97,6 +100,7 @@ struct client {
     size_t npartial;
 };
 
+enum { FREE, WHOLE, LEFT, RIGHT };
 static struct client clients[MAX_CLIENTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
@@ -142,6 +146,8 @@ static int key_level = -1;                // a keysym's own Shift and AltGr (as 
 static char key_text[8];                  // what it types if no key of the layout does
 static int px, py, buttons;               // the pointer
 static int dragging = -1, drag_dx, drag_dy; // a client whose window follows the pointer
+static int drag_x, drag_y;                 // where it was before
+static int snap;                           // what it will fill if it is let go here (FREE: nothing)
 static int sizing = -1, sizing_mode;       // a client whose window is being resized by its edges: 1 right, 2 bottom, 4 left, 8 top
 static int size_px, size_py;               // the pointer when the resize began
 static uint32_t size_w, size_h;            // and the window's size then
@@ -154,7 +160,6 @@ static int cursorfd = -1;                  // /dev/fbcursor: the host draws the 
 static bool hw_cursor;
 static int grab = -1;                     // the client a pressed button went down over: gets the pointer until it is up
 static int pointer_in = -1;               // the client the pointer was last reported to
-struct area { int x0, y0, x1, y1; };
 #define MAX_DAMAGE 8
 static struct area damage[MAX_DAMAGE] = { { 0, 0, 1 << 14, 1 << 14 } }; // M40c: what to draw again: everything, at first
 static int ndamage = 1;
@@ -195,24 +200,10 @@ static const struct { const char *const *rows; int hx, hy; bool outline; } shape
 static long long now_ms(void);
 static void set_resolution(const char *mode);
 
-// M40c: adds a rectangle to redraw. It joins one it is near when that costs no more pixels than the two apart, and the
-// last one when the list is full.
-static void dirty_rect(int x0, int y0, int x1, int y1)
+static void dirty_rect(int x0, int y0, int x1, int y1) // M40c: adds a rectangle to redraw
 {
-    struct area a = { x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > (int)screen.width ? (int)screen.width : x1, y1 > (int)screen.height ? (int)screen.height : y1 };
-    if (a.x0 >= a.x1 || a.y0 >= a.y1)
-        return;
-    for (int i = 0; i < ndamage; i++)
-    {
-        struct area *d = &damage[i], u = { a.x0 < d->x0 ? a.x0 : d->x0, a.y0 < d->y0 ? a.y0 : d->y0, a.x1 > d->x1 ? a.x1 : d->x1, a.y1 > d->y1 ? a.y1 : d->y1 };
-        long apart = (long)(a.x1 - a.x0) * (a.y1 - a.y0) + (long)(d->x1 - d->x0) * (d->y1 - d->y0);
-        if ((long)(u.x1 - u.x0) * (u.y1 - u.y0) > apart && (i < MAX_DAMAGE - 1 || ndamage < MAX_DAMAGE))
-            continue;
-        a = u; // it may now be near another
-        *d = damage[--ndamage];
-        i = -1;
-    }
-    damage[ndamage++] = a;
+    area_add(damage, &ndamage, MAX_DAMAGE,
+             (struct area){ x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > (int)screen.width ? (int)screen.width : x1, y1 > (int)screen.height ? (int)screen.height : y1 });
 }
 
 static void dirty(int y0, int y1) // whole rows
@@ -275,6 +266,10 @@ static bool is_shell(int idx)
 {
     return idx >= 0 && (idx == panel_idx || idx == dock_idx);
 }
+
+// where a window that fills `how` goes: its left edge and width
+static int fill_x(int how) { return how == RIGHT ? (int)screen.width / 2 : 0; }
+static int fill_w(int how) { return how == WHOLE ? (int)screen.width : how == LEFT ? (int)screen.width / 2 : (int)screen.width - (int)screen.width / 2; }
 
 // ---- drawing, clipped to the rectangle [xlo, xhi) x [lo, hi), which is inside the screen ----
 
@@ -674,6 +669,14 @@ static void compose(void)
         fill_round(x, y, x + w, y + SC(26), SC(THEME_RADIUS_MENU) - 1, true, true, theme->menu);
         draw_title(x + SC(12), y + SC(6), note, sizeof(note), theme->text, theme->menu);
     }
+    if (snap != FREE && dragging >= 0 && !locked) // what the dragged window would fill
+    {
+        int x0 = fill_x(snap), x1 = x0 + fill_w(snap), y0 = top_edge(), y1 = bottom_edge(), t = SC(3);
+        fill(x0, y0, x1, y0 + t, theme->accent);
+        fill(x0, y1 - t, x1, y1, theme->accent);
+        fill(x0, y0, x0 + t, y1, theme->accent);
+        fill(x1 - t, y0, x1, y1, theme->accent);
+    }
     if (drag_src >= 0 && !locked) // the label of what is being dragged, by the pointer
     {
         int w = title_width(drag_label, sizeof(drag_label)) + SC(12);
@@ -737,6 +740,12 @@ static void show_note(const char *text)
 }
 
 // ---- clients ----
+
+// a window that a log out asks to close and waits for
+static bool closes_first(const struct client *c)
+{
+    return c->pid != 0 && !c->panel && !c->lock && !c->popup;
+}
 
 static void send_event(struct client *c, uint32_t type, int a, int b, int d, const char *text)
 {
@@ -942,21 +951,22 @@ static void minimize_window(int idx)
     update_cursor();
 }
 
-// fills the screen below the panel, or goes back; the program is asked to draw at the new size
-static void maximize(int idx, bool on)
+// fills the screen between the panel and the dock, or half of it, or goes back; the program is asked to draw at the new size
+static void maximize(int idx, int how)
 {
     struct client *c = &clients[idx];
-    if (c->panel || c->w == 0 || c->maximized == on)
+    if (c->panel || c->w == 0 || c->maximized == how)
         return;
     dirty_window(c);
-    c->maximized = on;
+    if (c->maximized == FREE)
+        c->sx = c->x, c->sy = c->y, c->sw = c->w, c->sh = c->h;
+    c->maximized = how;
     c->pinned = 0;
-    if (on)
+    if (how != FREE)
     {
-        c->sx = c->x; c->sy = c->y; c->sw = c->w; c->sh = c->h;
-        c->x = 0;
+        c->x = fill_x(how);
         c->y = top_edge() + BAR;
-        tell(c, WM_RESIZE, screen.width, bottom_edge() - c->y, 0);
+        tell(c, WM_RESIZE, fill_w(how), bottom_edge() - c->y, 0);
     }
     else
     {
@@ -1068,15 +1078,19 @@ static int send_fd(int s, int fd)
     return sendmsg(s, &msg, 0) == 1 ? 0 : -1;
 }
 
-// M54c: whether the program at the other end of a connection is one whose files are closed. If it can't be told, it is
-static bool confined_peer(int conn)
+// the process at the other end of a connection, 0 if it can't be told
+static int peer_pid(int conn)
 {
     struct ucred who;
     socklen_t len = sizeof(who);
+    return getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &who, &len) < 0 ? 0 : (int)who.pid;
+}
+
+// M54c: whether a process is one whose files are closed. If it can't be told, it is
+static bool confined_process(int pid)
+{
     char path[40], line[160];
-    if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &who, &len) < 0)
-        return true;
-    snprintf(path, sizeof(path), "/proc/%d/status", (int)who.pid);
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
     FILE *f = fopen(path, "re");
     bool confined = true;
     while (f != NULL && fgets(line, sizeof(line), f) != NULL)
@@ -1103,7 +1117,8 @@ static void accept_window(void)
             int fds[4];
             if (open_channel(idx, fds) < 0)
                 break;
-            clients[idx].confined = confined_peer(conn);
+            clients[idx].owner = peer_pid(conn);
+            clients[idx].confined = confined_process(clients[idx].owner);
             bool ok = true;
             for (int i = 0; i < 4; i++)
                 ok = ok && send_fd(conn, fds[i]) == 0;
@@ -1121,6 +1136,17 @@ static bool for_confined(uint32_t type)
 {
     return type == WM_REQ_PRESENT || type == WM_REQ_TITLE || type == WM_REQ_CURSOR || type == WM_REQ_MAXIMIZE || type == WM_REQ_POPUP || type == WM_REQ_POPUP_AT
         || type == WM_REQ_DRAG || type == WM_REQ_NOTIFY || type == WM_REQ_MENU || type == WM_REQ_APP || type == WM_REQ_CARET || type == WM_REQ_CONFINE;
+}
+
+// ends the program of a window, but never the panel or the lock screen, whose dialogs are windows they opened themselves
+static void force_quit(const struct client *c)
+{
+    int pid = c->pid > 0 ? c->pid : c->pid < 0 ? c->owner : 0;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].pid != 0 && (clients[i].panel || clients[i].lock) && (clients[i].pid == pid || clients[i].owner == pid))
+            return;
+    if (pid > 0)
+        kill(pid, SIGKILL);
 }
 
 // WM_REQ_SPAWN: a program named by a line of words; a backslash keeps the character after it (a space in a path)
@@ -1307,8 +1333,19 @@ static void present(int idx, const struct wm_request *r)
             y1 = r->y1;
         }
         size_t row = (size_t)r->width * 4;
+        // just the areas it names, inside those rows; else all of the rows
+        struct area areas[WM_AREAS];
+        int n = 0;
+        memcpy(areas, r->text, sizeof(areas));
+        while (same && n < WM_AREAS && areas[n].x0 >= 0 && areas[n].x0 < areas[n].x1 && areas[n].x1 <= (int)r->width
+               && areas[n].y0 >= (int)y0 && areas[n].y0 < areas[n].y1 && areas[n].y1 <= (int)y1)
+            n++;
+        if (n == 0)
+            areas[n++] = (struct area){ 0, (int)y0, (int)r->width, (int)y1 };
         // the client waits for the ack below meanwhile
-        memcpy((char *)c->frame + y0 * row, (char *)c->pixels + y0 * row, (y1 - y0) * row);
+        for (int i = 0; i < n; i++)
+            for (size_t y = areas[i].y0; y < (size_t)areas[i].y1; y++)
+                memcpy((char *)c->frame + y * row + areas[i].x0 * 4, (char *)c->pixels + y * row + areas[i].x0 * 4, (size_t)(areas[i].x1 - areas[i].x0) * 4);
         if (!same && c->w > 0)
             dirty_window(c); // where it was, if it shrinks
         bool first = c->w == 0;
@@ -1327,14 +1364,16 @@ static void present(int idx, const struct wm_request *r)
             c->x = c->pin_x - (int)c->w;
         if (c->pinned & 8)
             c->y = c->pin_y - (int)c->h;
+        if (c->maximized == RIGHT) // a program that did not get as narrow stays on the screen
+            c->x = clamp((int)(screen.width - c->w), 0, fill_x(RIGHT));
         if (c->dock && !same)
         {
             place_dock(c);
             dirty(0, screen.height); // the work area changed
         }
-        if (same)
-            dirty_rect(c->x, c->y + (int)y0, c->x + (int)c->w, c->y + (int)y1);
-        else
+        for (int i = 0; same && i < n; i++)
+            dirty_rect(c->x + areas[i].x0, c->y + areas[i].y0, c->x + areas[i].x1, c->y + areas[i].y1);
+        if (!same)
             dirty_window(c);
         if (c->ime)
             ime_place();
@@ -1440,9 +1479,8 @@ static void read_requests(int idx)
                     minimize_window(r.width);
                 break;
             case WM_REQ_KILL: // M37b: Force quit; wm notices the death as for any program that exits
-                if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && !clients[r.width].panel
-                    && !clients[r.width].lock)
-                    kill(clients[r.width].pid, SIGKILL);
+                if (is_shell(idx) && r.width < MAX_CLIENTS)
+                    force_quit(&clients[r.width]);
                 break;
             case WM_REQ_LOCK:
                 if (idx == panel_idx && !locked)
@@ -1507,7 +1545,7 @@ static void read_requests(int idx)
                     exit_status = (int)r.width;
                     quit_deadline = now_ms() + 30000;
                     for (int i = 0; i < MAX_CLIENTS; i++)
-                        if (clients[i].pid > 0 && !clients[i].panel && !clients[i].lock)
+                        if (closes_first(&clients[i]))
                             tell(&clients[i], WM_CLOSE, 0, 0, 0);
                 }
                 break;
@@ -1583,7 +1621,7 @@ static void read_requests(int idx)
                     ime_place();
                 break;
             case WM_REQ_MENU_PICK:
-                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid > 0 && r.height < (uint32_t)clients[r.width].nmenus)
+                if (idx == panel_idx && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && r.height < (uint32_t)clients[r.width].nmenus)
                     tell(&clients[r.width], WM_MENU, (int)r.height, 0, 1);
                 break;
             default:
@@ -1765,7 +1803,10 @@ static void screen_changed(void) // screen has a new size: everything finds its 
         else if (c->panel)
             tell(c, WM_RESIZE, screen.width, c->h, 0);
         else if (c->maximized)
-            tell(c, WM_RESIZE, screen.width, bottom_edge() - top_edge() - BAR, 0);
+        {
+            c->x = fill_x(c->maximized);
+            tell(c, WM_RESIZE, fill_w(c->maximized), bottom_edge() - top_edge() - BAR, 0);
+        }
         else
         {
             if (c->x + (int)c->w > (int)screen.width)
@@ -1831,14 +1872,36 @@ static void pointer_moved(int old_x, int old_y)
         if (c->maximized) // back to its size, with the pointer as far along the bar as it was
         {
             drag_dx = (int)((long)drag_dx * c->sw / (c->w ? c->w : 1));
-            maximize(dragging, false);
+            maximize(dragging, FREE);
         }
         dirty_window(c);
         int w = c->w == (uint32_t)screen.width ? (int)c->sw : (int)c->w;
         c->x = clamp(px - drag_dx, SC(40) - w, (int)screen.width - SC(40)); // some of the bar stays in reach
         c->y = clamp(py - drag_dy, top_edge() + BAR, (int)screen.height);   // and never under the panel
         dirty_window(c);
+        int to = px <= 1 ? LEFT : px >= (int)screen.width - 2 ? RIGHT : py <= top_edge() ? WHOLE : FREE;
+        if (to != snap)
+        {
+            dirty(top_edge(), bottom_edge()); // the outline of where it would go
+            snap = to;
+        }
     }
+}
+
+// a dragged window was let go: at the left or right edge of the screen it fills that half, at the top all of it
+static void drop_window(void)
+{
+    if (dragging >= 0 && snap != FREE)
+    {
+        struct client *c = &clients[dragging];
+        dirty_window(c);
+        dirty(top_edge(), bottom_edge());
+        c->x = drag_x; // where it goes back to
+        c->y = drag_y;
+        maximize(dragging, snap);
+    }
+    snap = FREE;
+    dragging = -1;
 }
 
 // a button went down at the pointer: the panel or a window's picture gets the pointer until it is
@@ -1883,7 +1946,7 @@ static void click(bool left)
         if (bar_click_idx == idx && now_ms() - bar_click_ms < double_click_ms)
         {
             bar_click_idx = -1;
-            maximize(idx, !c->maximized);
+            maximize(idx, c->maximized == WHOLE ? FREE : WHOLE);
         }
         else
         {
@@ -1892,6 +1955,8 @@ static void click(bool left)
             dragging = idx;
             drag_dx = px - c->x;
             drag_dy = py - c->y;
+            drag_x = c->maximized ? c->sx : c->x;
+            drag_y = c->maximized ? c->sy : c->y;
             size_px = px;
             size_py = py;
             c->pinned = 0;
@@ -1926,7 +1991,7 @@ static void release_control(void)
     else if (pressed_control == 1)
         minimize_window(idx);
     else
-        maximize(idx, !c->maximized);
+        maximize(idx, c->maximized == WHOLE ? FREE : WHOLE);
 }
 
 // the wheel turned: to the window under the pointer
@@ -2021,19 +2086,19 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
-// M32b: the left button went up: a drag ends. The window under the pointer, if it is not the one the drag started in, gets WM_DROP.
+// M32b: the left button went up: a drag ends. The window under the pointer gets WM_DROP (the one it started in too).
 static void finish_drag(void)
 {
     if (drag_src < 0)
         return;
-    int src = drag_src, t = -1;
+    int t = -1;
     drag_src = -1;
     dirty_pointer(px, py);
     if (popup_at(px, py) >= 0)
         t = popup_at(px, py);
     else if (shell_at(px, py) < 0)
         t = window_at(px, py);
-    if (t >= 0 && t != src && in_picture(&clients[t], px, py))
+    if (t >= 0 && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
 }
 
@@ -2045,8 +2110,8 @@ static void load_wall(const char *path)
     free(wall_px);
     wall_px = NULL;
     snprintf(wall_path, sizeof(wall_path), "%s", path);
-    int w, h, n;
-    unsigned char *img = path[0] ? stbi_load(path, &w, &h, &n, 4) : NULL;
+    int w, h;
+    uint32_t *img = path[0] ? picture_read(path, 0, &w, &h) : NULL;
     if (img && (wall_px = malloc((size_t)screen.width * screen.height * 4)) != NULL)
     {
         // shortcut: nearest neighbour; the whole picture is decoded again only when the path changes
@@ -2055,13 +2120,9 @@ static void load_wall(const char *path)
         long ox = (w - cw) / 2, oy = (h - ch) / 2;
         for (long y = 0; y < sh; y++)
             for (long x = 0; x < sw; x++)
-            {
-                const unsigned char *p = img + 4 * ((oy + y * ch / sh) * w + ox + x * cw / sw);
-                wall_px[y * sw + x] = (uint32_t)p[0] << 16 | p[1] << 8 | p[2];
-            }
+                wall_px[y * sw + x] = img[(oy + y * ch / sh) * w + ox + x * cw / sw] & 0xFFFFFF;
     }
-    if (img)
-        stbi_image_free(img);
+    free(img);
     dirty(0, screen.height);
 }
 
@@ -2458,7 +2519,8 @@ static bool handle_input(void)
                 if (e->code == SYS_BTN_LEFT && !e->value)
                 {
                     finish_drag();
-                    dragging = sizing = -1;
+                    drop_window();
+                    sizing = -1;
                     release_control();
                 }
                 clicked = true;
@@ -2494,10 +2556,25 @@ static bool handle_input(void)
                         tell(&clients[panel_idx], WM_FORCE_QUIT, 0, 0, 0);
                     continue;
                 }
-                if ((e->code == 125 || e->code == 126 || (alt && e->code == 59)) && !locked && panel_idx >= 0)
-                {   // Super or Alt+F1: the vel menu, so the desktop works without a mouse (M37e)
-                    if (e->value == 1)
+                static bool super, super_used;
+                if (e->code == 125 || e->code == 126 || (alt && e->code == 59))
+                {   // Super (let go, with no other key in between) or Alt+F1: the vel menu, so the desktop works without a mouse (M37e)
+                    bool key = e->code != 59, open = key ? e->value == 0 && super && !super_used : e->value == 1;
+                    if (key && e->value != 2)
+                        super = e->value == 1, super_used = false;
+                    if (open && !locked && panel_idx >= 0)
                         tell(&clients[panel_idx], WM_VEL_MENU, 0, 0, 0);
+                    if (key || (!locked && panel_idx >= 0))
+                        continue;
+                }
+                super_used = true;
+                if (super && !locked && (e->code == 105 || e->code == 106 || e->code == 103 || e->code == 108))
+                {   // Super and an arrow: the window fills the left or right half, or all; down, it goes back, then away
+                    int t = top();
+                    if (e->value == 1 && t >= 0 && clients[t].maximized == FREE && e->code == 108)
+                        minimize_window(t);
+                    else if (e->value == 1 && t >= 0)
+                        maximize(t, e->code == 105 ? LEFT : e->code == 106 ? RIGHT : e->code == 103 ? WHOLE : FREE);
                     continue;
                 }
                 if (alt && !(key_mods & 4) && e->code == 57 && panel_idx >= 0 && !locked) // Alt+Space: the search overlay, open or closed
@@ -2711,7 +2788,7 @@ int main(int argc, char **argv)
         {
             int left = 0;
             for (int i = 0; i < MAX_CLIENTS; i++)
-                left += clients[i].pid > 0 && !clients[i].panel && !clients[i].lock;
+                left += closes_first(&clients[i]);
             if (left == 0)
                 break;
             if (now_ms() >= quit_deadline)
