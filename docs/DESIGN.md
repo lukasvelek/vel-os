@@ -2057,7 +2057,12 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   `tools/ci-ports.sh` keeps `build/ports` in a cache and knows a port by a hash of its recipe, since a checkout resets all
   file times; a run that hits GitHub's limit of 6 hours leaves its half-done LLVM for the next.
 - `.github/workflows/release.yml` turns a tag `v*` into a release with `tools/release.sh`, the ports from their packages: ISO, USB image, changelog
-  (`tools/changelog.sh`: milestones that became Done since the last tag) and signed update files.
+  (`tools/changelog.sh`: milestones that became Done since the last release) and signed update files.
+- **Canaries.** A tag with a hyphen, such as `v1.0.0-canary.0`, makes a pre-release on GitHub: the ISO, USB image and update files,
+  but no small ISO, and Pages is left alone, or every installed system would be offered the canary. So a canary takes neither
+  packages nor updates from the network until a newer release is out. `tools/os-release.sh` writes the tag into
+  `/usr/lib/os-release` (`/etc/os-release` links to it), which About and Settings show; between tags it is what `git describe` says.
+  Updates still compare the number of commits, `OS_VERSION`.
 - The same workflow then puts `build/repo`, the signed packages and the update folder, on **GitHub Pages**
   (`https://OWNER.github.io/REPOSITORY`, or the repository variable `VPKG_REPO`), and the images it builds have that address
   in `/etc/vpkg.conf`. Installed systems keep the address, so it must stay: with a domain of one's own, Pages redirects

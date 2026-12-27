@@ -2,6 +2,7 @@
 # that downloads its packages, a disk image for a USB stick, the changelog from the
 # milestones, and the signed update files of M36b. The signed package repository goes to GitHub Pages, where every released
 # system looks for packages and updates.
+# A tag with a hyphen, v1.0.0-canary.0, makes a canary: a pre-release on GitHub, and Pages keeps the last release's packages.
 # Once, in the repository's settings: Pages > Source: GitHub Actions; Environments > github-pages: allow the tags v*.
 # Another address (a domain of your own): Variables > VPKG_REPO. Pages redirects the old one, which installed systems keep.
 # Secrets, each a PEM file's text: VPKG_KEY (packages), VUPDATE_KEY (updates); and the key list the offline root key signed
@@ -16,7 +17,7 @@ env:
   PREBUILT: release # the ports: the packages their own repository's CI built from the commit that ports/ is at
   VPKG_REPO: ${{ vars.VPKG_REPO || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
   PACKAGES: >-
-    clang libclang-rt-dev lld llvm gcc g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
+    clang libclang-rt-dev lld llvm gcc gcc-multilib g++ make xorriso curl git ca-certificates qemu-system-x86 ovmf meson ninja-build cmake gdisk dosfstools
     mtools e2fsprogs openssl tzdata python3 python3-packaging python3-jsonschema python3-jinja2 patch perl lbzip2 bzip2 xz-utils unzip rsync pkgconf flex bison gperf xxd libpng-dev zlib1g-dev gettext locales openssh-client gh
 jobs:
   release:
@@ -44,12 +45,16 @@ jobs:
       - run: touch build/vpkg-keys/* build/vpkg.root && sh tools/release.sh "$GITHUB_REF_NAME"
       - run: make test-headless
       - uses: actions/upload-pages-artifact@v3
+        if: "!contains(github.ref_name, '-')"
         with: { path: build/repo }
-      - run: gh release create "$GITHUB_REF_NAME" --title "VEL OS $GITHUB_REF_NAME" --notes-file out/CHANGELOG.md out/vel-os-* out/update.tar out/SHA256SUMS
-        env: { GH_TOKEN: '${{ github.token }}' }
+      - run: gh release create "$GITHUB_REF_NAME" --title "VEL OS $GITHUB_REF_NAME" --notes-file out/CHANGELOG.md $PRERELEASE out/vel-os-* out/update.tar out/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
       - run: rm -f build/vpkg.key build/vupdate.key
         if: always()
   packages:
+    if: "!contains(github.ref_name, '-')"
     needs: release
     runs-on: ubuntu-latest
     permissions: { pages: write, id-token: write }

@@ -318,6 +318,8 @@ VUPDATE_SIGN_KEY ?= $(B)/vupdate.key
 VPKG_REPO ?= http://10.0.2.100/repo
 # what the kernel and the package "base" are called: a release's are the same number
 OS_VERSION ?= $(shell git rev-list --count HEAD 2> /dev/null || echo 0)
+# the name people see (/etc/os-release): the tag, or the last one and the commits since; tools/release.sh gives its own
+OS_RELEASE ?= $(shell git describe --tags --match "v*" --always 2> /dev/null || echo unknown)
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
 $(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
@@ -412,6 +414,8 @@ define build_img
 	cp $(B)/vpkg-keys/keys.sig $(B)/root/etc/vpkg.keys.sig
 	echo "repo = $(VPKG_REPO)" > $(B)/root/etc/vpkg.conf
 	printf '%s\n' $(PORTS) > $(B)/root/usr/share/vpkg/all # vpkg install @all; @desktop is root/usr/share/vpkg/desktop
+	sh tools/os-release.sh "$(OS_RELEASE)" $(OS_VERSION) > $(B)/root/usr/lib/os-release # in usr, so that an update of base renews it
+	ln -sfn ../usr/lib/os-release $(B)/root/etc/os-release
 	sh tools/base.sh record $(B)/root $(OS_VERSION)
 	rm -f $@ $@.esp $@.root
 	truncate -s $(ESP_MB)M $@.esp

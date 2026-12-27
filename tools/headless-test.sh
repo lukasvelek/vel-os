@@ -40,6 +40,7 @@ i=0; until on id > "$dir/id" 2> /dev/null; do i=$((i + 1)); [ $i -lt 40 ] || fai
 grep -q 'uid=1000' "$dir/id" || fail "logged in as someone else: $(cat "$dir/id")"
 grep -q "no screen: the console is on the serial line" "$log" || fail "it found a screen"
 echo "PASS ssh with a key"
+on cat /etc/os-release | cmp - build/root/usr/lib/os-release || fail "/etc/os-release"
 head -c 3000000 /dev/urandom > "$dir/a"
 timeout 120 scp $opts -P $port "$dir/a" user@127.0.0.1:b && timeout 120 scp -O $opts -P $port user@127.0.0.1:b "$dir/c" && cmp "$dir/a" "$dir/c" || fail "scp"
 echo "PASS scp, both ways and both protocols"
