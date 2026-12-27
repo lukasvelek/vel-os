@@ -241,7 +241,8 @@ $(B)/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c t
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
 # built only when asked for (make test-rust, test-swift, test-gpu; make repo RUST=1 MESA=1): they take long, or are too big for the image
-EXTRA_PORTS := rust swift mesa
+EXTRA_PORTS := rust swift mesa swift-calculator
+SWIFT_PORTS := $(if $(SWIFT_APPS),swift-calculator)# make SWIFT_APPS=1: in the image and the repository after all
 REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa)
 $(if $(wildcard ports/*/recipe),,$(error ports/ is empty: git submodule update --init))
 # PREBUILT=release: the packages that the ports' own CI built from the very commit of ports/ that is here
@@ -249,7 +250,7 @@ ifeq ($(PREBUILT),release)
 override PREBUILT := $(shell git -C ports remote get-url origin | sed 's|^git@github.com:|https://github.com/|; s|\.git$$||')/releases/download/build-$(shell git -C ports rev-parse HEAD)
 export PREBUILT_KEY := $(shell cat ports/key.pub)
 endif
-PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
+PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(filter-out $(SWIFT_PORTS),$(EXTRA_PORTS)),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 
@@ -260,7 +261,7 @@ PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 # PKG_CONFIG_LIBDIR: configure scripts must not find the build machine's own libraries (Ubuntu's liblzma, for one).
 # PORT_PATH: nor WSL's Windows folders, each of which cmake searches for everything (Qt's configure: 11 s without, over 10 min with).
 PORT_PATH := $(shell printf %s "$$PATH" | tr : '\n' | grep -v '^/mnt/[a-z]/' | paste -sd:)
-$(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
+$(sort $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed)): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) PKG_CONFIG_LIBDIR=/nonexistent PATH='$(PORT_PATH)' $(PORT_ENV) \
 		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),$(if $(PREBUILT),PREBUILT='$(PREBUILT)' PREBUILT_KEY='$(PREBUILT_KEY)' VELOS_ARCH=$(ARCH) sh tools/prebuilt.sh $* $(B)/ports/$*/root $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root))
@@ -268,6 +269,7 @@ $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: 
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
 $(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed $(B)/ports/mandoc/installed $(B)/ports/harfbuzz/installed $(B)/ports/fribidi/installed # libc++; URLSession; its fts; VelUI
+$(B)/ports/swift-calculator/installed: $(B)/ports/swift/installed $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(shell find user/swift -type f) tools/velapp LICENSE
 $(B)/ports/mesa/installed: $(SYSROOT)/include/velos/gpu.h $(SYSROOT)/include/velos/egl_window.h $(foreach p,llvm zlib expat sdl2,$(B)/ports/$(p)/installed) # M40a
 $(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
@@ -320,7 +322,7 @@ VPKG_REPO ?= http://10.0.2.100/repo
 OS_VERSION ?= $(shell git rev-list --count HEAD 2> /dev/null || echo 0)
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
-$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
+$(sort $(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO)): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
 	VELOS_ARCH=$(ARCH) sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
 
 $(VPKG_KEY) $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY):
@@ -616,8 +618,8 @@ test-gpu: $(B)/vel-os.img $(B)/ports/mesa/installed tools/gpu-test.c # M40a: Ope
 
 test-rust: $(B)/vel-os.img $(B)/ports/rust/installed # M35b: rustc and cargo at work on VEL OS
 	sh tools/rust-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/rust/root
-test-swift: $(B)/vel-os.img $(B)/ports/swift/installed # M49a: a Swift package built here, run on VEL OS
-	sh tools/swift-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift/build
+test-swift: $(B)/vel-os.img $(B)/ports/swift/installed $(B)/ports/swift-calculator/pkg/.PKGINFO # M49a: a Swift package built here, run on VEL OS
+	sh tools/swift-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift/build $(B)/ports/swift-calculator/pkg
 
 test-rdp: $(B)/vel-os.img
 	sh tools/rdp-test.sh $(B)/vel-os.img $(OVMF)

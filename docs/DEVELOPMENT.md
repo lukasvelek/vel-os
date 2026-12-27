@@ -38,7 +38,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-rust` | M35b: builds the rust port (hours the first time) and has rustc and cargo compile programs on VEL OS, on a copy of the image with a larger root |
 | `make test-gpu` | M40a: builds the mesa port (about 10 minutes the first time; needs `python3-mako` and `python3-yaml`) and runs OpenGL programs on VEL OS, on the host's OpenGL and on llvmpipe |
 | `make run GL=1` | `make run` with 3D for VEL OS's programs, on the host's OpenGL |
-| `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the Swift calculator, and runs them on VEL OS |
+| `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the port `swift-calculator`, and runs them on VEL OS |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-desktop` | A long desktop session in three machines at once, an hour each (`SOAK=600` for ten minutes, `SEEDS=soak` for one machine): apps are opened, used at random (keys, clicks, drags, halves of the screen) and closed, round after round (`/bin/test --soak`). Fails if anything crashes, or if memory or processes grow between the second quarter of the time and the last |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
@@ -515,6 +515,12 @@ $S/tool/usr/bin/swift build --package-path user/swift/Calculator --swift-sdks-pa
 
 A program with windows depends on the package `user/swift/VelUI` (the calculator's `Package.swift` shows how). For the dock and
 the launcher, make a bundle of it as above, from a folder with the program in `bin/`, and copy that to `/Applications`.
+
+To have it in the image, make it a port: `ports/swift-calculator/recipe` is the pattern, which builds the package and puts the bundle into
+`$DESTDIR/Applications`. An app with a repository of its own has `url=` (ending in .git) and `commit=` in the recipe and is built from `$tree`; its
+`Package.swift` finds VelUI at `../VelUI`, where the recipe copies it. Add its name to `EXTRA_PORTS` and `SWIFT_PORTS` in the Makefile, a line
+there with what it is built on, and to `tools/port-id.sh` and `tools/install-test.sh`. `make SWIFT_APPS=1` puts these apps into the image,
+and `make repo SWIFT_APPS=1` into the repository too; without it nothing needs the Swift compiler. `PREBUILT=` has no packages of them yet.
 
 ## 7. Workflow
 

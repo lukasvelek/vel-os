@@ -7,6 +7,7 @@ case $(basename "$1") in # as the Makefile's rules for them
 sdl2) own="user/wm.h user/egl_window.h" ;;
 qt) own="user/vui/reader.h user/vui/settings.h user/vui/theme.h user/wm.h" ;;
 netsurf) own="user/vui user/wm.h" ;;
+swift-calculator) own="user/swift user/vui user/wm.h tools/velapp" ;;
 dropbear) own="user/monocypher" ;;
 *) own= ;;
 esac
