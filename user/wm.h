@@ -44,7 +44,9 @@
 //   screen, without a bar, always on top; it gets the pointer while the pointer is over it, and
 //   WM_WINDOW events about the other programs' windows. Only one program can be the panel.
 // WM_REQ_SPAWN: starts a program (`text`: its name and arguments, separated by spaces; a name
-//   without a slash is looked up in /bin) with a window of its own, as the user wm runs as.
+//   without a slash is looked up in /bin) with a window of its own, as the user wm runs as. A backslash keeps the
+//   character after it as it is, so a word can have spaces (wm_quote).
+// WM_REQ_SPAWN_PART: `text` comes before that of the next WM_REQ_SPAWN: a command longer than one request (wm_spawn sends them)
 // WM_REQ_RAISE: (panel only) raises and focuses the window `width` (the id of a WM_WINDOW event).
 // WM_REQ_QUIT: (panel only) ends wm with exit status `width`: 0 for a log out; init acts on
 //   WM_EXIT_REBOOT and WM_EXIT_SHUTDOWN as they say.
@@ -68,7 +70,7 @@
 // WM_REQ_POPUP_AT: before the program opens a popup: the popup goes by the rectangle at (`width`, `height`) in this
 //   window, `y0` wide and `y1` high, not at the pointer. text[0] says where: 'b' under it from its left edge (above it
 //   when there is no room), 'B' the same from its right edge, 'r' or 'l' beside it (the other side when there is no
-//   room), 'a' over its middle. If this window is a popup itself, it stays open: the new one is its submenu.
+//   room), 'a' over its middle, 'c' in the middle of the screen, a fifth down, whatever the rectangle. If this window is a popup itself, it stays open: the new one is its submenu.
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
 //   When the button goes up over a window, this one too, that window gets WM_DROP (a, b = position in it); over
@@ -110,7 +112,7 @@ enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAIS
        WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY,
        WM_REQ_KILL, WM_REQ_LOCK, WM_REQ_MENU, WM_REQ_MENU_PICK, WM_REQ_DOCK, WM_REQ_APP, WM_REQ_CLOSE, WM_REQ_RELOAD,
        WM_REQ_IME, WM_REQ_IME_PREEDIT, WM_REQ_IME_COMMIT, WM_REQ_IME_KEY, WM_REQ_IME_TOGGLE, WM_REQ_CARET,
-       WM_REQ_POPUP_AT, WM_REQ_SWITCH, WM_REQ_CONFINE };
+       WM_REQ_POPUP_AT, WM_REQ_SWITCH, WM_REQ_CONFINE, WM_REQ_SPAWN_PART };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -276,7 +278,27 @@ static inline int wm_send(uint32_t type, uint32_t number, const char *text)
 
 static inline int wm_set_title(const char *title) { return wm_send(WM_REQ_TITLE, 0, title); }
 static inline int wm_panel(void)                  { return wm_send(WM_REQ_PANEL, 0, NULL); }
-static inline int wm_spawn(const char *command)   { return wm_send(WM_REQ_SPAWN, 0, command); }
+static inline int wm_spawn(const char *command)
+{
+    const size_t part = sizeof(((struct wm_request *)0)->text) - 1;
+    for (; strlen(command) > part; command += part)
+        if (wm_send(WM_REQ_SPAWN_PART, 0, command) < 0)
+            return -1;
+    return wm_send(WM_REQ_SPAWN, 0, command);
+}
+// `word` as one word of a wm_spawn command, whatever is in it; returns out (cut if it does not fit)
+static inline char *wm_quote(char *out, size_t size, const char *word)
+{
+    size_t n = 0;
+    for (; *word && n + 2 < size; word++)
+    {
+        if (*word == ' ' || *word == '\\')
+            out[n++] = '\\';
+        out[n++] = *word;
+    }
+    out[n] = '\0';
+    return out;
+}
 static inline int wm_raise(uint32_t id)           { return wm_send(WM_REQ_RAISE, id, NULL); }
 static inline int wm_quit(uint32_t status)        { return wm_send(WM_REQ_QUIT, status, NULL); }
 static inline int wm_layout(const char *name)     { return wm_send(WM_REQ_LAYOUT, 0, name); }

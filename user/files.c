@@ -1,5 +1,6 @@
 // File manager (M28f): the folder's entries as rows or (Grid, M37f) as tiles; a double click or Enter opens a folder,
 // anything else in the program its extension is associated with (M32b, /usr/share/associations; edit by default).
+// `files FOLDER` starts there.
 // Click, Ctrl or Shift and click, or Shift and the arrows select; what is selected can be cut, copied, pasted, renamed,
 // moved to the trash, or dragged into a folder, a place or another window. Copies are made by a child process (cp and mv),
 // so the window goes on; a name that is taken gets a number, so nothing is ever replaced.
@@ -1026,7 +1027,7 @@ int main(int argc, char **argv)
     const char *home = getenv("HOME");
     if (test && argc > 2)
         home = argv[2];
-    if (home && chdir(home) != 0)
+    if ((test || argc < 2 || chdir(argv[1]) != 0) && home && chdir(home) != 0)
         chdir("/");
     vui_widget *root = vui_root(win);
     vui_widget *bar = vui_hbox(root);

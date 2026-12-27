@@ -984,6 +984,18 @@ static void on_search(vui_widget *w, void *ctx)
     show();
 }
 
+// settings NAME: a section by its English name, or the rows of that name, found as the search field does
+static void open_at(const char *name)
+{
+    for (int s = 0; s < NSECTIONS; s++)
+        if (strcmp(section_names[s], name) == 0)
+        {
+            current = s;
+            return;
+        }
+    vui_textbox_set_text(search, _(name));
+}
+
 // settings --selftest: every section laid out, and no text cut off (M63)
 static int selftest(vui_window *win)
 {
@@ -1013,6 +1025,13 @@ static int selftest(vui_window *win)
         vui_update(win);
     }
     vui_textbox_set_text(search, "");
+    open_at("Network");
+    if (current != NETWORK || vui_textbox_text(search)[0])
+        printf("settings-selftest: Network opened section %d\n", current), cut++;
+    open_at("Dark mode");
+    if (strcmp(vui_textbox_text(search), _("Dark mode")) != 0)
+        printf("settings-selftest: Dark mode was not looked for\n"), cut++;
+    vui_textbox_set_text(search, "");
     for (current = 0; current < NSECTIONS; current++)
     {
         show();
@@ -1027,8 +1046,20 @@ static int selftest(vui_window *win)
     return cut != 0;
 }
 
+// settings --rows, for search: a line per section and row: the argument that opens it, its name, a row's section
+static int print_rows(void)
+{
+    for (int s = 0; s < NSECTIONS; s++)
+        printf("%s\t%s\t\n", section_names[s], _(section_names[s]));
+    for (int i = 0; i < NROWS; i++)
+        printf("%s\t%s\t%s\n", rows[i].label, _(rows[i].label), _(section_names[rows[i].section]));
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--rows") == 0)
+        return print_rows();
     FILE *f = fopen("/dev/fbmode", "r");
     if (f)
         fscanf(f, "%ux%u %ux%u", &screen_w, &screen_h, &boot_w, &boot_h), fclose(f);
@@ -1067,9 +1098,12 @@ int main(int argc, char **argv)
     vui_expand(content);
     vui_gap(middle, 18 - 8); // the scroll bar's place is the rest
     vui_gap(area, 12);
+    bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
+    if (argc > 1 && !test)
+        open_at(argv[1]);
     list_sections();
     show();
-    if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
+    if (test)
         return selftest(win);
     vui_timer(win, 1000, true, sharing_refresh, NULL);
     return vui_run(win);

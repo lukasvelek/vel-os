@@ -20,11 +20,11 @@
 #include <velos/vui.h>
 #include <velos/settings.h>
 #include <velos/theme.h>
+#include "apps.h"
 #include "session.h"
 #include "sound.h"
 #include "wm.h"
 
-#define MAX_APPS 48
 #define MAX_WINDOWS 16
 
 static vui_window *win;
@@ -121,7 +121,7 @@ static vui_window *open_ime(vui_widget *w, void *ctx) // M39b
 }
 
 // ---- the vel menu (M37b) ----
-enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_SWITCH, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
+enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SEARCH, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_SWITCH, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
 static char updates_badge[32]; // "Update 1.2"
 
 static void quit_with(void *status)
@@ -134,9 +134,6 @@ static void kill_window(void *id)
     wm_kill((uint32_t)(long)id);
 }
 
-static struct app { char file[256], name[64], exec[320], prog[64]; } apps[MAX_APPS]; // file: in /usr/share/apps, or a bundle's path
-static int napps;
-static int recent_apps(int *out);
 
 static void on_vel(int index, void *ctx)
 {
@@ -168,11 +165,12 @@ static void on_vel(int index, void *ctx)
     }
     case VEL_SHORTCUTS: // M37e
         vui_message_box(_("Keyboard shortcuts"),
-                        _("Super or Alt+F1: this menu\nAlt+Tab: the next window\nSuper+arrows: half of the screen, all of it, back\nAlt+F4: close the window\nTab, Shift+Tab: the next control\n"
+                        _("Super or Alt+F1: this menu\nAlt+Space: search\nAlt+Tab: the next window\nSuper+arrows: half of the screen, all of it, back\nAlt+F4: close the window\nTab, Shift+Tab: the next control\n"
                         "Enter: the default button\nEsc: Cancel, or close a menu\nCtrl+Alt+L: lock the screen\n"
                         "Ctrl+Alt+Esc: force quit\nPrint Screen: a screenshot\n"
                         "In apps: Ctrl+N new, O open, S save, W close, Q quit, Z undo, Y redo,\nX cut, C copy, V paste, A all, F find, G go to line"));
         break;
+    case VEL_SEARCH: wm_spawn("search --overlay"); break;
     case VEL_SETTINGS: wm_spawn("settings"); break;
     case VEL_PACKAGES: wm_spawn("store"); break;
     case VEL_FORCE_QUIT:
@@ -208,6 +206,7 @@ static vui_window *open_vel(vui_widget *w, void *ctx)
         recent[i] = (struct vui_menu_item){ .text = _(apps[which[i]].name), .id = VEL_RECENT + which[i], .icon = apps[which[i]].file };
     const struct vui_menu_item items[] = {
         { .text = _("About vel-os"), .id = VEL_ABOUT }, { .text = _("Keyboard shortcuts"), .id = VEL_SHORTCUTS }, { 0 },
+        { .text = _("Search"), .id = VEL_SEARCH, .icon = "search", .keys = "Alt Space" },
         { .text = _("Settings\u2026"), .id = VEL_SETTINGS, .icon = "settings" },
         { .text = _("Packages\u2026"), .id = VEL_PACKAGES, .icon = "store", .badge = updates_badge[0] ? updates_badge : NULL }, { 0 },
         { .text = _("Recent apps"), .flags = n ? 0 : VUI_MENU_DISABLED, .sub = n ? recent : NULL, .nsub = n }, { 0 },
@@ -346,19 +345,6 @@ static void show_items(void)
 }
 
 static int app_of_prog(const char *prog);
-
-// the last five programs whose first window opened, `recent-apps` in the settings: their files, the newest first
-static int recent_apps(int *out)
-{
-    char kept[512];
-    int n = 0;
-    vel_setting("recent-apps", kept, sizeof(kept), "");
-    for (char *s = strtok(kept, ":"); s && n < 5; s = strtok(NULL, ":"))
-        for (int i = 0; i < napps; i++)
-            if (strcmp(apps[i].file, s) == 0)
-                out[n++] = i;
-    return n;
-}
 
 static void app_started(const char *prog)
 {
@@ -651,61 +637,6 @@ static bool launching(int app)
     return app >= 0 && launched_ms[app] && now_ms() - launched_ms[app] < 10000 && windows_of(apps[app].prog, NULL) == 0;
 }
 
-static int by_name(const void *a, const void *b)
-{
-    return strcmp(((const struct app *)a)->file, ((const struct app *)b)->file);
-}
-
-static void load_apps(void)
-{
-    napps = 0;
-    DIR *dir = opendir("/usr/share/apps");
-    for (struct dirent *d; dir && (d = readdir(dir)) != NULL && napps < MAX_APPS;)
-    {
-        if (d->d_name[0] == '.')
-            continue;
-        struct app *a = &apps[napps];
-        memset(a, 0, sizeof(*a));
-        snprintf(a->file, sizeof(a->file), "%s", d->d_name);
-        char path[300], line[128];
-        snprintf(path, sizeof(path), "/usr/share/apps/%s", d->d_name);
-        FILE *f = fopen(path, "r");
-        while (f && fgets(line, sizeof(line), f))
-        {
-            line[strcspn(line, "\n")] = '\0';
-            if (strncmp(line, "Name=", 5) == 0)
-                snprintf(a->name, sizeof(a->name), "%s", line + 5);
-            else if (strncmp(line, "Exec=", 5) == 0 && a->exec[0] == '\0')
-                snprintf(a->exec, sizeof(a->exec), "%s", line + 5);
-        }
-        if (f)
-            fclose(f);
-        if (a->exec[0] == '\0')
-            continue;
-        if (a->name[0] == '\0')
-            snprintf(a->name, sizeof(a->name), "%s", a->file);
-        char first[64];
-        sscanf(a->exec, "%63s", first);
-        const char *base = strrchr(first, '/');
-        snprintf(a->prog, sizeof(a->prog), "%s", base ? base + 1 : first);
-        napps++;
-    }
-    if (dir)
-        closedir(dir);
-    static struct vui_bundle bundles[MAX_APPS];
-    int nb = vui_bundles(bundles, MAX_APPS - napps); // M54a
-    for (int i = 0; i < nb; i++, napps++)
-    {
-        struct app *a = &apps[napps];
-        snprintf(a->file, sizeof(a->file), "%s", bundles[i].path);
-        snprintf(a->name, sizeof(a->name), "%s", bundles[i].name);
-        snprintf(a->exec, sizeof(a->exec), "/bin/velrun %s", bundles[i].path); // M54c: under its permissions
-        snprintf(a->prog, sizeof(a->prog), "%s", strrchr(bundles[i].exec, '/') + 1);
-    }
-    qsort(apps, napps, sizeof(apps[0]), by_name);
-    memset(launched_ms, 0, sizeof(launched_ms));
-}
-
 static int app_named(const char *file)
 {
     for (int i = 0; i < napps; i++)
@@ -771,7 +702,7 @@ static int pin_index(const char *file)
 // ~/.config/autostart (M32c): a command line per line
 static bool at_login(const char *exec, bool toggle)
 {
-    char path[PATH_MAX + 32], line[128], keep[16][128];
+    char path[PATH_MAX + 32], line[sizeof(apps[0].exec) + 1], keep[16][sizeof(line)];
     int n = 0;
     bool found = false;
     FILE *f = home_file(path, sizeof(path), "autostart") ? fopen(path, "r") : NULL;
@@ -1037,7 +968,10 @@ static void dock_tick(void)
     if (apps_now != apps_seen || pins_now != pins_seen)
     {
         if (apps_now != apps_seen)
+        {
             load_apps();
+            memset(launched_ms, 0, sizeof(launched_ms));
+        }
         apps_seen = apps_now;
         pins_seen = pins_now;
         load_pins();

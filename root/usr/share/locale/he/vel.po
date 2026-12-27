@@ -255,6 +255,7 @@ msgstr "לכבות את המחשב? עבודה שלא נשמרה בחלונות 
 
 msgid ""
 "Super or Alt+F1: this menu\n"
+"Alt+Space: search\n"
 "Alt+Tab: the next window\n"
 "Super+arrows: half of the screen, all of it, back\n"
 "Alt+F4: close the window\n"
@@ -268,6 +269,7 @@ msgid ""
 "X cut, C copy, V paste, A all, F find, G go to line"
 msgstr ""
 "Super או Alt+F1: תפריט זה\n"
+"Alt+Space: חיפוש\n"
 "Alt+Tab: החלון הבא\n"
 "Super+חצים: חצי מסך, מסך מלא, חזרה\n"
 "Alt+F4: סגירת החלון\n"
@@ -939,6 +941,9 @@ msgstr "אי אפשר לרשום מי חתם על היישום"
 
 msgid "%s (in the text)"
 msgstr "%s (בטקסט)"
+
+msgid "Search the web for \"%s\""
+msgstr "חיפוש \"%s\" באינטרנט"
 
 msgid "%s is back."
 msgstr "%s שוחזר."

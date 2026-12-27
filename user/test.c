@@ -1150,6 +1150,42 @@ static int wm_browser_client(void)
     return !ok;
 }
 
+// test --wm-spawn, run by wm: as the panel, it starts a program with a path that is long and has spaces and a backslash
+// (WM_REQ_SPAWN_PART, wm_quote), which it must get as it is; then a folder, which opens in Files
+#define SPAWN_DIR "/tmp/wm spawn"
+#define SPAWN_FILE SPAWN_DIR "/a name with  two spaces, a back\\slash and more letters than one request of sixty-four holds.txt"
+static int wm_spawn_client(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL || wm_panel() < 0)
+        return printf("wm-spawn: no window\n"), 1;
+    memset(px, 0, 64 * 20 * 4);
+    wm_present(64, 20);
+    mkdir(SPAWN_DIR, 0755);
+    char word[2 * sizeof(SPAWN_FILE)], cmd[sizeof(word) + 32];
+    snprintf(cmd, sizeof(cmd), "/bin/test --wm-touch %s", wm_quote(word, sizeof(word), SPAWN_FILE));
+    wm_spawn(cmd);
+    bool made = false;
+    for (int i = 0; i < 50 && !made; i++, usleep(100000))
+        made = access(SPAWN_FILE, F_OK) == 0;
+    vui_open_file(SPAWN_DIR);
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    struct wm_event e;
+    int id = -1;
+    char app[24] = "";
+    for (int i = 0; i < 50 && id < 0; i++)
+        if (dnd_wait(&me, WM_APP, 200, &e) && strcmp(e.text, "test") != 0)
+            id = e.a, snprintf(app, sizeof(app), "%s", e.text);
+    if (id >= 0)
+        wm_kill(id);
+    unlink(SPAWN_FILE);
+    rmdir(SPAWN_DIR);
+    bool ok = made && strcmp(app, "files") == 0;
+    printf(ok ? "wm-spawn: ok\n" : "wm-spawn: file made %d, the folder opened in '%s'\n", made, app);
+    return !ok;
+}
+
 static int wm_victim_client(void)
 {
     size_t size;
@@ -2449,6 +2485,11 @@ static void test_graphics(void)
     status = run_capture(menuwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-menu: ok\n") == 0, "wm: a window a program opened itself gets its menu picks from the panel, and is asked to close at log out");
     printf("%s", out);
+    char *spawnwm[] = { "/bin/wm", "/bin/test", "--wm-spawn", NULL };
+    status = run_capture(spawnwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-spawn: ok\n") == 0, "wm: starts a program with a long path with spaces, and a folder opens in Files");
+    if (strcmp(out, "wm-spawn: ok\n") != 0)
+        printf("%s", out);
     char *max[] = { "/bin/wm", "/bin/test", "--wm-max", NULL };
     status = run_capture(max, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-max: ok\n") == 0, "wm: a window can ask to be maximized and restored (WM_RESIZE)");
@@ -5819,6 +5860,19 @@ static void test_search_backup(void)
     check(!search_until("fresh-note", false), "search: a deleted file is gone from the results");
     kill(vsvc, SIGTERM);
     waitpid(vsvc, NULL, 0);
+    // the order of what the window shows: programs, settings, files and folders, texts
+    char found[512];
+    char *rank[] = { "/bin/search", "--selftest", NULL };
+    sh("mkdir -p /tmp/st/.cache");
+    write_file("/tmp/st/.cache/index", "/tmp/st/calcium.txt\n/tmp/st/My trip to Brno.txt\n/tmp/st/My trip\n/tmp/st/plan.txt\n");
+    write_file("/tmp/st/.cache/index-text", "/tmp/st/plan.txt\nmeeting zebra crossing \n");
+    setenv("HOME", "/tmp/st", 1);
+    int ranked = run_capture(rank, found, sizeof(found));
+    check(exited_with(ranked, 0) && strcmp(found, "search-selftest: ok\n") == 0, "search: programs, settings, folders and texts, the best match first, and the web's address");
+    if (!exited_with(ranked, 0))
+        printf("%s", found);
+    setenv("HOME", "/tmp/sb-home", 1);
+    sh("rm -rf /tmp/st");
 
     // backup: two days' snapshots share unchanged files; a file deleted since comes back
     write_file("/tmp/sb-home/gone.txt", "yesterday's\n");
@@ -9425,6 +9479,10 @@ int main(int argc, char **argv)
         return wm_menu_client();
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-spawn") == 0)
+        return wm_spawn_client();
+    if (argc == 3 && strcmp(argv[1], "--wm-touch") == 0)
+        return close(open(argv[2], O_CREAT | O_WRONLY, 0644)) != 0;
     if (argc == 2 && strcmp(argv[1], "--wm-victim") == 0)
         return wm_victim_client();
     if (argc == 2 && strcmp(argv[1], "--wm-max") == 0)

@@ -242,18 +242,21 @@ The panel is a solid 26px strip across the top. The left side holds the vel menu
 The vel menu opens from the top-left corner (x = 6, y = 30), about 220px wide. Items, top to bottom:
 
 1. About vel-os
-2. *separator*
-3. Settings… (settings icon)
-4. Packages… (package icon), with a badge such as "2 updates" on the right when updates are waiting
-5. *separator*
-6. Recent apps › (submenu of the last 5 apps started)
+2. Keyboard shortcuts
+3. *separator*
+4. Search (search icon) with the shortcut Alt Space
+5. Settings… (settings icon)
+6. Packages… (package icon), with a badge such as "2 updates" on the right when updates are waiting
 7. *separator*
-8. Force quit… with the shortcut Ctrl Alt Esc
+8. Recent apps › (submenu of the last 5 apps started)
 9. *separator*
-10. Lock screen
-11. Log out lukas… (the user's name)
-12. Restart…
-13. Shut down…
+10. Force quit… with the shortcut Ctrl Alt Esc
+11. *separator*
+12. Lock screen
+13. Switch user
+14. Log out lukas… (the user's name)
+15. Restart…
+16. Shut down…
 
 Log out, Restart and Shut down ask for confirmation in a small centred dialog. Any app with unsaved work can cancel it.
 

@@ -398,6 +398,8 @@ int main(int argc, char **argv)
             greet();
             setenv("PATH", "/bin:/usr/bin", 0); // dash's own puts /usr/bin first, and programs are not told of it
             setenv("PS1", "$PWD $ ", 0);
+            setpgid(0, 0); // dash waits until the terminal is its own, and on the serial line nobody gives it that
+            tcsetpgrp(STDIN_FILENO, getpid());
         }
         execv("/bin/dash", argv);
     }

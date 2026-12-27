@@ -47,6 +47,7 @@
 
 #define MAX_CLIENTS 16
 #define MAX_WORDS 8 // the words of a spawned program's command line
+#define MAX_COMMAND (2 * PATH_MAX + 512) // its length: a quoted path and more
 // M37e: the settings' scale in quarters; the bars, controls and titles are multiplied by it
 // shortcut: the pointer stays at 100 %, and SDL programs draw at 100 % in a window of the same size; scale them when
 // someone uses 200 % daily
@@ -75,6 +76,8 @@ struct client {
     char title[64];     // shown in its bar
     int x, y;           // where its picture goes on the screen (the bar is above it)
     uint32_t w, h;      // 0: no window yet
+    char *command;      // the parts of a long command so far (WM_REQ_SPAWN_PART)
+    bool command_bad;   // it got too long
     bool panel;         // the panel: no bar, at (0, 0), on top of everything (and the dock)
     bool dock;          // M37c: the dock: like the panel, centred at the bottom
     bool confined;      // M54c: an app without the permission for the user's files (WM_REQ_CONFINE)
@@ -883,6 +886,8 @@ static void forget(int idx)
     close(c->acks);
     munmap(c->pixels, c->size);
     free(c->frame);
+    free(c->command);
+    c->command = NULL;
     c->pid = 0;
     c->lock = false;
     if (idx == tip_idx)
@@ -1144,15 +1149,28 @@ static void force_quit(const struct client *c)
         kill(pid, SIGKILL);
 }
 
-// WM_REQ_SPAWN: a program named by a line of words
+// WM_REQ_SPAWN: a program named by a line of words; a backslash keeps the character after it (a space in a path)
 static int spawn_line(const char *line)
 {
-    static char copy[64];
-    char *argv[MAX_WORDS + 1];
+    static char copy[MAX_COMMAND];
+    char *argv[MAX_WORDS + 1], *out = copy;
     int n = 0;
-    snprintf(copy, sizeof(copy), "%s", line);
-    for (char *p = strtok(copy, " "); p && n < MAX_WORDS; p = strtok(NULL, " "))
-        argv[n++] = p;
+    if (strlen(line) >= sizeof(copy))
+        return -1;
+    while (n < MAX_WORDS)
+    {
+        line += strspn(line, " ");
+        if (*line == '\0')
+            break;
+        argv[n++] = out;
+        for (; *line && *line != ' '; line++)
+        {
+            if (*line == '\\' && line[1])
+                line++;
+            *out++ = *line;
+        }
+        *out++ = '\0';
+    }
     argv[n] = NULL;
     if (n == 0)
         return -1;
@@ -1199,6 +1217,12 @@ static void place(struct client *c)
             a = (struct anchor){ .x = px, .y = py, .side = 'p' };
         else
             a.x += clients[a.parent].x, a.y += clients[a.parent].y;
+        if (a.side == 'c') // the search overlay
+        {
+            c->x = clamp((sw - w) / 2, 0, sw - w);
+            c->y = clamp(sh / 5, 0, sh - h);
+            return;
+        }
         int right = a.x + a.w, below = a.y + a.h;
         if (a.side == 'r' || a.side == 'l') // beside it: a submenu
         {
@@ -1417,9 +1441,27 @@ static void read_requests(int idx)
                     c->x = c->y = 0;
                 }
                 break;
+            case WM_REQ_SPAWN_PART:
             case WM_REQ_SPAWN:
-                spawn_line(r.text);
+            {
+                size_t len = c->command ? strlen(c->command) : 0, more = strlen(r.text);
+                char *all = len + more < MAX_COMMAND ? realloc(c->command, len + more + 1) : NULL;
+                if (all != NULL)
+                {
+                    memcpy(all + len, r.text, more + 1);
+                    c->command = all;
+                }
+                else
+                    c->command_bad = true; // too long: not started at all, rather than cut
+                if (r.type == WM_REQ_SPAWN_PART)
+                    break;
+                if (!c->command_bad)
+                    spawn_line(c->command);
+                free(c->command);
+                c->command = NULL;
+                c->command_bad = false;
                 break;
+            }
             case WM_REQ_RAISE:
                 if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid != 0 && clients[r.width].w > 0
                     && !clients[r.width].panel)
@@ -2189,7 +2231,7 @@ static void read_settings(void)
 // M32c: ~/.config/autostart, one command line per line, started with the session (after its programs)
 static void run_autostart(void)
 {
-    char path[PATH_MAX + 32], line[64];
+    char path[PATH_MAX + 32], line[MAX_COMMAND];
     const char *home = getenv("HOME");
     FILE *f = home && snprintf(path, sizeof(path), "%s/.config/autostart", home) < (int)sizeof(path) ? fopen(path, "r") : NULL;
     while (f && fgets(line, sizeof(line), f))
@@ -2533,6 +2575,17 @@ static bool handle_input(void)
                         minimize_window(t);
                     else if (e->value == 1 && t >= 0)
                         maximize(t, e->code == 105 ? LEFT : e->code == 106 ? RIGHT : e->code == 103 ? WHOLE : FREE);
+                    continue;
+                }
+                if (alt && !(key_mods & 4) && e->code == 57 && panel_idx >= 0 && !locked) // Alt+Space: the search overlay, open or closed
+                {
+                    if (e->value == 1)
+                    {
+                        if (npopups > 0 && strcmp(clients[popups[0]].app, "search") == 0)
+                            close_popups(-1);
+                        else
+                            spawn_line("search --overlay");
+                    }
                     continue;
                 }
                 if (ctrl && e->code == 57 && ime_idx >= 0 && !locked) // Ctrl+Space: the input method on or off (M39b)
