@@ -617,7 +617,7 @@ test-headless: $(B)/vel-os.img
 test-mirror: $(B)/vel-os.img
 	@sh tools/mirror-test.sh $(B)/vel-os.img $(OVMF)
 
-.PHONY: test-vnc test-seat test-rdp test-rust test-swift test-swift-dev test-gpu
+.PHONY: test-ps2 test-vnc test-seat test-rdp test-rust test-swift test-swift-dev test-gpu
 test-gpu: $(B)/vel-os.img $(B)/ports/mesa/installed tools/gpu-test.c # M40a: OpenGL on the host's GPU and on llvmpipe
 	$(CC) $(PORT_CFLAGS) -c tools/gpu-test.c -o $(B)/gpu-test.o
 	$(LD) $(PORT_LDFLAGS) $(SYSROOT)/lib/crt1.o $(B)/gpu-test.o -lc $(BUILTINS) -o $(B)/gpu-test
@@ -635,6 +635,9 @@ test-rdp: $(B)/vel-os.img
 
 test-seat: $(B)/vel-os.img
 	sh tools/seat-test.sh $(B)/vel-os.img $(OVMF)
+
+test-ps2: $(B)/vel-os.img
+	sh tools/ps2-test.sh $(B)/vel-os.img $(OVMF)
 
 test-vnc: $(B)/vel-os.img
 	sh tools/vnc-test.sh $(B)/vel-os.img $(OVMF)
