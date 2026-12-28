@@ -4770,6 +4770,46 @@ static void test_python(void)
     cli_check("/usr/bin/python3 -c \"import socket, select, struct, zlib, hashlib, subprocess, threading; t = threading.Thread(target=print, args=(zlib.crc32(b'a'),)); t.start(); t.join()\"", "3904355907", "python: socket, zlib, hashlib, subprocess and a thread");
 }
 
+// M35b: PHP's extensions that lean on a library or on the system, its programs, and php -S
+static void test_php(void)
+{
+    sh("rm -rf /tmp/php; mkdir -p /tmp/php/www");
+    write_file("/tmp/php/all.php",
+               "<?php\n"
+               "error_reporting(E_ALL);\n"
+               "set_error_handler(function ($n, $text, $file, $line) { throw new ErrorException($text, 0, $n, $file, $line); });\n"
+               "function same($got, $want, $what) { if ($got !== $want) { echo \"$what: \", var_export($got, true), \"\\n\"; exit(1); } }\n"
+               "same(json_encode(['a' => preg_match_all('/\\pL/u', 'při')]), '{\"a\":3}', 'json, pcre');\n"
+               "same(mb_strtoupper('při'), 'PŘI', 'mbstring');\n"
+               "same(iconv('UTF-8', 'ISO-8859-2', 'při'), \"p\\xf8i\", 'iconv');\n"
+               "same(gzdecode(gzencode('hello')), 'hello', 'zlib');\n"
+               "$db = new PDO('sqlite:/tmp/php/t.db'); $db->exec('create table t(x); insert into t values (6)');\n"
+               "same($db->query('select x * 7 from t')->fetchColumn(), 42, 'pdo_sqlite');\n"
+               "$key = random_bytes(32); $iv = random_bytes(12);\n"
+               "$box = openssl_encrypt('secret', 'aes-256-gcm', $key, 0, $iv, $tag);\n"
+               "same(openssl_decrypt($box, 'aes-256-gcm', $key, 0, $iv, $tag), 'secret', 'openssl');\n"
+               "same(password_verify('pw', password_hash('pw', PASSWORD_BCRYPT, ['cost' => 4])), true, 'password_hash');\n"
+               "same(password_verify('pw', crypt('pw', '$6$salt$')), true, 'crypt');\n"
+               "$f = new Fiber(function ($x) { return Fiber::suspend($x + 1) * 2; });\n"
+               "same($f->start(1), 2, 'fiber'); $f->resume(21); same($f->getReturn(), 42, 'fiber');\n"
+               "function deep($n) { return $n ? deep($n - 1) + 1 : 0; } same(deep(50000), 50000, 'recursion');\n"
+               "same(shell_exec('echo out | cat'), \"out\\n\", 'shell_exec');\n"
+               "$p = proc_open(['cat'], [['pipe', 'r'], ['pipe', 'w']], $io);\n"
+               "fwrite($io[0], 'through cat'); fclose($io[0]); same(stream_get_contents($io[1]), 'through cat', 'proc_open'); same(proc_close($p), 0, 'proc_close');\n"
+               "$pid = pcntl_fork(); if ($pid === 0) exit(7); pcntl_waitpid($pid, $s); same(pcntl_wexitstatus($s), 7, 'pcntl');\n"
+               "same((new DateTime('2026-07-01 12:00', new DateTimeZone('Europe/Prague')))->getTimestamp(), 1782900000, 'date');\n"
+               "$a = new Phar('/tmp/php/a.phar'); $a['i.php'] = '<?php return 5;'; unset($a); same(include 'phar:///tmp/php/a.phar/i.php', 5, 'phar');\n"
+               "echo \"all of it\\n\";\n");
+    check(works("[ \"$(php -d phar.readonly=0 /tmp/php/all.php)\" = 'all of it' ] || { php -d phar.readonly=0 /tmp/php/all.php; exit 1; }"),
+          "php: its extensions, fibers, programs it starts, and a phar archive");
+    write_file("/tmp/php/www/index.php", "<?php header('X-By: php'); echo strrev($_POST['q'] ?? 'none');\n");
+    check(works("cd /tmp/php; php -S 127.0.0.1:8090 -t www > server.log 2>&1 & server=$!\n"
+                "i=0; until [ \"$(curl -s -d q=olleh http://127.0.0.1:8090/)\" = hello ]; do i=$((i + 1)); [ $i -lt 50 ] || { cat /tmp/php/server.log; kill $server; exit 1; }; sleep 0.1; done\n"
+                "[ \"$(php -r 'echo file_get_contents(\"http://127.0.0.1:8090/\"); $c = curl_init(\"http://127.0.0.1:8090/\"); curl_exec($c);')\" = enonenon ]; ok=$?\n"
+                "kill $server; exit $ok"), "php -S serves a page, and php fetches it with its streams and with curl");
+    sh("rm -rf /tmp/php");
+}
+
 static void test_cli_ports(void)
 {
     write_file("/tmp/z.txt", "hello\n");
@@ -5374,6 +5414,8 @@ static void test_web_server(void)
                 "assert urllib.request.urlopen('https://localhost:8443/', context=c).read() == b'a page over https\\n'\n"
                 "try:\n    urllib.request.urlopen('https://localhost:8443/')\n    raise SystemExit('an unknown certificate was taken')\n"
                 "except urllib.error.URLError: pass\n\""), "python fetches a page over https from it, and not without knowing the certificate");
+    check(works("cd /tmp/web && php -r '$get = fn($tls) => @file_get_contents(\"https://localhost:8443/\", false, stream_context_create([\"ssl\" => $tls]));"
+                " exit($get([\"cafile\" => \"cert.pem\"]) === \"a page over https\\n\" && $get([]) === false ? 0 : 1);'"), "php does, too");
     check(works("kill -QUIT $(cat /tmp/web/nginx.pid); i=0; while [ -e /tmp/web/nginx.pid ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ ! -e /tmp/web/nginx.pid ]"),
           "nginx ends when told to");
     sh("rm -rf /tmp/web");
@@ -9589,6 +9631,7 @@ int main(int argc, char **argv)
     GROUP(test_key_revocation);
     GROUP(test_cli_ports);
     GROUP(test_python);
+    GROUP(test_php);
     GROUP(test_vupdate);
     GROUP(test_posix);
     GROUP(test_posix_gaps);

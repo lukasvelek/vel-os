@@ -285,6 +285,7 @@ $(B)/ports/sdl2_ttf/installed: $(B)/ports/sdl2/installed $(B)/ports/freetype/ins
 $(B)/ports/nginx/installed: $(B)/ports/openssl/installed $(B)/ports/zlib/installed
 $(B)/ports/ffmpeg/installed: $(B)/ports/sdl2/installed $(B)/ports/zlib/installed
 $(B)/ports/postgresql/installed: $(B)/ports/zlib/installed
+$(B)/ports/php/installed: $(foreach p,zlib openssl mbedtls curl sqlite libiconv,$(B)/ports/$(p)/installed)
 $(B)/ports/mupdf/installed: $(B)/ports/llvm/installed # libc++ headers
 $(B)/ports/mpfr/installed: $(B)/ports/gmp/installed
 $(B)/ports/glib/installed: $(B)/ports/libffi/installed $(B)/ports/pcre2/installed $(B)/ports/libiconv/installed $(B)/ports/zlib/installed # M52a
