@@ -731,7 +731,7 @@ int64_t unix_shutdown(struct file *f, int64_t how)
     uint64_t flags = spin_lock_irqsave(&unix_lock);
     int64_t err = 0;
     if (s->state != CONNECTED)
-        err = -ENOTCONN;
+        err = s->state == DISCONNECTED ? 0 : -ENOTCONN; // the peer closed first: nothing is left to end, as on Linux
     else
     {
         if (how != 0) // writing: the peer reads the end

@@ -765,7 +765,9 @@ static void check_java(void)
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, u) == 0 && waiting(u[0]) == 0 && write(u[1], "abc", 3) == 3 && waiting(u[0]) == 3);
     CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, d) == 0 && write(d[1], "abc", 3) == 3 && write(d[1], "de", 2) == 2 && waiting(d[0]) == 3);
     CHECK(read(d[0], c, 16) == 3 && waiting(d[0]) == 2);
-    close(p[0]), close(p[1]), close(u[0]), close(u[1]), close(d[0]), close(d[1]);
+    // to shut down what the other side has closed already is no error: Chromium's sandbox helper would give up
+    CHECK(close(u[1]) == 0 && shutdown(u[0], SHUT_RD) == 0 && shutdown(u[0], SHUT_WR) == 0 && read(u[0], c, 16) == 3 && read(u[0], c, 16) == 0);
+    close(p[0]), close(p[1]), close(u[0]), close(d[0]), close(d[1]);
     for (int type = SOCK_STREAM; type <= SOCK_DGRAM; type += SOCK_DGRAM - SOCK_STREAM)
     {
         struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
