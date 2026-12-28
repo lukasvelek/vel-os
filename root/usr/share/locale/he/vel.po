@@ -1727,3 +1727,15 @@ msgstr "התאמה"
 
 msgid "The address is set, but it could not be kept for the next start."
 msgstr "הכתובת הוגדרה, אך לא ניתן היה לשמור אותה להפעלה הבאה."
+
+msgid "Applications"
+msgstr "יישומים"
+
+msgid "Applications can be opened from here, or dragged to the dock."
+msgstr "אפשר לפתוח מכאן יישומים, או לגרור אותם למעגן."
+
+msgid "%s is not an application."
+msgstr "%s אינו יישום."
+
+msgid "%s is in Applications already."
+msgstr "%s כבר נמצא ביישומים."

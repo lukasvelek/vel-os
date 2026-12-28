@@ -1,6 +1,7 @@
 // File manager (M28f): the folder's entries as rows or (Grid, M37f) as tiles; a double click or Enter opens a folder,
 // anything else in the program its extension is associated with (M32b, /usr/share/associations; edit by default).
-// `files FOLDER` starts there.
+// `files FOLDER` starts there. In /usr/share/apps (the place Applications) it shows the programs, the bundles too, to open
+// or to drag to the dock; a bundle dropped there is installed for the user, in ~/Applications.
 // Click, Ctrl or Shift and click, or Shift and the arrows select; what is selected can be cut, copied, pasted, renamed,
 // moved to the trash, or dragged into a folder, a place or another window. Copies are made by a child process (cp and mv),
 // so the window goes on; a name that is taken gets a number, so nothing is ever replaced.
@@ -21,11 +22,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
-#include <velos/wm.h>
+#include "apps.h"
 #include "trash.h"
 
 #define THUMB 64
-struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; };
+struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; }; // app: a program, in APPS
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
@@ -34,6 +35,9 @@ static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid, hidden_too;
 static int jobs; // copies going on
+
+#define APPS "/usr/share/apps"
+static bool in_apps(void) { return strcmp(cwd, APPS) == 0; }
 
 // ---- the folder's entries ----
 
@@ -56,7 +60,7 @@ static bool make_thumb(struct entry *t)
     return t->px != NULL;
 }
 
-static int by_name(const void *a, const void *b) // folders first
+static int entry_order(const void *a, const void *b) // folders first
 {
     const struct entry *x = a, *y = b;
     int r = y->dir - x->dir;
@@ -113,7 +117,15 @@ static void read_folder(bool same) // same: this folder again, what was selected
     vui_label_set_text(path_label, cwd);
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
-    DIR *dir = opendir(".");
+    if (in_apps())
+    {
+        load_apps();
+        if ((ents = calloc(MAX_APPS, sizeof(*ents))) == NULL)
+            abort();
+        for (; nents < napps; nents++)
+            ents[nents] = (struct entry){ .name = strdup(_(apps[nents].name)), .app = &apps[nents] };
+    }
+    DIR *dir = in_apps() ? NULL : opendir(".");
     for (struct dirent *d; dir && (d = readdir(dir)) != NULL;)
     {
         if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0 || (d->d_name[0] == '.' && !hidden_too))
@@ -128,10 +140,10 @@ static void read_folder(bool same) // same: this folder again, what was selected
     if (dir)
         closedir(dir);
     if (nents)
-        qsort(ents, nents, sizeof(*ents), by_name);
+        qsort(ents, nents, sizeof(*ents), entry_order);
     for (int i = 0; same && i < nents; i++)
     {
-        struct entry *o = nold ? bsearch(&ents[i], old, nold, sizeof(*old), by_name) : NULL;
+        struct entry *o = nold ? bsearch(&ents[i], old, nold, sizeof(*old), entry_order) : NULL;
         if (at && strcmp(ents[i].name, at) == 0)
             cur = anchor = i;
         if (o == NULL)
@@ -188,6 +200,11 @@ static void full_path(char *out, size_t size, const char *name)
 static void open_entry(int i)
 {
     char path[PATH_MAX * 2 + 2];
+    if (ents[i].app)
+    {
+        wm_spawn(ents[i].app->exec);
+        return;
+    }
     if (ents[i].dir)
     {
         if (chdir(ents[i].name) == 0)
@@ -332,15 +349,17 @@ static void start_transfer(bool move, const char *paths, const char *dest)
     show_status();
 }
 
-// the selected entries' full paths, a line each
+// the selected entries' full paths, a line each; a program's is "app:" and its file, which only the dock takes
 static char *selected_paths(void)
 {
     size_t len = 0, room = 1;
     for (int i = 0; i < nents; i++)
-        room += ents[i].sel ? strlen(cwd) + strlen(ents[i].name) + 2 : 0;
+        room += ents[i].sel ? ents[i].app ? strlen(ents[i].app->file) + 5 : strlen(cwd) + strlen(ents[i].name) + 2 : 0;
     char *out = calloc(1, room);
     for (int i = 0; out && i < nents; i++)
-        if (ents[i].sel)
+        if (ents[i].sel && ents[i].app)
+            len += snprintf(out + len, room - len, "app:%s\n", ents[i].app->file);
+        else if (ents[i].sel)
             len += snprintf(out + len, room - len, "%s/%s\n", strcmp(cwd, "/") == 0 ? "" : cwd, ents[i].name);
     if (out == NULL)
         abort();
@@ -521,22 +540,22 @@ static void draw_row(vui_window *win, struct entry *t, int x, int y, int w)
     }
     if (w > 260)
     {
-        if (!t->dir)
+        if (!t->dir && !t->app)
         {
             size_text(t->size, text, sizeof(text));
             vui_text(win, rtl ? x + right : x + w - right - vui_text_width(text), y + 2, text, vui_theme.disabled);
         }
         right += 76;
     }
-    if (t->dir)
-        vui_icon(win, "files", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon);
+    if ((t->dir || t->app) && !vui_icon(win, t->app ? t->app->file : "files", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon))
+        vui_icon(win, "app", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon);
     int room = w - right - 34, wide = vui_text_width(t->name);
     vui_text_fit(win, VUI_NORMAL, rtl ? x + w - 28 - (wide < room ? wide : room) : x + 28, y + 2, t->name, room, colour);
 }
 
 static void draw_tile(vui_window *win, struct entry *t, int x, int y)
 {
-    if (!t->tried && !t->dir && is_image(t->name))
+    if (!t->tried && !t->dir && !t->app && is_image(t->name))
     {
         t->tried = true;
         make_thumb(t);
@@ -549,7 +568,9 @@ static void draw_tile(vui_window *win, struct entry *t, int x, int y)
         char ext[8] = "";
         const char *dot = strrchr(t->name, '.');
         snprintf(ext, sizeof(ext), "%.4s", dot && dot[1] ? dot + 1 : "file");
-        if (!t->dir)
+        if (t->app && !vui_icon(win, t->app->file, x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon))
+            vui_icon(win, "app", x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon);
+        if (!t->dir && !t->app)
             vui_text(win, x + (TILE_W - vui_text_width(ext)) / 2, y + 30, ext, vui_theme.fg);
     }
     int wide = vui_text_width(t->name);
@@ -737,13 +758,13 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
 }
 
 // ---- places (M37f) ----
-static char place_path[8][PATH_MAX];
+static char place_path[9][PATH_MAX];
 static int nplaces;
 
 static void add_place(const char *label, const char *path)
 {
     struct stat st;
-    if (nplaces < 8 && stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+    if (nplaces < 9 && stat(path, &st) == 0 && S_ISDIR(st.st_mode))
     {
         snprintf(place_path[nplaces++], PATH_MAX, "%s", path);
         vui_list_add(places, label);
@@ -761,6 +782,43 @@ static void on_place(vui_widget *w, void *ctx)
 
 #define PLACE_H 26 // vui_list_sidebar's rows
 
+// bundles (M54a) dropped on Applications go to the user's own; one that is there already stays as it is
+static void install_apps(const char *paths)
+{
+    char dir[PATH_MAX], app[PATH_MAX], path[PATH_MAX * 2], text[PATH_MAX + 80];
+    struct stat from = { 0 }, to;
+    snprintf(dir, sizeof(dir), "%s/Applications", getenv("HOME") ? getenv("HOME") : "");
+    mkdir(dir, 0755);
+    if (stat(dir, &to) < 0)
+    {
+        vui_message_box(_("Applications"), strerror(errno));
+        return;
+    }
+    for (const char *p = paths, *end; *p; p = *end ? end + 1 : end)
+    {
+        end = strchrnul(p, '\n');
+        snprintf(app, sizeof(app), "%.*s", (int)(end - p), p);
+        const char *name = strrchr(app, '/') ? strrchr(app, '/') + 1 : app;
+        size_t n = strlen(name);
+        snprintf(path, sizeof(path), "%s/Info", app);
+        if (n < 5 || strcmp(name + n - 4, ".app") != 0 || access(path, R_OK) != 0 || stat(app, &from) < 0)
+        {
+            snprintf(text, sizeof(text), _("%s is not an application."), name);
+            vui_message_box(_("Applications"), text);
+            return;
+        }
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        struct stat st;
+        if (lstat(path, &st) == 0 || strncmp(app, "/Applications/", 14) == 0)
+        {
+            snprintf(text, sizeof(text), _("%s is in Applications already."), name);
+            vui_message_box(_("Applications"), text);
+            return;
+        }
+    }
+    start_transfer(from.st_dev == to.st_dev, paths, dir);
+}
+
 // something was dropped on the window: into the folder or place under the pointer, else into this folder. On the same disk
 // it moves, from another it is copied
 static void on_drop(vui_window *win, int x, int y, void *ctx)
@@ -777,8 +835,10 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
     snprintf(first, sizeof(first), "%.*s", (int)strcspn(paths, "\n"), paths);
     char *slash = strrchr(first, '/');
     bool here = slash && strlen(dest) == (size_t)(slash - first) && strncmp(dest, first, slash - first) == 0;
-    if (first[0] != '/' || here || lstat(first, &from) < 0 || stat(dest, &to) < 0)
-        ; // text, or back where it was
+    if (first[0] == '/' && strcmp(dest, APPS) == 0)
+        install_apps(paths);
+    else if (first[0] != '/' || here || lstat(first, &from) < 0 || stat(dest, &to) < 0)
+        ; // text, a program, or back where it was
     else if (trash_dir(trash, sizeof(trash)) == 0 && strcmp(dest, trash) == 0)
     {
         bool bad = false;
@@ -901,6 +961,11 @@ static void on_action(int item, void *ctx)
     (void)ctx;
     char dir[PATH_MAX];
     int i = only();
+    if (in_apps() && item >= ACT_CUT && item <= ACT_TRASH)
+    {
+        vui_message_box(_("Applications"), _("Applications can be opened from here, or dragged to the dock."));
+        return;
+    }
     switch (item)
     {
     case ACT_OPEN:
@@ -968,8 +1033,41 @@ static int test_copying(const char *home) // the keys, a real child, and the nam
     press(files_win, 46, 'c', true);
     select_name("two words.txt");
     press(files_win, 47, 'v', true); // the folder beside itself
+    char bundle[PATH_MAX];
+    snprintf(bundle, sizeof(bundle), "%s/A test.app", home);
+    mkdir(bundle, 0755);
+    f = fopen("A test.app/Info", "w");
+    if (f)
+        fputs("id=org.velos.test\nname=A test\nexec=bin/test\n", f), fclose(f);
+    FCHECK(chdir(APPS) == 0);
+    show();
+    vui_drag_start(files_win, "", bundle);
+    on_drop(files_win, -1, -1, NULL); // installed
+    FCHECK(jobs == 2);
     vui_timer(files_win, 50, true, when_copied, NULL);
     vui_run(files_win);
+    bool listed = false;
+    for (int i = 0; i < nents; i++)
+        listed |= strcmp(ents[i].name, "A test") == 0;
+    FCHECK(listed);
+    FCHECK(access(bundle, F_OK) != 0);
+    FCHECK(chdir(home) == 0 && access("Applications/A test.app/Info", F_OK) == 0);
+    show();
+    mkdir(bundle, 0755), close(creat("A test.app/Info", 0644));
+    FCHECK(chdir(APPS) == 0);
+    show();
+    const char *refused[] = { bundle, "/etc/passwd" }; // it is there, and no application
+    for (int i = 0; i < 2; i++)
+    {
+        vui_drag_start(files_win, "", refused[i]);
+        on_drop(files_win, -1, -1, NULL);
+        FCHECK(jobs == 0 && vui_modal_window() != NULL);
+        if (vui_modal_window())
+            vui_window_close(vui_modal_window());
+    }
+    FCHECK(access(bundle, F_OK) == 0 && chdir(home) == 0);
+    trash_remove_tree("A test.app"), trash_remove_tree("Applications");
+    show();
     FCHECK(stat("a folder (2)/deep/one.txt", &st) == 0 && (st.st_mode & 0777) == 0640);
     char paths[PATH_MAX * 2 + 40], dest[PATH_MAX + 20];
     snprintf(paths, sizeof(paths), "%s/two words.txt", home);
@@ -1013,6 +1111,21 @@ static int test_copying(const char *home) // the keys, a real child, and the nam
             closedir(d);
     }
     FCHECK(opened);
+    FCHECK(chdir(APPS) == 0);
+    show();
+    bool all = nents == napps && nents > 3;
+    for (int i = 0; i < nents; i++)
+        if (ents[i].app && strcmp(ents[i].app->file, "calc") == 0)
+            select_only(i);
+    char *payload = selected_paths();
+    FCHECK(all && strcmp(payload, "app:calc\n") == 0);
+    free(payload);
+    on_action(ACT_TRASH, NULL);
+    FCHECK(vui_modal_window() != NULL && access(APPS "/calc", F_OK) == 0);
+    if (vui_modal_window())
+        vui_window_close(vui_modal_window());
+    FCHECK(chdir(home) == 0);
+    show();
     trash_remove_tree("a folder"), trash_remove_tree("a folder (2)");
     again();
     return bad;
@@ -1049,6 +1162,7 @@ int main(int argc, char **argv)
             if (snprintf(sub, sizeof(sub), "%s/%s", home, usual[i]) < (int)sizeof(sub))
                 add_place(usual[i], sub);
     }
+    add_place(_("Applications"), APPS);
     if (trash_dir(trash, sizeof(trash)) == 0)
         add_place(_("Trash"), trash);
     add_place(_("Computer"), "/");
@@ -1089,7 +1203,7 @@ int main(int argc, char **argv)
         snprintf(want, sizeof(want), "%s/lost.txt", home);
         ok = ok && access(want, F_OK) == 0 && chdir(home) == 0;
         show();
-        ok = test_copying(cwd) == 0 && ok;
+        ok = test_copying(getenv("HOME")) == 0 && ok; // not cwd, which changes
         printf(ok ? "files-selftest: ok\n" : "files-selftest: good %d bad %d places %d\n", good, bad, nplaces);
         return !ok;
     }

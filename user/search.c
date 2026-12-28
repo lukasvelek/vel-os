@@ -1,6 +1,7 @@
 // search (M53d): finds programs, settings, files and folders by name, and documents by the words in them, and offers to look on the
 // web. Alt+Space opens it over the desktop (wm runs `search --overlay`); as a program it is a window. The results follow the
-// field, the best match first; the arrows pick one, Enter or a double click opens it. Files and words come from the indexes
+// field, the best match first; the arrows pick one, Enter or a double click opens it; a program,
+// file or folder can be dragged out, to the dock or Files. Files and words come from the indexes
 // indexd keeps (~/.cache/index and index-text); nothing goes to the network before the web's row is opened.
 // `search TEXT` prints the files that match instead. Upper and lower case are the same; a document matches when it has all the
 // words, or the beginnings or parts of them.
@@ -310,6 +311,22 @@ static void on_open(vui_widget *w, void *ctx)
         vui_quit(win);
 }
 
+// what a dragged result is to the dock, Files and the editor: a program or a path; false: nothing to drag
+static bool payload(char *out, size_t size, const struct hit *h)
+{
+    if (h->kind != APP && h->kind != FILE_NAME && h->kind != FILE_TEXT)
+        return false;
+    return snprintf(out, size, "%s%s", h->kind == APP ? "app:" : "", h->kind == APP ? h->icon : h->what) < (int)size;
+}
+
+static void on_drag(vui_widget *w, int i, void *ctx)
+{
+    (void)w, (void)ctx;
+    char text[PATH_MAX];
+    if (i >= 0 && i < nhits && payload(text, sizeof(text), &hits[i]))
+        vui_drag_start(win, hits[i].name, text);
+}
+
 static void on_key(vui_window *w, const struct vui_event *e, void *ctx) // what the field has no use for
 {
     (void)ctx;
@@ -323,12 +340,12 @@ static void on_key(vui_window *w, const struct vui_event *e, void *ctx) // what 
 // search --selftest, run by wm (make test) with an index made for it: what comes first for a few searches
 static int selftest(void)
 {
-    static const struct { const char *text; enum kind kind; const char *what; } want[] = {
-        { "calc", APP, "calc" },                             // a program before calcium.txt
-        { "dark mode", SETTING, "Dark mode" },
-        { "Network", SETTING, "Network" },                   // the section
-        { " my trip ", FILE_NAME, "/tmp/st/My trip" },        // the whole name before the start of another
-        { "zebra", FILE_TEXT, "/tmp/st/plan.txt" },
+    static const struct { const char *text; enum kind kind; const char *what, *dragged; } want[] = {
+        { "calc", APP, "calc", "app:calc" },                             // a program before calcium.txt
+        { "dark mode", SETTING, "Dark mode", NULL },
+        { "Network", SETTING, "Network", NULL },                   // the section
+        { " my trip ", FILE_NAME, "/tmp/st/My trip", "/tmp/st/My trip" },        // the whole name before the start of another
+        { "zebra", FILE_TEXT, "/tmp/st/plan.txt", "/tmp/st/plan.txt" },
     };
     int bad = 0;
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++)
@@ -336,6 +353,10 @@ static int selftest(void)
         find_all(want[i].text);
         if (nhits == 0 || hits[0].kind != want[i].kind || strcmp(hits[0].what, want[i].what) != 0)
             printf("search-selftest: '%s' found %d, first %s\n", want[i].text, nhits, nhits ? hits[0].what : "nothing"), bad++;
+        char text[PATH_MAX];
+        bool some = nhits > 0 && payload(text, sizeof(text), &hits[0]);
+        if (some != (want[i].dragged != NULL) || (some && strcmp(text, want[i].dragged) != 0))
+            printf("search-selftest: '%s' is dragged as %s\n", want[i].text, some ? text : "nothing"), bad++;
     }
     find_all("e"); // more than fit
     for (int i = 1; i < nhits; i++)
@@ -376,6 +397,7 @@ int main(int argc, char **argv)
     list = vui_list(root, 12, NULL, NULL);
     vui_name(list, _("Search"));
     vui_list_on_activate(list, on_open, NULL);
+    vui_list_on_drag(list, on_drag, NULL);
     if (overlay)
         list->flags |= VUI_HIDDEN;
     vui_on_key(win, on_key, NULL);

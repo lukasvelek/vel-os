@@ -70,7 +70,7 @@ static void load_apps(void)
 }
 
 // the last five programs whose first window opened, `recent-apps` in the settings: their files, the newest first
-static int recent_apps(int *out)
+__attribute__((unused)) static int recent_apps(int *out) // Files has no use for it
 {
     char kept[512];
     int n = 0;

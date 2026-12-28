@@ -878,7 +878,9 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   pointer; when the button goes up over another window it gets `WM_DROP` with the position in it. The
   payload is a string in `/tmp/drag-<uid>` (`vui_drag_start`, `vui_drop_payload`, `vui_on_drop`); a
   list can report a row dragged out (`vui_list_on_drag`). The file manager drags a file's path and the
-  editor opens what is dropped on it. `make test` checks the trash functions, a menu driven by keys,
+  editor opens what is dropped on it. The dock takes drops too: an app's payload is `app:` and its file in
+  `/usr/share/apps` (or its bundle's path), from a dock tile, the search or the file manager's Applications;
+  while it is over the dock wm sends `WM_DROP` with c = 1, for the mark between the tiles. `make test` checks the trash functions, a menu driven by keys,
   and, with a wm fed pointer events through `/dev/input`, a drop landing at the right place in the
   other window (and not in the first), a popup at the pointer receiving it, and a popup closed by a
   click elsewhere and by Escape.
@@ -2352,7 +2354,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:36` | M39a: wm's title bars draw DejaVu Sans with stb_truetype alone, so a title in a script it lacks shows boxes; move them to libvui's text engine when that matters |
 | `ports/qt/velos/velos.cpp:5` | M41: Qt windows have no drag and drop, cursor shapes or HiDPI scale, popups open where wm puts them (at the pointer), and global positions are window-local (wm does not tell a window where it is) |
 | `user/ime.c:7` | M39b: the pinyin table is a small hand-written one of common syllables and words, nine candidates with no paging, not clickable; a full open table (libpinyin's, Unihan's readings) when someone types Chinese daily |
-| `user/vui/vui.c:3212` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
+| `user/vui/vui.c:3214` | M39b: Edit's own text area does not draw the input method's pre-edit text, only what is committed |
 | `kernel/drivers/virtio_gpu.c:21` | only modes no bigger than the boot one (the console and fb0 are bound to the boot framebuffer's memory); a bigger one needs a new framebuffer and a console that can move |
 | `user/wm.c:989` | what failed halfway stays open (a window's pipes); wm opens few windows, and they are the user's own |
 | `user/passwd.c:5` | passwd takes no lock on `/etc/shadow` and `/etc/passwd`: two runs at once can lose one change. Add a lock file if several users change passwords at once |
@@ -2360,10 +2362,10 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/file.c:409` | M37f: fchmod, fchown and futimens act on the path a file was opened by, so a file renamed while open is not found (or another file is changed). An inode-based setattr when a program relies on it |
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
-| `user/files.c:9` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
+| `user/files.c:10` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
 | `user/term.c:11` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
 | `user/edit.c:7` | M37d: the Editor keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
-| `user/search.c:91` | the indexes are read from the disk (or its cache) for every search; keep them in memory when that is slow |
+| `user/search.c:92` | the indexes are read from the disk (or its cache) for every search; keep them in memory when that is slow |
 | `user/settings.c:6` | M37d: a section's rows are rebuilt on every change of section or search |
 | `user/settings.c:612` | the output device row lists the one card the kernel drives; list them when soundd has more |
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
@@ -2461,16 +2463,16 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vpart.c:256` | no shrinking and no moving: both can lose files; make a new partition and copy instead |
 | `user/vui/vui.c:166` | Czech's rule and English's (Hebrew's too) are built in; read Plural-Forms when a language needs another |
 | `user/vui/vui.c:3180` | the blocked window is not raised over the dialog; it just does nothing |
-| `user/vui/vui.c:3439` | separate from the text clipboard (copying one doesn't clear the other), at most 16 Mpixels |
-| `user/vui/vui.c:3492` | nothing clears the others, no limit on size, and the text and image calls above keep their own files |
-| `user/vui/vui.c:3701` | not freed (a few bytes per question) |
-| `user/vui/vui.c:3798` | not freed (a few bytes per print) |
-| `user/vui/vui.c:3862` | the first 512 entries |
-| `user/vui/vui.c:4027` | the state is not freed when the dialog closes (a few hundred bytes), and it is not modal: the window it was opened from still takes input |
-| `user/vui/vui.c:4503` | strings only (a file's path, some text), at most 4 KiB, and anyone who can read the user's files sees it |
-| `user/vui/vui.c:4746` | the whole window is laid out and drawn again, not just the area |
-| `user/vui/vui.c:4771` | one line |
-| `user/vui/vui.c:5023` | the item is not freed, and only the first 32 go to the panel M37b: the items also go to wm, which shows them in the panel while the window has the keys |
+| `user/vui/vui.c:3441` | separate from the text clipboard (copying one doesn't clear the other), at most 16 Mpixels |
+| `user/vui/vui.c:3494` | nothing clears the others, no limit on size, and the text and image calls above keep their own files |
+| `user/vui/vui.c:3703` | not freed (a few bytes per question) |
+| `user/vui/vui.c:3800` | not freed (a few bytes per print) |
+| `user/vui/vui.c:3864` | the first 512 entries |
+| `user/vui/vui.c:4029` | the state is not freed when the dialog closes (a few hundred bytes), and it is not modal: the window it was opened from still takes input |
+| `user/vui/vui.c:4505` | strings only (a file's path, some text), at most 4 KiB, and anyone who can read the user's files sees it |
+| `user/vui/vui.c:4748` | the whole window is laid out and drawn again, not just the area |
+| `user/vui/vui.c:4773` | one line |
+| `user/vui/vui.c:5025` | the item is not freed, and only the first 32 go to the panel M37b: the items also go to wm, which shows them in the panel while the window has the keys |
 | `user/vui/vui.h:247` | the blocked windows are not raised over the dialog. |
 | `tools/base.sh:4` | a new service file in `/etc/vsvc` reaches new installations only; when a release needs one, vpkg must add files there that were never there before |
 | `user/vpkg.c:501` | the free space a package needs is counted as if none of the files it replaces made room |

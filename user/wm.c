@@ -120,6 +120,7 @@ static int tip_idx = -1;                  // the tooltip
 static struct anchor next_anchor;         // for the next popup
 static int pressed_idx = -1, pressed_control; // the window control the button went down on: it acts on release
 static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ_DRAG) is on: its payload is in a file it wrote
+static bool drag_on_dock;                 // it is over the dock, which was told so
 static char drag_label[64];
 static char note[48];                    // M32b: the notification on the screen, if any
 static long long note_until;
@@ -898,7 +899,7 @@ static void forget(int idx)
     c->w = 0;
     c->popup = false;
     if (idx == drag_src)
-        drag_src = -1;
+        dirty_pointer(px, py), drag_src = -1;
     if (idx == lock_idx)
     {
         lock_idx = -1; // it exited without WM_REQ_UNLOCK (it was killed): still locked, start another
@@ -2019,6 +2020,10 @@ static void report_pointer(void)
     pointer_in = t;
     if (t >= 0)
         tell(&clients[t], WM_POINTER, px - clients[t].x, py - clients[t].y, buttons);
+    bool over = drag_src >= 0 && dock_idx >= 0 && popup_at(px, py) < 0 && shell_at(px, py) == dock_idx;
+    if (dock_idx >= 0 && (over || drag_on_dock)) // it shows where the app would go
+        tell(&clients[dock_idx], WM_DROP, over ? px - clients[dock_idx].x : -1, over ? py - clients[dock_idx].y : -1, 1);
+    drag_on_dock = over;
 }
 
 static long long now_ms(void)
@@ -2086,18 +2091,20 @@ static int repeat_tick(void)
 }
 
 // returns false to quit
-// M32b: the left button went up: a drag ends. The window under the pointer gets WM_DROP (the one it started in too).
+// M32b: the left button went up: a drag ends. The window or dock under the pointer gets WM_DROP (the one it started in too).
 static void finish_drag(void)
 {
     if (drag_src < 0)
         return;
     int t = -1;
+    dirty_pointer(px, py); // while it still counts the label
     drag_src = -1;
-    dirty_pointer(px, py);
     if (popup_at(px, py) >= 0)
         t = popup_at(px, py);
     else if (shell_at(px, py) < 0)
         t = window_at(px, py);
+    else if (shell_at(px, py) == dock_idx) // an app to pin
+        t = dock_idx;
     if (t >= 0 && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
 }

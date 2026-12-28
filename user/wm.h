@@ -74,7 +74,7 @@
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
 //   When the button goes up over a window, this one too, that window gets WM_DROP (a, b = position in it); over
-//   nothing, nothing happens.
+//   nothing, nothing happens. The dock gets it too, and while a drag moves over it as well, with c = 1 (-1, -1: it left).
 // WM_REQ_NOTIFY: (M32b) `text` (up to 40 characters) shows in a box at the top right of the screen for four seconds, over
 //   everything but the lock screen; a new one replaces it.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
@@ -132,7 +132,7 @@ struct wm_event {
                      //   (-1, -1) with no buttons: the pointer left the window
                      // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit)
                      // WM_FOCUS: a = 1 the window is on top and gets the keys, 0 it lost them
-                     // WM_DROP: a drag ended over the window: a, b = position in it
+                     // WM_DROP: a drag ended over the window: a, b = position in it (c = 1, to the dock: it is still going on)
                      // WM_SCROLL: the wheel turned over the window: a = notches (positive up), b, c = position in the window
                      // WM_RESIZE: wm wants the window to be a x b pixels (the user dragged an edge, or maximized
                      //   it): redraw at that size and present it (a program that ignores this keeps its size)
