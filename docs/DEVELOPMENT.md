@@ -39,6 +39,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-gpu` | M40a: builds the mesa port (about 10 minutes the first time; needs `python3-mako` and `python3-yaml`) and runs OpenGL programs on VEL OS, on the host's OpenGL and on llvmpipe |
 | `make run GL=1` | `make run` with 3D for VEL OS's programs, on the host's OpenGL |
 | `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the port `swift-calculator`, and runs them on VEL OS |
+| `make test-swift-dev` | M49b: packs the swift-dev port (after the swift port), installs it with vpkg on a copy of the image with a larger root, and makes and builds apps there with `swiftapp`. About 10 minutes without KVM |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-desktop` | A long desktop session in three machines at once, an hour each (`SOAK=600` for ten minutes, `SEEDS=soak` for one machine): apps are opened, used at random (keys, clicks, drags, halves of the screen) and closed, round after round (`/bin/test --soak`). Fails if anything crashes, or if memory or processes grow between the second quarter of the time and the last |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
@@ -521,6 +522,29 @@ To have it in the image, make it a port: `ports/swift-calculator/recipe` is the 
 `Package.swift` finds VelUI at `../VelUI`, where the recipe copies it. Add its name to `EXTRA_PORTS` and `SWIFT_PORTS` in the Makefile, a line
 there with what it is built on, and to `tools/port-id.sh` and `tools/install-test.sh`. `make SWIFT_APPS=1` puts these apps into the image,
 and `make repo SWIFT_APPS=1` into the repository too; without it nothing needs the Swift compiler. `PREBUILT=` has no packages of them yet.
+
+### Write a program in Swift, on VEL OS
+
+The compiler is a package that no image has. It needs 1.5 GB free while it installs, more than `make run`'s disk has, and an x86_64 processor with SSSE3:
+
+```sh
+make repo SWIFT_DEV=1 ROOT_MB=4096       # on the build host; an image that is there already keeps its size: delete build/vel-os.img first
+make run ROOT_MB=4096
+```
+
+Then, on VEL OS:
+
+```sh
+sudo vpkg install swift-dev
+swiftapp new Hello && cd Hello
+edit Sources/Hello/main.swift
+swiftapp run                             # builds Hello.app and starts it
+swiftapp install                         # and copies it to ~/Applications, for the dock and the search
+```
+
+A Ctrl click on an error's place in the terminal opens the Editor there. `Info` is the bundle's (above), `share/` goes into it, and
+`Package.swift` takes dependencies by a path or from a git
+repository on this machine (`file://`); not from `https://` yet, since the git port is built without curl: clone them elsewhere. A Linux tree of one's own in `/compat/linux` is in the way if it has the same files.
 
 ## 7. Workflow
 

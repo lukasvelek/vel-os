@@ -172,7 +172,7 @@ Each milestone ends with: boots in QEMU (UEFI), committed, "done when" met.
 | M47b | Done | Ports: build tools | So more ports build on VEL OS itself and from common recipes: `pkgconf`, `ninja`, `cmake`, `m4`/`autoconf`/`automake`/`libtool`, Perl (left in M35b; OpenSSL-style builds and many configure scripts want it), `meson` on the Python of M35b, `sqlite` (also for Python's module) | A CMake project and an autotools project each build and run on VEL OS from a one-line recipe |
 | M48 | Partly done | Releases and project | The licence (MIT, `LICENSE`) and a third-party notice file in the image for the GPL programs; CI (left in M30c) that runs `make test` on every push and builds the ports once a day with a cached tree; versioned releases: a tag builds an ISO and a raw USB image, a changelog from the milestone rows, and the update manifest of M36b from the same build; man pages for VEL OS's own commands (mandoc, M35a) | A pushed tag produces a release with an ISO, a USB image, a changelog and signed update files, without a manual step **As built:** §7, "How M48 works". **Left:** the workflows have not run on GitHub yet (they need a push, and the signing secrets for a release); man pages for the older commands |
 | M49a | Done | Swift: cross-compiled programs | A Swift SDK for the build host (`ports/swift`): Swift 6.2's standard library, concurrency, regular expressions, Synchronization, `libdispatch` and Foundation with `URLSession`, built from source against mlibc by the prebuilt Linux compiler, all static. *Left:* `FoundationXML` (needs libxml2), signal sources of Dispatch (no `signalfd`), `Host` addresses (no `getifaddrs`) | `make test-swift`: a package built on the host with `swift build --swift-sdk velos` uses Foundation (files, JSON, dates, processes, `URLSession` over https), a C target and async/await, and runs on VEL OS |
-| M49b | Partly done | Swift: native toolchain and apps | *Done:* a Swift package `VelUI` over libvui (`user/swift/VelUI`: windows, widgets and keys with closures in place of a callback and a pointer; the C functions stay in reach), and the calculator of M37f rewritten in Swift as the proof (`user/swift/Calculator`), which is also a port that ships as a bundle (`ports/swift-calculator`, in the image with `make SWIFT_APPS=1`). *Left:* packages of such apps from the ports' CI; `swiftc`, `swift-driver` and SwiftPM running on VEL OS. That is a build of Swift's own LLVM fork (swiftlang/llvm-project, not downloaded yet), then the compiler, about the size of the Rust port (M35b), and SwiftPM with `sqlite` (M47b) and git | `make test-swift` builds the Swift calculator and checks its arithmetic on VEL OS; by hand, its bundle opens and shows in the dock. Not yet: `swift build` on VEL OS builds a package with a dependency fetched from git |
+| M49b | Partly done | Swift: native toolchain and apps | *Done:* a Swift package `VelUI` over libvui (`user/swift/VelUI`: windows, widgets and keys with closures in place of a callback and a pointer; the C functions stay in reach), and the calculator of M37f rewritten in Swift as the proof (`user/swift/Calculator`), which is also a port that ships as a bundle (`ports/swift-calculator`, in the image with `make SWIFT_APPS=1`). And the compiler on VEL OS, as an optional package: `ports/swift-dev` (`vpkg install swift-dev`) is the prebuilt compiler and SwiftPM for Linux on the Linux layer (M50a), with a command `swiftapp` that makes, builds, runs and installs an app; the Editor colours Swift, and a Ctrl click on `main.swift:3:5` in the terminal opens it there. *Left:* git over https (the git port with curl), so that SwiftPM fetches packages from GitHub; packages of these ports from the ports' CI and in a release's repository. A native compiler (Swift's own LLVM fork, then the compiler, about the size of the Rust port) isn't needed for this any more | `make test-swift` builds the Swift calculator and checks its arithmetic on VEL OS; by hand, its bundle opens and shows in the dock. `make test-swift-dev`: on VEL OS, `swiftapp` builds an app and a package with a dependency from git |
 | M50a | Partly done | Linux binaries: 64-bit ABI | Steam and Linux games are glibc programs built for Linux; recompiling them is not possible. A Linux personality in the kernel, like FreeBSD's Linuxulator (which runs Steam): ELF binaries with a Linux ABI note (or under `/compat/linux`) get Linux's syscall numbers, structs, errno values and signal layout; a Linux root in `/compat/linux` with glibc and `ld-linux-x86-64.so.2` from a distribution; `/proc` and `/sys` with what glibc, SDL and Mesa read (`/proc/self/maps`, `/proc/cpuinfo`, `/sys/devices/system/cpu`); `futex_waitv`, `memfd_create`, `timerfd`, `signalfd`, `inotify`, `prctl`, `clone3`. Needs M45a and M45b's shared anonymous memory | An unmodified Linux build of a SDL2 game and of `python3` from a distribution run from `/compat/linux` **As built (inotify, pulled forward for M53d and M54a):** `kernel/fs/inotify.c`: `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` with Linux's masks and `struct inotify_event` (mlibc's copy needs its whole Linux option, so VEL OS has its own `<sys/inotify.h>` and `user/mlibc/inotify.cpp`). The VFS reports create, delete, a paired move (one cookie), attribute changes, writes and the close after a write; the directory hears them with the name, the file itself without. Works with poll and epoll. **As built (the ABI):** `kernel/core/linux.c`, see "How M50a works": unmodified glibc programs, dynamic and static, run with their files in `/compat/linux`: python3 (threads, sockets, asyncio, subprocess), bash, coreutils, tar and git from Ubuntu (`make test-linux`). **Added with M50b and M50c:** an unmodified SDL game (sopwith), `memfd_create` with seals, `timerfd`, the itimers, `timer_create`, `/dev/shm`, one-shot epoll, `SO_PEERCRED`, `statfs` with real sizes, `shmctl(IPC_STAT)`. **Added for Go programs:** real edge-triggered epoll, `signalfd`, `sendfile`, `waitid`, `statx`, `fchmodat2`, `mincore`, `madvise` that gives memory back, `getcpu`, `preadv2`, `pwritev2`, `mount` of FUSE; Docker's own client (static, Go 1.26) runs unchanged and starts a container on a Docker engine over TCP. **Left:** `splice`, `seccomp`, `ptrace`, `copy_file_range`, `pidfd_*`, `clone3` and `rseq` (they answer ENOSYS, the kernel log names each once, and C libraries fall back where they can); untried: Rust programs, musl |
 | M50b | Partly done | Linux binaries: 32-bit and desktop services | 32-bit x86 code: the Steam client for Linux has long needed 32-bit libraries, and older games are 32-bit (check what Valve ships when this starts). Compatibility mode in the kernel (a 32-bit code segment in the GDT, `int 0x80` and `sysenter` entries, a compat syscall table with 32-bit structs, 32-bit signal frames, addresses below 4 GiB); `/compat/linux` gets the i386 libraries. Then what Linux desktop programs expect around them: evdev-compatible `/dev/input/event*` (Linux `input_event`, `EVIOC*` ioctls, gamepads through USB HID) with a `libudev` that enumerates them, a PulseAudio-compatible server in front of soundd (or PipeWire's pulse server), D-Bus | A 32-bit Linux program runs; a USB gamepad works in a Linux SDL2 game with sound. **As built:** 32-bit programs (see "How M50b works"), sound through `/bin/pulsed`, which speaks PulseAudio's protocol, and a D-Bus session bus (the distribution's own dbus-daemon). **Left, needs real hardware:** gamepads, and with them `/dev/input/event*` and `libudev`: QEMU has no gamepad to test with. Untried: a 32-bit program with a window (its libraries were not in the test tree) |
 | M50c | Partly done | Linux binaries: X11 for compatibility | §7 keeps X11 and Wayland out of VEL OS's own desktop; for Linux programs there is no way around it, since Steam and nearly every game open an X11 or Wayland window. A rootless X server as a wm client (each X window a wm window, as XQuartz does on macOS) from Xorg's server code, with GLX and Vulkan's X11 surface on the M40 drivers; Wayland (Xwayland inside a small compositor in a wm window) only if X11 is not enough. It lives in `/compat/linux` and nothing of VEL OS uses it | A Linux X11 program and a Vulkan game from `/compat/linux` open as ordinary wm windows with the clipboard shared. **As built:** `linux PROGRAM`, see "How M50c works": GTK 3 and 4, SDL and X11 programs from Ubuntu as wm windows, with the clipboard and sound. Not Xorg's server code as planned: the distribution's Xwayland runs as it is, in front of a small compositor that Wayland programs use directly. **Left, needs real hardware:** 3D on a GPU and the Vulkan game (M40b, M40d); programs draw with the CPU |
@@ -1830,6 +1830,23 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   groups; `mktemp`, `clock_getres` and `pthread_getname_np` were missing; and `/proc/TID/stat` is new, with which
   libdispatch sees whether its workers are blocked.
 
+### How M49b works
+
+- **`swift-dev`** (`ports/swift-dev`) is 1.05 GB on the disk and 345 MB to download, so it is never in the image: `make repo SWIFT_DEV=1` puts it in
+  the repository. Everything of Linux's is under `/compat/linux`: the compiler without debug symbols in `opt/swift`, the SDK of `ports/swift` in
+  `opt/swift-sdk`, and of the build machine glibc, the libraries the compiler needs, a `sh` for the SDK's linker script, and glibc's headers, since a
+  `Package.swift` is compiled for Linux and run. libxml2 is a stand-in that is never called. vpkg refuses to write over files that
+  are not the package's, so it doesn't go on top of a Linux tree of one's own.
+- **`swiftapp`** is a shell script. An app's folder has `Package.swift`, `Sources/` and `Info`, which becomes the bundle's; VelUI is
+  in `/usr/share/swift/VelUI`. git is VEL OS's own; it has no
+  https (built without curl), so packages from GitHub have to be brought by hand.
+- **Places in files.** The terminal takes the word under a Ctrl click, joined over the rows a long line fills, up to `:LINE:COLUMN`; a path that
+  isn't absolute starts at the shell's `/proc/PID/cwd`. `edit FILE:LINE:COLUMN` is what it starts. This works for every compiler's messages.
+- **What it asked of the kernel:** `FUTEX_LOCK_PI` and `FUTEX_UNLOCK_PI` (`linux_futex_pi`). libdispatch takes any other answer than a lock
+  for a broken program and stops, which happened now and then, when two threads met. A signal doesn't end the wait, whatever
+  its handler's flags say (`restart_always`), because glibc doesn't look at EINTR there.
+- The compiler needs SSSE3, which QEMU's `qemu64` lacks; `make run` turns it on.
+
 ### How M52a works
 
 - **QEMU** (`ports/qemu`, 10.2.1, on glib, pixman, libslirp and SDL2) is `qemu-system-x86_64` with its own emulator and KVM, plus
@@ -2116,7 +2133,7 @@ With Limine, the kernel sees the same environment on both. Differences that stil
 ## 10. Known shortcuts
 
 Every `// shortcut:` comment in VEL OS's own code (`grep -rn "shortcut:" kernel user ports`, vendored code left out),
-collected on 2026-12-24: 339 in all. Each says what is missing and when to fix it. The code is the
+collected on 2026-12-24: 342 in all. Each says what is missing and when to fix it. The code is the
 source of truth: when a shortcut is fixed or added, update this list in the same commit.
 
 ### CPU, interrupts and ACPI
@@ -2148,8 +2165,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/process.c:616` | polls each tick; only kmain waits this way, for init |
 | `kernel/core/process.c:1193` | threads count against no limit of their own (only PROCESS_MAX); add one if a program fork-bombs with threads |
 | `kernel/core/process.c:1112` | tgkill reaches only the caller's own threads; add others' when a program needs it |
-| `kernel/core/process.c:2702` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
-| `kernel/core/process.c:2720` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
+| `kernel/core/process.c:2719` | job control: orphaned process groups get no SIGHUP/SIGCONT, and tcsetpgrp sends no SIGTTOU to a background caller |
+| `kernel/core/process.c:2737` | when a session leader exits, its terminal's foreground group gets SIGHUP but the leader's own group keeps running; Linux hangs it up too |
 | `kernel/core/process.h:53` | a process's actions, fds, cwd and cred are only touched by its threads, which don't lock them against each other; give them a lock when programs share fds across threads heavily |
 | `kernel/core/sched.c:130` | kmain and the APs' idle threads keep the stacks Limine gave them, with no guard page; move them onto stack_alloc() stacks if one of them ever overflows |
 | `kernel/core/sched.c:135` | the pages of the most stacks ever in use at once are never given back; unmap free stacks from a thread if that matters |
@@ -2157,7 +2174,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/syscall.c:1014` | SEEK_CUR read the offset before taking the lock; a read or write by another process sharing the file in between is lost from the result |
 | `kernel/core/syscall.c:1111` | AF_UNIX has no abstract names (a leading NUL); a path in the VFS is needed |
 | `kernel/core/syscall.c:952` | shared anonymous memory is allocated at once, up to 64 MiB a mapping, never PROT_NONE; demand-zero shared pages if a program maps big regions it barely touches |
-| `kernel/core/syscall.h:660` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
+| `kernel/core/syscall.h:661` | SysV shm: `shm_nattch` is always 0, attachments are not counted |
 | `kernel/core/syscall.c:1389` | sendmsg and recvmsg take at most 64 iovecs (Linux: 1024) |
 | `kernel/core/syscall.c:1445` | SCM_RIGHTS carries at most 16 files a message (Linux: 253) |
 | `kernel/core/elf.h:30` | a static Linux program that doesn't say so (Go's) counts as one only under `/compat/linux` |
@@ -2165,17 +2182,18 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/sched.c:251` | users take turns on each cpu, with equal shares; add weights and run times when they should differ |
 | `kernel/core/linux.c:110` | Linux programs' cpu time clocks show the time since boot (no accounting yet) |
 | `kernel/core/linux.c:213` | writev to a datagram socket sends one datagram per buffer; sendmsg sends one |
-| `kernel/core/linux.c:458` | setresuid and setresgid do only what VEL OS's own calls can |
-| `kernel/core/linux.c:594` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
-| `kernel/core/linux.c:1271` | a robust mutex whose owner died stays locked |
-| `kernel/core/linux.c:713` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
-| `kernel/core/linux.c:783` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
-| `kernel/core/linux.c:1106` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
+| `kernel/core/linux.c:332` | FUTEX_LOCK_PI: the owner of a lock does not inherit the priority of who waits for it; when a program's real-time threads miss their time for it |
+| `kernel/core/linux.c:524` | setresuid and setresgid do only what VEL OS's own calls can |
+| `kernel/core/linux.c:660` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
+| `kernel/core/linux.c:1337` | a robust mutex whose owner died stays locked |
+| `kernel/core/linux.c:779` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
+| `kernel/core/linux.c:849` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
+| `kernel/core/linux.c:1172` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
 | `kernel/core/linux32.c:56` | a 32-bit program's old time calls wrap after 2038, as on Linux |
 | `kernel/core/linux32.c:392` | set_thread_area: data segments only (an old DOS emulator or Wine's 16-bit part needs code) |
 | `kernel/core/linux32.c:515` | System V semaphores and message queues are missing |
-| `kernel/core/process.c:1781` | a 32-bit signal handler can't look at the x87 and SSE registers |
-| `kernel/core/process.c:1871` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
+| `kernel/core/process.c:1784` | a 32-bit signal handler can't look at the x87 and SSE registers |
+| `kernel/core/process.c:1874` | sigreturn leaves a 32-bit program's segment registers as the handler left them |
 
 ### Memory
 
@@ -2284,7 +2302,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/pcache.c:28` | one spinlock for finding a cached page of any file (one mutex for everything else, not held while a page is read in); give each vnode its own if it shows in a measurement |
 | `kernel/fs/pcache.c:203` | a page truncated away stays in the mappings that have it, no longer the file's; Linux would SIGBUS on access |
 | `kernel/fs/procfs.c:197` | a process that comes or goes between two calls shifts the rest of the list by one (an entry skipped or seen twice); keep the last pid in the open file if ps minds |
-| `kernel/fs/procfs.c:339` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
+| `kernel/fs/procfs.c:340` | a /proc file is cut off at 4 KiB; only a very long mount list gets there |
 | `kernel/fs/rlock.c:25` | record locks: one list and one lock for every file, searched in full; a table per file if many files are locked |
 | `kernel/fs/rlock.c:115` | record locks: no deadlock detection (EDEADLK); two processes waiting for each other wait until a signal |
 | `kernel/fs/sysvshm.c:29` | SysV shm: a fixed table of 128 segments and one lock |
@@ -2355,7 +2373,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
 | `user/files.c:9` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
-| `user/term.c:11` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
+| `user/term.c:12` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
+| `user/edit.c:238` | Swift in the Editor: block comments don't nest, and only the first line of a `"""` text has a string's colour; carry more than a bool from line to line |
+| `user/term.c:293` | a Ctrl click finds no file whose name has characters outside ASCII; take them from `t->wide` |
 | `user/edit.c:7` | M37d: the Editor keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
 | `user/search.c:91` | the indexes are read from the disk (or its cache) for every search; keep them in memory when that is slow |
 | `user/settings.c:6` | M37d: a section's rows are rebuilt on every change of section or search |
@@ -2365,7 +2385,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/thumb.c:103` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |
 | `tools/pack.sh:16` | ports' `#!/bin/sh` and `#!/bin/bash` scripts run under dash; bashisms in them still fail |
 | `user/test.c:2238` | M37a: no reference images: `make test` checks the widgets by counting the theme's colours on screen, which misses a wrong shape. Add PNG references when a renderer change needs them |
-| `user/term.c:47` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
+| `user/term.c:49` | the terminal keeps Flanterm's 8x16 bitmap font instead of UI.md's monospace one on 20 px lines; and a resize starts a new Flanterm screen and plays the last 64 KiB into it |
 | `user/vui/vui.c:1680` | the clipboard is a file with no change notification, which anyone who can read the user's files sees; wm should hold it if that matters |
 | `kernel/drivers/virtio_gpu.c:301` | the panic flush runs without locks; a command the stopped cpu left half done may make it fail, and the panic text then stays only on the serial port |
 
@@ -2394,10 +2414,10 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/process.c:328` | linux.c knows x86_64's system call numbers only |
 | `kernel/core/process.c:1248` | a tracer isn't given a thread's exit status, only the process's; its waitpid for it says ECHILD |
 | `kernel/core/process.c:1292` | signals carry nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway |
-| `kernel/core/process.c:1998` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
-| `kernel/core/process.c:2341` | whole register sets only (Linux copies part of one) |
-| `kernel/core/process.c:2398` | no debug registers, so no hardware watchpoints |
-| `kernel/core/process.c:2540` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
+| `kernel/core/process.c:2001` | only the calls SA_RESTART covers; a sleep or poll of an attached program ends early with EINTR |
+| `kernel/core/process.c:2358` | whole register sets only (Linux copies part of one) |
+| `kernel/core/process.c:2415` | no debug registers, so no hardware watchpoints |
+| `kernel/core/process.c:2557` | a job control stop of a traced program is the tracer's alone: no one else is told, and resuming the program ends it (Linux keeps the group stopped; PTRACE_LISTEN is missing for the same reason) |
 | `kernel/core/syscall.c:1276` | AF_UNIX sockets take and ignore options |
 | `kernel/drivers/mirror.c:175` | one after the other, so a write takes as long as both; at the same time when that is too slow |
 | `kernel/drivers/mirror.c:260` | one unreadable sector ends the copy; skip it when a disk like that has to be saved |
@@ -2441,8 +2461,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/seat.h:73` | they belong to the user's first session and stop with it, even if another one goes on |
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
-| `user/term.c:67` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
-| `user/test.c:7683` | 8 bytes sent at once come at once |
+| `user/term.c:69` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |
+| `user/test.c:7686` | 8 bytes sent at once come at once |
 | `user/trash.h:2` | no copy), a name that is taken gets .1, .2 ... after it. Where it came from is remembered in ~/.trash/.index (a line "name<TAB>original path" each), so trash_restore can put it back. |
 | `user/trash.h:48` | a name with a newline in it breaks its line; it is then just not restorable |
 | `user/velimg.c:537` | an edge is drawn or not, for smooth ones when vui_picture exists |
@@ -2473,7 +2493,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/wm.c:2117` | nearest neighbour; the whole picture is decoded again only when the path changes |
 | `user/wm.c:2259` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 | `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
-| `kernel/core/process.c:2203` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
+| `kernel/core/process.c:2207` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |
 | `kernel/fs/procfs.c:101` | a thread's directory is its process's; when ps should list threads, give it the thread's own state and time |
 | `kernel/core/coredump.c:62` | only its registers, and the process's other threads run on meanwhile; stop them first and write a note for each when a crash is hard to understand without them |
 | `kernel/fs/procfs.c:264` | page faults, times of children, the start time and the memory's size are 0; count them when a program asks |
@@ -2491,9 +2511,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vrun.c:20` | no logins at registries, no "exec" into a running container |
 | `user/vrun.c:856` | names would be the image's /etc/passwd's |
 | `aarch64.mk:8` | not all of them: no compiler, perl, databases or media programs yet; when somebody misses one there |
-| `kernel/core/linux.c:826` | who sent it isn't kept |
-| `kernel/core/linux.c:865` | no P_PIDFD, and no waiting for stops alone |
-| `kernel/core/linux.c:969` | everything is said to be in memory; it is advice, and what is in the page cache is nobody's business |
+| `kernel/core/linux.c:892` | who sent it isn't kept |
+| `kernel/core/linux.c:931` | no P_PIDFD, and no waiting for stops alone |
+| `kernel/core/linux.c:1035` | everything is said to be in memory; it is advice, and what is in the page cache is nobody's business |
 | `kernel/fs/epoll.c:19` | more data for a pipe that was never read since the last event is no new event, as it is on Linux |
 | `kernel/fs/fuse.c:14` | so an error of the last flush is lost, and one of open comes from the first read or write |
 | `kernel/fs/fuse.c:419` | no devices, sockets and pipes there |

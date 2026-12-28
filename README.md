@@ -39,6 +39,7 @@ the C library.
   browser and DOOM
 - `vpkg`, a package manager with signed repositories
 - App bundles (`Name.app`) and signed, installable app images (`.velimg`)
+- Swift apps can be written, built and run on it, with the optional package `swift-dev` ([how](docs/DEVELOPMENT.md))
 - Runs unmodified Linux programs, 64-bit and 32-bit, from a Linux file tree in `/compat/linux`. X11 and Wayland programs
   open as normal windows, drawn by the CPU
 
