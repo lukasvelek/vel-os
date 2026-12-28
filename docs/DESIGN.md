@@ -2497,7 +2497,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/vpkg.c:501` | the free space a package needs is counted as if none of the files it replaces made room |
 | `user/vupdate.c:25` | a kernel that dies before init runs is not counted, so only the Limine menu rescues that one; the ESP's files are replaced one by one, so a power cut between two of them can leave kernel.old without a matching kernel, which the old one still boots from. |
 | `user/wm.c:375` | a title with Hebrew in it is drawn backwards as a whole, Latin words and numbers too (libvui has FriBidi) |
-| `user/wm.c:2117` | nearest neighbour; the whole picture is decoded again only when the path changes |
+| `user/vui/picture.h:61` | nearest neighbour |
 | `user/wm.c:2259` | a second screenshot in the same second replaces the first, and nothing says it was taken |
 | `user/pulsed.c:11` | GStreamer's pulsesink refuses servers before protocol 22 and plays through ALSA instead (gstreamer1.0-alsa, libasound2-plugins); speak 22 if more do |
 | `kernel/core/process.c:2207` | empty for a 32-bit program; when a debugger should follow one, read 4-byte words |

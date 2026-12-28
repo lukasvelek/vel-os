@@ -80,6 +80,7 @@ struct client {
     bool command_bad;   // it got too long
     bool panel;         // the panel: no bar, at (0, 0), on top of everything (and the dock)
     bool dock;          // M37c: the dock: like the panel, centred at the bottom
+    bool desktop;       // the desktop: like the panel, but as big as the screen and under the windows
     bool confined;      // M54c: an app without the permission for the user's files (WM_REQ_CONFINE)
     char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
     bool minimized;
@@ -108,6 +109,10 @@ static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to fro
 static int panel_idx = -1;
 static int dock_idx = -1;                // M37c: the dock, a second surface of the panel's program
 static int ime_idx = -1;                 // M39b: the input method's window
+static int desk_idx = -1;                // the desktop (WM_REQ_DESKTOP)
+static bool desk_keys;                   // it was clicked: it has the keys though windows are open
+static pid_t desk_pid;                   // its process, to start another after a crash
+static bool redesk;
 static bool ime_on, ime_shown;           // it gets the keys; its candidates show
 static int top(void);
 static bool ime_visible(void);
@@ -335,6 +340,17 @@ static int top_edge(void)
 static bool dock_shown(void)
 {
     return dock_idx >= 0 && clients[dock_idx].w > 0 && !locked && (!dock_autohide || dock_up || clients[dock_idx].anim == DOCK_OUT);
+}
+
+static bool desk_shown(void)
+{
+    return desk_idx >= 0 && clients[desk_idx].w > 0;
+}
+
+// who has the keys when the screen is not locked: the top window, or the desktop
+static int top_unlocked(void)
+{
+    return desk_shown() && (desk_keys || norder == 0) ? desk_idx : norder > 0 ? order[norder - 1] : -1;
 }
 
 // where windows end: above the dock (the whole screen when it hides itself)
@@ -753,19 +769,22 @@ static void compose(void)
             && (hi <= c->y + (int)c->h - r || (xlo >= c->x + r && xhi <= c->x + (int)c->w - r)))
             break;
     }
-    if (first >= 0 && !locked)
+    struct client *desk = desk_shown() && !locked ? &clients[desk_idx] : NULL;
+    if ((first >= 0 && !locked) || (desk && xhi <= (int)desk->w && hi <= (int)desk->h))
         ;
     else if (wall_px && !locked)
         for (int y = lo; y < hi; y++)
             memcpy(&back[y * screen.width + xlo], &wall_px[y * screen.width + xlo], (size_t)(xhi - xlo) * 4);
     else
         fill(xlo, lo, xhi, hi, locked ? 0x000000 : wallpaper);
+    if (desk && first < 0)
+        draw_picture(desk, 0, false);
     for (int i = first < 0 ? 0 : first; !locked && i < norder; i++)
     {
         struct client *c = &clients[order[i]];
         int e = 1 + shadow_reach();
         if (c->x - e < xhi && c->x + (int)c->w + e > xlo && c->y - BAR - e < hi && c->y + (int)c->h + e + anim_fall(c) > lo)
-            draw_moving(c, false, i == norder - 1);
+            draw_moving(c, false, order[i] == top_unlocked());
     }
     for (int i = MAX_CLIENTS; !locked && i < MAX_CLIENTS + GHOSTS; i++)
         if (clients[i].anim)
@@ -885,7 +904,7 @@ static void tell(struct client *c, uint32_t type, int a, int b, int d)
 // tells the panel about window idx: open (or changed), or gone
 static void tell_panel(int idx, bool open)
 {
-    if (panel_idx < 0 || clients[panel_idx].pid == 0 || idx == panel_idx)
+    if (panel_idx < 0 || clients[panel_idx].pid == 0 || idx == panel_idx || idx == desk_idx)
         return;
     if (open)
         send_event(&clients[panel_idx], WM_APP, idx, 0, 0, clients[idx].app);
@@ -915,7 +934,7 @@ static void show_menus(int idx)
 // tells the window that lost the top, and the one that got it (WM_FOCUS)
 static void update_focus(void)
 {
-    int t = norder > 0 ? order[norder - 1] : -1;
+    int t = top_unlocked();
     if (t == focused)
         return;
     int old = focused;
@@ -936,6 +955,13 @@ static void raise_window(int idx)
 {
     if (locked && idx != lock_idx)
         return; // M32c: nothing comes up over the lock screen
+    desk_keys = idx == desk_idx;
+    if (desk_keys) // it gets the keys, but stays under the windows
+    {
+        dirty(0, screen.height);
+        update_focus();
+        return;
+    }
     if (clients[idx].minimized)
         start_anim(&clients[idx], OPENING);
     clients[idx].minimized = false;
@@ -1038,6 +1064,12 @@ static void forget(int idx)
         ime_on = ime_shown = false;
         if (panel_idx >= 0)
             tell(&clients[panel_idx], WM_IME, 0, 0, 0);
+    }
+    else if (idx == desk_idx)
+    {
+        desk_idx = -1;
+        desk_keys = false;
+        load_wall(wall_path); // wm's own again
     }
     else if (idx == panel_idx || idx == dock_idx)
     {
@@ -1509,7 +1541,14 @@ static void present(int idx, const struct wm_request *r)
             ime_place();
         if (first && idx == panel_idx && c->w != screen.width) // the size changed while it started
             send_event(c, WM_RESIZE, (int)screen.width, (int)c->h, 0, NULL);
-        if (first && c->panel && !c->ime)
+        if (first && c->desktop)
+        {
+            if (c->w != screen.width || c->h != screen.height) // the size changed while it started
+                send_event(c, WM_RESIZE, (int)screen.width, (int)screen.height, 0, NULL);
+            load_wall(wall_path); // frees wm's: this window has the wallpaper now
+            update_focus();
+        }
+        else if (first && c->panel && !c->ime)
             for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
                 tell_panel(order[i], true);
         else if (first && !c->popup && !c->ime)
@@ -1692,6 +1731,16 @@ static void read_requests(int idx)
                     dirty(0, screen.height);
                 }
                 break;
+            case WM_REQ_DESKTOP:
+                if (desk_idx < 0 && c->w == 0 && !c->panel && !c->popup && !c->lock)
+                {
+                    desk_idx = idx;
+                    desk_pid = c->pid;
+                    c->panel = c->desktop = true;
+                    c->x = c->y = 0;
+                    c->maximized = WHOLE; // no edges to resize it by
+                }
+                break;
             case WM_REQ_APP:
                 snprintf(c->app, sizeof(c->app), "%s", r.text);
                 if (c->w > 0 && !c->panel && !c->popup)
@@ -1771,7 +1820,7 @@ static int top(void)
 {
     if (locked)
         return lock_idx; // M32c: -1 while it is being restarted: the keys go nowhere
-    return norder > 0 ? order[norder - 1] : -1;
+    return top_unlocked();
 }
 
 // the panel or the dock under the pointer, or -1
@@ -1795,7 +1844,7 @@ static bool in_picture(struct client *c, int x, int y)
     return x >= c->x && x < c->x + (int)c->w && y >= c->y && y < c->y + (int)c->h;
 }
 
-// the topmost window whose frame (bar, borders or picture) holds the pointer, or -1
+// the topmost window whose frame (bar, borders or picture) holds the pointer, else the desktop, or -1
 static int window_at(int x, int y)
 {
     if (locked)
@@ -1806,7 +1855,7 @@ static int window_at(int x, int y)
         if (x >= c->x - BORDER && x < c->x + (int)c->w + BORDER && y >= c->y - BAR - BORDER && y < c->y + (int)c->h + BORDER)
             return order[i];
     }
-    return -1;
+    return desk_shown() ? desk_idx : -1;
 }
 
 // the edges the pointer is at (sizing_mode's bits), 0 for none: 3 px to each side of the outline
@@ -1930,6 +1979,8 @@ static void screen_changed(void) // screen has a new size: everything finds its 
             continue;
         if (c->dock)
             place_dock(c);
+        else if (c->desktop)
+            tell(c, WM_RESIZE, screen.width, screen.height, 0);
         else if (c->panel)
             tell(c, WM_RESIZE, screen.width, c->h, 0);
         else if (c->maximized)
@@ -1950,11 +2001,7 @@ static void screen_changed(void) // screen has a new size: everything finds its 
         }
     }
     if (wall_px) // it is as big as the screen
-    {
-        char path[PATH_MAX];
-        snprintf(path, sizeof(path), "%s", wall_path);
-        load_wall(path);
-    }
+        load_wall(wall_path);
     dirty(0, screen.height);
     move_hw_cursor();
 }
@@ -2245,20 +2292,10 @@ static void load_wall(const char *path)
 {
     free(wall_px);
     wall_px = NULL;
-    snprintf(wall_path, sizeof(wall_path), "%s", path);
-    int w, h;
-    uint32_t *img = path[0] ? picture_read(path, 0, &w, &h) : NULL;
-    if (img && (wall_px = malloc((size_t)screen.width * screen.height * 4)) != NULL)
-    {
-        // shortcut: nearest neighbour; the whole picture is decoded again only when the path changes
-        long sw = screen.width, sh = screen.height;
-        long cw = w * sh > h * sw ? h * sw / sh : w, ch = w * sh > h * sw ? h : w * sh / sw; // the part used
-        long ox = (w - cw) / 2, oy = (h - ch) / 2;
-        for (long y = 0; y < sh; y++)
-            for (long x = 0; x < sw; x++)
-                wall_px[y * sw + x] = img[(oy + y * ch / sh) * w + ox + x * cw / sw] & 0xFFFFFF;
-    }
-    free(img);
+    if (path != wall_path)
+        snprintf(wall_path, sizeof(wall_path), "%s", path);
+    if (path[0] && !desk_shown()) // the desktop's window draws its own
+        wall_px = picture_cover(path, (int)screen.width, (int)screen.height);
     dirty(0, screen.height);
 }
 
@@ -2738,13 +2775,15 @@ static bool handle_input(void)
                 }
                 if (alt && e->code == 15) // Alt+Tab: the window at the bottom comes up, so they take turns
                 {
-                    if (e->value == 1 && norder > 1)
+                    if (e->value == 1 && top() == desk_idx && norder > 0) // from the desktop: back to the window it was
+                        raise_window(order[norder - 1]);
+                    else if (e->value == 1 && norder > 1)
                         raise_window(order[0]);
                     continue;
                 }
                 if (alt && e->code == 62 && !locked) // Alt+F4
                 {
-                    if (e->value == 1 && top() >= 0)
+                    if (e->value == 1 && top() >= 0 && top() != desk_idx)
                         tell(&clients[top()], WM_CLOSE, 0, 0, 0);
                     continue;
                 }
@@ -2878,9 +2917,12 @@ int main(int argc, char **argv)
     for (int i = 0; i < count; i++) // libvui leaves a window's menus to the panel then
         if (strcmp(basename(programs[i][0]), "panel") == 0)
             setenv("WM_PANEL", "1", 1);
+    pid_t pids[MAX_CLIENTS] = { 0 }; // the programs' processes
     for (int i = 0; i < count; i++)
         if (spawn(i, programs[i]) < 0)
             fprintf(stderr, "wm: cannot start %s\n", programs[i][0]);
+        else
+            pids[i] = clients[i].pid;
     run_autostart();
 
     for (;;)
@@ -2892,20 +2934,33 @@ int main(int argc, char **argv)
             if (clients[i].pid != 0)
             {
                 read_requests(i);
-                alive += clients[i].pid != 0 && i != ime_idx; // M39b: the input method alone does not keep wm going
+                alive += clients[i].pid != 0 && i != ime_idx && i != desk_idx; // the input method (M39b) and the desktop alone do not keep wm going
             }
         int status;
         for (pid_t gone; (gone = waitpid(-1, &status, WNOHANG)) > 0;)
             if (gone == reader)
                 reader = 0;
-            else if (gone == panel_pid)
-                repanel = WIFSIGNALED(status) && WTERMSIG(status) != SIGTERM && WTERMSIG(status) != SIGKILL && WTERMSIG(status) != SIGHUP && WTERMSIG(status) != SIGINT;
+            else if (gone == panel_pid || gone == desk_pid)
+                *(gone == panel_pid ? &repanel : &redesk) = WIFSIGNALED(status) && WTERMSIG(status) != SIGTERM && WTERMSIG(status) != SIGKILL && WTERMSIG(status) != SIGHUP && WTERMSIG(status) != SIGINT;
         static long long panel_started_ms;
         if (repanel && panel_idx < 0 && !quit_deadline && now_ms() - panel_started_ms >= 5000) // it crashed: another
         {
             repanel = false;
             panel_started_ms = now_ms();
             spawn_line(panel_app);
+        }
+        static long long desk_started_ms;
+        if (redesk && desk_idx < 0 && !quit_deadline && now_ms() - desk_started_ms >= 5000) // the desktop crashed: another
+        {
+            redesk = false;
+            desk_started_ms = now_ms();
+            int prog = 0, slot = 0;
+            while (prog < count && pids[prog] != desk_pid)
+                prog++;
+            while (slot < MAX_CLIENTS && clients[slot].pid != 0)
+                slot++;
+            if (prog < count && slot < MAX_CLIENTS && spawn(slot, programs[prog]) == 0) // as it was started, with its arguments
+                pids[prog] = clients[slot].pid;
         }
         if (reader_ready) // the window with the keys introduces itself
         {
@@ -2970,7 +3025,7 @@ int main(int argc, char **argv)
             wait = idle_left > 0 ? (int)idle_left : 1;
         if (note[0] && (wait < 0 || wait > note_until - now_ms()))
             wait = note_until - now_ms() > 0 ? (int)(note_until - now_ms()) : 1;
-        if ((relock || repanel) && (wait < 0 || wait > 200))
+        if ((relock || repanel || redesk) && (wait < 0 || wait > 200))
             wait = 200;
         if (step >= 0 && (wait < 0 || wait > step))
             wait = step;

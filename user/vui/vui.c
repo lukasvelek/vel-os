@@ -218,6 +218,7 @@ struct vui_window {
     size_t size;
     int w, h, req_w, req_h;
     int screen_w;               // vui_window_screen_width, or 0
+    int desk_h;                 // the desktop's (vui_window_desktop) height on the screen, or 0
     char title[32];
     char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
@@ -1062,8 +1063,43 @@ static void box_layout(vui_widget *w)
     }
 }
 
+// ---- the desktop's wallpaper: `wallpaper-image` in the settings, else `wallpaper`, else the theme's colour ----
+static uint32_t *wall;      // in physical pixels, as big as the window, or NULL
+static int wall_w, wall_h;  // the size it was read for; 0: it is to be read
+static char wall_path[128];
+static int wall_colour;     // -1: the theme's
+
+static void wall_settings(void)
+{
+    char path[sizeof(wall_path)], hex[16];
+    unsigned colour;
+    vel_setting("wallpaper-image", path, sizeof(path), "");
+    if (strcmp(path, wall_path) != 0)
+        strcpy(wall_path, path), wall_w = 0;
+    vel_setting("wallpaper", hex, sizeof(hex), "");
+    wall_colour = sscanf(hex, "%x", &colour) == 1 ? (int)(colour & 0xFFFFFF) : -1;
+}
+
+static void wall_draw(vui_window *win)
+{
+    int w = PW(win), h = P(win, win->h);
+    if (w != wall_w || h != wall_h)
+    {
+        free(wall);
+        wall = wall_path[0] ? picture_cover(wall_path, w, h) : NULL;
+        wall_w = w, wall_h = h;
+    }
+    if (wall == NULL)
+        vui_fill(win, 0, 0, win->w, win->h, wall_colour >= 0 ? (uint32_t)wall_colour : palette->desktop);
+    int x0 = P(win, win->cx0), x1 = P(win, imin(win->cx1, win->w));
+    for (int y = P(win, win->cy0); wall && x0 < x1 && y < P(win, imin(win->cy1, win->h)); y++)
+        memcpy(&win->px[y * w + x0], &wall[y * w + x0], (size_t)(x1 - x0) * 4);
+}
+
 static void box_draw(vui_widget *w)
 {
+    if (w->win->desk_h && w == w->win->root)
+        return wall_draw(w->win);
     int c = ((struct box *)w)->colour;
     vui_fill(w->win, w->x, w->y, w->w, w->h, c ? colour_at(c - 1) : vui_theme.bg);
 }
@@ -2722,6 +2758,17 @@ void vui_window_dock(vui_window *win, bool autohide)
     wm_window_send(&win->wm, WM_REQ_DOCK, autohide, NULL);
 }
 
+void vui_window_desktop(vui_window *win)
+{
+    const char *size = getenv("WM_SCREEN"); // "WIDTHxHEIGHT", from wm; it says so if the screen has another size by now
+    win->screen_w = 1024, win->desk_h = 768;
+    if (size)
+        sscanf(size, "%dx%d", &win->screen_w, &win->desk_h);
+    wall_settings();
+    vui_window_fit(win);
+    wm_window_send(&win->wm, WM_REQ_DESKTOP, 0, NULL);
+}
+
 void vui_window_fit(vui_window *win)
 {
     win->sized = false; // measured again: the window takes its content's size
@@ -2851,6 +2898,11 @@ int vui_update(vui_window *win)
                 win->w += P(win, win->w + 1) <= win->screen_w; // rounded, but never past the edge
             }
             win->h = imax(win->req_h ? win->req_h : win->root->ph, 1);
+            if (win->desk_h)
+            {
+                win->h = win->desk_h * 4 / win->scale;
+                win->h += P(win, win->h + 1) <= win->desk_h;
+            }
             if ((size_t)PW(win) * P(win, win->h) * 4 > win->size) // the buffer is the screen: a window can't be bigger
                 win->h = (int)(win->size / ((size_t)PW(win) * 4)) * 4 / win->scale;
             win->cx1 = win->w;
@@ -3294,7 +3346,12 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->on_event(win, e, win->event_ctx);
         break;
     case WM_RESIZE:
-        if (e->a > 0 && e->b > 0 && (size_t)(e->a * s / 4) * (e->b * s / 4) * 4 <= win->size && (e->a != win->w || e->b != win->h))
+        if (win->desk_h) // the screen's new size
+        {
+            win->screen_w = wm_e->a, win->desk_h = wm_e->b;
+            vui_window_fit(win);
+        }
+        else if (e->a > 0 && e->b > 0 && (size_t)(e->a * s / 4) * (e->b * s / 4) * 4 <= win->size && (e->a != win->w || e->b != win->h))
         {
             win->w = e->a;
             win->h = e->b;
@@ -3332,13 +3389,15 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         break;
     case WM_RELOAD:
         theme_tick(NULL, NULL);
+        if (win->desk_h)
+            wall_settings(), vui_invalidate(win->root); // the wallpaper may be another
         if (win->on_event) // the panel reads its own settings too
             win->on_event(win, e, win->event_ctx);
         break;
     case WM_CLOSE:
         if (win->on_close)
             win->on_close(win, win->close_ctx);
-        else
+        else if (!win->desk_h) // Ctrl+W and Ctrl+Q leave the desktop
             win->quit = true;
         break;
     default:

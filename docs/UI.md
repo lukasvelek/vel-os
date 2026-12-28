@@ -230,6 +230,7 @@ Every window has a 30px title bar with three round controls on the left and a ce
 - **Maximize** fills the work area exactly (between panel and dock). Clicking again restores the previous size and place. Dragging a maximized window's title bar restores it under the pointer.
 - **Halves:** a window dropped at the left or right edge of the screen fills that half of the work area, at the top all of it; an outline shows where it would go. Super+Left, Right and Up do the same, Super+Down goes back, then minimizes. Super alone opens the vel menu when it is let go.
 - **Resize** from any edge or corner. The grab area is 6px wide, half outside and half inside the outline. Minimum window size: 200 × 120. The pointer changes to a resize arrow over the grab area.
+- **The desktop** is a window under all the others: a click on it gives it the keys but raises nothing, and Alt+Tab goes back to the window that had them. It can't be closed, moved or minimized. It has the keys too when no window is open.
 - **Keyboard:** Alt+Tab cycles windows, Alt+F4 or Ctrl+W asks the focused window to close, Ctrl+Q quits the focused app.
 
 ## Top panel and vel menu
@@ -243,7 +244,7 @@ The panel is a solid 26px strip across the top. The left side holds the vel menu
 | Background | `CHROME`, 1px `OUTLINE` line at the bottom |
 | Padding | 12px left and right. 16px between items |
 | vel menu | The word "vel", UI strong, `TEXT_STRONG` |
-| App name | Name of the focused window's app, UI strong, `TEXT_STRONG`. "Desktop" when nothing has focus |
+| App name | Name of the focused window's app, UI strong, `TEXT_STRONG`. "Desktop" when the desktop or nothing has focus |
 | App menus | File, Edit, View, Window and the app's own menus, UI 12px, `TEXT_SECONDARY` |
 | Status icons | Sound and network, 15px icons, `TEXT_SECONDARY`, 16px apart. More later (battery in M29) |
 | Date | "Sat 5 Dec", `TEXT_SECONDARY`. Hidden when "Show date in panel" is off |
