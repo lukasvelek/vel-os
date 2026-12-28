@@ -4465,6 +4465,9 @@ static void test_services(void)
     check(read_file(path, out, sizeof(out)) > 0 && strstr(out, "Name:\ttest\n") != NULL && strstr(out, pidline) != NULL
           && read_file("/proc/self/status", out, sizeof(out)) > 0 && strstr(out, pidline) != NULL,
           "/proc/<pid>/status and /proc/self");
+    char was[PATH_MAX], cwd[16] = "";
+    check(getcwd(was, sizeof(was)) != NULL && chdir("/usr/share") == 0 && readlink("/proc/self/cwd", cwd, sizeof(cwd)) == 10 && strcmp(cwd, "/usr/share") == 0
+          && access("/proc/self/cwd/associations", R_OK) == 0 && chdir(was) == 0, "/proc/self/cwd leads to the working directory");
     { // a thread that sleeps, and this one, which runs
         pthread_t sleeper;
         volatile int tid = 0;
@@ -4665,10 +4668,24 @@ static void test_ports(void)
     // git, run by dash: a repository with one commit
     remove_tree("/tmp/repo"); // left by an interrupted run
     char *git[] = { "/bin/dash", "-c", "mkdir /tmp/repo && cd /tmp/repo && git init -q && echo hi > f && git add f"
-                    " && git -c user.name=t -c user.email=t@velos -c maintenance.auto=false -c gc.auto=0 commit -q -m first && git log --format=%s", NULL };
+                    " && git -c user.name=t -c user.email=t@velos -c maintenance.auto=false -c gc.auto=0 commit -q -m first && git log --format=%s"
+                    " && git clone -q /tmp/repo /tmp/repo/copy && cat copy/f", NULL };
     status = run_capture(git, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "first\n") == 0, "git: init, add, commit, log");
+    check(exited_with(status, 0) && strcmp(out, "first\nhi\n") == 0, "git: init, add, commit, log, a clone on this machine");
     remove_tree("/tmp/repo");
+
+    // git over https (tools/https-test.py), with a certificate from the test CA
+    remove_tree("/tmp/cloned");
+    char *clone[] = { "/usr/bin/git", "clone", "-q", "https://10.0.2.100/git/repo.git", "/tmp/cloned", NULL };
+    status = run_capture(clone, out, sizeof(out));
+    check(!exited_with(status, 0) && access("/tmp/cloned/file", F_OK) != 0, "git clone over https refuses a certificate no trusted root signed");
+    setenv("GIT_SSL_CAINFO", "/etc/ssl/test-ca.pem", 1);
+    status = run_capture(clone, out, sizeof(out));
+    char *cloned[] = { "/bin/dash", "-c", "cd /tmp/cloned && cat file && git log --format=%s && git fetch -q && echo fetched", NULL };
+    check(exited_with(status, 0) && exited_with(run_capture(cloned, out, sizeof(out)), 0) && strcmp(out, "over TLS\nfirst\nfetched\n") == 0,
+          "git clone and fetch over https");
+    unsetenv("GIT_SSL_CAINFO");
+    remove_tree("/tmp/cloned");
 
     // clang and ld.lld, as the kernel build uses them: freestanding, with clang's own headers
     char *cc[] = { "/bin/dash", "-c", "cd /tmp && clang --target=x86_64-unknown-none -ffreestanding -O2 -c cc.c"

@@ -36,11 +36,11 @@ mkdir -p "$out"
 (cd "$root" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "$out/list"
 sed 's|^|/|' "$out/list" > "$out/files"
 
-# owned by root, modes as in the image (the Makefile's set_perms): programs and libraries 0755,
+# owned by root, modes as in the image (the Makefile's set_perms): programs, libraries, app bundles and Linux trees 0755,
 # other files 0644; of the directories only empty ones (vpkg makes the others)
 (cd "$root" && find . -mindepth 1 -type d -empty) | sed 's|^\./||' | LC_ALL=C sort > "$out/dirs"
-grep -E '^(bin|lib|usr/bin|usr/sbin|usr/libexec)/' "$out/list" > "$out/exec" || true
-grep -vE '^(bin|lib|usr/bin|usr/sbin|usr/libexec)/' "$out/list" > "$out/data" || true
+grep -E '^(bin|lib|usr/bin|usr/sbin|usr/libexec|Applications|compat)/' "$out/list" > "$out/exec" || true
+grep -vE '^(bin|lib|usr/bin|usr/sbin|usr/libexec|Applications|compat)/' "$out/list" > "$out/data" || true
 opts="--format=ustar --hard-dereference --owner=0 --group=0 --numeric-owner --mtime=@0"
 tar -cf "$out/pkg.tar" $opts --mode=0644 -C "$out" .PKGINFO
 tar -rf "$out/pkg.tar" $opts --mode=0755 -C "$root" -T "$out/exec"

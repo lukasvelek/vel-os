@@ -20,7 +20,7 @@
 
 #define TEXT_MAX (16 * 1024) // the socket list with all 128 of them
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, STAT, PID_DIR, PID_STATUS, PID_STAT, PID_TASK, PID_EXE, PID_MAPS, PID_MEM, PID_AUXV };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, STAT, PID_DIR, PID_STATUS, PID_STAT, PID_TASK, PID_EXE, PID_CWD, PID_MAPS, PID_MEM, PID_AUXV };
 
 struct proc_node {
     struct vnode vn;
@@ -50,7 +50,7 @@ static struct vnode *pid_node(enum kind kind, int64_t pid, uint32_t uid)
 {
     struct proc_node *n = kmalloc(sizeof(*n));
     node_init(n, kind, pid, 1000 + (uint64_t)pid * 16 + (kind - PID_DIR));
-    if (kind == PID_EXE)
+    if (kind == PID_EXE || kind == PID_CWD)
     {
         n->vn.type = VFS_LINK;
         n->vn.mode = 0777;
@@ -139,7 +139,7 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
         if (name_is(name, len, "task"))
             return pid_node(PID_TASK, d->pid, 0);
         enum kind kind = name_is(name, len, "maps") ? PID_MAPS : name_is(name, len, "mem") ? PID_MEM : name_is(name, len, "auxv") ? PID_AUXV
-                       : name_is(name, len, "exe") ? PID_EXE : ROOT;
+                       : name_is(name, len, "exe") ? PID_EXE : name_is(name, len, "cwd") ? PID_CWD : ROOT;
         return kind != ROOT && find(d->pid, &info) ? pid_node(kind, d->pid, info.uid) : NULL;
     }
     if (d->kind == PID_TASK)
@@ -174,9 +174,9 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
         name = index == 0 ? "resolv.conf" : index == 1 ? "status" : index == 2 ? "config" : index == 3 ? "firewall" : index == 4 ? "sockets" : NULL;
     else if (d->kind == PID_DIR)
     {
-        static const char *const files[] = { "status", "maps", "mem", "auxv", "exe", "task", "stat" };
-        name = index < 7 ? files[index] : NULL;
-        type = index == 5 ? VFS_DIR : index == 4 ? VFS_LINK : VFS_FILE;
+        static const char *const files[] = { "status", "maps", "mem", "auxv", "exe", "task", "stat", "cwd" };
+        name = index < 8 ? files[index] : NULL;
+        type = index == 5 ? VFS_DIR : index == 4 || index == 7 ? VFS_LINK : VFS_FILE;
     }
     else if (d->kind == PID_TASK)
     {
@@ -311,7 +311,8 @@ static int64_t maps_read(int64_t pid, uint64_t offset, void *buf, uint64_t len)
 
 static int64_t proc_readlink(struct vnode *v, char *buf, uint64_t size)
 {
-    return node_of(v)->kind == PID_EXE ? process_exe(node_of(v)->pid, buf, size) : -EINVAL;
+    struct proc_node *n = node_of(v);
+    return n->kind == PID_EXE ? process_exe(n->pid, buf, size) : n->kind == PID_CWD ? process_cwd(n->pid, buf, size) : -EINVAL;
 }
 
 static int64_t auxv_read(int64_t pid, uint64_t offset, void *buf, uint64_t len)

@@ -1766,9 +1766,12 @@ static void begin_handler(struct interrupt_frame *f, struct sys_sigaction *a, in
 static void restart_call(struct interrupt_frame *f, const struct sys_sigaction *a)
 {
     int64_t restart = me()->restart_nr;
-    if (restart >= 0 && (a->flags & SA_RESTART))
+    if (me()->restart_always)
+        frame_restart(f, (uint64_t)me()->trace_nr);
+    else if (restart >= 0 && (a->flags & SA_RESTART))
         frame_restart(f, (uint64_t)restart);
     me()->restart_nr = me()->trace_nr = -1; // only the first handler restarts it
+    me()->restart_always = false;
 }
 
 // ---- a 32-bit program's signal frames (M50b), as Linux lays them out ----
@@ -2003,6 +2006,7 @@ static void trace_restart(struct interrupt_frame *f)
         return;
     frame_restart(f, (uint64_t)u->trace_nr);
     u->trace_nr = u->restart_nr = -1;
+    u->restart_always = false;
 }
 
 void process_trace_syscall(struct interrupt_frame *f)
@@ -2239,6 +2243,19 @@ int64_t process_exe(int64_t pid, char *buf, uint64_t size)
     memcpy(buf, p->mem.exe, n);
     __atomic_fetch_sub(&p->visitors, 1, __ATOMIC_ACQ_REL);
     return n > 0 ? (int64_t)n : -ENOENT;
+}
+
+int64_t process_cwd(int64_t pid, char *buf, uint64_t size)
+{
+    int64_t err;
+    struct process *p = visit(pid, &err);
+    if (p == NULL)
+        return err;
+    uint64_t n = strlen(p->cwd);
+    n = n < size ? n : size;
+    memcpy(buf, p->cwd, n);
+    __atomic_fetch_sub(&p->visitors, 1, __ATOMIC_ACQ_REL);
+    return (int64_t)n;
 }
 
 int64_t process_thread_owner(int64_t tid, bool *asleep)

@@ -307,6 +307,66 @@ static int64_t linux_select(uint64_t n, const uint64_t user[3], int64_t timeout_
     return r;
 }
 
+// *addr = new if it is *old; *old is what was there
+static int64_t user_compare_swap(uint64_t addr, uint32_t *old, uint32_t new)
+{
+    if (addr % 4 != 0)
+        return -EINVAL;
+    if (!user_writable(addr, 4)) // brings the page in, a copy of its own after a fork
+        return -EFAULT;
+    struct uspace *mem = &thread_current_process()->mem;
+    mutex_lock(&mem->lock); // keeps the page where it is
+    uint64_t e = vmm_user_entry(addr);
+    bool ok = (e & PTE_PRESENT) && (e & PTE_USER) && (e & PTE_WRITE);
+    if (ok)
+        __atomic_compare_exchange_n((uint32_t *)PHYS_TO_VIRT((e & PTE_ADDR) + addr % PAGE_SIZE), old, new, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    mutex_unlock(&mem->lock);
+    return ok ? 0 : -EFAULT;
+}
+
+#define FUTEX_WAITERS  0x80000000u
+#define FUTEX_TID_MASK 0x3FFFFFFFu
+
+// FUTEX_LOCK_PI until deadline (CLOCK_REALTIME, INT64_MAX: for ever) and FUTEX_UNLOCK_PI: the word is the owner's thread id,
+// with FUTEX_WAITERS if the owner must call us to unlock it. Swift's locks are these.
+// shortcut: the owner doesn't inherit a waiter's priority; when a program's real-time threads miss their time for it
+static int64_t linux_futex_pi(struct interrupt_frame *f, uint64_t addr, bool lock, int64_t deadline)
+{
+    uint32_t self = (uint32_t)NATIVE(SYS_GETTID), waiters = 0, word = 0;
+    for (;;)
+    {
+        uint32_t seen = word;
+        // only a free word is taken, only one's own is given back
+        bool ours = (seen & FUTEX_TID_MASK) == (lock ? 0 : self);
+        int64_t r = user_compare_swap(addr, &word, !ours ? seen : lock ? self | waiters : 0);
+        if (r < 0)
+            return r;
+        if (word != seen)
+            continue; // again with what is there
+        if (!lock)
+            return ours ? NATIVE(SYS_FUTEX, addr, SYS_FUTEX_WAKE, 1) : -EPERM;
+        if (ours)
+            return 0;
+        if ((word & FUTEX_TID_MASK) == self)
+            return -EDEADLK;
+        if (!(word & FUTEX_WAITERS))
+        {
+            if ((r = user_compare_swap(addr, &word, seen | FUTEX_WAITERS)) < 0)
+                return r;
+            if (word != seen)
+                continue;
+            word |= FUTEX_WAITERS;
+        }
+        waiters = FUTEX_WAITERS; // a wake wakes everyone: who takes it next can't know whether others sleep again
+        int64_t left = deadline == INT64_MAX ? INT64_MAX : deadline - (int64_t)rtc_realtime_ns();
+        r = left <= 0 ? -ETIMEDOUT : NATIVE(SYS_FUTEX, addr, SYS_FUTEX_WAIT, word, left == INT64_MAX ? UINT64_MAX : (uint64_t)left);
+        if (r == -EINTR) // its callers take any return for the lock
+            thread_user(thread_current())->restart_always = true;
+        if (r < 0 && r != -EAGAIN)
+            return r;
+    }
+}
+
 static int64_t linux_futex(struct interrupt_frame *f, uint64_t addr, uint32_t op, uint32_t val, uint64_t a4, uint32_t val3)
 {
     uint64_t timeout = UINT64_MAX;
@@ -336,6 +396,12 @@ static int64_t linux_futex(struct interrupt_frame *f, uint64_t addr, uint32_t op
         // fall through: everyone wakes instead of moving to the other word, and looks again
         case 1: case 3: case 10: // FUTEX_WAKE, FUTEX_REQUEUE, FUTEX_WAKE_BITSET
             return NATIVE(SYS_FUTEX, addr, SYS_FUTEX_WAKE, val); // 0: how many woke isn't known
+        case 6: case 7: // FUTEX_LOCK_PI, FUTEX_UNLOCK_PI
+        {
+            bool lock = (op & 0x7F) == 6;
+            int64_t t = lock && a4 != 0 ? read_time(a4, 1) : INT64_MAX;
+            return t < 0 ? t : linux_futex_pi(f, addr, lock, t);
+        }
         default:
             return -ENOSYS;
     }

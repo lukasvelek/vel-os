@@ -240,16 +240,17 @@ $(B)/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c t
 # Ports are PIE programs linked against libc.so.
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
-# built only when asked for (make test-rust, test-swift, test-gpu; make repo RUST=1 MESA=1): they take long, or are too big for the image
-EXTRA_PORTS := rust swift mesa
-REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa)
+# built only when asked for (make test-rust, test-swift, test-swift-dev, test-gpu; make repo RUST=1 MESA=1 SWIFT_DEV=1): they take long, or are too big for the image
+EXTRA_PORTS := rust swift mesa swift-calculator swift-dev
+SWIFT_PORTS := $(if $(SWIFT_APPS),swift-calculator)# make SWIFT_APPS=1: in the image and the repository after all
+REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa) $(if $(SWIFT_DEV),swift-dev)
 $(if $(wildcard ports/*/recipe),,$(error ports/ is empty: git submodule update --init))
 # PREBUILT=release: the packages that the ports' own CI built from the very commit of ports/ that is here
 ifeq ($(PREBUILT),release)
 override PREBUILT := $(shell git -C ports remote get-url origin | sed 's|^git@github.com:|https://github.com/|; s|\.git$$||')/releases/download/build-$(shell git -C ports rev-parse HEAD)
 export PREBUILT_KEY := $(shell cat ports/key.pub)
 endif
-PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(EXTRA_PORTS),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
+PORTS := $(or $(PORTS_$(ARCH)),$(filter-out $(filter-out $(SWIFT_PORTS),$(EXTRA_PORTS)),$(patsubst ports/%/recipe,%,$(wildcard ports/*/recipe))))
 export SOURCE_DATE_EPOCH ?= 1700000000# M57b: what clang's __DATE__ and build systems take for now, so that building twice gives the same bytes
 PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 
@@ -260,7 +261,7 @@ PORT_STAMPS := $(PORTS:%=$(B)/ports/%/installed)
 # PKG_CONFIG_LIBDIR: configure scripts must not find the build machine's own libraries (Ubuntu's liblzma, for one).
 # PORT_PATH: nor WSL's Windows folders, each of which cmake searches for everything (Qt's configure: 11 s without, over 10 min with).
 PORT_PATH := $(shell printf %s "$$PATH" | tr : '\n' | grep -v '^/mnt/[a-z]/' | paste -sd:)
-$(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
+$(sort $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed)): $(B)/ports/%/installed: $$(wildcard ports/$$*/* ports/$$*/*/*) tools/port.sh tools/velos-cc | $(MLIBC)
 	PORT_CC='$(CC) $(PORT_CFLAGS)' PORT_LD='$(LD) $(PORT_LDFLAGS)' PORT_CRT=$(SYSROOT)/lib/crt1.o \
 		PORT_LIBS='-lc $(BUILTINS)' VELOS_SYSROOT=$(abspath $(SYSROOT)) PKG_CONFIG_LIBDIR=/nonexistent PATH='$(PORT_PATH)' $(PORT_ENV) \
 		$(if $(CLUSTER),sh tools/cluster-port.sh $* $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),$(if $(PREBUILT),PREBUILT='$(PREBUILT)' PREBUILT_KEY='$(PREBUILT_KEY)' VELOS_ARCH=$(ARCH) sh tools/prebuilt.sh $* $(B)/ports/$*/root $(patsubst $(B)/ports/%/installed,%,$(filter $(B)/ports/%/installed,$^)),sh tools/port.sh $* $(B)/ports/$*/root))
@@ -268,8 +269,10 @@ $(PORT_STAMPS) $(EXTRA_PORTS:%=$(B)/ports/%/installed): $(B)/ports/%/installed: 
 
 $(B)/ports/rust/installed: $(B)/ports/llvm/installed $(B)/ports/openssl/installed # libc++; cargo's https
 $(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed $(B)/ports/mandoc/installed $(B)/ports/harfbuzz/installed $(B)/ports/fribidi/installed # libc++; URLSession; its fts; VelUI
+$(B)/ports/swift-calculator/installed: $(B)/ports/swift/installed $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(shell find user/swift -type f) tools/velapp LICENSE
+$(B)/ports/swift-dev/installed: $(B)/ports/swift/installed $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(shell find user/swift/VelUI -type f)
 $(B)/ports/mesa/installed: $(SYSROOT)/include/velos/gpu.h $(SYSROOT)/include/velos/egl_window.h $(foreach p,llvm zlib expat sdl2,$(B)/ports/$(p)/installed) # M40a
-$(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
+$(B)/ports/git/installed: $(B)/ports/zlib/installed $(B)/ports/curl/installed $(B)/ports/mbedtls/installed # linked in; https
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed
 $(B)/ports/vim/installed: $(B)/ports/ncurses/installed
@@ -322,7 +325,7 @@ OS_VERSION ?= $(shell git rev-list --count HEAD 2> /dev/null || echo 0)
 OS_RELEASE ?= $(shell git describe --tags --match "v*" --always 2> /dev/null || echo unknown)
 PACKAGES := $(PORTS:%=$(B)/ports/%/pkg/.PKGINFO)
 
-$(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
+$(sort $(PACKAGES) $(EXTRA_PORTS:%=$(B)/ports/%/pkg/.PKGINFO)): $(B)/ports/%/pkg/.PKGINFO: $(B)/ports/%/installed tools/pack.sh tools/port-id.sh tools/licences.sh
 	VELOS_ARCH=$(ARCH) sh tools/pack.sh ports/$*/recipe $(B)/ports/$*/root $(B)/ports/$*/pkg
 
 $(VPKG_KEY) $(VPKG_ROOT_KEY) $(VUPDATE_SIGN_KEY):
@@ -365,6 +368,7 @@ $(LIMINE)/limine:
 # points) and, in the gap before the ESP, the BIOS boot partition for Limine's BIOS stage 2.
 # $(1): the limine.conf to boot with.
 ESP_MB := 64
+# make run ROOT_MB=4096: room for a big package (swift-dev). An image that is there already keeps its size: delete build/vel-os.img first
 EFI_NAME := $(if $(filter x86_64,$(ARCH)),BOOTX64.EFI,BOOTAA64.EFI)
 ROOT_MB := 1536
 IMG_DEPS := $(B)/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(BUNDLES) $(PORT_STAMPS) $(PACKAGES) $(B)/vpkg.pub $(B)/vpkg.root $(B)/vpkg-keys/keys $(SHARED_LIBS) \
@@ -473,9 +477,10 @@ $(B)/%.img:
 # (NAT, DHCP, DNS at 10.0.2.3), where 10.0.2.100:80 runs tools/http-test.sh for make test, and
 # 10.0.2.101:631 is an IPP printer (M43: tools/ipp-printer.py, its jobs in build/printer).
 # make run GL=1: the screen with 3D for programs (M40a), on the build host's OpenGL.
-# SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR.
+# SMEP and SMAP aren't in QEMU's default cpu; make test fails without them. RDRAND seeds ASLR. The Swift
+# compiler (the package swift-dev) needs SSSE3.
 comma := ,
-QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand,+svm,+npt
+QEMU_CPU := -cpu qemu64,+smep,+smap,+rdrand,+svm,+npt,+ssse3
 
 QEMU_DEVICES = -device edu -vga none -device virtio-vga$(if $(GL),-gl -display sdl$(comma)gl=on) \
 	-netdev 'user,id=slirp,guestfwd=tcp:10.0.2.100:80-cmd:sh tools/http-test.sh,guestfwd=tcp:10.0.2.100:443-cmd:python3 tools/https-test.py,guestfwd=tcp:10.0.2.101:631-cmd:python3 tools/ipp-printer.py $(B)/printer$(SLIRP_FWD)' \
@@ -612,7 +617,7 @@ test-headless: $(B)/vel-os.img
 test-mirror: $(B)/vel-os.img
 	@sh tools/mirror-test.sh $(B)/vel-os.img $(OVMF)
 
-.PHONY: test-vnc test-seat test-rdp test-rust test-swift test-gpu
+.PHONY: test-vnc test-seat test-rdp test-rust test-swift test-swift-dev test-gpu
 test-gpu: $(B)/vel-os.img $(B)/ports/mesa/installed tools/gpu-test.c # M40a: OpenGL on the host's GPU and on llvmpipe
 	$(CC) $(PORT_CFLAGS) -c tools/gpu-test.c -o $(B)/gpu-test.o
 	$(LD) $(PORT_LDFLAGS) $(SYSROOT)/lib/crt1.o $(B)/gpu-test.o -lc $(BUILTINS) -o $(B)/gpu-test
@@ -620,8 +625,10 @@ test-gpu: $(B)/vel-os.img $(B)/ports/mesa/installed tools/gpu-test.c # M40a: Ope
 
 test-rust: $(B)/vel-os.img $(B)/ports/rust/installed # M35b: rustc and cargo at work on VEL OS
 	sh tools/rust-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/rust/root
-test-swift: $(B)/vel-os.img $(B)/ports/swift/installed # M49a: a Swift package built here, run on VEL OS
-	sh tools/swift-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift/build
+test-swift: $(B)/vel-os.img $(B)/ports/swift/installed $(B)/ports/swift-calculator/pkg/.PKGINFO # M49a: a Swift package built here, run on VEL OS
+	sh tools/swift-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift/build $(B)/ports/swift-calculator/pkg
+test-swift-dev: $(B)/vel-os.img $(B)/ports/swift-dev/pkg/.PKGINFO $(VPKG_KEY) # M49b: the Swift compiler on VEL OS itself
+	sh tools/swift-dev-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift-dev/pkg $(VPKG_KEY)
 
 test-rdp: $(B)/vel-os.img
 	sh tools/rdp-test.sh $(B)/vel-os.img $(OVMF)

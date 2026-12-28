@@ -194,6 +194,56 @@ static void *adder(void *arg)
     return (void *)mine;
 }
 
+// locks whose word is the owner's thread id (FUTEX_LOCK_PI), which Swift's libdispatch waits on
+static pthread_mutex_t pi;
+static uint32_t word;
+static long futex_pi(int op, const struct timespec *until) { return syscall(SYS_futex, &word, op, 0, until, NULL, 0); }
+static volatile sig_atomic_t pi_signals;
+static void pi_signal(int sig) { (void)sig, pi_signals++; }
+static void *pi_adder(void *arg)
+{
+    for (int i = 0; i < 10000; i++)
+    {
+        pthread_mutex_lock(&pi);
+        sum += (long)arg;
+        pthread_mutex_unlock(&pi);
+    }
+    return NULL;
+}
+static void *pi_other(void *arg)
+{
+    (void)arg;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    CHECK(futex_pi(7, NULL) == -1 && errno == EPERM); // not its own
+    CHECK(futex_pi(6, &until) == -1 && errno == ETIMEDOUT);
+    CHECK(futex_pi(6, NULL) == 0 && (word & 0x3FFFFFFF) == (uint32_t)syscall(SYS_gettid)); // after main's unlock
+    CHECK(futex_pi(7, NULL) == 0);
+    return NULL;
+}
+static void check_pi(void)
+{
+    pthread_t t[8];
+    pthread_mutexattr_t attr;
+    CHECK(pthread_mutexattr_init(&attr) == 0 && pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) == 0 && pthread_mutex_init(&pi, &attr) == 0);
+    sum = 0;
+    for (long i = 0; i < 8; i++)
+        CHECK(pthread_create(&t[i], NULL, pi_adder, (void *)(i + 1)) == 0);
+    for (int i = 0; i < 8; i++)
+        pthread_join(t[i], NULL);
+    CHECK(sum == 360000);
+
+    CHECK(futex_pi(6, NULL) == 0 && word == (uint32_t)syscall(SYS_gettid));
+    CHECK(futex_pi(6, NULL) == -1 && errno == EDEADLK);
+    CHECK(pthread_create(&t[0], NULL, pi_other, NULL) == 0);
+    usleep(100000);
+    struct sigaction plain = { .sa_handler = pi_signal }; // without SA_RESTART, yet it goes on waiting
+    CHECK(sigaction(SIGUSR2, &plain, NULL) == 0 && pthread_kill(t[0], SIGUSR2) == 0);
+    usleep(100000);
+    CHECK(pi_signals == 1 && futex_pi(7, NULL) == 0 && pthread_join(t[0], NULL) == 0 && word == 0);
+    CHECK(futex_pi(7, NULL) == -1 && errno == EPERM);
+}
+
 static int cleaned;
 static void clean(void *arg) { cleaned = *(int *)arg; }
 static void *sleeper(void *arg)
@@ -319,6 +369,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < 8; i++)
         pthread_join(t[i], &r), total += (long)r;
     CHECK(sum == 360000 && total == 80000);
+    check_pi();
 
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);

@@ -1,5 +1,5 @@
-// Editor (M37d): edit [FILE...]. Files in tabs (a dot marks unsaved changes), line numbers, the current line, syntax
-// colours for C, shell and Lua, long lines on several rows (View > Wrap long lines), a selection (Shift with the arrows,
+// Editor (M37d): edit [FILE[:LINE[:COLUMN]]...]. Files in tabs (a dot marks unsaved changes), line numbers, the current line, syntax
+// colours for C, shell, Lua and Swift, long lines on several rows (View > Wrap long lines), a selection (Shift with the arrows,
 // a double click for a word, a triple one for the line, Ctrl A), cut, copy and paste, undo and redo, a find
 // bar (Ctrl F), replace (Ctrl H), go to line (Ctrl G), and a status bar whose indent, line ending and language a click changes. Closing
 // a tab or the window with unsaved changes asks first. edit --selftest FILE... (run by make test under wm) checks
@@ -33,8 +33,8 @@
 #define PAGE_DOWN 109
 #define MAX_UNDO 64
 
-enum { LANG_PLAIN, LANG_C, LANG_SHELL, LANG_LUA, NLANGS };
-static const char *const lang_names[NLANGS] = { N_("Plain text"), "C", "Shell", "Lua" };
+enum { LANG_PLAIN, LANG_C, LANG_SHELL, LANG_LUA, LANG_SWIFT, NLANGS };
+static const char *const lang_names[NLANGS] = { N_("Plain text"), "C", "Shell", "Lua", "Swift" };
 enum { CL_TEXT, CL_TYPE, CL_KEYWORD, CL_STRING, CL_COMMENT, CL_NUMBER }; // KEYWORD: control words and the preprocessor
 
 struct snap { char *buf; size_t len, cur; };
@@ -201,6 +201,8 @@ static int lang_of(const char *path, const char *text)
         return LANG_C;
     if (dot && strcmp(dot, ".lua") == 0)
         return LANG_LUA;
+    if (dot && strcmp(dot, ".swift") == 0)
+        return LANG_SWIFT;
     if ((dot && strcmp(dot, ".sh") == 0) || strncmp(text, "#!/bin/sh", 9) == 0 || strncmp(text, "#!/bin/dash", 11) == 0)
         return LANG_SHELL;
     return LANG_PLAIN;
@@ -217,24 +219,31 @@ static int word_class(int lang, const char *s, size_t n)
     static const char *const types[NLANGS] = {
         [LANG_C] = " int char void struct static const unsigned long short sizeof typedef enum union extern float double bool true false"
                    " NULL signed volatile inline size_t ssize_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t ",
-        [LANG_SHELL] = " export local set shift unset ", [LANG_LUA] = " false function local nil true " };
+        [LANG_SHELL] = " export local set shift unset ", [LANG_LUA] = " false function local nil true ",
+        [LANG_SWIFT] = " let var func struct class enum protocol extension actor import init deinit subscript typealias associatedtype static"
+                       " public private fileprivate internal open final mutating override lazy weak unowned inout some any self Self super nil"
+                       " true false Int Double Float Bool String Character Array Dictionary Set Optional Void Any " };
     static const char *const control[NLANGS] = {
         [LANG_C] = " return if else for while do switch case break continue goto default ",
         [LANG_SHELL] = " if then else elif fi for while do done case esac in function return exit until break continue ",
-        [LANG_LUA] = " and break do else elseif end for goto if in not or repeat return then until while " };
+        [LANG_LUA] = " and break do else elseif end for goto if in not or repeat return then until while ",
+        [LANG_SWIFT] = " return if else for while repeat switch case break continue default guard defer do try catch throw throws rethrows"
+                       " fallthrough where in is as async await " };
     return lang == LANG_PLAIN ? CL_TEXT : one_of(types[lang], s, n) ? CL_TYPE : one_of(control[lang], s, n) ? CL_KEYWORD : CL_TEXT;
 }
 
 static bool word_char(char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
 
-// the class of each byte of a line; *in_comment carries a C block comment from line to line
+// the class of each byte of a line; *in_comment carries a block comment from line to line.
+// shortcut: Swift's block comments don't nest, and only the first line of a """ text is a string's colour; carry more than a bool when it shows
 static void colour_line(int lang, const char *s, size_t n, bool *in_comment, unsigned char *cls)
 {
     memset(cls, CL_TEXT, n);
     if (lang == LANG_PLAIN)
         return;
     size_t i = 0;
-    if (lang == LANG_C && !*in_comment) // #include
+    bool slashes = lang == LANG_C || lang == LANG_SWIFT;
+    if (slashes && !*in_comment) // #include, #if
     {
         size_t j = 0;
         while (j < n && (s[j] == ' ' || s[j] == '\t'))
@@ -261,21 +270,21 @@ static void colour_line(int lang, const char *s, size_t n, bool *in_comment, uns
             i = j;
             continue;
         }
-        bool line_comment = (lang == LANG_C && s[i] == '/' && i + 1 < n && s[i + 1] == '/') || (lang == LANG_SHELL && s[i] == '#')
+        bool line_comment = (slashes && s[i] == '/' && i + 1 < n && s[i + 1] == '/') || (lang == LANG_SHELL && s[i] == '#')
                             || (lang == LANG_LUA && s[i] == '-' && i + 1 < n && s[i + 1] == '-');
         if (line_comment)
         {
             memset(cls + i, CL_COMMENT, n - i);
             return;
         }
-        if (lang == LANG_C && s[i] == '/' && i + 1 < n && s[i + 1] == '*')
+        if (slashes && s[i] == '/' && i + 1 < n && s[i + 1] == '*')
         {
             *in_comment = true;
             cls[i] = cls[i + 1] = CL_COMMENT;
             i += 2;
             continue;
         }
-        if (s[i] == '"' || s[i] == '\'')
+        if (s[i] == '"' || (s[i] == '\'' && lang != LANG_SWIFT))
         {
             size_t j = i + 1;
             while (j < n && s[j] != s[i])
@@ -283,6 +292,13 @@ static void colour_line(int lang, const char *s, size_t n, bool *in_comment, uns
             j = j < n ? j + 1 : n;
             memset(cls + i, CL_STRING, j - i);
             i = j;
+            continue;
+        }
+        if (lang == LANG_SWIFT && s[i] == '@' && i + 1 < n && word_char(s[i + 1])) // @MainActor
+        {
+            do
+                cls[i++] = CL_KEYWORD;
+            while (i < n && word_char(s[i]));
             continue;
         }
         if (word_char(s[i]) && (i == 0 || !word_char(s[i - 1])))
@@ -529,6 +545,43 @@ static int load(struct doc *d, const char *path)
     d->top = 0;
     d->unsaved = false;
     return 0;
+}
+
+// as compilers name a place: FILE:LINE or FILE:LINE:COLUMN (counted in bytes), if there is no file of that very name.
+// The numbers go off the path
+static void place_of(char *path, int *line, int *column)
+{
+    struct stat st;
+    int n[2] = { 0, 0 }, found = 0;
+    char *ends[2];
+    size_t len = strlen(path);
+    if (stat(path, &st) == 0)
+        return;
+    for (char *end = path + len; found < 2; found++)
+    {
+        char *digits = end;
+        while (digits > path && digits[-1] >= '0' && digits[-1] <= '9')
+            digits--;
+        if (digits == end || digits - path < 2 || digits[-1] != ':')
+            break;
+        n[found] = atoi(digits);
+        ends[found] = end = digits - 1;
+    }
+    if (found == 0)
+        return;
+    *ends[found - 1] = '\0';
+    *line = n[found - 1];
+    *column = found == 2 ? n[0] : 1;
+}
+
+static void go_to(struct doc *d, int line, int column)
+{
+    size_t at = start_of_line(d, line > 0 ? line - 1 : 0), end = line_end(d, at);
+    at += column > 1 ? (size_t)column - 1 : 0;
+    at = at < end ? at : end;
+    while (at > 0 && at < d->len && (d->buf[at] & 0xC0) == 0x80) // not inside a character
+        at--;
+    d->cur = d->anchor = at;
 }
 
 static int save_to(struct doc *d, const char *path)
@@ -1300,7 +1353,7 @@ static void on_bar_enter(vui_widget *w, void *ctx)
     {
         int line = atoi(text);
         if (line > 0)
-            D->cur = D->anchor = start_of_line(D, line - 1);
+            go_to(D, line, 1);
         show_bar(0);
     }
     show_cursor();
@@ -1453,6 +1506,23 @@ static int selftest(void)
     colour_line(LANG_C, "#include <a.h>", 14, &in_comment, cls);
     ECHECK(cls[0] == CL_KEYWORD && cls[7] == CL_KEYWORD && cls[9] == CL_TEXT);
     ECHECK(cols_of("\ta\tb", 4) == 2 * TAB + 1 && cols_of("a日č", 6) == 4); // tab stops, a wide character
+    line = "@main struct A { let s = \"it's\" /* a */ }";
+    colour_line(LANG_SWIFT, line, strlen(line), &in_comment, cls);
+    ECHECK(lang_of("a/main.swift", "") == LANG_SWIFT && cls[0] == CL_KEYWORD && cls[6] == CL_TYPE && cls[13] == CL_TEXT && cls[17] == CL_TYPE && cls[28] == CL_STRING
+           && cls[34] == CL_COMMENT && cls[strlen(line) - 1] == CL_TEXT && !in_comment);
+    int at_line = 0, at_column = 0;
+    char place[] = "/tmp/no:1/a.swift:12:5", place2[] = "a.c:7", place3[] = "a.c";
+    place_of(place, &at_line, &at_column);
+    ECHECK(strcmp(place, "/tmp/no:1/a.swift") == 0 && at_line == 12 && at_column == 5);
+    place_of(place2, &at_line, &at_column);
+    ECHECK(strcmp(place2, "a.c") == 0 && at_line == 7 && at_column == 1);
+    place_of(place3, &at_line, &at_column);
+    ECHECK(strcmp(place3, "a.c") == 0 && at_line == 7);
+    go_to(d, 2, 3);
+    ECHECK(d->cur == start_of_line(d, 1) + 2);
+    go_to(d, 1, 9999);
+    ECHECK(d->cur == line_end(d, 0));
+    go_to(d, 1, 1);
     char *before = malloc(d->len + 1);
     memcpy(before, d->buf, d->len);
     size_t before_len = d->len;
@@ -1586,9 +1656,13 @@ int main(int argc, char **argv)
     vui_widget_init(status_w, root, &status_ops);
     for (int i = 1 + test; i < argc; i++)
     {
+        int line = 0, column = 0;
+        place_of(argv[i], &line, &column);
         struct doc *d = new_doc(argv[i]);
         if (d && load(d, argv[i]) < 0) // a new file: saved under that name
             d->lang = lang_of(argv[i], "");
+        if (d && line > 0)
+            go_to(d, line, column);
     }
     if (ndocs == 0)
         new_doc(NULL);
@@ -1601,5 +1675,7 @@ int main(int argc, char **argv)
     vui_focus(area_w);
     restart_blink();
     refresh();
+    vui_update(win); // the size of the text area, for the line to show
+    show_cursor();
     return vui_run(win);
 }

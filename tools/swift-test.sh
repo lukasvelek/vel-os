@@ -1,10 +1,10 @@
 #!/bin/sh
 # make test-swift (M49a): builds the package tools/swift-test here with the Swift SDK of the swift port, and runs it on VEL OS.
-# So the Swift calculator (user/swift, M49b), which checks its arithmetic.
-# usage: swift-test.sh <disk image> <OVMF.fd> <the swift port's build directory>
+# So the Swift calculator (user/swift, M49b), from its port's package, which checks its arithmetic.
+# usage: swift-test.sh <disk image> <OVMF.fd> <the swift port's build directory> <the calculator's package directory>
 set -eu
 img=$1 ovmf=$2 port=7964
-swift=$(cd "$3" && pwd)
+swift=$(cd "$3" && pwd) calculator=$4
 dir=build/test-swift.d work=build/test-swift.img log=build/test-swift.log
 rm -rf "$dir"; mkdir -p "$dir"
 qemu= ; trap '[ -z "$qemu" ] || kill $qemu 2> /dev/null; rm -f "$work"' EXIT
@@ -15,7 +15,6 @@ build() { # PACKAGE SCRATCH
 		--swift-sdk velos -c release > "$dir/$2.log" 2>&1 || { grep -A3 error: "$dir/$2.log" | head -40; fail "swift build $1"; }
 }
 build tools/swift-test swiftpm
-build user/swift/Calculator calculator # M49b: over VelUI
 
 cp --sparse=always "$img" "$work"
 start=$(sgdisk -i 2 "$img" | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
@@ -43,8 +42,8 @@ opts="-F none -i $dir/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=$dir
 i=0; until timeout 30 ssh $opts -p $port user@127.0.0.1 id > "$dir/id" 2> /dev/null; do i=$((i + 1)); [ $i -lt 40 ] || fail "no SSH login"; sleep 2; done
 timeout 120 ssh $opts -p $port user@127.0.0.1 "cat > /tmp/app && chmod +x /tmp/app && /tmp/app arg" \
 	< "$dir/swiftpm/release/app" > "$dir/out" 2>&1 || { cat "$dir/out"; fail "the program failed"; }
-timeout 60 ssh $opts -p $port user@127.0.0.1 "cat > /tmp/calculator && chmod +x /tmp/calculator && /tmp/calculator --selftest" \
-	< "$dir/calculator/release/Calculator" >> "$dir/out" 2>&1 || { cat "$dir/out"; fail "the calculator"; }
+timeout 60 ssh $opts -p $port user@127.0.0.1 "mkdir /tmp/calculator && cd /tmp/calculator && gzip -d | tar -xf - && Applications/SwiftCalculator.app/bin/Calculator --selftest" \
+	< "$(ls "$calculator"/*.vpkg)" >> "$dir/out" 2>&1 || { cat "$dir/out"; fail "the calculator"; }
 cat "$dir/out"
 grep -q '^swift: ok' "$dir/out" && grep -q '^calculator: ok' "$dir/out" || fail "wrong output"
 grep -aE 'KERNEL PANIC|init killed' "$log" && fail "something died"

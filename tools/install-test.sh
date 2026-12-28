@@ -106,7 +106,7 @@ file /etc/shadow | grep -q '^root:\*:' || fail "root has a password"
 debugfs -R "stat /bin/sudo" "$part" 2> /dev/null | grep -q "Mode:  04755" || fail "sudo lost its setuid bit"
 debugfs -R "ls /usr/lib" "$part" 2> /dev/null | grep -q vel-boot && fail "the installer's files were copied too"
 packages() { # they are all there, as they were built
-	for p in $(ls build/ports/*/pkg/.PKGINFO | cut -d/ -f3 | grep -vx 'rust\|swift\|mesa'); do
+	for p in $(ls build/ports/*/pkg/.PKGINFO | cut -d/ -f3 | grep -vx 'rust\|swift\|mesa\|swift-calculator'); do
 		[ "$(file "/var/lib/vpkg/$p/files" | sort | md5sum)" = "$(sort "build/ports/$p/pkg/files" | md5sum)" ] || fail "$1: no package $p"
 	done
 	for f in netsurf/root/usr/bin/netsurf-fb mupdf/root/usr/bin/mutool; do

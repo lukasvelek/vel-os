@@ -8,6 +8,7 @@
 // M37f: tabs (Ctrl+Shift+T a new one, Ctrl+Shift+W ends the one shown; the window closes when every tab's program has
 // ended), profiles (the View menu: the colours, kept as term-profile in the settings) and find (Ctrl+Shift+F: counts
 // the matches in what the tab's program wrote and shows the last line with one). term --selftest checks them.
+// A click with Ctrl on a place as compilers name it (main.swift:12:5) opens the editor there.
 // shortcut: an ended tab stays in the row (libvui's tabs cannot be removed), and find searches the raw output, escape
 // sequences included, without highlighting on the screen
 #define _GNU_SOURCE
@@ -25,6 +26,7 @@
 #include <velos/settings.h>
 #include <velos/theme.h>
 #include <velos/vui.h>
+#include <velos/wm.h>
 #include "flanterm.h"
 #define FLANTERM_IN_FLANTERM // M39a: the wide-character overlay hooks flanterm's callbacks and reads its grid
 #include "flanterm_private.h"
@@ -265,11 +267,73 @@ static void term_draw(vui_widget *w)
     }
 }
 
+// the place FILE:LINE or FILE:LINE:COLUMN that column at of a line is in, without the ":" after it. false: there is none
+static bool place_at(const char *line, int at, char *out, size_t size)
+{
+    int a = at, b = at, len = (int)strlen(line);
+    if (at >= len || line[at] == ' ')
+        return false;
+    while (a > 0 && !strchr(" \"'()", line[a - 1]))
+        a--;
+    while (b < len && !strchr(" \"'()", line[b]))
+        b++;
+    for (int colon = a + 1; colon < b; colon++)
+    {
+        int end = colon, digits = line[colon] == ':' ? (int)strspn(line + colon + 1, "0123456789") : 0;
+        if (digits == 0)
+            continue;
+        end += 1 + digits;
+        digits = line[end] == ':' ? (int)strspn(line + end + 1, "0123456789") : 0;
+        end += digits ? 1 + digits : 0;
+        return snprintf(out, size, "%.*s", end - a, line + a) < (int)size;
+    }
+    return false;
+}
+
+// shortcut: a name with characters Flanterm has no glyph for is not found; take them from t->wide when somebody has such folders
+static void open_place(struct term *t, int col, int row)
+{
+    struct flanterm_fb_char *grid = ((struct flanterm_fb_context *)t->ft)->grid;
+    if (col < 0 || row < 0 || col >= t->cols || row >= t->rows)
+        return;
+    int first = row, last = row; // a line longer than the screen is wide goes on in the next row
+    while (first > 0 && row - first < 4 && grid[first * t->cols - 1].c != ' ')
+        first--;
+    while (last < t->rows - 1 && last - row < 4 && grid[(last + 1) * t->cols - 1].c != ' ')
+        last++;
+    int n = (last - first + 1) * t->cols;
+    char *line = malloc((size_t)n + 1), place[1024], path[2100], cwd[1024] = "", link[40], word[4300], command[4310];
+    if (line == NULL)
+        return;
+    for (int i = 0; i < n; i++)
+        line[i] = grid[first * t->cols + i].c > ' ' && grid[first * t->cols + i].c < 127 ? (char)grid[first * t->cols + i].c : ' ';
+    line[n] = '\0';
+    bool found = place_at(line, (row - first) * t->cols + col, place, sizeof(place));
+    free(line);
+    if (!found)
+        return;
+    snprintf(link, sizeof(link), "/proc/%d/cwd", t->pid); // the shell's folder
+    ssize_t len = place[0] == '/' ? 0 : readlink(link, cwd, sizeof(cwd) - 2);
+    if (len > 0)
+        strcpy(cwd + len, "/");
+    snprintf(path, sizeof(path), "%s%s", cwd, place);
+    char file[2100];
+    strcpy(file, path);
+    for (int colons = 0; colons < 2 && access(file, R_OK) < 0 && strrchr(file, ':'); colons++)
+        *strrchr(file, ':') = '\0';
+    if (access(file, R_OK) < 0) // a time, an address
+        return;
+    snprintf(command, sizeof(command), "edit %s", wm_quote(word, sizeof(word), path));
+    wm_spawn(command);
+}
+
 // what a terminal sends for a key: text, the control characters, and xterm's escape sequences for
 // the cursor keys. Alt sends Escape first.
 static int term_event(vui_widget *w, const struct vui_event *e)
 {
     struct term *t = (struct term *)w;
+    if (e->type == VUI_POINTER_DOWN && e->button == 0 && (e->mods & VUI_CTRL))
+        return open_place(t, (e->x - w->x) / CELL_W, (e->y - w->y) / CELL_H), 1;
     if (e->type != VUI_KEY)
         return 0;
     if ((e->mods & (VUI_CTRL | VUI_SHIFT)) == (VUI_CTRL | VUI_SHIFT) && (e->key == 20 || e->key == 17 || e->key == 33))
@@ -598,6 +662,10 @@ int main(int argc, char **argv)
         spoken(&s, "0m x\033[?1049hvim\033[?1049l y", 25, more, sizeof(more));
         if (strcmp(said, "file one\ntwo") != 0 || strcmp(more, " x y") != 0)
             printf("term-selftest: said '%s', '%s'\n", said, more), rc = 1;
+        char place[64];
+        if (!place_at("  /a/b.swift:12:5: error: no", 7, place, sizeof(place)) || strcmp(place, "/a/b.swift:12:5") != 0
+            || !place_at("(b.c:3)", 1, place, sizeof(place)) || strcmp(place, "b.c:3") != 0 || place_at("error: no", 2, place, sizeof(place)))
+            printf("term-selftest: place '%s'\n", place), rc = 1;
         bool ok = rc == 0 && nterms == 2 && find_text(terms[0], "first-tab", line, sizeof(line)) == 1
                   && find_text(terms[1], "first-tab", line, sizeof(line)) == 0 && find_text(terms[1], "second-tab", line, sizeof(line)) == 1
                   && strcmp(line, "second-tab") == 0 && has_wide(terms[0], 0x65E5) && new_screen(&probe, 10, 3) && probe.ft->cols == 10 && (flanterm_flush(probe.ft), probe.px[10 * CELL_W * 3 * CELL_H - 1] == 0xF7F8FA);

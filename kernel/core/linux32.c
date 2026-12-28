@@ -575,7 +575,7 @@ int64_t syscall_linux32(struct interrupt_frame *f)
         case 300: at = room(s, sizeof(struct linux_stat)); return put_stat64(a3, at, L64(262, a1, a2, at, a4));
         case 225: return 0; // readahead
         case 240: // futex: a time only when waiting
-            return L64(202, a1, a2, a3, (a2 & 0x7F) == 0 || (a2 & 0x7F) == 9 ? widen(s, a4, 1) : a4, a5, a6);
+            return L64(202, a1, a2, a3, (a2 & 0x7F) == 0 || (a2 & 0x7F) == 6 || (a2 & 0x7F) == 9 ? widen(s, a4, 1) : a4, a5, a6);
         case 243:
         {
             struct thread_segs segs = thread_get_segs();
