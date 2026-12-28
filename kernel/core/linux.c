@@ -4,6 +4,7 @@
 #include "core/syscall_impl.h"
 #include "core/process.h"
 #include "core/sched.h"
+#include "core/seccomp.h"
 #include "core/kprintf.h"
 #include "drivers/rtc.h"
 #include "drivers/timer.h"
@@ -29,6 +30,20 @@
 
 struct linux_sigaction { uint64_t handler, flags, restorer, mask; };
 
+// Pids in a namespace of clone's (struct process, pid_base): a call's argument, where 0 and -1 mean something else and other
+// negative ones are groups, and a result, which is 0 for what is outside
+static int64_t pid_in(int64_t n)
+{
+    int64_t base = thread_current_process()->pid_base;
+    return n > 0 ? n + base : n < -1 ? n - base : n;
+}
+
+static int64_t pid_out(int64_t n)
+{
+    int64_t base = thread_current_process()->pid_base;
+    return n <= 0 ? n : n > base ? n - base : 0;
+}
+
 void linux_path(char *path, size_t root_len)
 {
     char *p = path + root_len;
@@ -38,8 +53,8 @@ void linux_path(char *path, size_t root_len)
     if (strcmp(p, "/proc/self/exe") == 0)
     {
         char exe[VFS_PATH_MAX];
-        if (uspace_program(&thread_current_process()->mem, exe, sizeof(exe)) > 0)
-            memcpy(path, exe, strlen(exe) + 1);
+        if (uspace_program(&thread_current_process()->mem, exe, sizeof(exe)) > 0 && strncmp(exe, path, root_len) == 0)
+            memcpy(path, exe, strlen(exe) + 1); // not out of a root it entered since
         return;
     }
     if (p[0] == '\0' || p[1] == '\0') // the root directory is the real one
@@ -332,7 +347,7 @@ static int64_t user_compare_swap(uint64_t addr, uint32_t *old, uint32_t new)
 // shortcut: the owner doesn't inherit a waiter's priority; when a program's real-time threads miss their time for it
 static int64_t linux_futex_pi(struct interrupt_frame *f, uint64_t addr, bool lock, int64_t deadline)
 {
-    uint32_t self = (uint32_t)NATIVE(SYS_GETTID), waiters = 0, word = 0;
+    uint32_t self = (uint32_t)pid_out(NATIVE(SYS_GETTID)), waiters = 0, word = 0;
     for (;;)
     {
         uint32_t seen = word;
@@ -408,6 +423,7 @@ static int64_t linux_futex(struct interrupt_frame *f, uint64_t addr, uint32_t op
 }
 
 #define CLONE_VM             0x00000100
+#define CLONE_FS             0x00000200
 #define CLONE_VFORK          0x00004000
 #define CLONE_THREAD         0x00010000
 #define CLONE_SETTLS         0x00080000
@@ -418,16 +434,23 @@ static int64_t linux_futex(struct interrupt_frame *f, uint64_t addr, uint32_t op
 
 static int64_t linux_clone(struct interrupt_frame *f, uint64_t flags, uint64_t stack, uint64_t ptid, uint64_t ctid, uint64_t tls)
 {
+    // root may start a process in a pid namespace of its own and without a network: what Chromium's setuid sandbox needs
+    const uint64_t known = FORK_NEWPID | FORK_NEWNET;
     if (flags & CLONE_NAMESPACES)
-        return -EINVAL;
+    {
+        if ((flags & CLONE_NAMESPACES & ~known) || (flags & CLONE_THREAD) || ((flags & FORK_NEWPID) && thread_current_process()->pidns != 0))
+            return -EINVAL; // shortcut: no namespace inside another
+        if (current_cred()->euid != 0)
+            return -EPERM;
+    }
     if (flags & CLONE_THREAD)
         return !(flags & CLONE_VM) ? -EINVAL
-             : process_clone(f, stack, flags & CLONE_SETTLS ? tls : thread_fs_base(), flags & CLONE_PARENT_SETTID ? ptid : 0,
-                             flags & CLONE_CHILD_CLEARTID ? ctid : 0, NULL);
+             : pid_out(process_clone(f, stack, flags & CLONE_SETTLS ? tls : thread_fs_base(), flags & CLONE_PARENT_SETTID ? ptid : 0,
+                             flags & CLONE_CHILD_CLEARTID ? ctid : 0, NULL));
     // CLONE_VM | CLONE_VFORK (posix_spawn, vfork): the child gets a copy of the memory, see struct vfork in process.c
     if ((flags & CLONE_VM) && !(flags & CLONE_VFORK))
         return -EINVAL;
-    int64_t pid = process_fork(f, stack, flags & CLONE_CHILD_SETTID ? ctid : 0, flags & CLONE_VFORK);
+    int64_t pid = pid_out(process_fork(f, stack, flags & CLONE_CHILD_SETTID ? ctid : 0, flags & (CLONE_FS | CLONE_VFORK | known)));
     if (pid > 0 && (flags & CLONE_PARENT_SETTID))
         copy_to_user(ptid, &(int32_t){ (int32_t)pid }, sizeof(int32_t));
     return pid;
@@ -559,6 +582,8 @@ static int64_t linux_readlink(struct interrupt_frame *f, uint64_t path, uint64_t
         int64_t n = uspace_program(&thread_current_process()->mem, exe, sizeof(exe));
         if (n < 0)
             return n;
+        if (thread_current_process()->root[0] != '\0' && inside_root(exe) == exe)
+            return -ENOENT;
         const char *p = outside(exe);
         n = (int64_t)strlen(p);
         if ((uint64_t)n > size)
@@ -619,7 +644,7 @@ static int64_t linux_waitpid(struct interrupt_frame *f, int64_t pid, uint64_t st
     static const uint8_t none[144];
     if (rusage != 0 && copy_to_user(rusage, none, sizeof(none)) < 0) // no accounting yet
         return -EFAULT;
-    return NATIVE(SYS_WAITPID, pid, status, options & 0xB); // WNOHANG, WUNTRACED, WCONTINUED
+    return pid_out(NATIVE(SYS_WAITPID, pid_in(pid), status, options & 0xB)); // WNOHANG, WUNTRACED, WCONTINUED
 }
 
 static int64_t linux_mmap(struct interrupt_frame *f, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, int64_t fd, uint64_t offset)
@@ -930,7 +955,7 @@ static int64_t linux_waitid(uint32_t kind, int64_t id, uint64_t out, uint64_t op
     if (kind > 2 || !(options & 4) || (options & ~0x100000FULL)) // P_ALL, P_PID, P_PGID; WEXITED
         return -EINVAL; // shortcut: no P_PIDFD, and no waiting for stops alone
     int status = 0;
-    int64_t pid = process_waitpid(kind == 0 ? -1 : kind == 1 ? id : id == 0 ? 0 : -id, &status, (int)(options & (WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT)));
+    int64_t pid = process_waitpid(kind == 0 ? -1 : kind == 1 ? pid_in(id) : id == 0 ? 0 : -pid_in(id), &status, (int)(options & (WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT)));
     if (pid < 0 || out == 0)
         return pid < 0 ? pid : 0;
     uint32_t info[32] = { 0 }; // siginfo_t; all zeros: nobody yet
@@ -939,7 +964,7 @@ static int64_t linux_waitid(uint32_t kind, int64_t id, uint64_t out, uint64_t op
         int code = status == W_CONTINUED ? 6 : (status & 0xFF) == 0x7F ? 5 : (status & 0x7F) == 0 ? 1 : status & 0x80 ? 3 : 2; // CLD_*
         info[0] = SIGCHLD;
         info[2] = (uint32_t)code;
-        info[4] = (uint32_t)pid;
+        info[4] = (uint32_t)pid_out(pid);
         info[6] = (uint32_t)(code == 6 ? SIGCONT : code == 2 || code == 3 ? status & 0x7F : status >> 8 & 0xFF);
     }
     return copy_to_user(out, info, sizeof(info));
@@ -1065,11 +1090,52 @@ static int64_t linux_affinity(uint64_t len, uint64_t mask)
     return len < 8 || len % 8 != 0 ? -EINVAL : copy_to_user(mask, &all, 8) < 0 ? -EFAULT : 8;
 }
 
-static int64_t linux_prctl(struct interrupt_frame *f, uint64_t op, uint64_t a2)
+// seccomp's one operation there is; its flags are for threads, a log and speculation, see sys_seccomp_filter
+static int64_t linux_seccomp(uint64_t op, uint64_t flags, uint64_t arg)
+{
+    uint32_t action;
+    if (op == 1) // SECCOMP_SET_MODE_FILTER; TSYNC, LOG, SPEC_ALLOW
+        return flags & ~7ULL ? -EINVAL : sys_seccomp_filter(arg);
+    if (op != 2 || flags != 0) // SECCOMP_GET_ACTION_AVAIL
+        return -EINVAL;
+    if (copy_from_user(&action, arg, sizeof(action)) < 0)
+        return -EFAULT;
+    return action == SECCOMP_KILL_PROCESS || action == SECCOMP_TRAP || action == SECCOMP_ERRNO || action == SECCOMP_LOG
+        || action == SECCOMP_ALLOW ? 0 : -EOPNOTSUPP;
+}
+
+// capset: who isn't root has no capabilities, so giving them up is done already, and asking for one is refused.
+// shortcut: root can't give up a part of its rights, and is told so: -EPERM unless it keeps them all
+static int64_t linux_capset(uint64_t user_header, uint64_t user_data)
+{
+    struct { uint32_t version; int32_t pid; } h;
+    struct { uint32_t effective, permitted, inheritable; } d[2] = { 0 };
+    if (copy_from_user(&h, user_header, sizeof(h)) < 0)
+        return -EFAULT;
+    if (h.version != 0x20080522 && h.version != 0x20071026)
+        return -EINVAL;
+    if (h.pid != 0 && pid_in(h.pid) != thread_current_process()->pid)
+        return -EPERM;
+    if (copy_from_user(d, user_data, sizeof(d)) < 0)
+        return -EFAULT;
+    const uint32_t held = current_cred()->euid == 0 ? ~0u : 0;
+    if (held == 0)
+        return (d[0].effective | d[0].permitted | d[0].inheritable | d[1].effective | d[1].permitted | d[1].inheritable) == 0 ? 0 : -EPERM;
+    return d[0].effective == held && d[0].permitted == held ? 0 : -EPERM;
+}
+
+static int64_t linux_prctl(struct interrupt_frame *f, uint64_t op, uint64_t a2, uint64_t a3)
 {
     char name[16] = "";
     switch (op)
     {
+        case 3: // PR_GET_DUMPABLE
+            return !thread_current_process()->secure;
+        case 4: // PR_SET_DUMPABLE: 0 closes the process to others of its user (ptrace, /proc/PID/mem) until it runs another program
+            if (a2 > 1)
+                return -EINVAL;
+            thread_current_process()->secure = a2 == 0;
+            return 0;
         case 15: // PR_SET_NAME: threads have no names of their own
             return 0;
         case 16: // PR_GET_NAME
@@ -1080,6 +1146,10 @@ static int64_t linux_prctl(struct interrupt_frame *f, uint64_t op, uint64_t a2)
             memcpy(name, base, n < 15 ? n : 15);
             return copy_to_user(a2, name, sizeof(name));
         }
+        case 21: // PR_GET_SECCOMP
+            return thread_current_process()->filter != NULL ? 2 : 0;
+        case 22: // PR_SET_SECCOMP: SECCOMP_MODE_FILTER
+            return a2 == 2 ? linux_seccomp(1, 0, a3) : -EINVAL;
         case 38: // PR_SET_NO_NEW_PRIVS
             return a2 == 1 ? NATIVE(SYS_NO_NEW_PRIVS) : -EINVAL;
         case 39: // PR_GET_NO_NEW_PRIVS
@@ -1173,7 +1243,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 36:  return a1 != 0 ? -EINVAL : linux_timer_get(PTIMER_ITIMER, 1000, a2);
         case 37:  return linux_alarm((uint32_t)a1);
         case 38:  return a1 != 0 ? -EINVAL : linux_timer_set(PTIMER_ITIMER, 1000, false, a2, a3);
-        case 39:  return NATIVE(SYS_GETPID);
+        case 39:  return pid_out(NATIVE(SYS_GETPID));
         case 41:  return NATIVE(SYS_SOCKET, (int32_t)a1, (uint32_t)a2, (int32_t)a3);
         case 42:  return NATIVE(SYS_CONNECT, fd, a2, (uint32_t)a3);
         case 43:  return NATIVE(SYS_ACCEPT, fd, a2, a3);
@@ -1190,14 +1260,14 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 54:  return NATIVE(SYS_SETSOCKOPT, fd, (int32_t)a2, (int32_t)a3, a4, (uint32_t)a5);
         case 55:  return NATIVE(SYS_GETSOCKOPT, fd, (int32_t)a2, (int32_t)a3, a4, a5);
         case 56:  return linux_clone(f, a1, a2, a3, a4, a5);
-        case 57: case 58: return process_fork(f, 0, 0, nr == 58);
+        case 57: case 58: return pid_out(process_fork(f, 0, 0, nr == 58 ? FORK_VFORK : 0));
         case 59:  return NATIVE(SYS_EXECVE, a1, a2, a3);
         case 60: // exit: this thread
             if (u->clear_tid != 0 && copy_to_user(u->clear_tid, &(int32_t){ 0 }, 4) == 0)
                 NATIVE(SYS_FUTEX, u->clear_tid, SYS_FUTEX_WAKE, UINT32_MAX); // pthread_join waits here
             process_thread_exit(W_EXITCODE(a1 & 0xFF));
         case 61:  return linux_waitpid(f, (int32_t)a1, a2, a3, a4);
-        case 62:  return NATIVE(SYS_KILL, (int32_t)a1, (int32_t)a2);
+        case 62:  return NATIVE(SYS_KILL, pid_in((int32_t)a1), (int32_t)a2);
         case 63:  return linux_uname(a1);
         case 72:  return linux_fcntl(f, fd, (uint32_t)a2, a3);
         case 73:  return NATIVE(SYS_FLOCK, fd, (uint32_t)a2);
@@ -1222,7 +1292,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 96:  return a1 == 0 ? 0 : write_time(a1, clock_now(0), 1000);
         case 97:  return linux_rlimit(f, a1, 0, a2);
         case 160: return linux_rlimit(f, a1, a2, 0);
-        case 302: return a1 != 0 && a1 != (uint64_t)thread_current_process()->pid ? -ESRCH : linux_rlimit(f, a2, a3, a4);
+        case 302: return a1 != 0 && pid_in((int32_t)a1) != thread_current_process()->pid ? -ESRCH : linux_rlimit(f, a2, a3, a4);
         case 98:  { static const uint8_t none[144]; return copy_to_user(a2, none, sizeof(none)); }
         case 99:  return linux_sysinfo(a1);
         case 100: { static const uint8_t none[32]; return a1 != 0 && copy_to_user(a1, none, 32) < 0 ? -EFAULT : (int64_t)(timer_ns() / 10000000); }
@@ -1232,20 +1302,21 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 106: return NATIVE(SYS_SETGID, (uint32_t)a1);
         case 107: return NATIVE(SYS_GETEUID);
         case 108: return NATIVE(SYS_GETEGID);
-        case 109: return NATIVE(SYS_SETPGID, (int32_t)a1, (int32_t)a2);
-        case 110: return NATIVE(SYS_GETPPID);
-        case 111: return NATIVE(SYS_GETPGID, 0);
-        case 112: return NATIVE(SYS_SETSID);
+        case 109: return NATIVE(SYS_SETPGID, pid_in((int32_t)a1), pid_in((int32_t)a2));
+        case 110: return pid_out(NATIVE(SYS_GETPPID));
+        case 111: return pid_out(NATIVE(SYS_GETPGID, 0));
+        case 112: return pid_out(NATIVE(SYS_SETSID));
         case 113: case 114: return linux_setres(f, (uint32_t)a1, (uint32_t)a2, UINT32_MAX, nr == 114);
         case 115: return NATIVE(SYS_GETGROUPS, (uint32_t)a1, a2);
         case 116: return NATIVE(SYS_SETGROUPS, a1, a2);
         case 117: case 119: return linux_setres(f, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3, nr == 119);
         case 118: case 120: return linux_getres(a1, a2, a3, nr == 120);
-        case 121: return NATIVE(SYS_GETPGID, (int32_t)a1);
+        case 121: return pid_out(NATIVE(SYS_GETPGID, pid_in((int32_t)a1)));
         case 122: return NATIVE(SYS_GETEUID); // setfsuid, setfsgid: files are always judged by the effective ids
         case 123: return NATIVE(SYS_GETEGID);
-        case 124: return NATIVE(SYS_GETSID, (int32_t)a1);
+        case 124: return pid_out(NATIVE(SYS_GETSID, pid_in((int32_t)a1)));
         case 125: return linux_capget(a1, a2);
+        case 126: return linux_capset(a1, a2);
         case 130: return (err = call_mask(a1, a2)) < 0 ? err : NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0); // rt_sigsuspend
         case 131: return sys_sigaltstack(a1, a2, f->FRAME_SP);
         case 137: return a1 == 0 ? -EFAULT : linux_statfs(a1, 0, a2);
@@ -1254,15 +1325,16 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 150: return NATIVE(SYS_MLOCK, a1, a2, 0);
         case 151: return NATIVE(SYS_MLOCK, a1 & 3, 0, 2); // mlockall
         case 152: return NATIVE(SYS_MLOCK, 0, 0, 2);
-        case 157: return linux_prctl(f, a1, a2);
+        case 157: return linux_prctl(f, a1, a2, a3);
         case 158: // arch_prctl
             if (a1 == 0x1002) // ARCH_SET_FS
                 return NATIVE(SYS_SET_FS_BASE, a2);
             return a1 == 0x1003 ? copy_to_user(a2, &(uint64_t){ thread_fs_base() }, 8) : -EINVAL;
+        case 161: return sys_chroot(a1);
         case 162: return NATIVE(SYS_SYNC);
         case 165: return linux_mount(f, a2, a3, a5);
         case 166: return NATIVE(SYS_UMOUNT, a1); // umount2
-        case 186: return NATIVE(SYS_GETTID);
+        case 186: return pid_out(NATIVE(SYS_GETTID));
         case 188: case 189: return NATIVE(SYS_SETXATTR, a1, -1, a2, a3, a4, (a5 & 3) | (nr == 189 ? 0x100 : 0)); // setxattr, lsetxattr
         case 190: return NATIVE(SYS_SETXATTR, 0, fd, a2, a3, a4, a5 & 3);
         case 191: case 192: return NATIVE(SYS_GETXATTR, a1, -1, a2, a3, a4, nr == 192 ? 0x100 : 0);
@@ -1271,7 +1343,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 196: return NATIVE(SYS_GETXATTR, 0, fd, 0, a2, a3, 0);
         case 197: case 198: return NATIVE(SYS_SETXATTR, a1, -1, a2, 0, 0, nr == 198 ? 0x300 : 0x200); // removexattr
         case 199: return NATIVE(SYS_SETXATTR, 0, fd, a2, 0, 0, 0x200);
-        case 200: return NATIVE(SYS_TGKILL, thread_current_process()->pid, (int32_t)a1, (int32_t)a2);
+        case 200: return NATIVE(SYS_TGKILL, thread_current_process()->pid, pid_in((int32_t)a1), (int32_t)a2);
         case 201: { int64_t s = clock_now(0) / NSEC; return a1 != 0 && copy_to_user(a1, &s, 8) < 0 ? -EFAULT : s; }
         case 202: return linux_futex(f, a1, (uint32_t)a2, (uint32_t)a3, a4, (uint32_t)a6);
         // every thread is SCHED_OTHER: real-time classes are refused, as Linux refuses them to a user
@@ -1285,7 +1357,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 204: return linux_affinity(a2, a3);
         case 213: return (int32_t)a1 <= 0 ? -EINVAL : NATIVE(SYS_EPOLL_CREATE, 0);
         case 217: return linux_getdents(fd, a2, (uint32_t)a3);
-        case 218: u->clear_tid = a1; return NATIVE(SYS_GETTID); // set_tid_address
+        case 218: u->clear_tid = a1; return pid_out(NATIVE(SYS_GETTID)); // set_tid_address
         case 221: return 0; // fadvise64: advice
         case 222: return linux_timer_create(a1, a2, a3);
         case 223: return (int32_t)a1 <= 1 || a3 == 0 ? -EINVAL : linux_timer_set((int32_t)a1, 1, a2 & 1, a3, a4);
@@ -1299,7 +1371,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 231: process_exit(W_EXITCODE(a1 & 0xFF)); // exit_group
         case 232: return NATIVE(SYS_EPOLL_WAIT, fd, a2, (int32_t)a3, (int32_t)a4);
         case 233: return NATIVE(SYS_EPOLL_CTL, fd, (int32_t)a2, (int32_t)a3, a4);
-        case 234: return NATIVE(SYS_TGKILL, (int32_t)a1, (int32_t)a2, (int32_t)a3);
+        case 234: return NATIVE(SYS_TGKILL, pid_in((int32_t)a1), pid_in((int32_t)a2), (int32_t)a3);
         case 253: return NATIVE(SYS_INOTIFY_INIT, 0);
         case 254: return NATIVE(SYS_INOTIFY_ADD, fd, a2, (uint32_t)a3);
         case 255: return NATIVE(SYS_INOTIFY_RM, fd, (int32_t)a2);
@@ -1356,6 +1428,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 307: return linux_sendmmsg(f, fd, a2, (uint32_t)a3, (uint32_t)a4);
         case 309: // getcpu
             return a1 != 0 && copy_to_user(a1, &(uint32_t){ this_cpu()->id }, 4) < 0 ? -EFAULT : a2 != 0 ? copy_to_user(a2, &(uint32_t){ 0 }, 4) : 0;
+        case 317: return linux_seccomp((uint32_t)a1, (uint32_t)a2, a3);
         case 318: return NATIVE(SYS_GETRANDOM, a1, a2);
         case 327: case 328: // preadv2, pwritev2
             return (uint32_t)a6 != 0 ? -EOPNOTSUPP : linux_iov(f, fd, a2, a3, (int64_t)a4 == -1 ? -1 : (int64_t)a4, nr == 328);

@@ -18,15 +18,17 @@
 
 enum { NEW, LISTENING, CONNECTED, DISCONNECTED };
 
-// files in flight: they came with the byte at offset in the receiver's stream
+// files in flight, and who sent them: they came with the byte at offset in the receiver's stream
 struct rights {
     struct rights *next;
     uint64_t offset;
+    struct unix_cred from;
     uint32_t n;
     struct file *files[UNIX_RIGHTS_MAX];
 };
 
 struct usock {
+    bool passcred;               // SO_PASSCRED: what arrives says who sent it, files or not
     int type;                    // SYS_SOCK_STREAM, SYS_SOCK_DGRAM or SYS_SOCK_SEQPACKET
     struct usock *dest;          // DGRAM: where connect sends to (a reference), or NULL
     int state;
@@ -201,6 +203,24 @@ static struct unix_cred caller(void)
 {
     struct process *p = thread_current_process();
     return (struct unix_cred){ (int32_t)p->pid, p->cred.euid, p->cred.egid };
+}
+
+static bool creds_wanted; // some socket has had SO_PASSCRED: until then messages without files need no struct rights
+
+bool unix_passcred(struct file *f, int set)
+{
+    struct usock *s = f->priv;
+    if (set > 0)
+        __atomic_store_n(&creds_wanted, true, __ATOMIC_RELEASE);
+    if (set >= 0)
+        __atomic_store_n(&s->passcred, set != 0, __ATOMIC_RELEASE);
+    return __atomic_load_n(&s->passcred, __ATOMIC_ACQUIRE);
+}
+
+// with unix_lock held: whether r goes to p with what s sends now: one without files only if p asked who sends
+static bool rights_go(const struct usock *p, const struct rights *r)
+{
+    return r != NULL && (r->n > 0 || p->passcred);
 }
 
 struct unix_cred unix_peer(struct file *f)
@@ -474,12 +494,15 @@ static int64_t send_message(struct usock *s, const char *to, const void *buf, ui
         }
         if (RING_SIZE - (p->head - p->tail) >= len + 4)
         {
-            if (r != NULL && !rights_queue(p, r)) // the files come out with the message
+            if (rights_go(p, r))
             {
-                err = -ETOOMANYREFS;
-                break;
+                if (!rights_queue(p, r)) // the files come out with the message
+                {
+                    err = -ETOOMANYREFS;
+                    break;
+                }
+                r = NULL;
             }
-            r = NULL;
             for (uint64_t i = 0; i < len + 4; i++)
                 p->ring[(p->head + i) % RING_SIZE] = msg[i];
             p->head += len + 4;
@@ -510,10 +533,11 @@ int64_t unix_send(struct file *f, const char *to, const void *buf, uint64_t len,
     struct usock *s = f->priv;
     bool nonblock = (flags & SYS_MSG_DONTWAIT) || (f->flags & SYS_SOCK_NONBLOCK);
     struct rights *r = NULL;
-    if (nfiles > 0)
+    if (nfiles > 0 || __atomic_load_n(&creds_wanted, __ATOMIC_ACQUIRE))
     {
         r = kmalloc(sizeof(*r));
         r->next = NULL;
+        r->from = caller();
         r->n = nfiles;
         memcpy(r->files, files, nfiles * sizeof(files[0]));
     }
@@ -545,12 +569,15 @@ int64_t unix_send(struct file *f, const char *to, const void *buf, uint64_t len,
             uint64_t room = RING_SIZE - (p->head - p->tail);
             if (room > 0)
             {
-                if (r != NULL && !rights_queue(p, r)) // the files come out with the first byte
+                if (rights_go(p, r))
                 {
-                    err = -ETOOMANYREFS;
-                    break;
+                    if (!rights_queue(p, r)) // the files come out with the first byte
+                    {
+                        err = -ETOOMANYREFS;
+                        break;
+                    }
+                    r = NULL;
                 }
-                r = NULL;
                 sent = n < room ? n : room;
                 for (uint64_t i = 0; i < sent; i++)
                     p->ring[(p->head + i) % RING_SIZE] = chunk[i];
@@ -585,7 +612,7 @@ int64_t unix_send(struct file *f, const char *to, const void *buf, uint64_t len,
 }
 
 int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, uint32_t *nfiles, int32_t *msg_flags,
-                  uint64_t rflags)
+                  uint64_t rflags, struct unix_cred *from_out)
 {
     struct usock *s = f->priv;
     bool nonblock = (rflags & SYS_MSG_DONTWAIT) || (f->flags & SYS_SOCK_NONBLOCK);
@@ -593,6 +620,7 @@ int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, 
     uint32_t max = *nfiles;
     *nfiles = 0;
     *msg_flags = 0;
+    struct unix_cred sender = { 0, 65534, 65534 }; // nobody, as on Linux
     uint64_t cap = stream ? CHUNK : RING_SIZE;
     if (len > cap)
         len = cap;
@@ -648,6 +676,8 @@ int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, 
         for (uint64_t i = 0; i < take; i++)
             chunk[i] = s->ring[(from + i) % RING_SIZE];
         n = (int64_t)take;
+        if (s->rights != NULL && s->rights->offset < s->tail + used)
+            sender = s->rights->from;
         if (!peek) // a peek leaves the bytes and their files for the next read
         {
             s->tail += used;
@@ -668,6 +698,8 @@ int64_t unix_recv(struct file *f, void *buf, uint64_t len, struct file **files, 
     spin_unlock_irqrestore(&unix_lock, flags);
     poll_notify();
 
+    if (from_out != NULL)
+        *from_out = sender;
     if (n > 0)
         memcpy(buf, chunk, (uint64_t)n);
     kfree(chunk);
@@ -736,7 +768,7 @@ static int64_t unix_read(struct file *f, void *buf, uint64_t len)
 {
     uint32_t n = 0;
     int32_t mf;
-    return unix_recv(f, buf, len, NULL, &n, &mf, 0);
+    return unix_recv(f, buf, len, NULL, &n, &mf, 0, NULL);
 }
 
 static int64_t unix_write(struct file *f, const void *buf, uint64_t len)

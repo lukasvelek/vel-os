@@ -96,15 +96,14 @@ static struct elf64_phdr read_phdr(const void *head, const struct elf64_ehdr *eh
 }
 
 // The file comes from disk, so every field is checked before it is used.
-int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, const char **interp)
+int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, uint64_t *interp_at, uint64_t *interp_len)
 {
-    const uint8_t *file = head;
     struct elf64_ehdr eh;
     if (!read_header(head, head_len, &eh))
         return -ENOEXEC;
 
     *span = 0;
-    *interp = NULL;
+    *interp_at = *interp_len = 0;
     for (uint16_t i = 0; i < eh.phnum; i++)
     {
         const struct elf64_phdr header = read_phdr(head, &eh, i), *ph = &header;
@@ -113,9 +112,10 @@ int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, 
 
         if (ph->type == PT_INTERP)
         {
-            if (ph->filesz < 2 || ph->offset + ph->filesz > head_len || file[ph->offset + ph->filesz - 1] != '\0')
+            if (ph->filesz < 2)
                 return -ENOEXEC;
-            *interp = (const char *)file + ph->offset;
+            *interp_at = ph->offset;
+            *interp_len = ph->filesz;
         }
         else if (ph->type == PT_LOAD)
         {
@@ -136,10 +136,9 @@ int elf_load(uint64_t pml4, struct vnode *file, const void *head, size_t head_le
              struct uspace *us, struct elf_info *info)
 {
     struct elf64_ehdr eh;
-    uint64_t span;
-    const char *interp;
+    uint64_t span, interp_at, interp_len;
 
-    if (elf_check(head, head_len, file->size, &span, &interp) < 0 || !read_header(head, head_len, &eh))
+    if (elf_check(head, head_len, file->size, &span, &interp_at, &interp_len) < 0 || !read_header(head, head_len, &eh))
         return -ENOEXEC;
     uint64_t bias = eh.type == ET_DYN ? base : 0;
     if (bias % PAGE_SIZE != 0 || bias >= limit || eh.entry >= limit - bias)

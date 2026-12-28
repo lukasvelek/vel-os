@@ -71,12 +71,17 @@ struct process {
     bool no_new_privs;          // execve ignores setuid and setgid bits
     // namespaces (M38b), inherited by children
     uint32_t pidns;             // 0: the first one, which sees every process; others see only their own
+    // Linux's clone(CLONE_NEWPID) also counts from 1: pids and tids are the kernel's less this, for its Linux programs
+    // (linux.c translates). 0 in the first namespace and in one from SYS_UNSHARE, whose programs see the kernel's
+    int64_t pid_base;
     uint32_t login;             // M55a: its login session (0: none), inherited; only root changes it
     bool no_net;                // SYS_CLONE_NEWNET: no AF_INET sockets
     bool own_root;              // SYS_CLONE_NEWNS: pivot_root is allowed
     bool root_rdonly;           // nothing under root may be changed
     struct pathrules *paths;    // M54c: the directories closed to it, or NULL
     struct group *group;        // M60a: its resource group (a reference), or NULL; changed by its own only thread
+    uint32_t dirs_shared;       // CLONE_FS: the processes with this number change root and cwd together; 0: its own
+    struct dirs *new_dirs;      // what another of them set, which its next system call takes over (process_take_dirs), or NULL
     char root[VFS_PATH_MAX];    // "" or the canonical directory that is "/" for it; cwd is inside it, written without it
     struct interrupt_frame *start_frame; // registers it starts with, until it first runs
     struct fpu_state *start_fpu; // registers it starts with (fork); NULL: the defaults
@@ -103,13 +108,23 @@ int64_t process_spawn(const char *path, char *const argv[]);
 int process_wait(int64_t pid);
 
 // The system calls. f is the caller's saved user registers.
-// vfork: returns only when the child has run execve or ended. stack: where the child's starts (0: where the caller's is); set_tid: a word of the child's memory that gets its pid, or 0
-int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid, bool vfork);
+// flags, Linux's clone's: the child shares root and cwd; the call returns only when the child has run execve or ended; the
+// child is the first of a new pid namespace, and the others in it die with it; it has no network. The caller checked who may
+#define FORK_FS     0x00000200
+#define FORK_VFORK  0x00004000
+#define FORK_NEWPID SYS_CLONE_NEWPID
+#define FORK_NEWNET SYS_CLONE_NEWNET
+// stack: where the child's starts (0: where the caller's is); set_tid: a word of the child's memory that gets its pid, or 0
+int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid, uint64_t flags);
+int64_t process_number(int64_t pid); // the pid the caller knows process pid by; 0: it can't see it
+void process_set_dirs(const char *root, const char *cwd); // the caller's root (NULL: stays) and working directory, and of those it shares them with
+void process_take_dirs(void);
 int64_t process_execve(struct interrupt_frame *f, const char *path, char *const argv[], char *const envp[]);
 int64_t process_waitpid(int64_t pid, int *status, int options);
 __attribute__((noreturn)) void process_exit(int status); // status: W_EXITCODE or W_SIGNALED; ends all threads
 // the system call filters (M38a, syscall.c): one more user of s (returned), or one fewer
 struct sysfilter *sysfilter_ref(struct sysfilter *s);
+bool sysfilter_is_linux(const struct sysfilter *s); // seccomp's
 void sysfilter_put(struct sysfilter *s);
 // clone (M26b): a new thread of the current process, starting in user mode with f's registers but
 // rax 0, rsp stack and fs base tls. Returns its tid or -errno. set_tid (or 0) gets the tid before it runs; clear_tid: thread_user's

@@ -269,8 +269,7 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         return -E2BIG;
 
     struct program prog, ld = { 0 };
-    uint64_t span, ld_span = 0;
-    const char *interp, *ld_interp;
+    uint64_t span, ld_span = 0, interp_at, interp_len, ld_at, ld_len;
     int64_t err = program_open(path, &prog);
     if (err < 0)
         return err;
@@ -321,29 +320,35 @@ static int64_t load_program(const char *path, char *const argv[], char *const en
         kfree(args);
         return err;
     }
-    err = elf_check(prog.head, prog.head_len, prog.file->size, &span, &interp);
+    err = elf_check(prog.head, prog.head_len, prog.file->size, &span, &interp_at, &interp_len);
+    char full[VFS_PATH_MAX]; // the interpreter's name first, then the program's whole path
+    const char *interp = err == 0 && interp_len > 0 ? full : NULL;
+    if (interp != NULL && (interp_len > sizeof(full) || vfs_read(prog.file, interp_at, full, interp_len) != (int64_t)interp_len
+                           || full[interp_len - 1] != '\0'))
+        err = -ENOEXEC;
     bool linux_abi = err == 0 && (elf_is_linux(prog.head, prog.head_len, interp) || strncmp(path, LINUX_ROOT "/", sizeof(LINUX_ROOT)) == 0);
 #ifndef __x86_64__
     if (linux_abi)
         err = -ENOEXEC; // shortcut: linux.c knows x86_64's system call numbers only
 #endif
-    if (linux_abi && thread_current_process()->filter != NULL)
-        err = -EPERM; // shortcut: a call filter (M38a) counts VEL OS's calls, not Linux's; judge both when a sandbox needs Linux programs
+    const struct process *caller = thread_current_process(); // NULL: the kernel starts init
+    if (err == 0 && caller != NULL && caller->filter != NULL && sysfilter_is_linux(caller->filter) != linux_abi)
+        err = -EPERM; // a call filter knows its own system's call numbers: the other's calls would slip through it
     char ld_path[VFS_PATH_MAX];
     if (err == 0 && interp != NULL)
     {
         size_t n = ksnprintf(ld_path, sizeof(ld_path), "%s%s", linux_abi ? LINUX_ROOT : "", interp);
         err = n < sizeof(ld_path) ? program_open(ld_path, &ld) : -ENAMETOOLONG;
     }
-    char full[VFS_PATH_MAX] = "";
+    memset(full, 0, sizeof(full));
     if (err == 0 && vfs_abspath(thread_current_process() != NULL ? thread_current_process()->cwd : "/", path, full) == 0)
         pcache_set_path(prog.file, full);
     if (err == 0 && ld.file != NULL)
         pcache_set_path(ld.file, ld_path);
     // the interpreter is position independent and has none of its own
     if (err == 0 && ld.file != NULL
-        && (elf_check(ld.head, ld.head_len, ld.file->size, &ld_span, &ld_interp) < 0 || ld_span == 0
-            || ld_interp != NULL || elf_is_32bit(ld.head) != elf_is_32bit(prog.head)))
+        && (elf_check(ld.head, ld.head_len, ld.file->size, &ld_span, &ld_at, &ld_len) < 0 || ld_span == 0
+            || ld_len != 0 || elf_is_32bit(ld.head) != elf_is_32bit(prog.head)))
         err = -ENOEXEC;
     if (err < 0)
     {
@@ -453,11 +458,29 @@ void process_fds_grow(struct process *p, int64_t fd)
     kfree(old_cloexec);
 }
 
-// gives p a pid and makes it visible: in the process list and its parent's children
-static void process_link(struct process *p, struct process *parent)
+struct dirs { char root[VFS_PATH_MAX], cwd[VFS_PATH_MAX]; };
+
+// gives p a pid and makes it visible: in the process list and its parent's children. first: of its pid namespace
+static void process_link(struct process *p, struct process *parent, bool first)
 {
     uint64_t flags = spin_lock_irqsave(&process_lock);
     p->pid = next_pid++;
+    if (first)
+        p->pid_base = p->pid - 1;
+    else if (p->pid_base != 0) // the namespace ended while its parent was in fork: then so does it
+    {
+        struct process *q = processes;
+        while (q != NULL && (q->pid != p->pid_base + 1 || q->zombie))
+            q = q->next;
+        if (q == NULL)
+            p->pending |= 1ULL << SIGKILL;
+    }
+    if (p->dirs_shared != 0) // from here on it is told of changes; one made since it was copied it takes now
+    {
+        const struct dirs *d = parent->new_dirs;
+        memcpy(p->root, d != NULL ? d->root : parent->root, sizeof(p->root));
+        memcpy(p->cwd, d != NULL ? d->cwd : parent->cwd, sizeof(p->cwd));
+    }
     if (p->pgid == 0)
         p->pgid = p->pid;
     p->parent = parent;
@@ -531,7 +554,7 @@ static void process_start(void *arg)
     if (p->start_segs.compat)
         thread_set_segs(&p->start_segs);
     if (p->start_set_tid != 0)
-        copy_to_user(p->start_set_tid, &(int32_t){ (int32_t)p->pid }, sizeof(int32_t));
+        copy_to_user(p->start_set_tid, &(int32_t){ (int32_t)(p->pid - p->pid_base) }, sizeof(int32_t));
 
     signal_deliver(&f); // it may have been killed before it ever ran
     enter_user_frame(&f);
@@ -562,7 +585,7 @@ int64_t process_spawn(const char *path, char *const argv[])
         p->fds[fd] = p->fds[0];
     }
 
-    process_link(p, NULL);
+    process_link(p, NULL, false);
     int64_t pid = p->pid;
     init_process = p;
     // init begins the console's session; everything it starts inherits it (M26d)
@@ -584,6 +607,7 @@ static void process_free(struct process *p)
     group_put(p->group);
     kfree(p->fds);
     kfree(p->cloexec);
+    kfree(p->new_dirs);
     kfree(p);
 }
 
@@ -692,16 +716,54 @@ static void vfork_wait(struct vfork *v)
     spin_unlock_irqrestore(&process_lock, flags);
 }
 
-int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid, bool vfork)
+void process_set_dirs(const char *root, const char *cwd)
+{
+    struct process *p = current();
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    if (root != NULL)
+        ksnprintf(p->root, sizeof(p->root), "%s", root);
+    ksnprintf(p->cwd, sizeof(p->cwd), "%s", cwd);
+    for (struct process *q = processes; p->dirs_shared != 0 && q != NULL; q = q->next)
+        if (q != p && q->dirs_shared == p->dirs_shared && !q->zombie)
+        {
+            struct dirs *d = q->new_dirs != NULL ? q->new_dirs : kmalloc(sizeof(*d));
+            memcpy(d->root, p->root, sizeof(d->root));
+            memcpy(d->cwd, p->cwd, sizeof(d->cwd));
+            __atomic_store_n(&q->new_dirs, d, __ATOMIC_RELEASE);
+        }
+    spin_unlock_irqrestore(&process_lock, flags);
+}
+
+// at the start of a system call: only the process itself changes what its paths are resolved with
+void process_take_dirs(void)
+{
+    struct process *p = current();
+    if (__atomic_load_n(&p->new_dirs, __ATOMIC_ACQUIRE) == NULL)
+        return;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    struct dirs *d = p->new_dirs;
+    p->new_dirs = NULL;
+    if (d != NULL)
+    {
+        memcpy(p->root, d->root, sizeof(p->root));
+        memcpy(p->cwd, d->cwd, sizeof(p->cwd));
+    }
+    spin_unlock_irqrestore(&process_lock, flags);
+    kfree(d);
+}
+
+static uint32_t next_pidns = 1, next_dirs = 1;
+
+int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid, uint64_t flags)
 {
     if (__atomic_load_n(&process_count, __ATOMIC_RELAXED) >= PROCESS_MAX)
         return -EAGAIN;
     if (current()->cred.ruid != 0)
     {
-        uint64_t n = 0, flags = spin_lock_irqsave(&process_lock);
+        uint64_t n = 0, lock_flags = spin_lock_irqsave(&process_lock);
         for (struct process *p = processes; p != NULL; p = p->next)
             n += p->cred.ruid == current()->cred.ruid;
-        spin_unlock_irqrestore(&process_lock, flags);
+        spin_unlock_irqrestore(&process_lock, lock_flags);
         if (n >= current()->nproc[0])
             return -EAGAIN;
     }
@@ -736,10 +798,14 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     memcpy(child->memlock, parent->memlock, sizeof(child->memlock));
     memcpy(child->core, parent->core, sizeof(child->core));
     child->no_new_privs = parent->no_new_privs;
-    child->pidns = parent->pidns;
+    child->pidns = flags & FORK_NEWPID ? __atomic_fetch_add(&next_pidns, 1, __ATOMIC_RELAXED) : parent->pidns;
+    child->pid_base = parent->pid_base;
+    if ((flags & FORK_FS) && parent->dirs_shared == 0)
+        parent->dirs_shared = __atomic_fetch_add(&next_dirs, 1, __ATOMIC_RELAXED);
+    child->dirs_shared = flags & FORK_FS ? parent->dirs_shared : 0; // shortcut: umask, which Linux shares too, is each one's own
     child->login = parent->login;
     child->group = group_ref(parent->group);
-    child->no_net = parent->no_net;
+    child->no_net = parent->no_net || (flags & FORK_NEWNET);
     child->own_root = parent->own_root;
     child->root_rdonly = parent->root_rdonly;
     memcpy(child->root, parent->root, sizeof(child->root));
@@ -780,7 +846,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
         child->start_frame->FRAME_SP = stack;
     child->start_set_tid = set_tid;
     struct vfork *v = NULL;
-    if (vfork)
+    if (flags & FORK_VFORK)
     {
         uint64_t to_page_end = PAGE_SIZE - f->FRAME_SP % PAGE_SIZE; // the stack may end there
         v = child->vfork = kmalloc(sizeof(*v));
@@ -798,7 +864,7 @@ int64_t process_fork(struct interrupt_frame *f, uint64_t stack, uint64_t set_tid
     bool event = trace_inherit(PTRACE_O_TRACEFORK, &child->start_tracer, &child->start_trace_opts, &child->start_seized);
     child->joined = event ? &joined : NULL;
 
-    process_link(child, parent);
+    process_link(child, parent, flags & FORK_NEWPID);
     int64_t pid = child->pid; // child stays until we wait for it, but read it before it runs anyway
     thread_create(child->name, process_start, child, pml4);
     if (event)
@@ -878,6 +944,14 @@ int64_t process_execve(struct interrupt_frame *f, const char *path, char *const 
     p->pml4 = pml4;
     p->cred = cred;
     p->secure = cred.euid != cred.ruid || cred.egid != cred.rgid;
+    if (p->secure && p->dirs_shared != 0) // nobody changes directories under a setuid program
+    {
+        flags = spin_lock_irqsave(&process_lock);
+        p->dirs_shared = 0;
+        kfree(p->new_dirs);
+        p->new_dirs = NULL;
+        spin_unlock_irqrestore(&process_lock, flags);
+    }
     mem.group = p->group;
     p->mem = mem;
     for (int sig = 0; sig < NSIG; sig++) // handlers are gone with the old program; ignoring stays
@@ -1217,7 +1291,7 @@ int64_t process_clone(struct interrupt_frame *f, uint64_t stack, uint64_t tls, u
 
     uint64_t cr3 = page_table_current() & PTE_ADDR;
     if (set_tid != 0) // now: the thread may end, and clear_tid may be the same word, before we run again
-        copy_to_user(set_tid, &(int32_t){ (int32_t)tid }, sizeof(int32_t));
+        copy_to_user(set_tid, &(int32_t){ (int32_t)(tid - p->pid_base) }, sizeof(int32_t));
     vmm_ref_address_space(cr3); // the new thread's, dropped when it is reaped
     thread_create(p->name, thread_start, s, cr3);
     if (event)
@@ -1270,6 +1344,11 @@ void process_exit(int status)
 
     spin_lock_irqsave(&process_lock); // interrupts stay off until this thread is gone
 
+    if (p->pid_base != 0 && p->pid == p->pid_base + 1) // a pid namespace ends with its first process
+        for (struct process *q = processes; q != NULL; q = q->next)
+            if (q != p && q->pidns == p->pidns)
+                send_signal(q, SIGKILL);
+
     // init adopts the children; it collects their status when they exit
     struct process *heir = init_process != p ? init_process : NULL;
     while (p->children != NULL)
@@ -1293,7 +1372,7 @@ void process_exit(int status)
         // nothing with them, so this is the last child that ended; one SIGCHLD may stand for several anyway
         bool killed = (status & 0x7F) != 0;
         p->parent->child_info = (struct sys_siginfo){ .code = killed ? 2 : 1, // CLD_KILLED, CLD_EXITED
-            .addr = (uint32_t)p->pid | (uint64_t)p->cred.ruid << 32, .pad = { killed ? status & 0x7F : (status >> 8) & 0xFF } };
+            .addr = (uint32_t)(p->pid - p->parent->pid_base) | (uint64_t)p->cred.ruid << 32, .pad = { killed ? status & 0x7F : (status >> 8) & 0xFF } };
     }
     p->zombie = true;
     group_task_end(p->group);
@@ -1577,6 +1656,20 @@ static bool oom_kill(struct group *g)
     return self;
 }
 
+int64_t process_number(int64_t pid)
+{
+    const struct process *me = current();
+    if (me->pid_base == 0)
+        return pid;
+    int64_t n = 0;
+    uint64_t flags = spin_lock_irqsave(&process_lock);
+    for (struct process *p = processes; p != NULL && n == 0; p = p->next)
+        if (p->pid == pid && p->pidns == me->pidns)
+            n = pid - me->pid_base;
+    spin_unlock_irqrestore(&process_lock, flags);
+    return n;
+}
+
 int64_t process_getppid(void)
 {
     uint64_t flags = spin_lock_irqsave(&process_lock);
@@ -1745,7 +1838,7 @@ static struct sys_siginfo frame_info(struct process *p, int sig, uint64_t addr)
         spin_unlock_irqrestore(&process_lock, flags);
         info.signo = sig;
     }
-    return info;
+    return me()->fault_info != NULL && me()->fault_info->signo == sig ? *me()->fault_info : info;
 }
 
 static void begin_handler(struct interrupt_frame *f, struct sys_sigaction *a, int sig, uint64_t sp)
@@ -2845,7 +2938,6 @@ int process_snapshot(struct process_info *out, int max)
 
 int process_unshare(uint64_t flags)
 {
-    static uint32_t next_pidns = 1;
     struct process *p = current();
     if (flags & ~(uint64_t)(SYS_CLONE_NEWNS | SYS_CLONE_NEWPID | SYS_CLONE_NEWNET))
         return -EINVAL;
