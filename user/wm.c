@@ -2272,7 +2272,7 @@ static void finish_drag(void)
 {
     if (drag_src < 0)
         return;
-    int t = -1;
+    int t = -1, src = drag_src;
     dirty_pointer(px, py); // while it still counts the label
     drag_src = -1;
     if (popup_at(px, py) >= 0)
@@ -2283,6 +2283,8 @@ static void finish_drag(void)
         t = dock_idx;
     if (t >= 0 && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
+    if (t >= 0 && t == desk_idx && src == dock_idx)
+        tell(&clients[dock_idx], WM_DROP, 0, 0, 2);
 }
 
 // the desktop colour (wallpaper in the settings, RRGGBB; default the theme's DESKTOP) and picture (wallpaper-image:

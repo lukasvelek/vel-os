@@ -8,6 +8,8 @@
 // M37f: places on the left (home, its usual folders, the trash, the whole disk). Thumbnails come from /bin/thumb, a
 // child process under a system call filter, so a bad image only loses its own thumbnail. files --selftest DIR (make test).
 // files --desktop: the icons on the desktop, ~/Desktop on the wallpaper (wm.h WM_REQ_DESKTOP); wm starts it with a session.
+// A link to a program in APPS or to an installed bundle is that app, with its icon: opening it starts the app. Apps dropped on
+// the desktop become such links.
 // shortcut: a thumbnail is made while the grid is drawn, one child at a time, and kept while the file stays the same
 #include <dirent.h>
 #include <errno.h>
@@ -28,7 +30,7 @@
 #include "trash.h"
 
 #define THUMB 64
-struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; int cell; }; // app: a program, in APPS; cell: on the desktop, -1 without one
+struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; int cell; }; // app: a program, in APPS, or what a link starts; cell: on the desktop, -1 without one
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
@@ -133,6 +135,7 @@ static void read_folder(bool same) // same: this folder again, what was selected
             ents[nents] = (struct entry){ .name = strdup(_(apps[nents].name)), .app = &apps[nents] };
     }
     DIR *dir = in_apps() ? NULL : opendir(".");
+    bool loaded = false;
     for (struct dirent *d; dir && (d = readdir(dir)) != NULL;)
     {
         if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0 || (d->d_name[0] == '.' && !hidden_too))
@@ -143,6 +146,14 @@ static void read_folder(bool same) // same: this folder again, what was selected
         *e = (struct entry){ .name = strdup(d->d_name) };
         if (stat(d->d_name, &st) == 0 || lstat(d->d_name, &st) == 0)
             e->dir = S_ISDIR(st.st_mode), e->size = st.st_size, e->mtime = st.st_mtime;
+        if (lstat(d->d_name, &st) == 0 && S_ISLNK(st.st_mode))
+        {
+            if (!loaded)
+                load_apps(), loaded = true;
+            int app = app_link(d->d_name);
+            if (app >= 0)
+                e->app = &apps[app], e->dir = false;
+        }
     }
     if (dir)
         closedir(dir);
@@ -211,6 +222,21 @@ static void full_path(char *out, size_t size, const char *name)
 static void open_entry(int i)
 {
     char path[PATH_MAX * 2 + 2];
+    struct stat st;
+    if (!in_apps() && lstat(ents[i].name, &st) == 0 && S_ISLNK(st.st_mode)) // its app may have come or gone since
+    {
+        snprintf(path, sizeof(path), "%s", ents[i].name);
+        again();
+        for (i = 0; i < nents && strcmp(ents[i].name, path) != 0; i++)
+            ;
+        if (i == nents)
+            return;
+    }
+    if (!in_apps() && access(ents[i].name, F_OK) != 0)
+    {
+        vui_message_box(_("Files"), strerror(errno));
+        return;
+    }
     if (ents[i].app)
     {
         wm_spawn(ents[i].app->exec);
@@ -360,15 +386,15 @@ static void start_transfer(bool move, const char *paths, const char *dest)
     show_status();
 }
 
-// the selected entries' full paths, a line each; a program's is "app:" and its file, which only the dock takes
+// the selected entries' full paths, a line each; a program's is "app:" and its file, which the dock and the desktop take
 static char *selected_paths(void)
 {
     size_t len = 0, room = 1;
     for (int i = 0; i < nents; i++)
-        room += ents[i].sel ? ents[i].app ? strlen(ents[i].app->file) + 5 : strlen(cwd) + strlen(ents[i].name) + 2 : 0;
+        room += ents[i].sel ? in_apps() ? strlen(ents[i].app->file) + 5 : strlen(cwd) + strlen(ents[i].name) + 2 : 0;
     char *out = calloc(1, room);
     for (int i = 0; out && i < nents; i++)
-        if (ents[i].sel && ents[i].app)
+        if (ents[i].sel && in_apps())
             len += snprintf(out + len, room - len, "app:%s\n", ents[i].app->file);
         else if (ents[i].sel)
             len += snprintf(out + len, room - len, "%s/%s\n", strcmp(cwd, "/") == 0 ? "" : cwd, ents[i].name);
@@ -619,7 +645,7 @@ static void desk_thumb(vui_window *win, void *ctx) // one picture at a time, the
     }
     waiting = false;
     for (int i = 0; i < nents; i++)
-        if (ents[i].cell >= 0 && !ents[i].tried && !ents[i].dir && is_image(ents[i].name))
+        if (ents[i].cell >= 0 && !ents[i].tried && !ents[i].dir && !ents[i].app && is_image(ents[i].name))
         {
             ents[i].tried = true;
             if (make_thumb(&ents[i]))
@@ -1173,6 +1199,57 @@ static void install_apps(const char *paths)
     start_transfer(from.st_dev == to.st_dev, paths, dir);
 }
 
+// the apps among what was dropped on the desktop ("app:" and a program's file, or an installed bundle's path) become links in
+// dest, by the pointer if that is the desktop itself, where an app that has one already gets no second. paths keeps the others
+static void link_apps(char *paths, const char *dest, int x, int y)
+{
+    char *kept = paths;
+    bool loaded = false;
+    for (char *p = paths, *end; *p; p = end)
+    {
+        end = strchrnul(p, '\n');
+        size_t n = end - p;
+        end += *end != '\0';
+        char line[PATH_MAX], path[PATH_MAX * 2], name[sizeof(apps[0].name)];
+        snprintf(line, sizeof(line), "%.*s", (int)n, p);
+        bool named = strncmp(line, "app:", 4) == 0;
+        if (!loaded && (named || (line[0] == '/' && n > 4 && strcmp(line + n - 4, ".app") == 0)))
+            load_apps(), again(), loaded = true; // again: the entries point into apps
+        int app = loaded ? app_named(named ? line + 4 : line) : -1;
+        if (app < 0)
+        {
+            if (!named)
+                memmove(kept, p, end - p), kept += end - p;
+            continue;
+        }
+        bool bundle = apps[app].file[0] == '/';
+        snprintf(line, sizeof(line), "%s%s", bundle ? "" : APPS "/", apps[app].file);
+        int have = 0;
+        while (have < nents && ents[have].app != &apps[app])
+            have++;
+        if (strcmp(dest, cwd) == 0 && have < nents)
+            full_path(path, sizeof(path), ents[have].name);
+        else
+        {
+            snprintf(name, sizeof(name), "%s", _(apps[app].name));
+            for (char *c = name; (c = strchr(c, '/')) != NULL;)
+                *c = '-';
+            errno = ENAMETOOLONG;
+            if (!free_name(path, sizeof(path), dest, name, true) || symlink(line, path) < 0)
+            {
+                vui_message_box(_("Desktop"), strerror(errno));
+                continue;
+            }
+        }
+        if (strcmp(dest, cwd) == 0)
+        {
+            again();
+            desk_put(path, x, y, true);
+        }
+    }
+    *kept = '\0';
+}
+
 // something was dropped on the window: into the folder or place under the pointer, else into this folder. On the same disk
 // it moves, from another it is copied
 static void on_drop(vui_window *win, int x, int y, void *ctx)
@@ -1185,6 +1262,8 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
     snprintf(dest, sizeof(dest), "%s", p < nplaces ? place_path[p] : cwd);
     if (i >= 0 && ents[i].dir && !ents[i].sel)
         full_path(dest, sizeof(dest), ents[i].name);
+    if (desk)
+        link_apps(paths, dest, x, y);
     char first[PATH_MAX];
     snprintf(first, sizeof(first), "%.*s", (int)strcspn(paths, "\n"), paths);
     char *slash = strrchr(first, '/');
@@ -1323,7 +1402,7 @@ static void on_action(int item, void *ctx)
     int i = only();
     if (in_apps() && item >= ACT_CUT && item <= ACT_TRASH)
     {
-        vui_message_box(_("Applications"), _("Applications can be opened from here, or dragged to the dock."));
+        vui_message_box(_("Applications"), _("Applications can be opened from here, or dragged to the dock or the desktop."));
         return;
     }
     switch (item)
@@ -1596,6 +1675,41 @@ static int test_desktop(const char *home) // files --desktop --selftest, run by 
     on_action(ACT_TRASH, NULL);
     snprintf(path, sizeof(path), "%s/.trash/0.txt", home);
     FCHECK(access("0.txt", F_OK) != 0 && access(path, F_OK) == 0 && cell_is("a folder", 0));
+    // apps: links by the pointer, one for each app; an installed bundle stays where it is; the other files still come
+    char hello[] = "/Applications/Hello.app";
+    drop_on(20, "app:calc\napp:edit\napp:no-such-app");
+    int calc = nents, edit = nents, bundle = nents, plain = nents;
+    #define FIND(var, test) for (var = 0; var < nents && !(test); var++)
+    FIND(calc, ents[calc].app && strcmp(ents[calc].app->file, "calc") == 0);
+    FIND(edit, ents[edit].app && strcmp(ents[edit].app->file, "edit") == 0);
+    FCHECK(nents == 4 && calc < nents && edit < nents && (ents[calc].cell == 20 || ents[edit].cell == 20)
+           && (abs(ents[calc].cell - ents[edit].cell) == 1 || abs(ents[calc].cell - ents[edit].cell) == rows));
+    FCHECK(calc < nents && readlink(ents[calc].name, path, sizeof(path)) == (ssize_t)strlen(APPS "/calc"));
+    snprintf(path, sizeof(path), "%s/plain.txt", home);
+    close(creat(path, 0644));
+    char mixed[PATH_MAX + 64];
+    snprintf(mixed, sizeof(mixed), "%s\n%s\napp:calc", hello, path);
+    drop_on(25, mixed);
+    for (int t = 0; t < 100 && access(path, F_OK) == 0; t++)
+        usleep(50000);
+    again();
+    FIND(calc, ents[calc].app && strcmp(ents[calc].app->file, "calc") == 0);
+    FIND(bundle, ents[bundle].app && strcmp(ents[bundle].app->file, hello) == 0);
+    FIND(plain, strcmp(ents[plain].name, "plain.txt") == 0);
+    FCHECK(nents == 6 && calc < nents && bundle < nents && plain < nents && access("/Applications/Hello.app/Info", R_OK) == 0);
+    FCHECK(abs(ents[bundle].cell - 25) <= rows && abs(ents[calc].cell - 25) <= rows && !ents[bundle].dir);
+    drop_on(0, "app:calc"); // into a folder
+    FIND(calc, ents[calc].app && strcmp(ents[calc].app->file, "calc") == 0);
+    snprintf(path, sizeof(path), "a folder/%s", calc < nents ? ents[calc].name : "");
+    FCHECK(nents == 6 && app_link(path) >= 0);
+    snprintf(path, sizeof(path), "%s", bundle < nents ? ents[bundle].name : ""); // to the trash goes the link
+    select_name(path);
+    on_action(ACT_TRASH, NULL);
+    FCHECK(access(path, F_OK) != 0 && access("/Applications/Hello.app/Info", R_OK) == 0);
+    for (int i = nents - 1; i >= 0; i--)
+        if (ents[i].app || strcmp(ents[i].name, "plain.txt") == 0)
+            unlink(ents[i].name);
+    again();
     // more than there are cells
     for (int i = 0; i < all; i++)
         snprintf(name, sizeof(name), "many%d", i), close(creat(name, 0644));

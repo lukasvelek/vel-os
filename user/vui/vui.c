@@ -3342,7 +3342,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
     case WM_DROP:
         if (win->on_drop && e->c == 0)
             win->on_drop(win, e->a, e->b, win->drop_ctx);
-        else if (win->on_event && e->c == 1) // the dock: a drag moves over it
+        else if (win->on_event && e->c != 0) // the dock: a drag moves over it, or one of its own ended on the desktop
             win->on_event(win, e, win->event_ctx);
         break;
     case WM_RESIZE:

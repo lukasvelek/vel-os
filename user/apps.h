@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <velos/settings.h>
 #include "wm.h"
 
@@ -67,6 +68,26 @@ static void load_apps(void)
         snprintf(a->prog, sizeof(a->prog), "%s", strrchr(bundles[i].exec, '/') + 1);
     }
     qsort(apps, napps, sizeof(apps[0]), by_name);
+}
+
+__attribute__((unused)) static int app_named(const char *file)
+{
+    for (int i = 0; i < napps; i++)
+        if (strcmp(apps[i].file, file) == 0)
+            return i;
+    return -1;
+}
+
+// the app that path is a link to (on the desktop: to its file in /usr/share/apps, or to its bundle), or -1
+__attribute__((unused)) static int app_link(const char *path)
+{
+    static const char dir[] = "/usr/share/apps/";
+    char to[512];
+    ssize_t n = readlink(path, to, sizeof(to) - 1);
+    if (n <= 0)
+        return -1;
+    to[n] = '\0';
+    return app_named(strncmp(to, dir, sizeof(dir) - 1) == 0 ? to + sizeof(dir) - 1 : to);
 }
 
 // the last five programs whose first window opened, `recent-apps` in the settings: their files, the newest first

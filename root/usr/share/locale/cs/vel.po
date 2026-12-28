@@ -1738,8 +1738,8 @@ msgstr "Adresa je nastavená, ale nepodařilo se ji uložit pro příští spuš
 msgid "Applications"
 msgstr "Aplikace"
 
-msgid "Applications can be opened from here, or dragged to the dock."
-msgstr "Aplikace odsud lze otevřít nebo přetáhnout do doku."
+msgid "Applications can be opened from here, or dragged to the dock or the desktop."
+msgstr "Aplikace odsud lze otevřít nebo přetáhnout do doku či na plochu."
 
 msgid "%s is not an application."
 msgstr "%s není aplikace."

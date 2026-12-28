@@ -2795,7 +2795,7 @@ static void test_graphics(void)
         setenv("HOME", "/tmp/dockhome", 1);
         char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
         status = run_capture(docktest, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, apps dropped on it are pinned, a mark shows where; a long path stays whole");
+        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, but not on the desktop, apps dropped on it are pinned, a mark shows where; a long path stays whole");
         printf("%s", out);
         old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
         free(old_home);
@@ -2809,7 +2809,7 @@ static void test_graphics(void)
         setenv("HOME", "/tmp/deskhome", 1);
         char *deskicons[] = { "/bin/wm", "/bin/files", "--desktop", "--selftest", "+", "/bin/files", "--desktop-wait", NULL };
         status = run_capture(deskicons, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit");
+        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit; apps dropped there become links to them");
         printf("%s", out);
         old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
         free(old_home);

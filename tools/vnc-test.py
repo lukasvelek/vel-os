@@ -76,6 +76,27 @@ windows = on("ps").count(" files")
 v.click(x, row(0)), v.click(x, row(0)), v.run(4)
 ok(on("ps").count(" files") == windows + 1 and windows == 1, "a double click opens a folder in a window of its own")
 v.png(out + "/folder.png")
+v.key(0xffe9, 1), v.key(0xffc1, 1), v.key(0xffc1, 0), v.key(0xffe9, 0), v.run(2) # Alt+F4: that window
+pins = on("cat ~/.config/dock")
+def drag(x0, y0, x1, y1):
+    v.pointer(x0, y0), v.pointer(x0, y0, 1), v.run(0.5)
+    for i in range(1, 11):
+        v.pointer(x0 + (x1 - x0) * i // 10, y0 + (y1 - y0) * i // 10, 1), v.run(0.1)
+    v.pointer(x1, y1), v.run(3)
+drag(v.w // 2, v.h - 35, x - 104, row(0)) # a tile in the middle of the dock
+links = on("cd ~/Desktop; for f in *; do readlink \"$f\"; done").split()
+ok(len(links) == 1 and links[0].startswith("/usr/share/apps/"), "an app dragged from the dock to the desktop is a link there: %r" % links)
+ok(any(c.startswith("1 0 ") for c in cells()), "in the cell under the pointer: %r" % cells())
+ok(on("cat ~/.config/dock") == pins, "and it stays in the dock")
+v.png(out + "/app-link.png")
+app = links[0].split("/")[-1] if links else "none"
+prog = on("grep ^Exec= /usr/share/apps/" + app).strip().split("=")[-1].split()[0].split("/")[-1]
+had = on("ps").count(prog)
+v.click(x - 104, row(0)), v.click(x - 104, row(0)), v.run(5)
+ok(on("ps").count(prog) > had, "a double click starts it: %s" % prog)
+v.png(out + "/app-started.png")
+drag(x - 104, row(0), v.w // 2 - 160, v.h - 35) # the link, to the left end of the dock
+ok(on("cat ~/.config/dock").split("\n")[0] == app, "a link dragged to the dock is its app there")
 v.resize(1280, 800)
 ok(v.run(8, lambda: (v.w, v.h) == (1280, 800)), "the desktop takes the client window's size")
 v.run(3)
