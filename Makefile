@@ -272,7 +272,7 @@ $(B)/ports/swift/installed: $(B)/ports/llvm/installed $(B)/ports/curl/installed 
 $(B)/ports/swift-calculator/installed: $(B)/ports/swift/installed $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(shell find user/swift -type f) tools/velapp LICENSE
 $(B)/ports/swift-dev/installed: $(B)/ports/swift/installed $(VUI_LIB) $(SYSROOT)/include/velos/vui.h $(shell find user/swift/VelUI -type f)
 $(B)/ports/mesa/installed: $(SYSROOT)/include/velos/gpu.h $(SYSROOT)/include/velos/egl_window.h $(foreach p,llvm zlib expat sdl2,$(B)/ports/$(p)/installed) # M40a
-$(B)/ports/git/installed: $(B)/ports/zlib/installed # git links the zlib port's libz.a
+$(B)/ports/git/installed: $(B)/ports/zlib/installed $(B)/ports/curl/installed $(B)/ports/mbedtls/installed # linked in; https
 $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $(B)/ports/ncurses/installed # built against the ncurses port
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed
 $(B)/ports/vim/installed: $(B)/ports/ncurses/installed

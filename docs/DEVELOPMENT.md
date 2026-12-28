@@ -525,7 +525,8 @@ and `make repo SWIFT_APPS=1` into the repository too; without it nothing needs t
 
 ### Write a program in Swift, on VEL OS
 
-The compiler is a package that no image has. It needs 1.5 GB free while it installs, more than `make run`'s disk has, and an x86_64 processor with SSSE3:
+The compiler is a package that no image has. It needs 1.5 GB free while it installs, more than `make run`'s disk has, and an x86_64 processor with SSSE3 (`make run` has it;
+in a QEMU of your own: `-cpu qemu64,+ssse3` or `-cpu max`):
 
 ```sh
 make repo SWIFT_DEV=1 ROOT_MB=4096       # on the build host; an image that is there already keeps its size: delete build/vel-os.img first
@@ -543,8 +544,8 @@ swiftapp install                         # and copies it to ~/Applications, for 
 ```
 
 A Ctrl click on an error's place in the terminal opens the Editor there. `Info` is the bundle's (above), `share/` goes into it, and
-`Package.swift` takes dependencies by a path or from a git
-repository on this machine (`file://`); not from `https://` yet, since the git port is built without curl: clone them elsewhere. A Linux tree of one's own in `/compat/linux` is in the way if it has the same files.
+`Package.swift` takes
+dependencies as anywhere: from `https://` (GitHub), a git repository on this machine (`file://`) or a path. A Linux tree of one's own in `/compat/linux` is in the way if it has the same files.
 
 ## 7. Workflow
 

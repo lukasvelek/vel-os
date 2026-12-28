@@ -57,9 +57,10 @@ if swiftapp build > errors 2>&1; then echo "a wrong program was built"; exit 1; 
 grep -m 1 'Sources/Probe/main.swift:[0-9]*:18: error:' errors
 # a program without a window, with a package from git
 cd
-mkdir -p Dep/Sources/Dep
-printf '// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: "Dep", products: [.library(name: "Dep", targets: ["Dep"])], targets: [.target(name: "Dep")])\n' > Dep/Package.swift
+mkdir -p Dep/Sources/Dep Dep/Plugins/Nothing # the plugin is compiled for Linux and with Foundation
+printf '// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: "Dep", products: [.library(name: "Dep", targets: ["Dep"]), .plugin(name: "Nothing", targets: ["Nothing"])], targets: [.target(name: "Dep"),\n    .plugin(name: "Nothing", capability: .command(intent: .custom(verb: "nothing", description: "Does nothing")))])\n' > Dep/Package.swift
 echo 'public func join(_ words: [String]) -> String { words.joined(separator: "-") }' > Dep/Sources/Dep/Dep.swift
+printf 'import Foundation\nimport PackagePlugin\n@main struct Nothing: CommandPlugin {\n    func performCommand(context: PluginContext, arguments: [String]) async throws {}\n}\n' > Dep/Plugins/Nothing/Nothing.swift
 (cd Dep && git init -q && git add . && git -c user.name=test -c user.email=test@example.com commit -q -m first && git tag 1.0.0)
 swiftapp new Tool
 cd Tool
@@ -73,7 +74,7 @@ echo user | sudo vpkg remove swift-dev
 [ ! -e /compat/linux/opt ] && [ ! -e /usr/bin/swiftapp ] && echo "all of it is gone"
 END
 cat "$dir/out"
-for want in '^Built Probe.app' 'main.swift:[0-9]*:18: error:' '^a-package-from-git now 1.50' 'Applications/Tool.app/bin/Tool' '^all of it is gone'; do
+for want in '^Built Probe.app' 'main.swift:[0-9]*:18: error:' 'Compiling plugin Nothing' '^a-package-from-git now 1.50' 'Applications/Tool.app/bin/Tool' '^all of it is gone'; do
 	grep -q "$want" "$dir/out" || fail "no $want"
 done
 grep -aE 'KERNEL PANIC|init killed' "$log" && fail "something died"
