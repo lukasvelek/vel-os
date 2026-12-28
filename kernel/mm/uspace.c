@@ -287,6 +287,14 @@ enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, boo
     return r;
 }
 
+bool uspace_mapped(struct uspace *us, uint64_t addr)
+{
+    mutex_lock(&us->lock);
+    bool mapped = find(us, addr) != NULL;
+    mutex_unlock(&us->lock);
+    return mapped;
+}
+
 int64_t uspace_program(struct uspace *us, char *out, size_t size)
 {
     mutex_lock(&us->lock);

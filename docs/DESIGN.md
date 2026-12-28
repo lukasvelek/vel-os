@@ -1724,6 +1724,10 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   again only after its readiness went away and came back, or after a read, write or accept used some of it up (`epoll_used`,
   called from the system calls). A regular file can't be added (EPERM), as on Linux.
 - `strace` shows VEL OS's names for the numbers, so its output for a Linux program is wrong.
+- Java: Ubuntu's OpenJDK 21 runs unchanged (`linux-apps.sh DIR openjdk-21-jdk-headless`), `javac` too. It makes an
+  `ArithmeticException` of a SIGFPE only if `si_code` says it was a division, so faults carry Linux's codes (`idt.c`,
+  `trap.c`, `process_page_fault`); it asks a child's pipe with `FIONREAD` how much there is, which pipes and sockets answer.
+  Untried: its windows, sound and OpenGL.
 - `make test-linux`: `tools/linux-test/check.c` (dynamic and static: threads, cancellation, alternate stacks, masks, vfork,
   paths), `check.sh` (find, grep, tar, diff, sed, git) and `check.py`, all with the build machine's own binaries.
 
@@ -1759,7 +1763,8 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   (one kernel thread for all), sockets sent through sockets, epoll's one-shot mode, and private futexes keyed
   by address space and address: the physical page changes when fork's copy-on-write moves it, and sleepers were never woken.
 - A tree: `sh tools/linux-apps.sh DIR PACKAGE...` on Ubuntu or Debian fetches the packages and what they need (signatures
-  checked, no root needed); put DIR on an ext2 partition and mount it on `/compat/linux`.
+  checked, no root needed); put DIR on an ext2 partition and mount it on `/compat/linux`. Absolute links are made relative,
+  and Java gets its list of certificates.
 - `make test-linux` runs `tools/linux-test/display.py` in a wm: a Wayland window with a frame, a buffer that shrinks under the
   server, and PulseAudio's handshake. X11, the clipboard, real programs and the sound itself were checked by hand.
 
