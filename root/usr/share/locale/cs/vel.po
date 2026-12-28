@@ -1746,3 +1746,9 @@ msgstr "%s není aplikace."
 
 msgid "%s is in Applications already."
 msgstr "%s už v Aplikacích je."
+
+msgid "%d more…"
+msgid_plural "%d more…"
+msgstr[0] "Ještě %d…"
+msgstr[1] "Ještě %d…"
+msgstr[2] "Ještě %d…"

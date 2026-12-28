@@ -2804,6 +2804,16 @@ static void test_graphics(void)
         status = run_capture(files, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
         printf("%s", out);
+        old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+        sh("rm -rf /tmp/deskhome; mkdir -p /tmp/deskhome");
+        setenv("HOME", "/tmp/deskhome", 1);
+        char *deskicons[] = { "/bin/wm", "/bin/files", "--desktop", "--selftest", "+", "/bin/files", "--desktop-wait", NULL };
+        status = run_capture(deskicons, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit");
+        printf("%s", out);
+        old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
+        free(old_home);
+        sh("rm -rf /tmp/deskhome");
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
@@ -9309,8 +9319,8 @@ static const char *only; // the groups to run, comma separated and without test_
 
 struct soak_seen { long free_kb, wm_kb, panel_kb, processes; };
 
-// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps. What they
-// are is counted in *all; sig is sent to the apps. The number of apps.
+// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps (the
+// files started before this one is the desktop). What they are is counted in *all; sig is sent to the apps. The number of apps.
 static int soak_apps(int sig, struct soak_seen *seen)
 {
     int apps = 0, wm = getppid();
@@ -9331,7 +9341,8 @@ static int soak_apps(int sig, struct soak_seen *seen)
             seen->wm_kb = kb;
         else if (strncmp(text, "Name:\tpanel\n", 12) == 0)
             seen->panel_kb = kb;
-        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0 && parent && uid && atoi(uid + 6) == (int)getuid()
+        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0
+                 && !(strncmp(text, "Name:\tfiles\n", 12) == 0 && pid < getpid()) && parent && uid && atoi(uid + 6) == (int)getuid()
                  && atoi(parent + 7) != getpid())
         {
             apps++;
@@ -9456,6 +9467,9 @@ static int soak_client(int seconds, unsigned seed)
             usleep(20000 + soak_rnd(60000));
         }
         struct soak_seen none = { 0 };
+        lock_key(56, 1); // Alt+Tab: the last click may have given the keys to the desktop, which Alt+F4 leaves
+        lock_tap(15);
+        lock_key(56, 0);
         for (int i = 0; i < 12 && soak_apps(0, &none) > 0; i++) // Alt+F4, also to what asks about unsaved text
         {
             lock_tap(1);
@@ -9518,7 +9532,7 @@ static void test_soak(void)
     if (pid == 0)
     {
         session_become(pw, login);
-        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
         execv(argv[0], argv);
         _exit(127);
     }

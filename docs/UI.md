@@ -233,6 +233,17 @@ Every window has a 30px title bar with three round controls on the left and a ce
 - **The desktop** is a window under all the others: a click on it gives it the keys but raises nothing, and Alt+Tab goes back to the window that had them. It can't be closed, moved or minimized. It has the keys too when no window is open.
 - **Keyboard:** Alt+Tab cycles windows, Alt+F4 or Ctrl+W asks the focused window to close, Ctrl+Q quits the focused app.
 
+### Desktop icons
+
+`files --desktop`, which `wm` starts with every session, shows `~/Desktop` (made if it isn't there) on the wallpaper.
+
+- **Grid:** tiles of 104 × 100, as in Files' grid, between the panel and the dock zone, 8px from the side. The columns go from the right edge to the left (from the left edge in a right-to-left language).
+- **Nothing is sorted.** Every icon has a cell of its own and keeps it when others come, go or are renamed. A new one gets the first free cell, down and then to the next column. A deleted one leaves its cell empty.
+- **Drag** an icon to another cell to move it; if that is taken, it gets the nearest free one. Several keep their places to each other. Onto a folder, it goes into it. What comes from another window lands where it is dropped.
+- **The cells** are kept in `~/.config/desktop-icons`, a line each: column, row, name. On a screen too small for a cell, its icon is shown in a free one, and goes back on a larger screen. When there are more icons than cells, the last cell says "3 more…"; a double click there opens `~/Desktop` in Files.
+- **Names** are white in a dark outline, so any wallpaper can be under them. A selected icon has a `HOVER` rectangle behind it.
+- **Keys and menus** are those of Files: a double click or Enter opens (a folder in a window of its own), Ctrl or Shift and click select more, F2 renames, Delete moves to the trash, the arrows go to the nearest icon that way. A right click on an icon has Open, Cut, Copy, Rename and Move to the trash; beside them New folder, Paste and Show the trash.
+
 ## Top panel and vel menu
 
 The panel is a solid 26px strip across the top. The left side holds the vel menu, the focused app's name and its menus. The right side holds status icons, the date and the clock.

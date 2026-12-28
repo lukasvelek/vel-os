@@ -1742,3 +1742,8 @@ msgstr "%s אינו יישום."
 
 msgid "%s is in Applications already."
 msgstr "%s כבר נמצא ביישומים."
+
+msgid "%d more…"
+msgid_plural "%d more…"
+msgstr[0] "עוד %d…"
+msgstr[1] "עוד %d…"
