@@ -1,6 +1,6 @@
 # make test-linux (M50c): as a Wayland and a PulseAudio program, straight on their sockets: /bin/linux and /bin/pulsed answer.
 # Run by `linux python3 /test/display.py` in a window server
-import mmap, os, socket, struct, sys
+import mmap, os, socket, struct, subprocess, sys, time
 
 bad = 0
 def check(what, ok):
@@ -112,5 +112,45 @@ def command(what, tag, more=b""):
 auth = command(8, 1, b"L" + struct.pack(">I", 32) + b"x" + struct.pack(">I", 256) + bytes(256))
 info = command(20, 2)
 check("the sound server says who it is", auth[:10] == b"L\0\0\0\x02L\0\0\0\x01" and b"tpulsed\0" in info)
+
+# how much a program may send, as libpulse counts it: what was asked for less what it sent, which may be more than that (ALSA's plugin)
+REQUEST, UNDERFLOWED = 61, 63
+def u32(*v): return b"".join(b"L" + struct.pack(">I", x) for x in v)
+def stream(target, prebuf, minreq): # 16-bit mono at 44.1 kHz; its channel, and the bytes asked for
+    r = command(3, 3, b"ttest\0a" + struct.pack(">BBI", 3, 1, 44100) + b"m\1\0" + u32(0xFFFFFFFF) + b"N" + u32(0xFFFFFFFF) + b"0"
+                + u32(target, prebuf, minreq, 0) + b"v\1" + struct.pack(">I", 65536))
+    return struct.unpack_from(">I", r, 11)[0], struct.unpack_from(">I", r, 21)[0]
+def play(channel, n):
+    s.sendall(struct.pack(">IIIII", n, channel, 0, 0, 0) + bytes(n))
+def played(): # the bytes asked for until the stream ran dry; None if it never does
+    asked = 0
+    try:
+        while True:
+            n = struct.unpack(">I", s.recv(20, socket.MSG_WAITALL)[:4])[0]
+            p = s.recv(n, socket.MSG_WAITALL)
+            what = struct.unpack_from(">I", p, 1)[0]
+            if what == UNDERFLOWED:
+                return asked
+            if what == REQUEST:
+                asked += struct.unpack_from(">I", p, 16)[0]
+    except TimeoutError:
+        return None
+soundd = subprocess.Popen(["/bin/soundd"]) # the test boot starts none
+for _ in range(100):
+    if os.path.exists(os.environ.get("SOUND_SOCKET", "/tmp/sound")):
+        break
+    time.sleep(0.1)
+channel, asked = stream(35280, 8820, 8820)
+play(channel, 35280)
+play(channel, 35280)
+more = played()
+check("a program that sent more than it was asked for is asked again", more is not None and asked + more - 70560 > 0)
+command(4, 4, u32(channel))
+channel, _ = stream(44100, 44100, 4410)
+command(43, 5, u32(channel)) # play at once what comes
+play(channel, 8820)
+check("a short sound plays without filling the buffer", played() is not None)
+soundd.kill()
+soundd.wait()
 print("linux: display:", bad, "failed")
 sys.exit(bad != 0)
