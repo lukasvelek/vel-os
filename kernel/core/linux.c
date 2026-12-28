@@ -919,6 +919,22 @@ static int64_t signalfd_read(struct file *f, void *buf, uint64_t len)
     return sizeof(info);
 }
 
+// rt_sigtimedwait
+static int64_t linux_sigwait(uint64_t user_set, uint64_t user_info, uint64_t user_time, uint64_t size)
+{
+    uint64_t set;
+    if (size != 8)
+        return -EINVAL;
+    if (copy_from_user(&set, user_set, 8) < 0)
+        return -EFAULT;
+    int64_t ns = user_time != 0 ? read_time(user_time, 1) : -1;
+    if (user_time != 0 && ns < 0)
+        return ns;
+    int64_t sig = process_sigwait(set << 1, (uint64_t)ns); // Linux: bit n - 1 is signal n
+    int32_t info[32] = { (int32_t)sig }; // siginfo_t. shortcut: who sent it isn't kept, as in signalfd
+    return sig > 0 && user_info != 0 && copy_to_user(user_info, info, sizeof(info)) < 0 ? -EFAULT : sig;
+}
+
 static int16_t signalfd_poll(struct file *f, int16_t events)
 {
     return process_pending() & f->offset ? events & SYS_POLLIN : 0;
@@ -1317,6 +1333,7 @@ int64_t linux_call(struct interrupt_frame *f, uint64_t nr, uint64_t a1, uint64_t
         case 124: return pid_out(NATIVE(SYS_GETSID, pid_in((int32_t)a1)));
         case 125: return linux_capget(a1, a2);
         case 126: return linux_capset(a1, a2);
+        case 128: return linux_sigwait(a1, a2, a3, a4);
         case 130: return (err = call_mask(a1, a2)) < 0 ? err : NATIVE(SYS_NANOSLEEP, UINT64_MAX, 0); // rt_sigsuspend
         case 131: return sys_sigaltstack(a1, a2, f->FRAME_SP);
         case 137: return a1 == 0 ? -EFAULT : linux_statfs(a1, 0, a2);

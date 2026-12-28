@@ -55,8 +55,10 @@ struct stream {
     uint32_t rate, frame; // bytes a frame
     float volume[CHANNELS], left[CHANNELS], right[CHANNELS]; // what each channel gives to each side
     bool corked, muted, filling, drain; // filling: waits for prebuf bytes, at the start and after running dry
+    bool triggered; // the next samples play at once, however few
     uint32_t drain_tag;
-    uint32_t max, target, prebuf, minreq, asked; // buffer attributes; asked: requested from the client and not here yet
+    uint32_t max, target, prebuf, minreq; // buffer attributes
+    int64_t asked;           // requested from the client and not here yet; below 0: it sent more, which it counts too
     uint8_t *buf;            // max bytes; byte i of the stream is at i % max
     uint64_t wr, rd;
     uint32_t unread;         // answers from soundd to come
@@ -295,12 +297,11 @@ static void end_stream(struct stream *s)
 
 static void ask(struct stream *s)
 {
-    uint64_t have = s->wr - s->rd + s->asked;
-    if (have < s->target && s->target - have >= s->minreq)
+    int64_t want = s->target - (int64_t)(s->wr - s->rd) - s->asked;
+    if (want >= s->minreq)
     {
-        uint32_t want = (uint32_t)(s->target - have);
         s->asked += want;
-        send_event(s, REQUEST, want);
+        send_event(s, REQUEST, (uint32_t)want);
     }
 }
 
@@ -350,7 +351,7 @@ static void create(struct conn *c, uint32_t tag, struct in *in)
     struct out o = command(REPLY, tag);
     put_u32(&o, (uint32_t)(s - streams)); // its channel in packets, and its index as a sink input
     put_u32(&o, (uint32_t)(s - streams));
-    put_u32(&o, s->asked);
+    put_u32(&o, (uint32_t)s->asked);
     put_attr(&o, s);
     put_spec(&o, s->format, s->channels, s->rate);
     put_map(&o, s->channels, s->map);
@@ -379,8 +380,8 @@ static bool wants_to_play(struct stream *s)
     if (s->owner == NULL || s->corked || s->outn > 0 || s->unread > 0)
         return false;
     uint64_t have = s->wr - s->rd;
-    if (s->filling && (s->drain || (have >= s->prebuf && have > 0)))
-        s->filling = false;
+    if (s->filling && (s->drain || ((have >= s->prebuf || s->triggered) && have >= s->frame)))
+        s->filling = s->triggered = false;
     if (!s->filling && have < s->frame)
         ran_dry(s);
     return !s->filling;
@@ -431,12 +432,13 @@ static bool feed(struct conn *c, struct stream *s, uint32_t n)
     c->left -= (uint32_t)got;
     if (s == NULL)
         return true;
-    s->asked -= s->asked < got ? s->asked : (uint32_t)got;
+    s->asked -= got;
     uint64_t room = s->max - (s->wr - s->rd);
     if ((uint64_t)got > room)
     {
         send_event(s, OVERFLOWED, 0);
         got = (ssize_t)room;
+        s->asked -= c->left;
         c->stream = -2; // nor the rest of this packet: the next one starts with a whole frame again
     }
     for (ssize_t done = 0; done < got;)
@@ -619,7 +621,7 @@ static void handle(struct conn *c)
             ask(s);
             break;
         case TRIGGER:
-            s->filling = s->filling && s->wr == s->rd;
+            s->triggered = s->filling;
             break;
         case PREBUF:
             s->filling = true;

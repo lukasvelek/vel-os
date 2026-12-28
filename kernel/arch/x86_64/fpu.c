@@ -5,6 +5,7 @@
 #define CR0_MP (1ULL << 1)
 #define CR0_EM (1ULL << 2)
 #define CR0_TS (1ULL << 3)
+#define CR0_NE (1ULL << 5) // x87 errors as exceptions; without it they come as an interrupt nobody takes
 #define CR4_OSFXSR     (1ULL << 9)
 #define CR4_OSXMMEXCPT (1ULL << 10)
 #define MXCSR_OFFSET      24
@@ -18,7 +19,7 @@ void fpu_init_cpu(void)
     uint64_t cr0, cr4;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
-    cr0 = (cr0 & ~(CR0_EM | CR0_TS)) | CR0_MP;
+    cr0 = (cr0 & ~(CR0_EM | CR0_TS)) | CR0_MP | CR0_NE;
     cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT;
     __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0));
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4));

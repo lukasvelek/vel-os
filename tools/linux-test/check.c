@@ -16,6 +16,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -727,6 +728,72 @@ static void check_busy_page(void)
     CHECK(done == sizeof(in) && memcmp(in, out, sizeof(in)) == 0 && waitpid(pid, &status, 0) == pid && status == 0 && close(p[0]) == 0);
 }
 
+static int fault_code;
+static void fault(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig, (void)uc;
+    fault_code = si->si_code;
+    siglongjmp(back, 1);
+}
+#define FAULT(x) (fault_code = 0, sigsetjmp(back, 1) == 0 ? (void)(x) : (void)0, fault_code)
+
+static int waiting(int fd)
+{
+    int n = -1;
+    return ioctl(fd, FIONREAD, &n) == 0 ? n : -1;
+}
+
+// what Java leans on: why a fault happened, and how much there is to read
+static void check_java(void)
+{
+    struct sigaction sa = { .sa_sigaction = fault, .sa_flags = SA_SIGINFO }, segv_was, fpe_was;
+    CHECK(sigaction(SIGSEGV, &sa, &segv_was) == 0 && sigaction(SIGFPE, &sa, &fpe_was) == 0);
+    volatile int zero = 0;
+    char *page = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(FAULT(zero = 7 / zero) == FPE_INTDIV);
+    CHECK(FAULT(*(volatile char *)page = 1) == SEGV_ACCERR);
+    munmap(page, 4096);
+    CHECK(FAULT(*(volatile char *)page = 1) == SEGV_MAPERR);
+    uint16_t traps = 0x37B; // x87 that minds a division by zero (QEMU without KVM never raises SSE's exceptions)
+    CHECK(FAULT(({ __asm__ volatile ("fldcw %0; fld1; fldz; fdivrp; fwait; fninit" : : "m"(traps)); })) == FPE_FLTDIV);
+    sigaction(SIGSEGV, &segv_was, NULL), sigaction(SIGFPE, &fpe_was, NULL);
+
+    char c[16];
+    int p[2], u[2], d[2];
+    CHECK(pipe(p) == 0 && waiting(p[0]) == 0 && write(p[1], "abc", 3) == 3 && waiting(p[0]) == 3 && read(p[0], c, 2) == 2 && waiting(p[0]) == 1);
+    CHECK(ioctl(p[0], FIONREAD, (void *)16) == -1 && errno == EFAULT && ioctl(p[0], TCGETS, c) == -1 && errno == ENOTTY);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, u) == 0 && waiting(u[0]) == 0 && write(u[1], "abc", 3) == 3 && waiting(u[0]) == 3);
+    CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, d) == 0 && write(d[1], "abc", 3) == 3 && write(d[1], "de", 2) == 2 && waiting(d[0]) == 3);
+    CHECK(read(d[0], c, 16) == 3 && waiting(d[0]) == 2);
+    close(p[0]), close(p[1]), close(u[0]), close(u[1]), close(d[0]), close(d[1]);
+    for (int type = SOCK_STREAM; type <= SOCK_DGRAM; type += SOCK_DGRAM - SOCK_STREAM)
+    {
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        socklen_t al = sizeof(a);
+        int in = socket(AF_INET, type, 0), out = socket(AF_INET, type, 0), size = 1;
+        CHECK(setsockopt(in, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0 && bind(in, (void *)&a, al) == 0 && getsockname(in, (void *)&a, &al) == 0);
+        CHECK((type == SOCK_DGRAM || listen(in, 1) == 0) && connect(out, (void *)&a, al) == 0);
+        int from = type == SOCK_DGRAM ? in : accept(in, NULL, NULL);
+        CHECK(waiting(from) == 0 && write(out, "abc", 3) == 3 && poll(&(struct pollfd){ from, POLLIN, 0 }, 1, 2000) == 1 && waiting(from) == 3);
+        CHECK(poll(&(struct pollfd){ from, POLLIN, 0 }, 1, 0) == 1 && read(from, c, type == SOCK_DGRAM ? 16 : 2) == (type == SOCK_DGRAM ? 3 : 2));
+        CHECK(waiting(from) == (type == SOCK_DGRAM ? 0 : 1));
+        close(in), close(out);
+        if (from != in)
+            close(from);
+    }
+
+    // sigtimedwait, which coreutils's timeout is built on
+    sigset_t set, old;
+    siginfo_t si;
+    sigemptyset(&set), sigaddset(&set, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &set, &old);
+    CHECK(sigtimedwait(&set, &si, &(struct timespec){ 0, 20000000 }) == -1 && errno == EAGAIN);
+    CHECK(kill(getpid(), SIGUSR2) == 0 && sigtimedwait(&set, &si, &(struct timespec){ 5, 0 }) == SIGUSR2 && si.si_signo == SIGUSR2);
+    CHECK(kill(getpid(), SIGUSR2) == 0 && sigwaitinfo(&set, NULL) == SIGUSR2);
+    CHECK(sigtimedwait(&set, NULL, &(struct timespec){ -1, 0 }) == -1 && errno == EINVAL);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "filtered") == 0) // check_sandbox: the filters are still there after execve
@@ -744,6 +811,7 @@ int main(int argc, char **argv)
     CHECK(sum == 360000 && total == 80000);
     check_pi();
     check_busy_page();
+    check_java();
 
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);

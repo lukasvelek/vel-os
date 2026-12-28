@@ -56,6 +56,7 @@ void uspace_copy(struct uspace *dst, struct uspace *src); // for fork
 // A user-mode access to addr in the current address space failed: maps a zero page or
 // copies a copy-on-write page if the area allows the access.
 enum fault_result uspace_fault(struct uspace *us, uint64_t addr, bool write, bool exec);
+bool uspace_mapped(struct uspace *us, uint64_t addr); // something is mapped at addr, whatever its protection
 
 // ptrace and /proc/PID/mem (M62): copies len bytes at addr of the current address space, whose memory map is us, to or
 // from kernel memory; -> how many (fewer at the first page that can't be reached), or -EIO. Writing ignores the pages'

@@ -1725,6 +1725,10 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   again only after its readiness went away and came back, or after a read, write or accept used some of it up (`epoll_used`,
   called from the system calls). A regular file can't be added (EPERM), as on Linux.
 - `strace` shows VEL OS's names for the numbers, so its output for a Linux program is wrong.
+- Java: Ubuntu's OpenJDK 21 runs unchanged (`linux-apps.sh DIR openjdk-21-jdk-headless`), `javac` too. It makes an
+  `ArithmeticException` of a SIGFPE only if `si_code` says it was a division, so faults carry Linux's codes (`idt.c`,
+  `trap.c`, `process_page_fault`); it asks a child's pipe with `FIONREAD` how much there is, which pipes and sockets answer.
+  Untried: its windows, sound and OpenGL.
 - `make test-linux`: `tools/linux-test/check.c` (dynamic and static: threads, cancellation, alternate stacks, masks, vfork,
   paths), `check.sh` (find, grep, tar, diff, sed, git) and `check.py`, all with the build machine's own binaries.
 
@@ -1775,9 +1779,12 @@ What Chromium's setuid helper and its seccomp filters ask for, for Linux program
   to `$XDG_RUNTIME_DIR/linux.log`. wm knows nothing about it, so §7's rule stands: VEL OS's own desktop speaks no Wayland or X11.
 - X11: the server listens on `/tmp/.X11-unix` and starts the tree's own Xwayland, rootless, at the first connection. `user/xwm.h`
   is the X window manager that goes with it, on the bare X protocol.
+  It gives windows no frame window, which Java must be told (`_JAVA_AWT_WM_NONREPARENTING`), or its menus close at once.
 - The clipboard is VEL OS's (`/tmp/clipboard-UID`), offered to Wayland and X programs as text, and filled from theirs.
 - Sound: `/bin/pulsed` speaks PulseAudio's native protocol (version 12) on `$XDG_RUNTIME_DIR/pulse/native` and opens one soundd
   connection a stream. ALSA programs reach it through the tree's `asound.conf`.
+  A program may send more than it was asked for (ALSA's plugin does): that counts against what it is asked for next, as in
+  PulseAudio, or both sides wait for each other.
   GStreamer (WebKit) wants PulseAudio protocol 22, so it needs `gstreamer1.0-alsa` and `libasound2-plugins` in the tree.
 - `/bin/bwrap` stands in for bubblewrap, in which GTK's image loaders (glycin) insist on running. It is **not a sandbox**: the
   program inside can read what the user can.
@@ -1786,7 +1793,8 @@ What Chromium's setuid helper and its seccomp filters ask for, for Linux program
   (one kernel thread for all), sockets sent through sockets, epoll's one-shot mode, and private futexes keyed
   by address space and address: the physical page changes when fork's copy-on-write moves it, and sleepers were never woken.
 - A tree: `sh tools/linux-apps.sh DIR PACKAGE...` on Ubuntu or Debian fetches the packages and what they need (signatures
-  checked, no root needed); put DIR on an ext2 partition and mount it on `/compat/linux`.
+  checked, no root needed); put DIR on an ext2 partition and mount it on `/compat/linux`. Absolute links are made relative,
+  and Java gets its list of certificates.
 - `make test-linux` runs `tools/linux-test/display.py` in a wm: a Wayland window with a frame, a buffer that shrinks under the
   server, and PulseAudio's handshake. X11, the clipboard, real programs and the sound itself were checked by hand.
 
@@ -2182,7 +2190,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/drivers/mirror.c` | a write goes to one disk after the other, so it takes as long as both; a full copy after a power cut, whatever was written then (no map of what changed); an unreadable sector on the only full disk ends the copy; a disk that never answers holds it up |
 | `kernel/arch/x86_64/apic.c:174` | xAPIC (MMIO) only; firmware that leaves x2APIC on needs the MSR interface |
 | `kernel/arch/x86_64/apic.c:337` | IRQs are spread over CPUs round robin, not by load (no irqbalance); pin busy devices to CPUs if it matters |
-| `kernel/arch/x86_64/idt.c:181` | a file's read or write into the user's buffer that faults outside any area can't fail back to the call (only explicit user copies have the exception table), so it gets a page of its own and the process is killed |
+| `kernel/arch/x86_64/idt.c:193` | a file's read or write into the user's buffer that faults outside any area can't fail back to the call (only explicit user copies have the exception table), so it gets a page of its own and the process is killed |
 | `kernel/arch/x86_64/arch/trap.h:38` | handlers get no argument, so a driver with several devices looks them up by irq; add a void * when one needs it |
 | `kernel/arch/x86_64/percpu.c:70` | without RDRAND this is the timestamp counter through splitmix64, which an attacker can guess; seed a real generator (RTC, interrupt timing) if that matters |
 | `kernel/drivers/uacpi_port.c:189` | one ACPI interrupt (the SCI, an ISA IRQ) is all uACPI asks for on PCs; a table when there are more |
@@ -2217,7 +2225,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/syscall.c:2331` | SECCOMP_RET_KILL_THREAD ends the whole process |
 | `kernel/core/syscall.c:66` | a VEL OS program's directories opened before `pivot_root` don't work any more (a Linux one's do, downwards) |
 | `kernel/core/linux.c:442` | a pid namespace can't hold another |
-| `kernel/core/linux.c:1108` | root can't give up some of its capabilities (`capset`: EPERM) |
+| `kernel/core/linux.c:1124` | root can't give up some of its capabilities (`capset`: EPERM) |
 | `kernel/core/process.c:805` | `CLONE_FS` shares root and working directory, not the umask |
 | `kernel/fs/procfs.c:122` | `/proc/self/fd` lists descriptors and their kind; they can't be opened or read as links |
 | `kernel/fs/procfs.c:167` | `/proc/PID/fdinfo` is always empty |
@@ -2227,10 +2235,10 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/core/linux.c:347` | FUTEX_LOCK_PI: the owner of a lock does not inherit the priority of who waits for it; when a program's real-time threads miss their time for it |
 | `kernel/core/linux.c:547` | setresuid and setresgid do only what VEL OS's own calls can |
 | `kernel/core/linux.c:685` | openat2's check and its open are two lookups, so another process may swap in a symlink between them |
-| `kernel/core/linux.c:1409` | a robust mutex whose owner died stays locked |
+| `kernel/core/linux.c:1426` | a robust mutex whose owner died stays locked |
 | `kernel/core/linux.c:804` | a CLOCK_REALTIME timer set to a point in time doesn't move when the clock is set |
 | `kernel/core/linux.c:874` | timer_create: no SIGEV_THREAD or SIGEV_THREAD_ID |
-| `kernel/core/linux.c:1242` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
+| `kernel/core/linux.c:1258` | no ITIMER_VIRTUAL or ITIMER_PROF (profilers want them) |
 | `kernel/core/linux32.c:56` | a 32-bit program's old time calls wrap after 2038, as on Linux |
 | `kernel/core/linux32.c:392` | set_thread_area: data segments only (an old DOS emulator or Wine's 16-bit part needs code) |
 | `kernel/core/linux32.c:515` | System V semaphores and message queues are missing |
@@ -2356,8 +2364,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 |---|---|
 | `kernel/net/firewall.c:32` | connections are remembered in a table by hash with no chains: two busy ones in the same place push each other out |
 | `kernel/net/net.c:428` | link state is not watched; a card is assumed plugged in |
-| `kernel/net/unix.c:320` | AF_UNIX: no autobind (an abstract name) at listen; bind first |
-| `kernel/net/unix.c:399` | a full backlog refuses at once instead of waiting for room |
+| `kernel/net/unix.c:321` | AF_UNIX: no autobind (an abstract name) at listen; bind first |
+| `kernel/net/unix.c:400` | a full backlog refuses at once instead of waiting for room |
 
 ### User space, mlibc and ports
 
@@ -2468,7 +2476,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/vfs.c:135` | m.path stays allocated: a mount made at boot has a constant there |
 | `kernel/lib/aes.c:207` | aarch64's AES instructions are not used yet |
 | `kernel/mm/uspace.c:20` | the areas are a list, walked by every page fault; make it a tree if a program with thousands of them is slow |
-| `kernel/mm/uspace.c:706` | future areas are not counted against the limit; when users share a machine that swaps |
+| `kernel/mm/uspace.c:714` | future areas are not counted against the limit; when users share a machine that swaps |
 | `ports/netsurf/velos.patch:241` | all of the text or nothing; part of it, if the address bar ever selects one |
 | `ports/netsurf/velos.patch:513` | more windows open, but get no tab until others close |
 | `ports/qt/velos/velos.cpp:83` | the roles are in English; a catalogue in the Qt programs when one of ours is written with Qt |
@@ -2495,7 +2503,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
 | `user/pdf.h:85` | at most 512 pages |
 | `user/png.h:2` | the image data is a zlib stream of stored (uncompressed) blocks, so a file is as big as the raw pixels (3 bytes each); compress it (zlib is a port) when the files matter. |
-| `user/pulsed.c:647` | a chunk half sent to soundd makes this fail; the program asks again or keeps the old rate |
+| `user/pulsed.c:649` | a chunk half sent to soundd makes this fail; the program asks again or keeps the old rate |
 | `user/rdp.h:6` | lossless bitmaps, no RemoteFX or H.264: fine on a local network, slow for moving pictures over a thin line; one monitor; 32-bit colour only |
 | `user/rfb.h:5` | the clipboard is Latin-1, RFB's own; other characters become '?' (the Extended Clipboard encoding has UTF-8) |
 | `user/seat.h:73` | they belong to the user's first session and stop with it, even if another one goes on |
@@ -2546,14 +2554,14 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/overlay.c:15` | held while a file is copied up |
 | `kernel/fs/overlay.c:82` | a file copied up gets another number, as Linux's overlayfs did at first |
 | `kernel/fs/overlay.c:239` | extended attributes stay below; copy them when an image comes with some |
-| `kernel/net/socket.c:309` | its 127.0.0.1 is its address too, so other containers reach what listens there |
+| `kernel/net/socket.c:318` | its 127.0.0.1 is its address too, so other containers reach what listens there |
 | `user/mlibc/sysdeps.cpp:230` | a link has no mode, owner or times that can be set |
 | `user/vrun.c:20` | no logins at registries, no "exec" into a running container |
 | `user/vrun.c:856` | names would be the image's /etc/passwd's |
 | `aarch64.mk:8` | not all of them: no compiler, perl, databases or media programs yet; when somebody misses one there |
 | `kernel/core/linux.c:917` | who sent it isn't kept |
-| `kernel/core/linux.c:956` | no P_PIDFD, and no waiting for stops alone |
-| `kernel/core/linux.c:1060` | everything is said to be in memory; it is advice, and what is in the page cache is nobody's business |
+| `kernel/core/linux.c:972` | no P_PIDFD, and no waiting for stops alone |
+| `kernel/core/linux.c:1076` | everything is said to be in memory; it is advice, and what is in the page cache is nobody's business |
 | `kernel/fs/epoll.c:19` | more data for a pipe that was never read since the last event is no new event, as it is on Linux |
 | `kernel/fs/fuse.c:14` | so an error of the last flush is lost, and one of open comes from the first read or write |
 | `kernel/fs/fuse.c:419` | no devices, sockets and pipes there |

@@ -28,6 +28,13 @@ run $lib/glib-2.0/gio-querymodules $lib/gio/modules
 run /usr/bin/update-mime-database /usr/share/mime
 run /usr/bin/fc-cache
 run /usr/bin/dbus-uuidgen --ensure=/etc/machine-id
+# Java's own list of certificates. shortcut: one whose file name is not ASCII (a Hungarian one) is left out, which Java says
+jar=/usr/share/ca-certificates-java/ca-certificates-java.jar
+[ ! -e $jar ] || for java in /usr/lib/jvm/java-*/bin/java; do
+    mkdir -p /etc/ssl/certs/java
+    for c in /usr/share/ca-certificates/*/*.crt; do echo "+$c"; done | "$java" -jar $jar -storepass changeit > /dev/null || echo "linux-apps: no certificates for $java" >&2
+    break
+done
 [ ! -d /usr/share/ca-certificates ] || { mkdir -p /etc/ssl/certs; cat /usr/share/ca-certificates/*/*.crt > /etc/ssl/certs/ca-certificates.crt; }
 exit 0
 EOF
@@ -36,5 +43,11 @@ if ls "$root"/usr/lib/*/alsa-lib/libasound_module_pcm_pulse.so > /dev/null 2>&1;
     printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > "$root/etc/asound.conf"
 fi
 [ -x "$root/usr/bin/sh" ] || cp -L /bin/sh "$root/usr/bin/sh"
-unshare -r sh -c '/sbin/ldconfig -r "$1"; chroot "$1" /usr/bin/sh /setup' - "$root"
+mkdir -p "$root/proc" # Java finds its libraries through it. Not to stay: it would hide VEL OS's own
+unshare -rm sh -c 'mount --rbind /proc "$1/proc"; /sbin/ldconfig -r "$1"; chroot "$1" /usr/bin/sh /setup' - "$root"
 rm "$root/setup"
+rmdir "$root/proc"
+# absolute links would lead into VEL OS's own tree
+find "$root" -type l -lname '/*' | while IFS= read -r l; do
+    ln -sfn "$(realpath -ms --relative-to="$(dirname "$l")" "$root$(readlink "$l")")" "$l"
+done

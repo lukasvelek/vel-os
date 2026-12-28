@@ -6,6 +6,7 @@
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/syscall.h"
+#include "core/syscall_impl.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 
@@ -210,6 +211,17 @@ static int16_t pipe_poll(struct file *f, int16_t events)
     return r;
 }
 
+static int64_t pipe_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    struct pipe *p = f->priv;
+    if (request != SYS_FIONREAD)
+        return -ENOTTY;
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+    int32_t n = (int32_t)(p->head - p->tail);
+    spin_unlock_irqrestore(&p->lock, flags);
+    return copy_to_user(arg, &n, sizeof(n)) < 0 ? -EFAULT : 0;
+}
+
 static int64_t wrong_end(struct file *f, const void *buf, uint64_t len)
 {
     (void)f, (void)buf, (void)len;
@@ -222,8 +234,8 @@ static int64_t wrong_end_read(struct file *f, void *buf, uint64_t len)
     return -EBADF;
 }
 
-static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close, .poll = pipe_poll };
-static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close, .poll = pipe_poll };
+static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close, .poll = pipe_poll, .ioctl = pipe_ioctl };
+static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close, .poll = pipe_poll, .ioctl = pipe_ioctl };
 
 void pipe_create(struct file **read_end, struct file **write_end)
 {
