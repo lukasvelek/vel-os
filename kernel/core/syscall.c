@@ -2209,6 +2209,9 @@ void syscall_dispatch(struct interrupt_frame *f)
     thread_user(thread_current())->restart_nr = restartable ? (int64_t)nr : -1;
     thread_user(thread_current())->trace_nr = (int64_t)nr;
     signal_deliver(f); // a signal that arrived during the call: its handler runs (or the process ends) now
+    if (thread_user(thread_current())->restart_always) // another thread took the signal
+        frame_restart(f, (uint64_t)syscall_nr);
+    thread_user(thread_current())->restart_always = false;
     thread_user(thread_current())->restart_nr = thread_user(thread_current())->trace_nr = -1;
     process_mask_restore(); // no handler took the call's own signal mask (ppoll, sigsuspend) with it
     thread->orig_rax = -1;

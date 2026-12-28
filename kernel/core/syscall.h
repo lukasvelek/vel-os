@@ -353,6 +353,7 @@
 #define EMLINK  31
 #define ESPIPE  29
 #define EPIPE   32
+#define EDEADLK 35
 #define ENAMETOOLONG 36
 #define ENOSYS  38
 #define ERANGE  34

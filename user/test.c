@@ -4434,6 +4434,9 @@ static void test_services(void)
     check(read_file(path, out, sizeof(out)) > 0 && strstr(out, "Name:\ttest\n") != NULL && strstr(out, pidline) != NULL
           && read_file("/proc/self/status", out, sizeof(out)) > 0 && strstr(out, pidline) != NULL,
           "/proc/<pid>/status and /proc/self");
+    char was[PATH_MAX], cwd[16] = "";
+    check(getcwd(was, sizeof(was)) != NULL && chdir("/usr/share") == 0 && readlink("/proc/self/cwd", cwd, sizeof(cwd)) == 10 && strcmp(cwd, "/usr/share") == 0
+          && access("/proc/self/cwd/associations", R_OK) == 0 && chdir(was) == 0, "/proc/self/cwd leads to the working directory");
     { // a thread that sleeps, and this one, which runs
         pthread_t sleeper;
         volatile int tid = 0;
