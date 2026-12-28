@@ -998,7 +998,12 @@ static int area_event_input(vui_widget *w, const struct vui_event *e)
     if (e->type == VUI_SCROLL)
     {
         fit_rows();
-        d->top = step_rows(d, d->top, -e->delta * 3);
+        size_t was = d->top;
+        d->top = step_rows(d, was, -e->delta * 3);
+        int moved = 0; // rows: fewer than asked for at an end of the text
+        for (size_t s = was < d->top ? was : d->top, end = was < d->top ? d->top : was; s < end && moved < 3 * abs(e->delta); moved++)
+            s = step_rows(d, s, 1);
+        vui_glide(w, w->x, w->y + PAD, w->w, w->h - PAD, (d->top > was ? moved : -moved) * ROW);
         vui_invalidate(w);
         return 1;
     }

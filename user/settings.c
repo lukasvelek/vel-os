@@ -571,6 +571,8 @@ static void on_date(vui_widget *w, void *ctx) { (void)ctx; keep_int("panel-date"
 static void row_date(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("panel-date", 1) != 0, on_date, NULL); }
 static void on_reader(vui_widget *w, void *ctx) { (void)ctx; keep_int("reader", vui_checkbox_checked(w)); }
 static void row_reader(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("reader", 0) == 1, on_reader, NULL); } // M64
+static void on_animations(vui_widget *w, void *ctx) { (void)ctx; keep_int("animations", vui_checkbox_checked(w)); }
+static void row_animations(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("animations", 1) != 0, on_animations, NULL); }
 static void row_autohide(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("dock-autohide", 0) == 1, on_autohide, NULL); }
 
 static void row_lock(vui_widget *r) { option_row(r, "lock-idle"); }
@@ -836,6 +838,7 @@ static const struct row {
     { DISPLAY, N_("Screen"), row_screen }, { DISPLAY, N_("Resolution"), row_resolution },
     { APPEARANCE, N_("Wallpaper"), row_wallpaper }, { APPEARANCE, N_("Dark mode"), row_dark }, { APPEARANCE, N_("High contrast"), row_contrast },
     { APPEARANCE, N_("Show the date in the panel"), row_date }, { APPEARANCE, N_("Hide the dock automatically"), row_autohide },
+    { APPEARANCE, N_("Animations"), row_animations },
     { APPEARANCE, N_("Interface size"), row_scale }, { APPEARANCE, N_("Screen reader (Ctrl+Alt+S)"), row_reader },
     { APPEARANCE, N_("Lock the screen after"), row_lock },
     { LANGUAGE, N_("Language, from the next login"), row_language }, { LANGUAGE, N_("Login screen"), row_language_login },

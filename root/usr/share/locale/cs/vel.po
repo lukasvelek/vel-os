@@ -604,6 +604,9 @@ msgstr "Barva plochy"
 msgid "Theme"
 msgstr "Motiv"
 
+msgid "Animations"
+msgstr "Animace"
+
 msgid "Hide the dock automatically"
 msgstr "Automaticky skrývat dok"
 

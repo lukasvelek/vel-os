@@ -251,6 +251,14 @@ struct vui_window {
     struct timer timers[MAX_TIMERS];
     int next_timer;
     struct watch watches[MAX_WATCHES];
+    struct {                    // a scroll on its way (vui_glide); physical pixels
+        bool on;
+        int x, y, w, h, stride, scale; // where; the window's row and scale then
+        int shift, left;        // how far it goes (up: positive), and how much of that the screen does not show yet
+        long long start;
+        uint32_t *old;          // what was there
+        int timer;
+    } glide;
     int last_y0, last_y1, presents;
 };
 
@@ -325,17 +333,18 @@ void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t co
 }
 
 // ---- text ----
-// M39a: UTF-8 text shaped by HarfBuzz and drawn by FreeType: DejaVu Sans first, then the Noto fonts of
+// M39a: UTF-8 text shaped by HarfBuzz and drawn by FreeType: Noto Sans first, then DejaVu Sans and the other Noto fonts of
 // /usr/share/fonts/noto for what it lacks (a character takes the first font that has it, marks stay with the
 // character before them); FriBidi orders right-to-left runs (Arabic, Hebrew) for display. Glyphs are rendered at the
-// window's scale, so text is sharp at 150 % too. Without any font file, the 8x16 bitmap font (ASCII only).
+// window's scale, so text is sharp at 150 % too, and at a quarter of a pixel, so the gaps between letters are even. Without any font file, the 8x16 bitmap font (ASCII only).
 // UI.md's text styles (VUI_STRONG...) are sizes of the same font, the strong ones with their outlines a third of a pixel
 // thicker, and DejaVu Sans Mono, whose characters are a whole number of pixels wide so that columns line up.
 // shortcut: no kerning across font changes, a line's direction from its first strong character, and the layout cache
 // holds 128 lines; a caret inside right-to-left text sits where the logical prefix ends
 
-#define FONT_FILE "/usr/share/fonts/DejaVuSans.ttf"
 #define FALLBACK_DIR "/usr/share/fonts/noto"
+#define FONT_NAME "NotoSans-Regular.ttf" // in there
+#define SYMBOL_FILE "/usr/share/fonts/DejaVuSans.ttf" // what Noto Sans lacks; the UI's font where the Noto port is not installed
 #define MONO_FILE "/usr/share/fonts/DejaVuSansMono.ttf"
 #define MAX_FACES 13
 static const struct { int em, baseline; bool strong; } styles[] = { // pixels at 100 %, in a line of VUI_FONT_H
@@ -378,7 +387,8 @@ static bool font_ready(void)
         font_state = -1;
         if (FT_Init_FreeType(&ft) == 0)
         {
-            add_face(FONT_FILE);
+            add_face(FALLBACK_DIR "/" FONT_NAME);
+            add_face(SYMBOL_FILE);
             int before = nfaces;
             add_face(MONO_FILE);
             mono_face = nfaces > before ? before : -1;
@@ -386,7 +396,7 @@ static bool font_ready(void)
             int n = 0;
             DIR *d = opendir(FALLBACK_DIR);
             for (struct dirent *e; d && (e = readdir(d)) && n < MAX_FACES;)
-                if (e->d_name[0] != '.')
+                if (e->d_name[0] != '.' && strcmp(e->d_name, FONT_NAME) != 0)
                     names[n++] = xstrdup(e->d_name);
             if (d)
                 closedir(d);
@@ -427,9 +437,10 @@ static int utf8_next(const char *s, int *cp)
     return n + 1;
 }
 
-// ---- rendered glyphs: by face, glyph and size ----
+// ---- rendered glyphs: by face, glyph, size and place in the pixel ----
 struct glyph {
     int face, id, size;
+    int quarter; // of a pixel, how far right of the pen's one it starts (0-3)
     int w, h, left, top; // the bitmap and where it goes from the pen (physical pixels)
     unsigned char *alpha;
     bool filled;
@@ -437,18 +448,20 @@ struct glyph {
 #define GLYPHS 1024
 static struct glyph glyphs[GLYPHS];
 
-static struct glyph *glyph_get(int face, int id, int size)
+static struct glyph *glyph_get(int face, int id, int size, int quarter)
 {
-    struct glyph *g = &glyphs[((unsigned)id * 31 + (unsigned)face * 7 + (unsigned)size) % GLYPHS];
-    if (g->filled && g->face == face && g->id == id && g->size == size)
+    struct glyph *g = &glyphs[((unsigned)id * 31 + (unsigned)face * 7 + (unsigned)size + (unsigned)quarter * 257) % GLYPHS];
+    if (g->filled && g->face == face && g->id == id && g->size == size && g->quarter == quarter)
         return g;
     free(g->alpha);
-    *g = (struct glyph){ .face = face, .id = id, .size = size, .filled = true };
+    *g = (struct glyph){ .face = face, .id = id, .size = size, .quarter = quarter, .filled = true };
     size_face(face, size);
     if (FT_Load_Glyph(faces[face], id, FT_LOAD_TARGET_LIGHT) != 0)
         return g;
     if (styles[size >> 4].strong && faces[face]->glyph->format == FT_GLYPH_FORMAT_OUTLINE)
         FT_Outline_Embolden(&faces[face]->glyph->outline, face_em[face] * 64 / 36);
+    if (faces[face]->glyph->format == FT_GLYPH_FORMAT_OUTLINE)
+        FT_Outline_Translate(&faces[face]->glyph->outline, quarter * 16, 0);
     if (FT_Render_Glyph(faces[face]->glyph, FT_RENDER_MODE_NORMAL) != 0)
         return g;
     FT_Bitmap *b = &faces[face]->glyph->bitmap;
@@ -646,7 +659,7 @@ static void blend_glyph(vui_window *win, int gx, int gy, const struct glyph *g, 
             int xx = gx + c, a = g->alpha[r * g->w + c];
             if (a == 0 || xx < cx0 || xx >= cx1)
                 continue;
-            win->px[yy * stride + xx] = mix(win->px[yy * stride + xx], colour, a);
+            win->px[yy * stride + xx] = mix_text(win->px[yy * stride + xx], colour, a);
         }
     }
 }
@@ -663,10 +676,10 @@ void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int
         int px0 = P(win, x), base = P(win, y) + P(win, styles[style].baseline);
         for (int i = 0; i < l->count; i++)
         {
-            int gx = px0 + ((l->g[i].x + l->g[i].dx) >> 6);
+            int pen = l->g[i].x + l->g[i].dx + 8, gx = px0 + (pen >> 6); // to the nearest quarter
             if (gx >= P(win, win->cx1))
                 break;
-            struct glyph *g = glyph_get(l->g[i].face, l->g[i].id, SIZE(style, win->scale));
+            struct glyph *g = glyph_get(l->g[i].face, l->g[i].id, SIZE(style, win->scale), pen >> 4 & 3);
             blend_glyph(win, gx + g->left, base - (l->g[i].y >> 6) - g->top, g, colour);
         }
         return;
@@ -2370,6 +2383,7 @@ static int list_event(vui_widget *w, const struct vui_event *e)
         top = top < 0 ? 0 : top > l->n - l->rows ? l->n - l->rows : top;
         if (top != l->top)
         {
+            vui_glide(w, w->x + 1 + (vui_rtl() ? BAR_W : 0), w->y + 1, w->w - 2 - BAR_W, l->rows * l->row_h, (top - l->top) * l->row_h);
             l->top = top;
             vui_invalidate(w);
         }
@@ -2567,12 +2581,14 @@ static bool first_taken;                 // the descriptors 3-6 are the first wi
 // rendered at that size; the pointer is divided by it
 static int scale_wanted = 4; // quarters: 4 is 100 % (declared with the text)
 static int double_click_ms = 400; // M37d: double-click in the settings
+static bool animations = true; // `animations`: scrolling glides
 
 // the scale (and the double-click time) from the settings; true if the wanted scale changed
 static bool scale_load(void)
 {
     long dc = vel_setting_int("double-click", 400);
     double_click_ms = dc >= 150 && dc <= 1500 ? (int)dc : 400;
+    animations = vel_setting_int("animations", 1) != 0;
     long pct = vel_setting_int("scale", 100);
     pct = pct <= 2 ? pct * 100 : pct; // M32c's file said 1 or 2
     int s = pct >= 200 ? 8 : pct >= 150 ? 6 : pct >= 125 ? 5 : 4; // quarters
@@ -2750,6 +2766,77 @@ int vui_presents(vui_window *win)
     return win->presents;
 }
 
+// ---- gliding: a scroll shown in steps ----
+// The widgets are at their new place at once, for clicks and for the program; only the picture follows, put together from
+// what was there and what is now
+#define GLIDE_MS 130
+
+static void glide_end(vui_window *win)
+{
+    if (win->glide.on)
+        vui_timer_cancel(win, win->glide.timer);
+    win->glide.on = false;
+}
+
+static void glide_dirty(vui_window *win)
+{
+    int s = win->scale, x = win->glide.x * 4 / s, y = win->glide.y * 4 / s;
+    dirty_rect(win, x, y, (win->glide.x + win->glide.w) * 4 / s + 1 - x, (win->glide.y + win->glide.h) * 4 / s + 1 - y);
+}
+
+static void glide_tick(vui_window *win, void *ctx)
+{
+    (void)ctx;
+    glide_dirty(win);
+}
+
+void vui_glide(vui_widget *w, int x, int y, int width, int height, int dy)
+{
+    vui_window *win = w->win;
+    int x0 = P(win, imax(x, 0)), y0 = P(win, imax(y, 0)), x1 = P(win, imin(x + width, win->w)), y1 = P(win, imin(y + height, win->h));
+    int shift = P(win, dy), stride = PW(win);
+    if (win->glide.on && win->glide.x == x0 && win->glide.y == y0 && win->glide.w == x1 - x0 && win->glide.h == y1 - y0)
+        shift += win->glide.left; // on from where the last one is
+    else if (win->glide.on)
+        glide_dirty(win); // elsewhere: that one is there now
+    glide_end(win);
+    // more than all of it: nothing to join the two pictures with
+    if (!animations || !win->opened || win->need_layout || x1 <= x0 || y1 <= y0 || shift == 0 || abs(shift) >= y1 - y0)
+        return;
+    uint32_t *old = realloc(win->glide.old, (size_t)(x1 - x0) * (y1 - y0) * 4);
+    if (old == NULL)
+        return;
+    win->glide.old = old;
+    if ((win->glide.timer = vui_timer(win, 16, true, glide_tick, NULL)) < 0)
+        return;
+    for (int r = y0; r < y1; r++)
+        memcpy(old + (size_t)(r - y0) * (x1 - x0), win->px + (size_t)r * stride + x0, (size_t)(x1 - x0) * 4);
+    win->glide.x = x0, win->glide.y = y0, win->glide.w = x1 - x0, win->glide.h = y1 - y0;
+    win->glide.stride = stride, win->glide.scale = win->scale;
+    win->glide.shift = win->glide.left = shift;
+    win->glide.start = now_ms();
+    win->glide.on = true;
+}
+
+// the area was just drawn as it will be: moves that to where it is by now, and fills the rest from the old picture
+static void glide_draw(vui_window *win)
+{
+    long long t = now_ms() - win->glide.start;
+    if (t >= GLIDE_MS)
+        return glide_end(win);
+    long long rest = GLIDE_MS - t;
+    int left = (int)(win->glide.shift * rest * rest * rest / (GLIDE_MS * GLIDE_MS * GLIDE_MS)); // fast, then slower
+    int w = win->glide.w, h = win->glide.h, stride = win->glide.stride;
+    uint32_t *px = win->px + (size_t)win->glide.y * stride + win->glide.x;
+    for (int i = 0; i < h; i++)
+    {
+        int r = left > 0 ? h - 1 - i : i, from = r - left; // in an order that reads each row before it is written
+        const uint32_t *row = from >= 0 && from < h ? px + (size_t)from * stride : win->glide.old + (size_t)(from + win->glide.shift) * w;
+        memmove(px + (size_t)r * stride, row, (size_t)w * 4);
+    }
+    win->glide.left = left;
+}
+
 int vui_update(vui_window *win)
 {
     if (win->need_layout)
@@ -2780,6 +2867,10 @@ int vui_update(vui_window *win)
         return 0;
     if (win->ndirty == 0 || !win->opened) // the first present opens the window, with all of it, also without anything to draw
         dirty_all(win);
+    if (win->glide.on && (win->glide.stride != PW(win) || win->glide.scale != win->scale || win->glide.y + win->glide.h > P(win, win->h)))
+        glide_end(win); // another size: all of it is drawn anyway
+    if (win->glide.on)
+        glide_dirty(win); // it is put together from all of the area
 
     struct wm_request r = { .type = WM_REQ_PRESENT, .width = PW(win), .height = P(win, win->h) };
     struct area areas[WM_AREAS] = { 0 };
@@ -2793,6 +2884,8 @@ int vui_update(vui_window *win)
         y0 = imin(y0, a.y0);
         y1 = imax(y1, a.y1);
     }
+    if (win->glide.on)
+        glide_draw(win);
     win->cx0 = win->cy0 = 0;
     win->cx1 = win->w;
     win->cy1 = win->h;
@@ -3340,6 +3433,7 @@ void vui_window_close(vui_window *win)
         last_menu = NULL;
     if (win->px != win->shm)
         free(win->px);
+    free(win->glide.old);
     munmap(win->shm, win->size);
     wm_close_window(&win->wm);
     struct vui_widget *root = win->root;
@@ -4744,6 +4838,7 @@ static int scroll_event(vui_widget *w, const struct vui_event *e)
     int offset = imax(imin(s->offset - e->delta * 3 * ROW_H, s->content->ph - w->h), 0);
     if (offset != s->offset)
     {
+        vui_glide(w, w->x + (vui_rtl() ? BAR_W + 2 : 0), w->y, w->w - BAR_W - 2, w->h, offset - s->offset);
         s->offset = offset;
         w->win->need_layout = true; // shortcut: the whole window is laid out and drawn again, not just the area
         vui_invalidate(w);

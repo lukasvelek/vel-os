@@ -33,7 +33,7 @@
 #include "picture.h" // the desktop picture (M32c)
 #include "vui/font8x16.h"
 // the titles' font (M37a): stb_truetype, built once (build/user/vui/stb.o)
-// shortcut: titles are DejaVu Sans alone (no fallback fonts, shaping or right to left, M39a), so a Japanese title
+// shortcut: titles are Noto Sans and DejaVu Sans alone (no other fallback fonts, shaping or right to left, M39a), so a Japanese title
 // shows boxes; draw them with libvui's text engine when that matters
 #include "stb_truetype.h"
 #include "settings.h"
@@ -96,12 +96,14 @@ struct client {
     int cursor;         // the shape it asked for
     char menus[32][64]; // M37b: its menu items (WM_REQ_MENU), "Menu\tItem\tCtrl S"
     int nmenus;
+    int anim, anim_at;  // what it is doing on the screen (OPENING...), and how many ms of it are over (-1: no frame yet)
     uint8_t partial[sizeof(struct wm_request)]; // a request read in part
     size_t npartial;
 };
 
 enum { FREE, WHOLE, LEFT, RIGHT };
-static struct client clients[MAX_CLIENTS];
+#define GHOSTS 4 // pictures of windows that are gone, while they fade (pid 0, as a free slot: only drawing looks at them)
+static struct client clients[MAX_CLIENTS + GHOSTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
 static int dock_idx = -1;                // M37c: the dock, a second surface of the panel's program
@@ -223,10 +225,89 @@ static int shadow_reach(void) // how far from a window's outline there may be so
     return shadows && theme->shadow_alpha ? SC(14) + SHADOW_DOWN : 0;
 }
 
+// Windows and menus that come and go: only the picture fades and moves, the window is at its place at once, for clicks too.
+// `animations` 0 in the settings turns it off; there is none over the network, where each step is a picture to send
+enum { STILL, OPENING, CLOSING, MINIMIZING, POPPING, DOCK_IN, DOCK_OUT };
+static const int anim_ms[] = { 1, 160, 120, 180, 90, 160, 160 };
+static bool animations = true;
+#define ANIM_STEP 40 // ms at most from one frame to the next: a slow one (a program's start) does not swallow the animation
+
+static int anim_fall(const struct client *c) // how far below its place it starts or ends
+{
+    return c->anim == OPENING ? SC(12) : c->anim == CLOSING ? SC(8) : c->anim == MINIMIZING ? SC(56)
+         : c->anim == DOCK_IN || c->anim == DOCK_OUT ? (int)screen.height - c->y + shadow_reach() : 0;
+}
+
 static void dirty_window(struct client *c)
 {
     int e = c->panel && !c->dock ? 0 : BORDER + shadow_reach(); // the outline
-    dirty_rect(c->x - e, c->y - (c->panel || c->popup ? e : BAR + e), c->x + (int)c->w + e, c->y + (int)c->h + e);
+    dirty_rect(c->x - e, c->y - (c->panel || c->popup ? e : BAR + e), c->x + (int)c->w + e, c->y + (int)c->h + e + anim_fall(c));
+}
+
+static void start_anim(struct client *c, int anim)
+{
+    if (!animations || headless || locked || paused)
+        return;
+    c->anim = anim;
+    c->anim_at = -1;
+    dirty_window(c);
+}
+
+// a window that goes: its picture stays for a moment. keep: the window still needs it
+static void leave_ghost(struct client *c, int anim, bool keep)
+{
+    if (!animations || headless || locked || paused || c->w == 0 || c->frame == NULL || c->minimized || c->panel || c->popup || c->lock || c->ime)
+        return;
+    struct client *g = &clients[MAX_CLIENTS];
+    for (int i = 1; i < GHOSTS && g->anim; i++) // a free one, else the last
+        g = &clients[MAX_CLIENTS + i];
+    size_t bytes = (size_t)c->w * c->h * 4;
+    uint32_t *copy = keep ? malloc(bytes) : c->frame;
+    if (copy == NULL)
+        return;
+    if (keep)
+        memcpy(copy, c->frame, bytes);
+    else
+        c->frame = NULL;
+    if (g->anim)
+        dirty_window(g);
+    free(g->frame);
+    *g = (struct client){ .frame = copy, .x = c->x, .y = c->y, .w = c->w, .h = c->h, .maximized = c->maximized };
+    memcpy(g->title, c->title, sizeof(g->title));
+    start_anim(g, anim);
+}
+
+// before a frame: what moves is drawn again. Returns the ms until the next one is due, -1 if nothing moves
+static int animate(void)
+{
+    static long long last;
+    long long now = now_ms();
+    bool any = false;
+    for (int i = 0; i < MAX_CLIENTS + GHOSTS && !any; i++)
+        any = clients[i].anim != STILL;
+    if (!any)
+        return -1;
+    int step = now - last < ANIM_STEP ? (int)(now - last) : ANIM_STEP;
+    if (step < 16)
+        return 16 - step;
+    last = now;
+    for (int i = 0; i < MAX_CLIENTS + GHOSTS; i++)
+    {
+        struct client *c = &clients[i];
+        if (c->anim == STILL)
+            continue;
+        dirty_window(c);
+        c->anim_at = c->anim_at < 0 ? 0 : c->anim_at + step;
+        if (c->anim_at < anim_ms[c->anim])
+            continue;
+        c->anim = STILL;
+        if (i >= MAX_CLIENTS)
+        {
+            free(c->frame);
+            c->frame = NULL;
+        }
+    }
+    return 16;
 }
 
 static void dirty_bar(struct client *c)
@@ -253,7 +334,7 @@ static int top_edge(void)
 
 static bool dock_shown(void)
 {
-    return dock_idx >= 0 && clients[dock_idx].w > 0 && !locked && (!dock_autohide || dock_up);
+    return dock_idx >= 0 && clients[dock_idx].w > 0 && !locked && (!dock_autohide || dock_up || clients[dock_idx].anim == DOCK_OUT);
 }
 
 // where windows end: above the dock (the whole screen when it hides itself)
@@ -305,37 +386,40 @@ static void draw_text(int x, int y, const char *s, int x_end, uint32_t color)
 
 // ---- the window chrome (M37a, docs/UI.md) ----
 
-// TrueType titles: DejaVu Sans at the UI size, glyphs cached by code, blended onto the bar's colour
-#define TITLE_FONT "/usr/share/fonts/DejaVuSans.ttf"
-static stbtt_fontinfo title_font;
-static float title_scale;
-static int title_ascent, font_state; // 1 loaded, -1 none (then the bitmap font)
-static struct { unsigned char *alpha; int w, h, xo, yo, adv; bool done; } title_glyphs[0x250]; // to Latin Extended-B, and one place for what is above
+// TrueType titles: Noto Sans at the UI size, DejaVu Sans for what it lacks; glyphs cached by code and by where in a pixel
+// they start (as libvui's), blended onto the bar's colour
+static const char *const title_files[] = { "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/DejaVuSans.ttf" };
+static stbtt_fontinfo title_fonts[2];
+static int ntitle_fonts, font_state; // 1 loaded, -1 none (then the bitmap font)
+static struct { struct { unsigned char *alpha; int w, h, xo, yo; bool done; } at[4]; int font, adv; bool done; } title_glyphs[0x250]; // to Latin Extended-B, and one place for what is above; adv in 64ths of a pixel
 static int title_other; // the character in the last place
 
 static bool title_font_ready(void)
 {
     if (font_state == 0)
     {
-        font_state = -1;
-        int fd = open(TITLE_FONT, O_RDONLY | O_CLOEXEC);
-        struct stat st;
-        if (fd >= 0 && fstat(fd, &st) == 0)
+        for (int i = 0; i < 2; i++)
         {
-            void *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-            if (data != MAP_FAILED && stbtt_InitFont(&title_font, data, 0))
-            {
-                title_scale = stbtt_ScaleForMappingEmToPixels(&title_font, THEME_FONT_UI * ui_scale / 4.0f);
-                int asc, desc, gap;
-                stbtt_GetFontVMetrics(&title_font, &asc, &desc, &gap);
-                title_ascent = (int)(asc * title_scale + 0.5f);
-                font_state = 1;
-            }
+            int fd = open(title_files[i], O_RDONLY | O_CLOEXEC);
+            struct stat st;
+            void *data = fd >= 0 && fstat(fd, &st) == 0 ? mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+            if (data != MAP_FAILED && stbtt_InitFont(&title_fonts[ntitle_fonts], data, 0))
+                ntitle_fonts++;
+            if (fd >= 0)
+                close(fd);
         }
-        if (fd >= 0)
-            close(fd);
+        font_state = ntitle_fonts > 0 ? 1 : -1;
     }
     return font_state == 1;
+}
+
+static float title_scale(int font) { return stbtt_ScaleForMappingEmToPixels(&title_fonts[font], THEME_FONT_UI * ui_scale / 4.0f); }
+
+static void forget_glyph(int c)
+{
+    for (int q = 0; q < 4; q++)
+        free(title_glyphs[c].at[q].alpha);
+    memset(&title_glyphs[c], 0, sizeof(title_glyphs[c]));
 }
 
 // the glyph of the UTF-8 character at *s, before end; *s goes past it
@@ -355,19 +439,16 @@ static int glyph_of(const char **s, const char *end)
         c = 0x24F;
         if (title_other != code)
         {
-            stbtt_FreeBitmap(title_glyphs[c].alpha, NULL);
-            title_glyphs[c].alpha = NULL;
-            title_glyphs[c].done = false;
+            forget_glyph(c);
             title_other = code;
         }
     }
     if (!title_glyphs[c].done)
     {
-        int adv, lsb;
-        stbtt_GetCodepointHMetrics(&title_font, code, &adv, &lsb);
-        title_glyphs[c].adv = (int)(adv * title_scale + 0.5f);
-        title_glyphs[c].alpha = stbtt_GetCodepointBitmap(&title_font, title_scale, title_scale, code, &title_glyphs[c].w,
-                                                         &title_glyphs[c].h, &title_glyphs[c].xo, &title_glyphs[c].yo);
+        int adv, lsb, f = ntitle_fonts > 1 && stbtt_FindGlyphIndex(&title_fonts[0], code) == 0 ? 1 : 0;
+        stbtt_GetCodepointHMetrics(&title_fonts[f], code, &adv, &lsb);
+        title_glyphs[c].font = f;
+        title_glyphs[c].adv = (int)(adv * title_scale(f) * 64 + 0.5f);
         title_glyphs[c].done = true;
     }
     return c;
@@ -402,9 +483,7 @@ static int title_width(const char *s, size_t n)
     n = strnlen(s, n);
     for (const char *end = s + n; font_state == 1 && s < end;)
         w += title_glyphs[glyph_of(&s, end)].adv;
-    if (font_state != 1)
-        w = 8 * (int)n;
-    return w;
+    return font_state == 1 ? (w + 63) / 64 : 8 * (int)n;
 }
 
 // n bytes of s with the top of the line at y, blended onto bg
@@ -418,18 +497,24 @@ static void draw_title(int x, int y, const char *s, size_t n, uint32_t fg, uint3
         return;
     }
     s = title_order(s, &n);
+    int pen = x * 64 + 8; // to the nearest quarter of a pixel
     for (const char *end = s + strnlen(s, n); s < end;)
     {
-        int c = glyph_of(&s, end);
-        for (int r = 0; r < title_glyphs[c].h; r++)
-            for (int k = 0; k < title_glyphs[c].w; k++)
+        int c = glyph_of(&s, end), q = pen >> 4 & 3, f = title_glyphs[c].font;
+        typeof(&title_glyphs[c].at[q]) g = &title_glyphs[c].at[q];
+        if (!g->done)
+            g->alpha = stbtt_GetCodepointBitmapSubpixel(&title_fonts[f], title_scale(f), title_scale(f), q / 4.0f, 0,
+                                                        c == 0x24F ? title_other : c, &g->w, &g->h, &g->xo, &g->yo);
+        g->done = true;
+        for (int r = 0; g->alpha && r < g->h; r++)
+            for (int k = 0; k < g->w; k++)
             {
-                unsigned a = title_glyphs[c].alpha[r * title_glyphs[c].w + k];
-                int gx = x + title_glyphs[c].xo + k, gy = y + title_ascent + title_glyphs[c].yo + r;
+                unsigned a = g->alpha[r * g->w + k];
+                int gx = (pen >> 6) + g->xo + k, gy = y + SC(11) + g->yo + r;
                 if (a && gx >= xlo && gx < xhi && gy >= lo && gy < hi)
-                    back[gy * screen.width + gx] = mix(bg, fg, a);
+                    back[gy * screen.width + gx] = mix_text(bg, fg, a);
             }
-        x += title_glyphs[c].adv;
+        pen += title_glyphs[c].adv;
     }
 }
 
@@ -604,6 +689,39 @@ static void draw_window(struct client *c, bool top)
     }
 }
 
+// draws c with draw_window or draw_framed (arg is theirs), as far as its animation is
+static void draw_moving(struct client *c, bool framed, int arg)
+{
+    static uint32_t *under; // what is below it
+    int y = c->y, a = 256;
+    if (c->anim)
+    {
+        int rest = 256 - (c->anim_at < 0 ? 0 : c->anim_at) * 256 / anim_ms[c->anim];
+        rest = rest * rest / 256 * rest / 256; // fast, then slower
+        bool goes = c->anim == CLOSING || c->anim == MINIMIZING, dock = c->anim == DOCK_IN || c->anim == DOCK_OUT;
+        a = dock ? 256 : goes ? rest : 256 - rest;
+        c->y += anim_fall(c) * (goes || c->anim == DOCK_OUT ? 256 - rest : rest) / 256;
+    }
+    if (a < 256 && under == NULL && (under = malloc((size_t)max_w * max_h * 4)) == NULL)
+        a = 256;
+    size_t row = (size_t)(xhi - xlo) * 4;
+    for (int r = lo; a < 256 && r < hi; r++)
+        memcpy(&under[r * screen.width + xlo], &back[r * screen.width + xlo], row);
+    if (framed)
+        draw_framed(c, arg);
+    else
+        draw_window(c, arg);
+    c->y = y;
+    for (int r = lo; a < 256 && r < hi; r++)
+    {
+        uint32_t *to = &back[r * screen.width];
+        const uint32_t *from = &under[r * screen.width];
+        for (int x = xlo; x < xhi; x++)
+            to[x] = (((from[x] & 0xFF00FF) * (256 - a) + (to[x] & 0xFF00FF) * a) >> 8 & 0xFF00FF)
+                  | (((from[x] & 0x00FF00) * (256 - a) + (to[x] & 0x00FF00) * a) >> 8 & 0x00FF00);
+    }
+}
+
 static void draw_pointer(void)
 {
     if (hw_cursor)
@@ -631,7 +749,7 @@ static void compose(void)
     {
         struct client *c = &clients[order[first]];
         int r = window_radius(c); // its bottom corners show what is below
-        if (c->x <= xlo && c->y <= lo && c->x + (int)c->w >= xhi && c->y + (int)c->h >= hi
+        if (!c->anim && c->x <= xlo && c->y <= lo && c->x + (int)c->w >= xhi && c->y + (int)c->h >= hi
             && (hi <= c->y + (int)c->h - r || (xlo >= c->x + r && xhi <= c->x + (int)c->w - r)))
             break;
     }
@@ -646,18 +764,21 @@ static void compose(void)
     {
         struct client *c = &clients[order[i]];
         int e = 1 + shadow_reach();
-        if (c->x - e < xhi && c->x + (int)c->w + e > xlo && c->y - BAR - e < hi && c->y + (int)c->h + e > lo)
-            draw_window(c, i == norder - 1);
+        if (c->x - e < xhi && c->x + (int)c->w + e > xlo && c->y - BAR - e < hi && c->y + (int)c->h + e + anim_fall(c) > lo)
+            draw_moving(c, false, i == norder - 1);
     }
+    for (int i = MAX_CLIENTS; !locked && i < MAX_CLIENTS + GHOSTS; i++)
+        if (clients[i].anim)
+            draw_moving(&clients[i], false, true);
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx], 0, false);
     if (dock_shown())
-        draw_framed(&clients[dock_idx], SC(14));
+        draw_moving(&clients[dock_idx], true, SC(14));
     for (int i = 0; !locked && i < npopups; i++)
         if (clients[popups[i]].w > 0)
-            draw_framed(&clients[popups[i]], SC(THEME_RADIUS_MENU));
+            draw_moving(&clients[popups[i]], true, SC(THEME_RADIUS_MENU));
     if (!locked && tip_idx >= 0 && clients[tip_idx].w > 0)
-        draw_framed(&clients[tip_idx], SC(THEME_RADIUS_ITEM));
+        draw_moving(&clients[tip_idx], true, SC(THEME_RADIUS_ITEM));
     if (ime_visible()) // M39b: the input method's candidates
         draw_framed(&clients[ime_idx], SC(THEME_RADIUS_MENU));
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
@@ -815,6 +936,8 @@ static void raise_window(int idx)
 {
     if (locked && idx != lock_idx)
         return; // M32c: nothing comes up over the lock screen
+    if (clients[idx].minimized)
+        start_anim(&clients[idx], OPENING);
     clients[idx].minimized = false;
     dirty_window(&clients[idx]);
     int i = 0;
@@ -862,6 +985,8 @@ static void forget(int idx)
     struct client *c = &clients[idx];
     if (c->w > 0)
         dirty_window(c);
+    leave_ghost(c, CLOSING, false);
+    c->anim = STILL;
     c->nmenus = 0;
     if (menus_shown == idx)
         show_menus(-1);
@@ -934,6 +1059,8 @@ static void minimize_window(int idx)
     if (c->minimized || c->panel || c->w == 0)
         return;
     dirty_window(c);
+    leave_ghost(c, MINIMIZING, true);
+    c->anim = STILL;
     int j = 0;
     for (int i = 0; i < norder; i++)
         if (order[i] != idx)
@@ -1361,6 +1488,8 @@ static void present(int idx, const struct wm_request *r)
             c->y = clamp(bottom_edge() - (int)c->h, top_edge() + BAR, (int)screen.height);
         if (first && !c->panel)
             place(c);
+        if (first && !c->panel && !c->lock && !c->ime)
+            start_anim(c, c->popup ? POPPING : OPENING);
         if (c->pinned & 4)
             c->x = c->pin_x - (int)c->w;
         if (c->pinned & 8)
@@ -2186,14 +2315,7 @@ static void read_settings(void)
     {
         ui_scale = q;
         for (size_t i = 0; i < sizeof(title_glyphs) / sizeof(title_glyphs[0]); i++) // the title glyphs at the new size
-            free(title_glyphs[i].alpha), title_glyphs[i].alpha = NULL, title_glyphs[i].done = false;
-        if (font_state == 1)
-        {
-            int asc, desc, gap;
-            title_scale = stbtt_ScaleForMappingEmToPixels(&title_font, THEME_FONT_UI * ui_scale / 4.0f);
-            stbtt_GetFontVMetrics(&title_font, &asc, &desc, &gap);
-            title_ascent = (int)(asc * title_scale + 0.5f);
-        }
+            forget_glyph((int)i);
         dirty(0, screen.height);
     }
     if (want != theme)
@@ -2206,6 +2328,7 @@ static void read_settings(void)
         shadows = !shadows;
         dirty(0, screen.height);
     }
+    animations = vel_setting_int("animations", 1) != 0;
     if (getenv("HOME"))
         run_reader(vel_setting_int("reader", 0) == 1);
     char hex[16];
@@ -2665,6 +2788,7 @@ static bool handle_input(void)
                     {
                         dock_up = up;
                         dirty(clients[dock_idx].y, (int)screen.height);
+                        start_anim(&clients[dock_idx], up ? DOCK_IN : DOCK_OUT);
                     }
                 }
                 moved = true;
@@ -2823,6 +2947,7 @@ int main(int argc, char **argv)
             lock_started_ms = last_input_ms;
             start_lock();
         }
+        int step = animate();
         redraw();
 
         // sleep until there is input or a request (or a client closed its end)
@@ -2847,6 +2972,8 @@ int main(int argc, char **argv)
             wait = note_until - now_ms() > 0 ? (int)(note_until - now_ms()) : 1;
         if ((relock || repanel) && (wait < 0 || wait > 200))
             wait = 200;
+        if (step >= 0 && (wait < 0 || wait > step))
+            wait = step;
         poll(fds, n, wait); // EINTR (a child exited) just goes round again
         if (listener >= 0 && (fds[1].revents & POLLIN))
             accept_window();

@@ -697,8 +697,10 @@ static int view_event(vui_widget *w, const struct vui_event *e)
         return view_key(e);
     if (e->type == VUI_SCROLL)
     {
+        int was = top_row;
         top_row -= e->delta * (as_grid ? 1 : 3);
         view_layout(w);
+        vui_glide(w, w->x + 1, w->y + 1, w->w - 8, rows_shown() * cell_h(), (top_row - was) * cell_h());
         vui_invalidate(w);
         return 1;
     }
