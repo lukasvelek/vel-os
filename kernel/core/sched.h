@@ -52,6 +52,7 @@ struct thread_user {
     bool trace_syscalls;    // stop at the next system call's entry or exit
     bool trace_interrupt;   // PTRACE_INTERRUPT: stop as soon as it can
     bool stepping;          // resumed by PTRACE_SINGLESTEP
+    const struct sys_siginfo *fault_info; // what signal_fault tells the handler, if more than an address (seccomp's SIGSYS)
     bool trace_stopped;     // waiting for the tracer, with what follows valid
     bool trace_reported;    // the tracer's waitpid has seen this stop
     int trace_status;       // wait status of the stop

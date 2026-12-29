@@ -563,7 +563,9 @@ static void install_one(const struct pkg *p)
                 die("cannot write %s", e.path);
             left -= chunk;
         }
-        if ((e.mode & 04000) && strcmp(p->name, "base") == 0 && fchmod(fd, e.mode) < 0) // sudo and the like: the system's only
+        // sudo and the like: only the system's, and the helper that shuts Chromium's pages in
+        if ((e.mode & 04000) && (strcmp(p->name, "base") == 0 || strcmp(e.path, "/compat/linux/opt/chromium/chrome-sandbox") == 0)
+            && fchmod(fd, e.mode) < 0)
             die("cannot install %s: %s", e.path, strerror(errno));
         if (close(fd) < 0 || rename(tmp, e.file) < 0)
             die("cannot install %s: %s", e.path, strerror(errno));
