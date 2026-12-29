@@ -437,8 +437,13 @@ static struct vnode *lookup(const char *path, bool follow, bool change)
     char *buf = NULL; // for following links: the new path, the link's directory, its target + the rest
     int links = 0;
     bool in_tree = false; // under LINUX_ROOT, or where it leads to
-    const struct pathrules *rules = thread_current_process() != NULL ? thread_current_process()->paths : NULL;
+    const struct process *me = thread_current_process();
+    const struct pathrules *rules = me != NULL ? me->paths : NULL;
     bool shut;
+    // Links stay inside the process's root (chroot, M38b). jail: how much of path is that root, 0 for a path outside it, which
+    // comes from the kernel or a directory opened before; an absolute link on such a one leads into the root
+    const size_t root_len = me != NULL ? strlen(me->root) : 0;
+    size_t jail = strncmp(path, root_len > 0 ? me->root : "", root_len) == 0 && (path[root_len] == '/' || path[root_len] == '\0') ? root_len : 0;
 restart:;
     shut = false;
     const char *start = path;
@@ -496,9 +501,13 @@ restart:;
             dir[dlen] = '\0';
             rest[n] = '/';
             memmove(rest + n + 1, path, rlen + 1);
+            // the root is reached through a link itself: what follows it stays below where that leads
+            const bool to_root = jail > 0 && dlen + len <= jail;
+            const size_t in_root = to_root && strcmp(start + jail, "/") != 0 ? strlen(start + jail) : 0;
+            const size_t at = to_root ? 0 : jail;
             const size_t tree = sizeof(LINUX_ROOT) - 1;
-            bool below = strncmp(dir, LINUX_ROOT "/", tree + 1) == 0;
-            bool is_tree = dlen + len == tree && strncmp(start, LINUX_ROOT, tree) == 0; // the tree is elsewhere, on a disk of its own
+            bool below = strncmp(dir + at, LINUX_ROOT "/", tree + 1) == 0;
+            bool is_tree = dlen + len - at == tree && strncmp(start + at, LINUX_ROOT, tree) == 0; // the tree is elsewhere, on a disk of its own
             if (rest[0] != '/')
                 in_tree |= below || is_tree;
             else if ((in_tree || below) && !vfs_linux_shared(rest) && strlen(rest) + tree < VFS_PATH_MAX)
@@ -509,8 +518,15 @@ restart:;
             }
             else
                 in_tree = is_tree;
-            if (vfs_abspath(dir, rest, next_path) < 0)
+            const bool into_root = jail == 0 && root_len > 0 && rest[0] == '/';
+            if (vfs_abspath(dir + at, rest, next_path) < 0)
                 break;
+            const size_t total = strlen(next_path), add = into_root ? root_len : at;
+            if (total + add >= VFS_PATH_MAX || (to_root && total <= in_root))
+                break;
+            memmove(next_path + add, next_path, total + 1);
+            memcpy(next_path, into_root ? me->root : dir, add);
+            jail = into_root ? root_len : to_root ? total - in_root : jail;
             path = next_path;
             links++;
             goto restart;

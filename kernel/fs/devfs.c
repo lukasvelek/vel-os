@@ -207,14 +207,14 @@ static int64_t fbcursor_write(struct file *f, const void *buf, uint64_t len)
 {
     if (revoked(f))
         return -EIO;
-    const int32_t *v = buf;
-    int r;
-    if (len == 12)
-        r = screen_cursor_move(v[0], v[1], v[2] != 0);
-    else if (len == 8 + CURSOR_SIZE * CURSOR_SIZE * 4)
-        r = screen_cursor_image(v[0], v[1], (const uint32_t *)(v + 2));
-    else
+    if (len != 12 && len != 8 + CURSOR_SIZE * CURSOR_SIZE * 4)
         return -EINVAL;
+    int32_t *v = kmalloc(len); // the driver copies it under its lock, where the user's buffer may not fault
+    if (v == NULL)
+        return -ENOMEM;
+    memcpy(v, buf, len);
+    int r = len == 12 ? screen_cursor_move(v[0], v[1], v[2] != 0) : screen_cursor_image(v[0], v[1], (const uint32_t *)(v + 2));
+    kfree(v);
     return r < 0 ? r : (int64_t)len;
 }
 

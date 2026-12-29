@@ -35,11 +35,12 @@ the C library.
 
 ### Software
 
-- 57 ports, including clang/LLVM, Python, Perl, Lua, git, vim, tmux, curl, SQLite, CMake, Qt 6, SDL2, the NetSurf
+- 57 ports, including clang/LLVM, Python, Perl, PHP, Lua, git, vim, tmux, curl, SQLite, CMake, Qt 6, SDL2, the NetSurf
   browser and DOOM
 - `vpkg`, a package manager with signed repositories
 - App bundles (`Name.app`) and signed, installable app images (`.velimg`)
 - Swift apps can be written, built and run on it, with the optional package `swift-dev` ([how](docs/DEVELOPMENT.md))
+- Chromium for the sites that need it, with its own sandbox, as the optional package `chromium` ([how](docs/DEVELOPMENT.md))
 - Runs unmodified Linux programs, 64-bit and 32-bit, from a Linux file tree in `/compat/linux`. X11 and Wayland programs
   open as normal windows, drawn by the CPU
 

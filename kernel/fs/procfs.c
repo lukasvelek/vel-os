@@ -9,7 +9,7 @@
 #include "core/profile.h"
 #include "drivers/mirror.h"
 #include "core/sched.h"
-#include "core/syscall.h"
+#include "core/syscall_impl.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -20,7 +20,7 @@
 
 #define TEXT_MAX (16 * 1024) // the socket list with all 128 of them
 
-enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, STAT, PID_DIR, PID_STATUS, PID_STAT, PID_TASK, PID_EXE, PID_CWD, PID_MAPS, PID_MEM, PID_AUXV };
+enum kind { ROOT, NET, MEMINFO, MOUNTS, RESOLV, CMDLINE, NETSTATUS, NETCONFIG, FIREWALL, SOCKETS, PROFILE, MIRRORS, STAT, PID_DIR, PID_STATUS, PID_STAT, PID_TASK, PID_FDS, PID_FDINFO, PID_FD, PID_EXE, PID_CWD, PID_MAPS, PID_MEM, PID_AUXV };
 
 struct proc_node {
     struct vnode vn;
@@ -40,7 +40,7 @@ static struct proc_node *node_of(struct vnode *v)
 
 static void node_init(struct proc_node *n, enum kind kind, int64_t pid, uint64_t ino)
 {
-    bool dir = kind == ROOT || kind == NET || kind == PID_DIR || kind == PID_TASK;
+    bool dir = kind == ROOT || kind == NET || kind == PID_DIR || kind == PID_TASK || kind == PID_FDS || kind == PID_FDINFO;
     *n = (struct proc_node){ .kind = kind, .pid = pid };
     n->vn = (struct vnode){ .type = dir ? VFS_DIR : VFS_FILE, .mode = dir ? 0555 : 0444, .dev = devno,
                             .ino = ino, .nlink = dir ? 2 : 1, .refs = 1, .ops = dir ? &dir_ops : &file_ops };
@@ -119,6 +119,26 @@ static struct vnode *number_lookup(const char *name, size_t len, int64_t of)
     return v;
 }
 
+// The caller's descriptor called name, in /proc/self/fd. shortcut: it shows whether the descriptor is a directory, a file or
+// something else and can't be opened or read as a link: that would open again for writing what was passed on for reading only
+static struct vnode *fd_lookup(const char *name, size_t len)
+{
+    int64_t fd = 0;
+    for (size_t i = 0; i < len; i++)
+    {
+        if (name[i] < '0' || name[i] > '9' || i > 8)
+            return NULL;
+        fd = fd * 10 + (name[i] - '0');
+    }
+    AUTO_FILE struct file *f = fd_get(fd);
+    if (f == NULL)
+        return NULL;
+    struct vnode *v = pid_node(PID_FD, thread_current_process()->pid, 0);
+    v->type = f->type == SYS_STAT_DIR ? VFS_DIR : f->vnode != NULL ? VFS_FILE : VFS_SOCK;
+    v->mode = 0;
+    return v;
+}
+
 static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len)
 {
     struct proc_node *d = node_of(dir);
@@ -137,13 +157,25 @@ static struct vnode *proc_lookup(struct vnode *dir, const char *name, size_t len
             return v;
         }
         if (name_is(name, len, "task"))
-            return pid_node(PID_TASK, d->pid, 0);
+        {
+            struct vnode *v = pid_node(PID_TASK, d->pid, 0);
+            v->nlink = 2 + (find(d->pid, &info) ? info.nthreads : 0); // a directory each: how Chromium counts its threads
+            return v;
+        }
+        if (name_is(name, len, "fd") && d->pid == thread_current_process()->pid)
+            return pid_node(PID_FDS, d->pid, 0);
+        if (name_is(name, len, "fdinfo")) // shortcut: always empty; Chromium's sandbox makes it its root for that
+            return pid_node(PID_FDINFO, d->pid, 0);
         enum kind kind = name_is(name, len, "maps") ? PID_MAPS : name_is(name, len, "mem") ? PID_MEM : name_is(name, len, "auxv") ? PID_AUXV
                        : name_is(name, len, "exe") ? PID_EXE : name_is(name, len, "cwd") ? PID_CWD : ROOT;
         return kind != ROOT && find(d->pid, &info) ? pid_node(kind, d->pid, info.uid) : NULL;
     }
     if (d->kind == PID_TASK)
         return number_lookup(name, len, d->pid);
+    if (d->kind == PID_FDS)
+        return d->pid == thread_current_process()->pid ? fd_lookup(name, len) : NULL;
+    if (d->kind == PID_FDINFO || d->kind == PID_FD)
+        return NULL;
     if (name_is(name, len, "meminfo"))
         return &meminfo.vn;
     if (name_is(name, len, "mounts"))
@@ -174,9 +206,9 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
         name = index == 0 ? "resolv.conf" : index == 1 ? "status" : index == 2 ? "config" : index == 3 ? "firewall" : index == 4 ? "sockets" : NULL;
     else if (d->kind == PID_DIR)
     {
-        static const char *const files[] = { "status", "maps", "mem", "auxv", "exe", "task", "stat", "cwd" };
-        name = index < 8 ? files[index] : NULL;
-        type = index == 5 ? VFS_DIR : index == 4 || index == 7 ? VFS_LINK : VFS_FILE;
+        static const char *const files[] = { "status", "maps", "mem", "auxv", "exe", "task", "stat", "cwd", "fdinfo", "fd" };
+        name = index < (d->pid == thread_current_process()->pid ? 10 : 9) ? files[index] : NULL;
+        type = index == 5 || index > 7 ? VFS_DIR : index == 4 || index == 7 ? VFS_LINK : VFS_FILE;
     }
     else if (d->kind == PID_TASK)
     {
@@ -187,6 +219,23 @@ static int proc_readdir(struct vnode *dir, uint64_t index, struct vfs_dirent *ou
         out->type = VFS_DIR;
         return 0;
     }
+    else if (d->kind == PID_FDS)
+    {
+        // index is a descriptor to start from, so that one closed meanwhile hides no other
+        const struct process *p = thread_current_process();
+        for (int64_t fd = (int64_t)index; d->pid == p->pid && fd < p->fd_cap; fd++)
+        {
+            AUTO_FILE struct file *f = fd_get(fd);
+            if (f == NULL)
+                continue;
+            ksnprintf(out->name, sizeof(out->name), "%ld", fd);
+            out->type = f->type == SYS_STAT_DIR ? VFS_DIR : f->vnode != NULL ? VFS_FILE : VFS_SOCK;
+            out->next = (uint64_t)fd + 1;
+            return 0;
+        }
+    }
+    else if (d->kind == PID_FDINFO || d->kind == PID_FD)
+        ;
     else if (index < 7)
     {
         name = fixed[index];

@@ -4,6 +4,7 @@
 #include "core/process.h"
 #include "core/group.h"
 #include "core/sched.h"
+#include "core/seccomp.h"
 #include "drivers/efi.h"
 #include "arch/kvm.h"
 #include "arch/cpu.h"
@@ -62,8 +63,7 @@ int64_t copy_string_from_user(char *dst, uint64_t src, size_t size)
 
 // Copies a user path and makes it absolute and canonical (vfs_abspath): 0 or -errno.
 // M38b: a canonical path inside the process's root -> the path in the whole tree
-// shortcut: symlinks with absolute targets and directories opened before pivot_root still lead out of the root;
-// a sandbox's new root should hold neither (Chromium's is an empty directory)
+// vfs.c keeps links inside the root. shortcut: a VEL OS program's directories opened before pivot_root don't work any more
 static int64_t under_root(char path[PATH_MAX])
 {
     const char *root = thread_current_process()->root;
@@ -84,7 +84,7 @@ const char *inside_root(const char *path)
 {
     const char *root = thread_current_process()->root;
     size_t rl = strlen(root);
-    if (rl == 0 || strncmp(path, root, rl) != 0)
+    if (rl == 0 || strncmp(path, root, rl) != 0 || (path[rl] != '/' && path[rl] != '\0'))
         return path;
     return path[rl] == '\0' ? "/" : path + rl;
 }
@@ -106,6 +106,13 @@ int64_t copy_path_from_user(char *path, uint64_t user)
             return -EBADF;
         if (f->path == NULL || (user != 0 && f->type != SYS_STAT_DIR))
             return user == 0 ? -EINVAL : -ENOTDIR;
+        if (p->root[0] != '\0' && inside_root(f->path) == f->path)
+        {
+            // opened before the process's chroot: still good for what is below it, as on Linux, but not for the way up
+            size_t n = strcmp(f->path, "/") == 0 ? 0 : strlen(f->path);
+            err = vfs_abspath(f->path, user == 0 ? "." : raw, path);
+            return err < 0 ? err : strncmp(path, f->path, n) != 0 || (path[n] != '/' && path[n] != '\0') ? -ENOENT : 0;
+        }
         err = vfs_abspath(inside_root(f->path), user == 0 ? "." : raw, path);
     }
     else
@@ -605,8 +612,34 @@ static int64_t sys_chdir(uint64_t user_path)
     err = v->type != VFS_DIR ? -ENOTDIR : !vfs_permitted(v, VFS_X) ? -EACCES : 0;
     vfs_put(v);
     if (err == 0)
-        ksnprintf(thread_current_process()->cwd, PATH_MAX, "%s", inside_root(path));
+        process_set_dirs(NULL, inside_root(path));
     return err;
+}
+
+int64_t sys_chroot(uint64_t user_path)
+{
+    char path[PATH_MAX], cwd[PATH_MAX];
+    if (current_cred()->euid != 0)
+        return -EPERM;
+    int64_t err = copy_path_from_user(path, user_path);
+    if (err < 0)
+        return err;
+    struct vnode *v = vfs_lookup(path);
+    if (v == NULL)
+        return -ENOENT;
+    err = v->type != VFS_DIR ? -ENOTDIR : 0;
+    vfs_put(v);
+    if (err < 0)
+        return err;
+    if (strcmp(path, "/") == 0)
+        path[0] = '\0';
+    // a working directory outside the new root would lead out of it (it does on Linux): the root takes its place
+    const struct process *p = thread_current_process();
+    size_t n = strlen(path);
+    ksnprintf(cwd, sizeof(cwd), "%s%s", p->root, p->cwd);
+    bool in = strncmp(cwd, path, n) == 0 && cwd[n] == '/';
+    process_set_dirs(path, in ? cwd + n : "/");
+    return 0;
 }
 
 static int64_t sys_getcwd(uint64_t buf, uint64_t size)
@@ -740,8 +773,7 @@ static int64_t sys_pivot_root(uint64_t user_path, uint64_t flags)
     vfs_put(v);
     if (err < 0)
         return err;
-    ksnprintf(p->root, sizeof(p->root), "%s", strcmp(path, "/") == 0 ? "" : path);
-    ksnprintf(p->cwd, sizeof(p->cwd), "/");
+    process_set_dirs(strcmp(path, "/") == 0 ? "" : path, "/");
     if (flags & SYS_ROOT_RDONLY)
         p->root_rdonly = true;
     return 0;
@@ -1266,6 +1298,8 @@ static int64_t sys_eventfd(uint64_t initial, uint64_t flags)
     return fd_install(eventfd_new(initial, flags & SYS_SOCK_NONBLOCK), flags & SYS_SOCK_CLOEXEC);
 }
 
+#define SO_PASSCRED 16 // AF_UNIX: each message comes with who sent it (SCM_CREDENTIALS)
+
 // setsockopt(fd, level, name, value, len) and getsockopt(..., int *len)
 static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, uint64_t user_val, uint64_t arg)
 {
@@ -1274,7 +1308,14 @@ static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, ui
     if (f == NULL)
         return err;
     if (unix_is(f) && set)
-        return 0; // shortcut: AF_UNIX sockets take and ignore options
+    {
+        int32_t on = 0;
+        if (level == SYS_SOL_SOCKET && name == SO_PASSCRED && (arg < sizeof(on) || copy_from_user(&on, user_val, sizeof(on)) < 0))
+            return arg < sizeof(on) ? -EINVAL : -EFAULT;
+        if (level == SYS_SOL_SOCKET && name == SO_PASSCRED)
+            unix_passcred(f, on != 0);
+        return 0; // shortcut: AF_UNIX sockets take and ignore the other options
+    }
     uint8_t val[16] = { 0 };
     uint32_t len;
     if (set)
@@ -1294,9 +1335,10 @@ static int64_t sys_sockopt(int64_t fd, bool set, int64_t level, int64_t name, ui
     if (unix_is(f))
     {
         struct unix_cred peer = unix_peer(f);
-        int32_t type = unix_type(f);
-        bool cred = level == SYS_SOL_SOCKET && name == 17; // SO_PEERCRED; the others are 0 (SO_ERROR), but for SO_TYPE
-        memcpy(val, cred ? (void *)&peer : (void *)&type, cred ? sizeof(peer) : level == SYS_SOL_SOCKET && name == 3 ? sizeof(type) : 0);
+        int32_t type = level == SYS_SOL_SOCKET && name == SO_PASSCRED ? unix_passcred(f, -1) : unix_type(f);
+        peer.pid = (int32_t)process_number(peer.pid);
+        bool cred = level == SYS_SOL_SOCKET && name == 17; // SO_PEERCRED; the others are 0 (SO_ERROR), but for SO_TYPE and SO_PASSCRED
+        memcpy(val, cred ? (void *)&peer : (void *)&type, cred ? sizeof(peer) : level == SYS_SOL_SOCKET && (name == 3 || name == SO_PASSCRED) ? sizeof(type) : 0);
         uint32_t size = cred ? sizeof(peer) : sizeof(type);
         len = len < size ? len : size;
     }
@@ -1348,7 +1390,7 @@ static int64_t sys_recvfrom(int64_t fd, uint64_t buf, uint64_t len, uint64_t fla
         uint32_t nfiles = 0;
         int32_t mf;
         user_access_begin();
-        int64_t n = unix_recv(f, (void *)buf, len, NULL, &nfiles, &mf, flags & (SYS_MSG_DONTWAIT | SYS_MSG_PEEK));
+        int64_t n = unix_recv(f, (void *)buf, len, NULL, &nfiles, &mf, flags & (SYS_MSG_DONTWAIT | SYS_MSG_PEEK), NULL);
         user_access_end();
         if (n >= 0 && user_addr != 0 && (err = copy_un_to_user(user_addr, user_len, "")) < 0)
             return err;
@@ -1522,7 +1564,7 @@ static int64_t sys_sendmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
 }
 
 // recvmsg: into the first non-empty iovec only (a stream read may always come up short); on
-// AF_UNIX, the files that came with the bytes become fds in one SYS_SCM_RIGHTS record
+// AF_UNIX, the files that came with the bytes become fds in one SYS_SCM_RIGHTS record, after the sender's SCM_CREDENTIALS
 static void free_bounce(char **p)
 {
     kfree(*p);
@@ -1557,12 +1599,15 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
     if (unix_is(f))
     {
         struct file *files[UNIX_RIGHTS_MAX];
-        uint64_t room = m.control != 0 && m.controllen > sizeof(struct sys_cmsghdr)
-                      ? (m.controllen - sizeof(struct sys_cmsghdr)) / sizeof(int32_t) : 0;
+        // who sent it, if asked for, goes first, then the files
+        struct { struct sys_cmsghdr h; struct unix_cred who; uint32_t pad; } from = { .h = { .len = sizeof(from.h) + sizeof(from.who), .level = SYS_SOL_SOCKET, .type = 2 } };
+        bool wanted = unix_passcred(f, -1), named = wanted && m.control != 0 && m.controllen >= from.h.len;
+        uint64_t control = m.control + (named ? sizeof(from) : 0), space = m.control == 0 ? 0 : !named ? m.controllen : m.controllen > sizeof(from) ? m.controllen - sizeof(from) : 0;
+        uint64_t room = space > sizeof(struct sys_cmsghdr) ? (space - sizeof(struct sys_cmsghdr)) / sizeof(int32_t) : 0;
         uint32_t nfiles = room < UNIX_RIGHTS_MAX ? (uint32_t)room : UNIX_RIGHTS_MAX;
         int32_t mf;
         user_access_begin();
-        n = unix_recv(f, (void *)buf, len, files, &nfiles, &mf, flags & (SYS_MSG_DONTWAIT | SYS_MSG_PEEK));
+        n = unix_recv(f, (void *)buf, len, files, &nfiles, &mf, flags & (SYS_MSG_DONTWAIT | SYS_MSG_PEEK), &from.who);
         user_access_end();
         if (n < 0)
             return n;
@@ -1576,17 +1621,22 @@ static int64_t sys_recvmsg(int64_t fd, uint64_t user_msg, uint64_t flags)
             else
                 fds[got++] = (int32_t)nfd;
         }
-        m.flags = mf;
+        m.flags = mf | (wanted && !named && m.control != 0 ? SYS_MSG_CTRUNC : 0);
+        m.controllen = 0;
+        if (named)
+        {
+            from.who.pid = (int32_t)process_number(from.who.pid);
+            copy_to_user(m.control, &from, from.h.len);
+            m.controllen = space > 0 ? sizeof(from) : from.h.len;
+        }
         if (got > 0)
         {
             struct sys_cmsghdr h = { .len = sizeof(h) + got * sizeof(int32_t), .level = SYS_SOL_SOCKET,
                                      .type = SYS_SCM_RIGHTS };
-            copy_to_user(m.control, &h, sizeof(h));
-            copy_to_user(m.control + sizeof(h), fds, got * sizeof(int32_t));
-            m.controllen = (h.len + 7) & ~7ULL;
+            copy_to_user(control, &h, sizeof(h));
+            copy_to_user(control + sizeof(h), fds, got * sizeof(int32_t));
+            m.controllen += (h.len + 7) & ~7ULL;
         }
-        else
-            m.controllen = 0;
         m.namelen = 0; // the peer is unnamed (see sys_accept)
     }
     else
@@ -1886,7 +1936,16 @@ struct sysfilter {
     int refs;                   // the processes using it, and the newer filter of each of them
     struct sys_filter f;
     struct sysfilter *prev;     // the filter installed before it, which still applies
+    // a Linux program's (seccomp): it judges by these instead of f. A chain has one kind only: a program under a filter
+    // starts no program of the other kind (load_program), whose call numbers mean something else
+    uint32_t nbpf;
+    struct bpf_insn bpf[];
 };
+
+bool sysfilter_is_linux(const struct sysfilter *s)
+{
+    return s->nbpf != 0;
+}
 
 struct sysfilter *sysfilter_ref(struct sysfilter *s)
 {
@@ -1905,6 +1964,14 @@ void sysfilter_put(struct sysfilter *s)
     }
 }
 
+static void filter_install(struct process *p, struct sysfilter *s)
+{
+    s->refs = 1;
+    s->prev = __atomic_load_n(&p->filter, __ATOMIC_ACQUIRE);
+    while (!__atomic_compare_exchange_n(&p->filter, &s->prev, s, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        ; // another thread installed one meanwhile: that one stays
+}
+
 static int64_t sys_filter(uint64_t user)
 {
     struct process *p = thread_current_process();
@@ -1916,11 +1983,59 @@ static int64_t sys_filter(uint64_t user)
         kfree(s);
         return -EINVAL;
     }
-    s->refs = 1;
-    // shortcut: two threads installing filters at once may lose one of them; filter before starting threads
-    s->prev = p->filter;
-    __atomic_store_n(&p->filter, s, __ATOMIC_RELEASE);
+    s->nbpf = 0;
+    filter_install(p, s);
     return 0;
+}
+
+// seccomp(SECCOMP_SET_MODE_FILTER): one more filter for the calling Linux program
+// shortcut: it is the whole process's, as with SECCOMP_FILTER_FLAG_TSYNC, where Linux filters the calling thread alone
+// without that flag; keep filters by thread when a program wants its threads apart
+int64_t sys_seccomp_filter(uint64_t user_prog)
+{
+    struct process *p = thread_current_process();
+    struct { uint16_t n, pad[3]; uint64_t insns; } prog;
+    if (p->mem.compat)
+        return -EINVAL; // shortcut: struct sock_fprog is another one for a 32-bit program
+    if (copy_from_user(&prog, user_prog, sizeof(prog)) < 0)
+        return -EFAULT;
+    if (prog.n == 0 || prog.n > BPF_MAX)
+        return -EINVAL;
+    if (!p->no_new_privs && p->cred.euid != 0)
+        return -EACCES; // as in sys_filter
+    uint32_t total = prog.n;
+    for (const struct sysfilter *s = p->filter; s != NULL; s = s->prev)
+        total += s->nbpf + 4;
+    if (total > 32768) // Linux's limit: every call runs them all
+        return -ENOMEM;
+    size_t bytes = prog.n * sizeof(struct bpf_insn);
+    struct sysfilter *s = kmalloc(sizeof(*s) + bytes);
+    int64_t err = copy_from_user(s->bpf, prog.insns, bytes);
+    if (err == 0 && !bpf_valid(s->bpf, prog.n))
+        err = -EINVAL;
+    if (err < 0)
+    {
+        kfree(s);
+        return err;
+    }
+    s->nbpf = prog.n;
+    filter_install(p, s);
+    return 0;
+}
+
+// what a Linux program's filters make of the call in f: the strictest answer, of equal ones the newest filter's
+static uint32_t seccomp_judge(const struct sysfilter *s, const struct interrupt_frame *f, const uint64_t a[6])
+{
+    struct seccomp_data d = { .nr = (int32_t)f->FRAME_NR, .arch = thread_current_process()->mem.compat ? AUDIT_ARCH_I386 : AUDIT_ARCH_X86_64, .ip = f->FRAME_PC };
+    memcpy(d.args, a, sizeof(d.args));
+    uint32_t answer = SECCOMP_ALLOW;
+    for (; s != NULL; s = s->prev)
+    {
+        uint32_t r = bpf_run(s->bpf, &d);
+        if ((int32_t)(r & SECCOMP_ACTION) < (int32_t)(answer & SECCOMP_ACTION))
+            answer = r;
+    }
+    return answer;
 }
 
 static int64_t sys_paths(uint64_t user)
@@ -2175,17 +2290,50 @@ void syscall_dispatch(struct interrupt_frame *f)
         f->FRAME_NR = (uint64_t)thread->orig_rax; // it may have changed the call; the filter below judges what it is now
     }
     uint64_t syscall_nr = f->FRAME_NR;
+    process_take_dirs();
 
     struct sysfilter *filter = __atomic_load_n(&thread_current_process()->filter, __ATOMIC_ACQUIRE);
-    uint32_t action;
-    if (filter != NULL && !filter_allows(filter, syscall_nr, a[1], &action))
+    uint32_t action = SYS_FILTER_KILL;
+    bool allowed = true;
+    int64_t refused = -EPERM;
+    if (filter != NULL && !sysfilter_is_linux(filter))
+        allowed = filter_allows(filter, syscall_nr, a[1], &action);
+    else if (filter != NULL)
     {
-        if (action == SYS_FILTER_KILL)
+        uint32_t answer = seccomp_judge(filter, f, a), data = answer & ~SECCOMP_ACTION;
+        allowed = (answer & SECCOMP_ACTION) == SECCOMP_ALLOW || (answer & SECCOMP_ACTION) == SECCOMP_LOG;
+        switch (answer & SECCOMP_ACTION)
+        {
+            case SECCOMP_ERRNO:
+                action = SYS_FILTER_EPERM;
+                refused = -(int64_t)(data < 4095 ? data : 4095);
+                break;
+            case SECCOMP_TRACE: case SECCOMP_USER_NOTIF: // nobody listens
+                action = SYS_FILTER_EPERM;
+                refused = -ENOSYS;
+                break;
+            case SECCOMP_TRAP: // SIGSYS, whose handler sees the call as it was made and puts its result into the registers
+            {
+                struct sys_siginfo info = { .signo = SIGSYS, .err = (int32_t)data, .code = 1, .addr = f->FRAME_PC,
+                                            .pad = { (int32_t)syscall_nr, (int32_t)(thread_current_process()->mem.compat ? AUDIT_ARCH_I386 : AUDIT_ARCH_X86_64) } };
+                thread->orig_rax = -1;
+                thread->fault_info = &info;
+                bool handled = signal_fault(f, SIGSYS, info.code, info.addr);
+                thread->fault_info = NULL;
+                if (handled)
+                    return;
+                break; // no handler, or a blocked signal: it dies of it
+            }
+        }
+    }
+    if (!allowed)
+    {
+        if (action == SYS_FILTER_KILL) // shortcut: SECCOMP_KILL_THREAD ends the whole process too
         {
             kprintf("[%s killed: system call %lu is not allowed by its filter]\n", thread_current_name(), syscall_nr);
             process_exit(W_SIGNALED(SIGSYS));
         }
-        f->FRAME_RET = (uint64_t)-EPERM;
+        f->FRAME_RET = thread_current_process()->mem.compat ? (uint32_t)refused : (uint64_t)refused;
         process_trace_syscall(f);
         signal_deliver(f);
         thread->orig_rax = -1;
