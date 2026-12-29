@@ -446,7 +446,7 @@ static const uint16_t same[] = {
     S(364, 288), S(365, 55), S(366, 54), S(367, 51), S(368, 52), S(369, 44), S(371, 45), S(373, 48), S(377, 326), S(383, 332), S(386, 334), S(395, 29),
     S(397, 30), S(398, 67),
     // with 64-bit times
-    S(403, 228), S(404, 227), S(406, 229), S(407, 230), S(408, 224), S(409, 223), S(410, 287), S(411, 286), S(412, 280), S(414, 271), S(422, 202),
+    S(403, 228), S(404, 227), S(406, 229), S(407, 230), S(408, 224), S(409, 223), S(410, 287), S(411, 286), S(412, 280), S(414, 271), S(421, 128), S(422, 202),
     S(434, 434), S(435, 435), S(436, 436), S(437, 437), S(439, 439),
     S(218, 27), S(239, 40), S(321, 282), S(327, 289), S(318, 309), S(452, 452), S(344, 306),
 #undef S
@@ -536,6 +536,7 @@ int64_t syscall_linux32(struct interrupt_frame *f)
             return r == -EINTR && !(a2 & 1) && narrow(a4, at2, 1, 0) < 0 ? -EFAULT : r;
         case 168: return L64(7, a1, a2, (int32_t)a3);
         case 174: return sigaction(s, a1, a2, a3, a4);
+        case 177: return L64(128, a1, a2, widen(s, a3, 1), a4); // rt_sigtimedwait
         case 180: return L64(17, fd, a2, a3, TWO(a4, a5));
         case 181: return L64(18, fd, a2, a3, TWO(a4, a5));
         case 186: return sigaltstack(s, a1, a2);

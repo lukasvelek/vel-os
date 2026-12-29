@@ -8,6 +8,7 @@
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/syscall.h"
+#include "core/syscall_impl.h"
 #include "fs/vfs.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -757,8 +758,23 @@ static int16_t unix_poll(struct file *f, int16_t events)
     return (int16_t)((in ? events & SYS_POLLIN : 0) | (out ? events & SYS_POLLOUT : 0) | (hup ? SYS_POLLHUP : 0));
 }
 
+static int64_t unix_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    struct usock *s = f->priv;
+    if (request != SYS_FIONREAD)
+        return -ENOTTY;
+    uint64_t flags = spin_lock_irqsave(&unix_lock);
+    uint32_t n = (uint32_t)(s->head - s->tail);
+    if (n != 0 && s->type != SYS_SOCK_STREAM) // the next message's length, which it starts with
+        for (int i = 0; i < 4; i++)
+            ((char *)&n)[i] = s->ring[(s->tail + i) % RING_SIZE];
+    bool listening = s->state == LISTENING;
+    spin_unlock_irqrestore(&unix_lock, flags);
+    return listening ? -EINVAL : copy_to_user(arg, &n, sizeof(n)) < 0 ? -EFAULT : 0;
+}
+
 static const struct file_ops unix_ops = { .read = unix_read, .write = unix_write, .close = unix_close,
-                                          .poll = unix_poll };
+                                          .poll = unix_poll, .ioctl = unix_ioctl };
 
 int unix_type(struct file *f)
 {

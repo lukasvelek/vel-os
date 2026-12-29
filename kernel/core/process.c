@@ -1735,9 +1735,9 @@ int64_t process_sigwait(uint64_t set, uint64_t ns)
 }
 
 // what push_signal_frame does for either kind of program: the frame's siginfo, and the state the handler runs in
-static struct sys_siginfo frame_info(struct process *p, int sig, uint64_t addr)
+static struct sys_siginfo frame_info(struct process *p, int sig, int code, uint64_t addr)
 {
-    struct sys_siginfo info = { .signo = sig, .addr = addr };
+    struct sys_siginfo info = { .signo = sig, .code = code, .addr = addr };
     if (sig == SIGCHLD)
     {
         uint64_t flags = spin_lock_irqsave(&process_lock);
@@ -1796,7 +1796,7 @@ struct rt_frame32 {
 } __attribute__((packed));
 _Static_assert(sizeof(struct sigcontext32) == 88 && offsetof(struct rt_frame32, uc) == 144, "Linux's frames");
 
-static bool push_signal_frame32(struct process *p, struct interrupt_frame *f, int sig, uint64_t addr)
+static bool push_signal_frame32(struct process *p, struct interrupt_frame *f, int sig, int code, uint64_t addr)
 {
     struct sys_sigaction *a = &p->actions[sig];
     struct thread_user *u = me();
@@ -1808,7 +1808,7 @@ static bool push_signal_frame32(struct process *p, struct interrupt_frame *f, in
     uint64_t sp = ALIGN_DOWN(top - size, 16) - 4; // the arguments, above the return address, are 16-byte aligned
 
     restart_call(f, a);
-    struct sys_siginfo info = frame_info(p, sig, addr);
+    struct sys_siginfo info = frame_info(p, sig, code, addr);
     struct thread_segs segs = thread_get_segs();
     uint64_t mask = (u->mask_saved ? u->saved_mask : u->blocked) >> 1;
     struct sigcontext32 sc = {
@@ -1883,20 +1883,20 @@ void process_sigreturn32(struct interrupt_frame *f, bool rt)
 }
 
 #else
-static bool push_signal_frame32(struct process *p, struct interrupt_frame *f, int sig, uint64_t addr)
+static bool push_signal_frame32(struct process *p, struct interrupt_frame *f, int sig, int code, uint64_t addr)
 {
-    (void)p, (void)f, (void)sig, (void)addr;
+    (void)p, (void)f, (void)sig, (void)code, (void)addr;
     return false;
 }
 void process_sigreturn32(struct interrupt_frame *f, bool rt) { (void)f, (void)rt; }
 #endif
 
-// Points f at the handler for sig, with a signal_frame below the user stack. False if the
+// Points f at the handler for sig (code: si_code, 0 for a signal somebody sent), with a signal_frame below the user stack. False if the
 // stack can't take it.
-static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int sig, uint64_t addr)
+static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int sig, int code, uint64_t addr)
 {
     if (p->mem.compat)
-        return push_signal_frame32(p, f, sig, addr);
+        return push_signal_frame32(p, f, sig, code, addr);
     struct sys_sigaction *a = &p->actions[sig];
     struct thread_user *u = me();
     bool alt = (a->flags & SA_ONSTACK) && u->alt_size != 0 && f->FRAME_SP - u->alt_sp > u->alt_size; // not on it already
@@ -1907,7 +1907,7 @@ static bool push_signal_frame(struct process *p, struct interrupt_frame *f, int 
 
     struct signal_frame *frame = (struct signal_frame *)sp;
     restart_call(f, a);
-    struct sys_siginfo info = frame_info(p, sig, addr);
+    struct sys_siginfo info = frame_info(p, sig, code, addr);
     struct fpu_state fpu;
     fpu_save(&fpu);
     user_access_begin();
@@ -1941,7 +1941,7 @@ bool signal_fault(struct interrupt_frame *f, int sig, int code, uint64_t addr)
     uint64_t h = p->actions[sig].handler;
     if (h == SIG_DFL || h == SIG_IGN || ((me()->blocked >> sig) & 1))
         return false; // as Linux: a blocked or ignored fault signal kills
-    if (!push_signal_frame(p, f, sig, addr))
+    if (!push_signal_frame(p, f, sig, code, addr))
         process_exit(W_SIGNALED(SIGSEGV));
     return true;
 }
@@ -2578,7 +2578,7 @@ again:
     }
     if (p->actions[sig].handler == SIG_DFL)
         process_exit(W_SIGNALED(sig) | (process_core_dump(f, sig) ? 0x80 : 0)); // WCOREDUMP
-    if (!push_signal_frame(p, f, sig, 0))
+    if (!push_signal_frame(p, f, sig, 0, 0))
         process_exit(W_SIGNALED(SIGSEGV));
     // one handler at a time: the next pending one is delivered when this one returns (sigreturn)
 }
@@ -2978,7 +2978,7 @@ int64_t process_getpgid(int64_t pid)
     return result;
 }
 
-int process_page_fault(uint64_t addr, bool write, bool exec)
+int process_page_fault(uint64_t addr, bool write, bool exec, int *code)
 {
     struct uspace *mem = &current()->mem;
     enum fault_result r = uspace_fault(mem, addr, write, exec);
@@ -2994,5 +2994,7 @@ int process_page_fault(uint64_t addr, bool write, bool exec)
         }
         r = uspace_fault(mem, addr, write, exec);
     }
+    if (r == FAULT_BUS || r == FAULT_SEGV)
+        *code = r == FAULT_BUS || uspace_mapped(mem, addr) ? 2 : 1; // BUS_ADRERR; SEGV_ACCERR, SEGV_MAPERR
     return r == FAULT_OK ? 0 : r == FAULT_OOM || r == FAULT_LIMIT ? SIGKILL : r == FAULT_BUS ? SIGBUS : SIGSEGV;
 }

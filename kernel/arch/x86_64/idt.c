@@ -105,6 +105,17 @@ int irq_alloc(irq_handler_t handler)
     return -1;
 }
 
+// si_code of a SIGFPE: from the integer division (vector 0), the x87 (16) or SSE (19), whose flags say what they minded
+static int fpe_code(uint64_t vector)
+{
+    uint16_t status, control;
+    uint32_t mxcsr;
+    __asm__ volatile ("fnstsw %0; fnstcw %1; stmxcsr %2" : "=m"(status), "=m"(control), "=m"(mxcsr));
+    uint32_t e = vector == 16 ? status & ~(uint32_t)control : mxcsr & ~(mxcsr >> 7);
+    return vector == 0 ? 1 // FPE_INTDIV
+         : e & 1 ? 7 : e & 4 ? 3 : e & 8 ? 4 : e & 0x12 ? 5 : e & 0x20 ? 6 : 14; // FPE_FLTINV, DIV, OVF, UND, RES, UNK
+}
+
 // called from isr.S for every vector. IRQs return; exceptions are still fatal
 void isr_handler(struct interrupt_frame *f)
 {
@@ -136,18 +147,19 @@ void isr_handler(struct interrupt_frame *f)
     // SIGILL), or kills it, unless it was a page to fill in (demand-zero or copy-on-write).
     if ((f->cs & 3) == 3) {
         uint64_t cr2 = 0;
+        // si_code, as Linux's: ILL_ILLOPN, TRAP_TRACE for a single step, else SI_KERNEL; Java tells a division by zero by it
+        int reason = f->vector == 1 || f->vector == 6 ? 2 : f->vector == 0 || f->vector == 16 || f->vector == 19 ? fpe_code(f->vector) : 0x80;
         int sig = f->vector == 0 || f->vector == 16 || f->vector == 19 ? SIGFPE
                 : f->vector == 6 ? SIGILL : SIGSEGV;
         if (f->vector == 14) {
             __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
-            sig = process_page_fault(cr2, f->error_code & 2, f->error_code & 16);
+            sig = process_page_fault(cr2, f->error_code & 2, f->error_code & 16, &reason);
             if (sig == 0)
                 return;
         }
         if (f->vector == 1 || f->vector == 3)
             sig = SIGTRAP;
-        // si_code: Linux's TRAP_TRACE for a single step, SI_KERNEL for a breakpoint
-        if (sig != SIGKILL && signal_fault(f, sig, f->vector == 1 ? 2 : f->vector == 3 ? 0x80 : 0, f->vector == 14 ? cr2 : f->rip))
+        if (sig != SIGKILL && signal_fault(f, sig, reason, f->vector == 14 ? cr2 : f->rip))
             return; // its handler runs
 
         struct process *p = thread_current_process(); // M53c: pid and uid for crashd's report

@@ -15,6 +15,7 @@
 #include "lwip/priv/sockets_priv.h"
 #include "core/kprintf.h"
 #include "fs/epoll.h"
+#include "core/syscall_impl.h"
 #include "core/process.h"
 #include "core/sched.h"
 #include "drivers/timer.h"
@@ -222,7 +223,15 @@ static void on_event(struct netconn *conn, enum netconn_evt evt, u16_t len)
     }
 }
 
-static const struct file_ops socket_ops = { .read = sock_read, .write = sock_write, .close = sock_close, .poll = sock_poll };
+static int64_t sock_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    int n = 0;
+    if (request != SYS_FIONREAD)
+        return -ENOTTY;
+    return lwip_ioctl(sock(f), FIONREAD, &n) != 0 ? lwip_error() : copy_to_user(arg, &n, sizeof(n)) < 0 ? -EFAULT : 0;
+}
+
+static const struct file_ops socket_ops = { .read = sock_read, .write = sock_write, .close = sock_close, .poll = sock_poll, .ioctl = sock_ioctl };
 
 static struct file *wrap(int s, bool nonblock)
 {
@@ -344,7 +353,10 @@ int64_t socket_option(struct file *f, bool set, int level, int name, void *val, 
             case 4:  lwip_name = SO_ERROR; break;
             case 6:  lwip_name = SO_BROADCAST; break;
             case 7:  lwip_name = SO_SNDBUF; break;
-            case 8:  lwip_name = SO_RCVBUF; break;
+            case 8: // SO_RCVBUF: a hint. lwIP would drop the datagrams above it, however small it is
+                if (!set && *len >= 4)
+                    memcpy(val, &(int32_t){ TCP_WND }, *len = 4);
+                return 0;
             case 9:  lwip_name = SO_KEEPALIVE; break;
             default: lwip_name = -1;
         }

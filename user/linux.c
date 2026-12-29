@@ -1957,6 +1957,7 @@ int main(int argc, char **argv)
     // shortcut: no AT-SPI bus, so the screen reader (M64) can't read Linux programs; bridge it when someone needs that
     setenv("GTK_A11Y", "none", 0);
     setenv("NO_AT_BRIDGE", "1", 0);
+    setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 0); // our X11 windows have no frame window: Java else waits for one to learn where it is
     if (getenv("LANG") == NULL)
         setenv("LANG", "C.UTF-8", 1);
     char value[256];
