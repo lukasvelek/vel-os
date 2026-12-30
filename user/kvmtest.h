@@ -262,8 +262,12 @@ static void test_kvm(void)
     {
         usleep(1000); // it is in the guest again
         pthread_kill(kicked, SIGALRM);
-        for (int t = 0; kvm_kicks == n && t < 2000; t++)
+        for (int t = 1; kvm_kicks == n && t <= 2000; t++)
+        {
             usleep(500);
+            if (t % 100 == 0) // it was not back in the guest yet and took the signal outside; if the kernel lost them all, 3 s would not do
+                pthread_kill(kicked, SIGALRM);
+        }
         ok = kvm_kicks > n;
     }
     clock_gettime(CLOCK_MONOTONIC, &to);

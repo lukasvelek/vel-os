@@ -47,7 +47,7 @@ struct vui_event {
     int delta;   // VUI_SCROLL
     int key;     // VUI_KEY: the Linux key code
     int ch;      // VUI_KEY: the character it types in wm's layout (a Unicode code point) or 0, whatever Ctrl and Alt are doing
-    int mods;    // VUI_SHIFT | VUI_CTRL | VUI_ALT
+    int mods;    // VUI_KEY, VUI_SCROLL: VUI_SHIFT | VUI_CTRL | VUI_ALT
 };
 
 // Linux key codes the toolkit knows about, for `key`

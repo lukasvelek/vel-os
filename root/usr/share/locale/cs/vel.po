@@ -1018,6 +1018,93 @@ msgstr "Vyberte jednu z možností"
 msgid "Clear"
 msgstr "Vymazat"
 
+msgid "Tool"
+msgstr "Nástroj"
+
+msgid "Size"
+msgstr "Velikost"
+
+msgid "Pencil"
+msgstr "Tužka"
+
+msgid "Brush"
+msgstr "Štětec"
+
+msgid "Marker"
+msgstr "Zvýrazňovač"
+
+msgid "Eraser"
+msgstr "Guma"
+
+msgid "Small"
+msgstr "Malá"
+
+msgid "Medium"
+msgstr "Střední"
+
+msgid "Large"
+msgstr "Velká"
+
+msgid "Colour"
+msgstr "Barva"
+
+msgid "Mixed colour"
+msgstr "Namíchaná barva"
+
+msgid "Black"
+msgstr "Černá"
+
+msgid "Red"
+msgstr "Červená"
+
+msgid "Amber"
+msgstr "Jantarová"
+
+msgid "Orange"
+msgstr "Oranžová"
+
+msgid "Yellow"
+msgstr "Žlutá"
+
+msgid "Lime"
+msgstr "Limetková"
+
+msgid "Teal"
+msgstr "Modrozelená"
+
+msgid "Sky blue"
+msgstr "Nebesky modrá"
+
+msgid "Purple"
+msgstr "Fialová"
+
+msgid "Pink"
+msgstr "Růžová"
+
+msgid "Brown"
+msgstr "Hnědá"
+
+msgid "Dark grey"
+msgstr "Tmavě šedá"
+
+msgid "Light grey"
+msgstr "Světle šedá"
+
+msgid "White"
+msgstr "Bílá"
+
+msgid "Export as JPG"
+msgstr "Exportovat jako JPG"
+
+msgid "Export as JPG…"
+msgstr "Exportovat jako JPG…"
+
+msgid "Picture"
+msgstr "Obrázek"
+
+msgid "That picture is too big."
+msgstr "Obrázek je příliš velký."
+
 msgid "Close %s to update it"
 msgstr "Aplikaci %s zavřete, aby se aktualizovala"
 

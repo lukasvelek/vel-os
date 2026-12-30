@@ -2774,6 +2774,10 @@ static void test_graphics(void)
     printf("%s", out);
     // M37f: the new apps check themselves under wm
     {
+        char *paint[] = { "/bin/wm", "/bin/paint", "--selftest", NULL };
+        status = run_capture(paint, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "paint-selftest: ok\n") != NULL, "paint: strokes without gaps, a marker that covers once, the eraser, colours, undo and redo");
+        printf("%s", out);
         char *calc[] = { "/bin/calc", "--selftest", NULL };
         status = run_capture(calc, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "calc-selftest: ok\n") != NULL, "calc: precedence, brackets, a leading minus, errors");

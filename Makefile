@@ -192,6 +192,11 @@ VNCD_LIBS := $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a $(ZLIB)/lib/libz.a
 $(B)/user/vncd.o: USER_CFLAGS += -I$(ZLIB)/include -I$(B)/ports/libjpeg-turbo/root/usr/include
 $(B)/user/vncd.o: $(B)/ports/zlib/installed $(B)/ports/libjpeg-turbo/installed
 $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a: $(B)/ports/libjpeg-turbo/installed
+# paint exports JPEG
+$(B)/user/paint.o: USER_CFLAGS += -I$(B)/ports/libjpeg-turbo/root/usr/include
+$(B)/user/paint.o: $(B)/ports/libjpeg-turbo/installed
+$(B)/root/bin/paint: LINK_EXTRA += $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a
+$(B)/root/bin/paint: $(B)/ports/libjpeg-turbo/root/usr/lib/libjpeg.a
 $(B)/user/smbd.o: USER_CFLAGS += -I$(MBEDTLS)/include # NTLM's and SMB's signatures (M58a)
 $(B)/user/smbd.o: $(FETCH_LIBS)
 $(B)/root/bin/smbd: LINK_EXTRA += $(MBEDTLS)/lib/libmbedcrypto.a

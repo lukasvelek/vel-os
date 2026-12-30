@@ -1017,6 +1017,93 @@ msgstr "יש לבחור אחת מהן"
 msgid "Clear"
 msgstr "ניקוי"
 
+msgid "Tool"
+msgstr "כלי"
+
+msgid "Size"
+msgstr "גודל"
+
+msgid "Pencil"
+msgstr "עיפרון"
+
+msgid "Brush"
+msgstr "מכחול"
+
+msgid "Marker"
+msgstr "מרקר"
+
+msgid "Eraser"
+msgstr "מחק"
+
+msgid "Small"
+msgstr "קטן"
+
+msgid "Medium"
+msgstr "בינוני"
+
+msgid "Large"
+msgstr "גדול"
+
+msgid "Colour"
+msgstr "צבע"
+
+msgid "Mixed colour"
+msgstr "צבע מעורבב"
+
+msgid "Black"
+msgstr "שחור"
+
+msgid "Red"
+msgstr "אדום"
+
+msgid "Amber"
+msgstr "ענבר"
+
+msgid "Orange"
+msgstr "כתום"
+
+msgid "Yellow"
+msgstr "צהוב"
+
+msgid "Lime"
+msgstr "ליים"
+
+msgid "Teal"
+msgstr "ירוק-כחול"
+
+msgid "Sky blue"
+msgstr "תכלת"
+
+msgid "Purple"
+msgstr "סגול"
+
+msgid "Pink"
+msgstr "ורוד"
+
+msgid "Brown"
+msgstr "חום"
+
+msgid "Dark grey"
+msgstr "אפור כהה"
+
+msgid "Light grey"
+msgstr "אפור בהיר"
+
+msgid "White"
+msgstr "לבן"
+
+msgid "Export as JPG"
+msgstr "ייצוא כ־JPG"
+
+msgid "Export as JPG…"
+msgstr "ייצוא כ־JPG…"
+
+msgid "Picture"
+msgstr "תמונה"
+
+msgid "That picture is too big."
+msgstr "התמונה גדולה מדי."
+
 msgid "Close %s to update it"
 msgstr "יש לסגור את %s כדי לעדכן אותו"
 
