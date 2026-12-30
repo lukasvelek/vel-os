@@ -1762,3 +1762,12 @@ msgstr "נעצר"
 
 msgid "Zombie"
 msgstr "זומבי"
+
+msgid "New file"
+msgstr "קובץ חדש"
+
+msgid "New file…"
+msgstr "קובץ חדש…"
+
+msgid "New file.txt"
+msgstr "קובץ חדש.txt"

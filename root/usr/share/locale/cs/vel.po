@@ -1767,3 +1767,12 @@ msgstr "Zastaven"
 
 msgid "Zombie"
 msgstr "Zombie"
+
+msgid "New file"
+msgstr "Nový soubor"
+
+msgid "New file…"
+msgstr "Nový soubor…"
+
+msgid "New file.txt"
+msgstr "Nový soubor.txt"

@@ -1549,8 +1549,12 @@ static void present(int idx, const struct wm_request *r)
             update_focus();
         }
         else if (first && c->panel && !c->ime)
+        {
             for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
                 tell_panel(order[i], true);
+            if (idx == panel_idx)
+                show_menus(menus_shown);
+        }
         else if (first && !c->popup && !c->ime)
         {
             raise_window(idx);
