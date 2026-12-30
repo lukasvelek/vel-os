@@ -4992,7 +4992,7 @@ vui_window *vui_modal_window(void)
 struct menu_button
 {
     vui_widget base;
-    char *text;
+    char *text, *lead; // lead: NULL or a text before it
     const char *icon;
     int style;
     vui_menu_opener open;
@@ -5002,10 +5002,12 @@ struct menu_button
 };
 static struct menu_button *menu_owner; // the one whose menu is open
 
+static int lead_width(const struct menu_button *b) { return b->lead ? vui_text_width(b->lead) + 16 : 0; } // with the gap after it
+
 static void menu_button_measure(vui_widget *w, int *pw, int *ph)
 {
     struct menu_button *b = (struct menu_button *)w;
-    *pw = (b->icon ? 15 : vui_text_width_as(b->style, b->text, 999)) + 16;
+    *pw = lead_width(b) + (b->icon ? 15 : vui_text_width_as(b->style, b->text, 999)) + 16;
     *ph = VUI_FONT_H + 4;
 }
 
@@ -5016,10 +5018,13 @@ static void menu_button_draw(vui_widget *w)
     uint32_t colour = b->style == VUI_STRONG ? palette->text_strong : palette->text_secondary;
     if (b->menu)
         fill_round(w->win, w->x, y, w->w, h, THEME_RADIUS_ITEM, palette->hover);
+    int x = w->x + 8 + (vui_rtl() ? 0 : lead_width(b));
+    if (b->lead)
+        vui_text(w->win, vui_rtl() ? w->x + w->w - 8 - vui_text_width(b->lead) : w->x + 8, y + 2, b->lead, palette->text_secondary);
     if (b->icon)
-        vui_icon(w->win, b->icon, w->x + 8, w->y + (w->h - 15) / 2, 15, colour);
+        vui_icon(w->win, b->icon, x, w->y + (w->h - 15) / 2, 15, colour);
     else
-        vui_text_as(w->win, b->style, w->x + 8, y + 2, b->text, 999, colour);
+        vui_text_as(w->win, b->style, x, y + 2, b->text, 999, colour);
 }
 
 static void menu_button_closed(vui_window *menu, void *ctx)
@@ -5080,6 +5085,7 @@ static void menu_button_destroy(vui_widget *w)
     if (b->menu)
         menu_dismiss(b->menu);
     free(b->text);
+    free(b->lead);
 }
 
 static const struct vui_ops menu_button_ops = { menu_button_measure, NULL, menu_button_draw, menu_button_event, menu_button_destroy };
@@ -5124,6 +5130,16 @@ void vui_menu_button_set(vui_widget *button, const char *text, const char *icon)
     free(b->text);
     b->text = xstrdup(text);
     b->icon = icon;
+    vui_changed(button);
+}
+
+void vui_menu_button_lead(vui_widget *button, const char *lead)
+{
+    struct menu_button *b = (struct menu_button *)button;
+    if (strcmp(b->lead ? b->lead : "", lead) == 0)
+        return;
+    free(b->lead);
+    b->lead = lead[0] ? xstrdup(lead) : NULL;
     vui_changed(button);
 }
 

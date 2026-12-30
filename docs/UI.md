@@ -260,7 +260,7 @@ The panel is a solid 26px strip across the top. The left side holds the vel menu
 | App menus | File, Edit, View, Window and the app's own menus, UI 12px, `TEXT_SECONDARY` |
 | Status icons | Sound and network, 15px icons, `TEXT_SECONDARY`, 16px apart. More later (battery in M29) |
 | Date | "Sat 5 Dec", `TEXT_SECONDARY`. Hidden when "Show date in panel" is off |
-| Clock | "21:08", 24-hour, `TEXT_STRONG`. Updates once a minute, on the minute |
+| Clock | "21:08", 24-hour, `TEXT_STRONG`. Updates once a minute, on the minute. The date and the clock are one item: a click on either opens the calendar |
 
 - **Hover and press:** a pressed or open item gets a `HOVER` rounded rectangle (radius 5) behind it, 8px wider than the text on each side and 2px taller. There's no hover color without a press.
 - **Opening menus:** a click opens the item's menu under it, top edge 4px below the panel. While one menu is open, moving the pointer over another panel item switches to its menu. A click outside or Esc closes it.

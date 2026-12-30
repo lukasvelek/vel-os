@@ -28,7 +28,7 @@
 #define MAX_WINDOWS 16
 
 static vui_window *win;
-static vui_widget *vel_button, *app_label, *menus_box, *ime_button, *sound_button, *net_button, *date_label, *clock_button;
+static vui_widget *vel_button, *app_label, *menus_box, *ime_button, *sound_button, *net_button, *clock_button;
 static char clock_shown[8], date_shown[32], net_shown[48];
 
 static struct {
@@ -319,8 +319,8 @@ static void menus_changed(void) // the items come one by one: the buttons are ma
 static void show_items(void)
 {
     bool narrow = vui_root(win)->w && vui_root(win)->w < 1024;
-    struct { vui_widget *w; bool hidden; } items[] = { { menus_box, false }, { ime_button, narrow }, { sound_button, narrow }, { net_button, narrow },
-                                                       { date_label, narrow || vel_setting_int("panel-date", 1) == 0 } };
+    struct { vui_widget *w; bool hidden; } items[] = { { menus_box, false }, { ime_button, narrow }, { sound_button, narrow }, { net_button, narrow } };
+    vui_menu_button_lead(clock_button, narrow || vel_setting_int("panel-date", 1) == 0 ? "" : date_shown);
     static bool was_narrow;
     if (narrow != was_narrow)
     {
@@ -510,7 +510,6 @@ static void tick(vui_window *w, void *ctx)
         check_app_updates();
     }
     dock_tick();
-    show_items();
     time_t now = time(NULL);
     struct tm tm;
 
@@ -521,16 +520,12 @@ static void tick(vui_window *w, void *ctx)
     {
         strcpy(clock_shown, text);
         vui_menu_button_set(clock_button, text, NULL);
-        char day[8], month[8], date[32];
+        char day[8], month[8];
         strftime(day, sizeof(day), "%a", &tm);
         strftime(month, sizeof(month), "%b", &tm);
-        snprintf(date, sizeof(date), _("%s %d %s"), _(day), tm.tm_mday, _(month)); // "Sat 5 Dec"
-        if (strcmp(date, date_shown) != 0)
-        {
-            strcpy(date_shown, date);
-            vui_label_set_text(date_label, date);
-        }
+        snprintf(date_shown, sizeof(date_shown), _("%s %d %s"), _(day), tm.tm_mday, _(month)); // "Sat 5 Dec"
     }
+    show_items();
 }
 
 // strftime's short names (mlibc's are English unless the program sets a locale), for tools/po-check.py:
@@ -1273,10 +1268,6 @@ int main(int argc, char **argv)
     ime_button = vui_menu_button(bar, VUI_NORMAL, "EN", NULL, open_ime, NULL); // M39b: the input method (Ctrl+Space too)
     sound_button = vui_menu_button(bar, VUI_NORMAL, "", "sound", open_sound, NULL);
     net_button = vui_menu_button(bar, VUI_NORMAL, "", "network", open_net, NULL);
-    vui_gap(bar, 8);
-    date_label = vui_label(bar, "Mon 1 Jan");
-    vui_label_look(date_label, VUI_NORMAL, VUI_COLOUR(text_secondary));
-    vui_gap(bar, 8);
     clock_button = vui_menu_button(bar, VUI_STRONG, "00:00", NULL, open_calendar, NULL);
     vui_gap(bar, 4);
     refresh();

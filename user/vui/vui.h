@@ -226,6 +226,7 @@ int vui_menu_items(const char *const *texts, int count, struct vui_menu_item *ou
 typedef vui_window *(*vui_menu_opener)(vui_widget *button, void *ctx);
 vui_widget *vui_menu_button(vui_widget *parent, int style, const char *text, const char *icon, vui_menu_opener open, void *ctx);
 void vui_menu_button_set(vui_widget *button, const char *text, const char *icon);
+void vui_menu_button_lead(vui_widget *button, const char *lead); // a text before its own, in TEXT_SECONDARY; "": none
 void vui_menu_button_press(vui_widget *button); // opens or closes it, as a click does
 vui_window *vui_menu_under(vui_widget *button, const struct vui_menu_item *items, int count, vui_menu_cb cb, void *ctx);
 vui_window *vui_popup_under(vui_widget *button); // the same for other widgets than a menu: an empty popup to fill
