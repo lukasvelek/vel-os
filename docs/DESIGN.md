@@ -1344,8 +1344,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   window is on top and gets the keys, 0 it lost them) is sent when the top window changes and once
   when a window opens, and clients that don't know it ignore it (SDL's driver does). `wm_present` is
   unchanged for programs (SDL); `wm_present_rows` and `wm_set_title` are new.
-- **paint** is rebuilt on libvui: a canvas the left button paints on (the right one clears), a
-  Clear button, keys 1-5 for the colour, Escape to quit, with no `usleep` loop.
+- **paint** is rebuilt on libvui: a canvas the left button paints on, a Clear button,
+  keys 1-5 for the colour, Escape to quit, with no `usleep` loop. Later: a pencil, a brush, a marker and an eraser in three
+  sizes, sixteen colours and a mixed one, and undo (20 steps).
 - **Testing.** `vui_handle_event` and `vui_update` are the pieces of `vui_run`, so a test can drive
   the toolkit with synthetic events. `make test` runs `wm /bin/test --vui-client`: widgets in a
   window; a click on the button (down, then up) calls its callback and one released elsewhere
