@@ -742,6 +742,12 @@ static void tile_measure(vui_widget *w, int *pw, int *ph)
     *ph = TILE + 8;
 }
 
+static int dots(const char *prog) // one for each open window, three at most
+{
+    int n = windows_of(prog, NULL);
+    return n < 3 ? n : 3;
+}
+
 static void tile_draw(vui_widget *w)
 {
     struct tile *t = (struct tile *)w;
@@ -752,8 +758,9 @@ static void tile_draw(vui_widget *w)
     uint32_t tint = strcmp(icon, "files") == 0 ? c->sand : strcmp(icon, "edit") == 0 ? c->accent : c->icon;
     if (!vui_icon(w->win, icon, w->x + 9, w->y + 9, 20, tint))
         vui_icon(w->win, "app", w->x + 9, w->y + 9, 20, tint);
-    if (windows_of(t->prog, NULL) > 0 || (launching(t->app) && now_ms() / 400 % 2 == 0))
-        vui_fill_round(w->win, w->x + TILE / 2 - 2, w->y + TILE + 3, 4, 4, 2, c->dot);
+    int n = launching(t->app) ? now_ms() / 400 % 2 == 0 : dots(t->prog);
+    for (int i = 0; i < n; i++) // 3 px apart, in the middle
+        vui_fill_round(w->win, w->x + TILE / 2 - (7 * n - 3) / 2 + 7 * i, w->y + TILE + 3, 4, 4, 2, c->dot);
     if (mark_x >= 0 && w == dock_row->first) // in the gap beside a tile
         vui_fill_round(w->win, mark_x, w->y, 3, TILE, 1, c->accent);
 }
@@ -1234,6 +1241,13 @@ static int selftest(void)
     vui_timer(dock, 200, false, end_test, NULL);
     vui_run(dock);
     ok = pins_are("calendar edit files calc ") && ok;
+    for (int i = 0; i <= 4; i++) // a dot for each window, three at most
+    {
+        if (dots("dot-test") != (i < 3 ? i : 3))
+            printf("panel-selftest: %d dots for %d windows\n", dots("dot-test"), i), ok = false;
+        windows[MAX_WINDOWS - 1 - i].open = true;
+        strcpy(windows[MAX_WINDOWS - 1 - i].app, "dot-test");
+    }
     printf(ok ? "panel-selftest: ok\n" : "panel-selftest: FAILED\n");
     return !ok;
 }

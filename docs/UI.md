@@ -293,7 +293,7 @@ Log out, Restart and Shut down ask for confirmation in a small centred dialog. A
 
 ## Dock
 
-The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running.
+The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running: one for each open window, three at most.
 
 ### Dock layout
 
@@ -302,7 +302,7 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 | Bar | `CHROME`, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
 | Tile | 38 × 38, `TILE`, radius 10, 9px apart |
 | Icon | 20px, centred on the tile. `ICON` by default, or the app's own muted tint (folders `SAND`, editor `ACCENT`) |
-| Running dot | 4px circle, `DOT`, centred 6px below the tile |
+| Running dot | 4px circle, `DOT`, centred 6px below the tile; two or three are 3px apart |
 | Order | Pinned apps in the order the user set, then running apps that aren't pinned. Settings is last |
 
 ### Dock behavior
