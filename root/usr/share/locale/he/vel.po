@@ -1230,8 +1230,8 @@ msgstr "בהגדלה…"
 msgid "Making the partition…"
 msgstr "המחיצה נוצרת…"
 
-msgid "Memory %ld of %ld MiB"
-msgstr "זיכרון %ld מתוך %ld MiB"
+msgid "Memory used %ld MiB of %ld MiB"
+msgstr "זיכרון בשימוש %ld MiB מתוך %ld MiB"
 
 msgid "Mount"
 msgstr "חיבור"

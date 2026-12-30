@@ -1231,8 +1231,8 @@ msgstr "Zvětšuje se…"
 msgid "Making the partition…"
 msgstr "Vytváří se oddíl…"
 
-msgid "Memory %ld of %ld MiB"
-msgstr "Paměť %ld z %ld MiB"
+msgid "Memory used %ld MiB of %ld MiB"
+msgstr "Využitá paměť %ld MiB z %ld MiB"
 
 msgid "Mount"
 msgstr "Připojit"
