@@ -2313,6 +2313,8 @@ struct list {
     int n, cap, rows, want_rows, selected, top;
     int row_h;                  // 18, or UI.md's 26 in a sidebar
     bool sidebar;
+    const struct vui_column *columns; // or NULL
+    int ncolumns, head;         // head: the headings' height, 0 without columns
     vui_callback on_select, on_activate;
     void *ctx, *activate_ctx;
     vui_callback on_context;    // M32b: a right click on a row (which is selected first)
@@ -2330,19 +2332,43 @@ static void list_measure(vui_widget *w, int *pw, int *ph)
 {
     struct list *l = (struct list *)w;
     int widest = 12 * VUI_FONT_W;
-    for (int i = 0; i < l->n; i++)
+    for (int i = 0; i < l->n && !l->columns; i++)
         widest = imax(widest, vui_text_width(l->items[i]));
+    for (int i = 0; i < l->ncolumns; i++)
+        widest += l->columns[i].width;
     *pw = widest + 2 * FIELD_PAD + BAR_W;
     if (l->sidebar)
         *pw = 150;
-    *ph = l->want_rows * l->row_h + 2;
+    *ph = l->want_rows * l->row_h + 2 + l->head;
 }
 
 static void list_layout(vui_widget *w) // as many rows as there is room for
 {
     struct list *l = (struct list *)w;
-    l->rows = imax((w->h - 2) / l->row_h, 1);
+    l->rows = imax((w->h - 2 - l->head) / l->row_h, 1);
     l->top = imax(imin(l->top, l->n - l->rows), 0);
+}
+
+#define COLUMN_GAP 12
+static void list_cells(const struct list *l, int x0, int x1, int y, const char *row, uint32_t colour) // row NULL: the headings
+{
+    int rest = x1 - x0, at = 0;
+    for (int i = 0; i < l->ncolumns; i++)
+        rest -= l->columns[i].width;
+    for (int i = 0; i < l->ncolumns; i++)
+    {
+        const struct vui_column *c = &l->columns[i];
+        char cell[128];
+        int n = row ? (int)strcspn(row, "\t") : 0, width = c->width ? c->width : rest;
+        snprintf(cell, sizeof(cell), "%.*s", n, row ? row : "");
+        const char *text = row ? cell : _(c->title);
+        row = row ? row + n + (row[n] == '\t') : NULL;
+        int room = width - (i < l->ncolumns - 1 ? COLUMN_GAP : 0), wide = imin(vui_text_width(text), room);
+        int in = c->numbers ? room - wide : 0;
+        if (room > 0)
+            vui_text_fit(l->base.win, VUI_NORMAL, vui_rtl() ? x1 - at - in - wide : x0 + at + in, y, text, room, colour);
+        at += width;
+    }
 }
 
 static void list_draw(vui_widget *w)
@@ -2354,9 +2380,14 @@ static void list_draw(vui_widget *w)
     if (!l->sidebar) // its selected row has the focus outline instead
         vui_frame(win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
     int in = l->sidebar ? 5 : 1, bar = l->n > l->rows ? BAR_W : 0, lead = l->sidebar ? 8 : FIELD_PAD - 1;
+    if (l->head)
+    {
+        list_cells(l, w->x + in + lead + (rtl ? bar : 0), w->x + w->w - in - lead - (rtl ? 0 : bar), w->y + 1 + (l->head - 1 - VUI_FONT_H) / 2, NULL, palette->text_secondary);
+        vui_fill(win, w->x + 1, w->y + l->head, w->w - 2, 1, palette->outline);
+    }
     for (int r = 0; r < l->rows && l->top + r < l->n; r++)
     {
-        int i = l->top + r, y = w->y + 1 + r * l->row_h, ty = y + (l->row_h - VUI_FONT_H) / 2;
+        int i = l->top + r, y = w->y + 1 + l->head + r * l->row_h, ty = y + (l->row_h - VUI_FONT_H) / 2;
         int x0 = w->x + in + (rtl ? bar : 0), x1 = w->x + w->w - in - (rtl ? 0 : bar);
         bool sel = i == l->selected;
         if (sel)
@@ -2367,13 +2398,16 @@ static void list_draw(vui_widget *w)
             vui_icon(win, l->icons[i], rtl ? x1 - 14 : x0, y + (l->row_h - 14) / 2, 14, vui_theme.icon);
             x0 += rtl ? 0 : 22, x1 -= rtl ? 22 : 0;
         }
-        vui_text_fit(win, VUI_NORMAL, rtl ? imax(x0, x1 - vui_text_width(l->items[i])) : x0, ty, l->items[i], x1 - x0, sel ? vui_theme.strong : vui_theme.field_fg);
+        if (l->columns)
+            list_cells(l, x0, x1, ty, l->items[i], sel ? vui_theme.strong : vui_theme.field_fg);
+        else
+            vui_text_fit(win, VUI_NORMAL, rtl ? imax(x0, x1 - vui_text_width(l->items[i])) : x0, ty, l->items[i], x1 - x0, sel ? vui_theme.strong : vui_theme.field_fg);
     }
     if (l->n > l->rows) // a scroll bar: where the visible rows are among all of them
     {
-        int track = w->h - 2, thumb = imax(6, track * l->rows / l->n);
+        int track = w->h - 2 - l->head, thumb = imax(6, track * l->rows / l->n);
         int at = (track - thumb) * l->top / (l->n - l->rows);
-        vui_fill(win, rtl ? w->x + 1 : w->x + w->w - 1 - BAR_W, w->y + 1 + at, BAR_W, thumb, vui_theme.border);
+        vui_fill(win, rtl ? w->x + 1 : w->x + w->w - 1 - BAR_W, w->y + 1 + l->head + at, BAR_W, thumb, vui_theme.border);
     }
 }
 
@@ -2399,18 +2433,26 @@ static void list_pick(vui_widget *w, int i)
         l->on_select(w, l->ctx);
 }
 
+static int list_row(const struct list *l, int y) // at a pointer's y, or -1: on the headings
+{
+    y -= l->base.y + 1 + l->head;
+    return y < 0 ? -1 : l->top + y / l->row_h;
+}
+
 static int list_event(vui_widget *w, const struct vui_event *e)
 {
     struct list *l = (struct list *)w;
+    if (e->type == VUI_POINTER_DOWN && l->head && list_row(l, e->y) < 0)
+        return 1;
     if (e->type == VUI_POINTER_DOWN && e->button == 1 && l->on_context)
     {
-        list_pick(w, l->top + (e->y - w->y - 1) / l->row_h);
+        list_pick(w, list_row(l, e->y));
         l->on_context(w, l->context_ctx);
         return 1;
     }
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
-        list_pick(w, l->top + (e->y - w->y - 1) / l->row_h);
+        list_pick(w, list_row(l, e->y));
         l->pressed = true;
         l->down_x = e->x;
         l->down_y = e->y;
@@ -2433,7 +2475,7 @@ static int list_event(vui_widget *w, const struct vui_event *e)
         top = top < 0 ? 0 : top > l->n - l->rows ? l->n - l->rows : top;
         if (top != l->top)
         {
-            vui_glide(w, w->x + 1 + (vui_rtl() ? BAR_W : 0), w->y + 1, w->w - 2 - BAR_W, l->rows * l->row_h, (top - l->top) * l->row_h);
+            vui_glide(w, w->x + 1 + (vui_rtl() ? BAR_W : 0), w->y + 1 + l->head, w->w - 2 - BAR_W, l->rows * l->row_h, (top - l->top) * l->row_h);
             l->top = top;
             vui_invalidate(w);
         }
@@ -2503,6 +2545,15 @@ void vui_list_sidebar(vui_widget *list)
 {
     ((struct list *)list)->sidebar = true;
     ((struct list *)list)->row_h = 26;
+    vui_changed(list);
+}
+
+void vui_list_columns(vui_widget *list, const struct vui_column *columns, int count)
+{
+    struct list *l = (struct list *)list;
+    l->columns = columns;
+    l->ncolumns = count;
+    l->head = ROW_H + 3; // its line too
     vui_changed(list);
 }
 
@@ -3186,6 +3237,8 @@ void vui_describe(vui_widget *w, char *out, size_t n)
         name = w->name ? name : label_before(w);
         role = _("list");
         snprintf(number, sizeof(number), "%.100s, %d / %d", l->selected >= 0 ? l->items[l->selected] : "", l->selected + 1, l->n);
+        for (char *c = number; *c; c++) // a row's cells
+            *c = *c == '\t' ? ' ' : *c;
         value = number;
         if (l->selected >= 0) // moving through it: the row first
         {

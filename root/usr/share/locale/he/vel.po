@@ -1747,3 +1747,18 @@ msgid "%d more…"
 msgid_plural "%d more…"
 msgstr[0] "עוד %d…"
 msgstr[1] "עוד %d…"
+
+msgid "PID"
+msgstr "PID"
+
+msgid "State"
+msgstr "מצב"
+
+msgid "CPU"
+msgstr "מעבד"
+
+msgid "Stopped"
+msgstr "נעצר"
+
+msgid "Zombie"
+msgstr "זומבי"

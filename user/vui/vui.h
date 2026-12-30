@@ -284,6 +284,10 @@ vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void 
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
 void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 150 wide, rows of 26
 void vui_list_icon(vui_widget *list, int index, const char *icon); // icons.h; the name is kept, not copied
+// Columns under a row of headings that stays when the list scrolls: a row's cells have a tab between them. width 0: the
+// room the others leave (one column); numbers: at the column's end. columns must stay valid (a static array)
+struct vui_column { const char *title; int width; bool numbers; };
+void vui_list_columns(vui_widget *list, const struct vui_column *columns, int count);
 void vui_list_clear(vui_widget *list);
 int vui_list_count(vui_widget *list);
 const char *vui_list_item(vui_widget *list, int index);
