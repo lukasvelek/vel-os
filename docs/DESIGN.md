@@ -729,7 +729,9 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
 - **`/dev/input`** (`drivers/input.c`, replaces M19's `/dev/kbd` and USB `/dev/mouse`): Linux's
   `struct input_event` (`struct sys_input_event`): `EV_KEY` with Linux key codes (set-1 scancodes
   for plain keys, a table for `0xE0` ones) and `BTN_LEFT/RIGHT/MIDDLE`, `EV_REL` `REL_X/Y` or
-  `EV_ABS` `ABS_X/Y`, then `EV_SYN`. PS/2 keys and USB boot keyboards and mice feed it, and USB
+  `EV_ABS` `ABS_X/Y`, then `EV_SYN`. PS/2 keyboards and mice (`arch/x86_64/keyboard.c`: one
+  handler and lock for both, as they share the i8042's data port; a wheel, but only a mouse that is there at
+  boot) and USB boot keyboards and mice feed it, and USB
   pointers that only speak the report protocol: a small report-descriptor parser (`usb_hid.c`)
   finds their buttons, X and Y. That is QEMU's `usb-tablet`, which follows the host's pointer
   without grabbing it; its absolute positions are scaled to screen pixels (Linux gives device units
@@ -775,7 +777,7 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   /doom/doom.wad`, a window beside the others. Keys only: doomgeneric's SDL backend ignores the
   mouse. It takes minutes to start in QEMU without KVM: its texture setup is slow on an emulated
   CPU (4 KiB reads of the WAD take well under a millisecond).
-- **Shortcuts:** a panic while wm runs isn't drawn (the console is paused); no PS/2 mouse; one
+- **Shortcuts:** a panic while wm runs isn't drawn (the console is paused); one
   window per program; HID devices with several reports (report IDs) aren't supported (devices
   behind hubs are since M19's hub support).
 - **Testing.** `make test` checks `/dev/input` (empty, non-blocking, root's), that the tablet binds

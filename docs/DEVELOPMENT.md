@@ -47,6 +47,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make test-vnc` | M55b: logs in to the desktop over VNC through an SSH tunnel, types, resizes, reconnects, logs out (tools/vnc-test.sh). Pictures in `build/vnc.d`. Two minutes without KVM; needs OpenSSH's clients and Python |
 | `make test-rdp` | M55c: the same over Remote Desktop's protocol, with sound (tools/rdp-test.sh). Pictures in `build/rdp.d` |
 | `make test-seat` | M55a, M53c: two users take turns at the screen, and the keyring (tools/seat-test.sh). Pictures in `build/seat.d`. Two minutes without KVM; needs the same |
+| `make test-ps2` | A machine without USB: its PS/2 mouse and keyboard, as `/dev/input` reports them, used from the start of the boot and both at once (tools/ps2-test.sh). A minute; needs OpenSSH's clients and Python |
 | `make iso` | M61a: `build/vel-os.iso`, the live system with the Installer (in a terminal `sudo vinstall`), for a CD or a USB stick, BIOS and UEFI. `ANSWERS=file` makes one that installs by itself: **it erases the disk the file names** |
 | `make iso-net` | M61a: `build/vel-os-net.iso`, the small one: the Installer downloads the packages from `VPKG_REPO`, which must be this very build's (`make repo`) |
 | `make test-linux` | M50a: this machine's own glibc, python3, bash, coreutils, tar and git run in VEL OS, and a client for the display and sound servers of `/bin/linux` (M50c) (tools/linux-test.sh). `GO_PROGRAM=file` adds a static Go program that knows `--version`. One minute without KVM; needs a C compiler with static glibc (`libc6-dev`), and `gcc-multilib` for the 32-bit programs (M50b), which are left out without it (`CC32=` another compiler) |
@@ -146,7 +147,7 @@ kernel/
   arch/x86_64/            GDT/TSS, IDT + ISR stubs, per-CPU data, PIC, LAPIC/IOAPIC,
                           SMP (AP start, IPIs, TLB shootdown), user-mode entry/exit,
                           cpu.h (port I/O, MSRs, rdtsc, cli/sti, irq_save/irq_restore),
-                          serial, PS/2 keyboard, CMOS clock, TSC timer. Shared code includes "arch/x.h"
+                          serial, PS/2 keyboard and mouse, CMOS clock, TSC timer. Shared code includes "arch/x.h"
   arch/aarch64/           the same interface for 64-bit ARM (M44): vectors.S, trap.c, irq.c (GICv3), psci.c
   mm/                     pmm (physical pages), vmm (page tables), heap (kmalloc)
   drivers/                acpi.c (static tables), uacpi_port.c (uACPI's kernel API), efi.c,

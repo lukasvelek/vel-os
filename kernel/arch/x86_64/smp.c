@@ -10,6 +10,7 @@
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/syscall.h"
+#include "drivers/keyboard.h"
 #include "drivers/timer.h"
 #include "drivers/pci.h"
 #include "lib/string.h"
@@ -192,5 +193,6 @@ void smp_spread_irqs(void)
         if (up & (1ULL << i))
             ids[n++] = lapic_ids[i];
     apic_spread_irqs(ids, n);
+    keyboard_poll(); // the i8042's interrupt is lost if it came while its pin was masked, and no other follows
     pci_move_msi();
 }

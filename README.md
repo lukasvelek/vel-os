@@ -22,7 +22,7 @@ the C library.
   - **Storage:** virtio-blk, AHCI, NVMe, USB storage
   - **Network:** virtio-net, e1000, e1000e, USB Ethernet (CDC-ECM)
   - **Graphics and sound:** virtio-gpu, virtio-sound, Intel HDA
-  - **Input:** PS/2, and USB keyboards, mice and tablets with hot plug
+  - **Input:** PS/2 keyboards and mice, and USB keyboards, mice and tablets with hot plug
 
 ### Desktop
 
