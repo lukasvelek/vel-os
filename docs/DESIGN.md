@@ -1346,7 +1346,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   unchanged for programs (SDL); `wm_present_rows` and `wm_set_title` are new.
 - **paint** is rebuilt on libvui: a canvas the left button paints on, a Clear button,
   keys 1-5 for the colour, Escape to quit, with no `usleep` loop. Later: a pencil, a brush, a marker and an eraser in three
-  sizes, sixteen colours and a mixed one, and undo (20 steps).
+  sizes, sixteen colours and a mixed one, and undo (20 steps, each only the rectangle that changed). It opens what `thumb` decodes,
+  up to 24 megapixels, and scrolls it; saves PNG and exports JPEG (libjpeg-turbo), written beside the file and renamed over it.
+  Save asks for a new name when the file would lose something: it was not a PNG, or had transparency.
 - **Testing.** `vui_handle_event` and `vui_update` are the pieces of `vui_run`, so a test can drive
   the toolkit with synthetic events. `make test` runs `wm /bin/test --vui-client`: widgets in a
   window; a click on the button (down, then up) calls its callback and one released elsewhere

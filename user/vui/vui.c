@@ -3333,7 +3333,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         break;
     case WM_SCROLL:
     {
-        struct vui_event s = { .type = VUI_SCROLL, .x = e->b, .y = e->c, .delta = e->a };
+        struct vui_event s = { .type = VUI_SCROLL, .x = e->b, .y = e->c, .delta = e->a, .mods = win->mods };
         for (vui_widget *w = hit(win->root, e->b, e->c); w; w = w->parent)
             if (deliver(w, &s))
                 break;

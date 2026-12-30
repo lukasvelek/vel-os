@@ -2,6 +2,7 @@
 // shortcut: the image data is a zlib stream of stored (uncompressed) blocks, so a file is as big as the
 // raw pixels (3 bytes each); compress it (zlib is a port) when the files matter.
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,5 +104,6 @@ static int png_write(const char *path, const uint32_t *px, int width, int height
     png_begin(f, "IEND", 0);
     png_end(f);
     free(raw);
-    return fclose(f) == 0 ? 0 : -1;
+    bool ok = !ferror(f); // a full disk may show in an earlier write only
+    return fclose(f) == 0 && ok ? 0 : -1;
 }

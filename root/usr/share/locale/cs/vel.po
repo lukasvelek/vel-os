@@ -1093,6 +1093,18 @@ msgstr "Světle šedá"
 msgid "White"
 msgstr "Bílá"
 
+msgid "Export as JPG"
+msgstr "Exportovat jako JPG"
+
+msgid "Export as JPG…"
+msgstr "Exportovat jako JPG…"
+
+msgid "Picture"
+msgstr "Obrázek"
+
+msgid "That picture is too big."
+msgstr "Obrázek je příliš velký."
+
 msgid "Close %s to update it"
 msgstr "Aplikaci %s zavřete, aby se aktualizovala"
 

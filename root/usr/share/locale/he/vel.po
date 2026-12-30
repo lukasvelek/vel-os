@@ -1092,6 +1092,18 @@ msgstr "אפור בהיר"
 msgid "White"
 msgstr "לבן"
 
+msgid "Export as JPG"
+msgstr "ייצוא כ־JPG"
+
+msgid "Export as JPG…"
+msgstr "ייצוא כ־JPG…"
+
+msgid "Picture"
+msgstr "תמונה"
+
+msgid "That picture is too big."
+msgstr "התמונה גדולה מדי."
+
 msgid "Close %s to update it"
 msgstr "יש לסגור את %s כדי לעדכן אותו"
 
