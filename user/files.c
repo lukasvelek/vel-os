@@ -7,6 +7,9 @@
 // so the window goes on; a name that is taken gets a number, so nothing is ever replaced.
 // M37f: places on the left (home, its usual folders, the trash, the whole disk). Thumbnails come from /bin/thumb, a
 // child process under a system call filter, so a bad image only loses its own thumbnail. files --selftest DIR (make test).
+// files --desktop: the icons on the desktop, ~/Desktop on the wallpaper (wm.h WM_REQ_DESKTOP); wm starts it with a session.
+// A link to a program in APPS or to an installed bundle is that app, with its icon: opening it starts the app. Apps dropped on
+// the desktop become such links.
 // shortcut: a thumbnail is made while the grid is drawn, one child at a time, and kept while the file stays the same
 #include <dirent.h>
 #include <errno.h>
@@ -21,12 +24,13 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 #include "apps.h"
 #include "trash.h"
 
 #define THUMB 64
-struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; }; // app: a program, in APPS
+struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; int cell; }; // app: a program, in APPS, or what a link starts; cell: on the desktop, -1 without one
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
@@ -35,6 +39,8 @@ static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid, hidden_too;
 static int jobs; // copies going on
+static bool desk; // this is the desktop
+static void desk_arrange(void);
 
 #define APPS "/usr/share/apps"
 static bool in_apps(void) { return strcmp(cwd, APPS) == 0; }
@@ -88,6 +94,8 @@ static void show_status(void)
 {
     char text[64];
     int n = selected();
+    if (desk)
+        return;
     if (jobs > 0)
         snprintf(text, sizeof(text), "%s", _("Copying…"));
     else
@@ -114,9 +122,12 @@ static void read_folder(bool same) // same: this folder again, what was selected
     top_row = same ? top_row : 0;
     if (getcwd(cwd, sizeof(cwd)) == NULL)
         strcpy(cwd, "/");
-    vui_label_set_text(path_label, cwd);
+    if (!desk)
+        vui_label_set_text(path_label, cwd);
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
+    if (labs((long)(time(NULL) - cwd_changed.tv_sec)) <= 1) // times are in seconds: what changes after this may get the same one
+        cwd_changed.tv_nsec = -1; // no folder's: look_again reads it once more
     if (in_apps())
     {
         load_apps();
@@ -126,6 +137,7 @@ static void read_folder(bool same) // same: this folder again, what was selected
             ents[nents] = (struct entry){ .name = strdup(_(apps[nents].name)), .app = &apps[nents] };
     }
     DIR *dir = in_apps() ? NULL : opendir(".");
+    bool loaded = false;
     for (struct dirent *d; dir && (d = readdir(dir)) != NULL;)
     {
         if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0 || (d->d_name[0] == '.' && !hidden_too))
@@ -136,6 +148,14 @@ static void read_folder(bool same) // same: this folder again, what was selected
         *e = (struct entry){ .name = strdup(d->d_name) };
         if (stat(d->d_name, &st) == 0 || lstat(d->d_name, &st) == 0)
             e->dir = S_ISDIR(st.st_mode), e->size = st.st_size, e->mtime = st.st_mtime;
+        if (lstat(d->d_name, &st) == 0 && S_ISLNK(st.st_mode))
+        {
+            if (!loaded)
+                load_apps(), loaded = true;
+            int app = app_link(d->d_name);
+            if (app >= 0)
+                e->app = &apps[app], e->dir = false;
+        }
     }
     if (dir)
         closedir(dir);
@@ -156,6 +176,8 @@ static void read_folder(bool same) // same: this folder again, what was selected
         free(old[i].px), free(old[i].name);
     free(old);
     free(at);
+    if (desk)
+        desk_arrange();
     show_status();
     vui_changed(view);
     vui_invalidate(view);
@@ -168,6 +190,8 @@ static void look_again(vui_window *win, void *ctx) // another program may have c
 {
     struct stat st;
     (void)win, (void)ctx;
+    if (desk && access(cwd, F_OK) != 0 && mkdir(cwd, 0755) == 0) // someone deleted ~/Desktop
+        chdir(cwd);
     if (stat(".", &st) == 0 && (st.st_mtim.tv_sec != cwd_changed.tv_sec || st.st_mtim.tv_nsec != cwd_changed.tv_nsec))
         again();
 }
@@ -200,12 +224,27 @@ static void full_path(char *out, size_t size, const char *name)
 static void open_entry(int i)
 {
     char path[PATH_MAX * 2 + 2];
+    struct stat st;
+    if (!in_apps() && lstat(ents[i].name, &st) == 0 && S_ISLNK(st.st_mode)) // its app may have come or gone since
+    {
+        snprintf(path, sizeof(path), "%s", ents[i].name);
+        again();
+        for (i = 0; i < nents && strcmp(ents[i].name, path) != 0; i++)
+            ;
+        if (i == nents)
+            return;
+    }
+    if (!in_apps() && access(ents[i].name, F_OK) != 0)
+    {
+        vui_message_box(_("Files"), strerror(errno));
+        return;
+    }
     if (ents[i].app)
     {
         wm_spawn(ents[i].app->exec);
         return;
     }
-    if (ents[i].dir)
+    if (ents[i].dir && !desk) // the desktop opens a window
     {
         if (chdir(ents[i].name) == 0)
             show();
@@ -349,15 +388,15 @@ static void start_transfer(bool move, const char *paths, const char *dest)
     show_status();
 }
 
-// the selected entries' full paths, a line each; a program's is "app:" and its file, which only the dock takes
+// the selected entries' full paths, a line each; a program's is "app:" and its file, which the dock and the desktop take
 static char *selected_paths(void)
 {
     size_t len = 0, room = 1;
     for (int i = 0; i < nents; i++)
-        room += ents[i].sel ? ents[i].app ? strlen(ents[i].app->file) + 5 : strlen(cwd) + strlen(ents[i].name) + 2 : 0;
+        room += ents[i].sel ? in_apps() ? strlen(ents[i].app->file) + 5 : strlen(cwd) + strlen(ents[i].name) + 2 : 0;
     char *out = calloc(1, room);
     for (int i = 0; out && i < nents; i++)
-        if (ents[i].sel && ents[i].app)
+        if (ents[i].sel && in_apps())
             len += snprintf(out + len, room - len, "app:%s\n", ents[i].app->file);
         else if (ents[i].sel)
             len += snprintf(out + len, room - len, "%s/%s\n", strcmp(cwd, "/") == 0 ? "" : cwd, ents[i].name);
@@ -394,6 +433,7 @@ static void paste(void)
 // ---- names: Rename and New folder ----
 static char old_name[NAME_MAX + 1]; // "": a new folder
 static vui_widget *name_box;
+static void desk_renamed(const char *from, const char *to);
 
 static void name_given(vui_widget *w, void *ctx)
 {
@@ -410,6 +450,8 @@ static void name_given(vui_widget *w, void *ctx)
         vui_message_box(_("Files"), _("There is something with that name already."));
     else if (old_name[0] ? rename(old_name, name) < 0 : mkdir(name, 0777) < 0)
         vui_message_box(_("Files"), strerror(errno));
+    else if (desk && old_name[0])
+        desk_renamed(old_name, name);
     again();
     select_name(name);
 }
@@ -484,6 +526,275 @@ static int cell_h(void) { return as_grid ? TILE_H : ROW_H; }
 static int rows_shown(void) { return (view->h - 2) / cell_h() > 0 ? (view->h - 2) / cell_h() : 1; }
 static int rows_all(void) { return (nents + cols() - 1) / cols(); }
 
+// ---- the desktop's cells ----
+// Nothing is sorted there: an entry has a cell of its own, a column (from the right; from the left in a right-to-left
+// language) and a row, kept in ~/.config/desktop-icons. A new one gets the first free cell, down and then to the next column;
+// what goes away leaves its cell empty. On a smaller screen an icon whose cell is outside is shown in a free one, and its own
+// stays kept. When there are more entries than cells, the last cell says how many.
+#define DESK_EDGE 8 // beside the first column
+#define DOCK_ZONE 64
+static struct spot { char *name; int c, r; } *spots;
+static int nspots, more;    // more: the entries without a cell
+static bool spots_changed;
+static char grabbed[NAME_MAX + 1]; // the entry a drag began on
+
+static int desk_rows(void)
+{
+    int n = (view->h - THEME_PANEL_H - DOCK_ZONE) / TILE_H;
+    return n > 0 ? n : 1;
+}
+
+static int desk_cells(void)
+{
+    int n = (view->w - 2 * DESK_EDGE) / TILE_W;
+    return (n > 0 ? n : 1) * desk_rows();
+}
+
+static void cell_xy(int cell, int *x, int *y)
+{
+    int c = cell / desk_rows();
+    *x = vui_rtl() ? view->x + DESK_EDGE + c * TILE_W : view->x + view->w - DESK_EDGE - (c + 1) * TILE_W;
+    *y = view->y + THEME_PANEL_H + cell % desk_rows() * TILE_H;
+}
+
+static int cell_at(int x, int y, bool nearest) // -1: none, unless the nearest one is wanted
+{
+    int rows = desk_rows(), cols = desk_cells() / rows;
+    x = vui_rtl() ? x - view->x - DESK_EDGE : view->x + view->w - DESK_EDGE - 1 - x;
+    y -= view->y + THEME_PANEL_H;
+    if (!nearest && (x < 0 || y < 0 || x >= cols * TILE_W || y >= rows * TILE_H))
+        return -1;
+    int c = x < 0 ? 0 : x / TILE_W, r = y < 0 ? 0 : y / TILE_H;
+    return (c < cols ? c : cols - 1) * rows + (r < rows ? r : rows - 1);
+}
+
+static struct spot *spot_of(const char *name)
+{
+    for (int i = 0; i < nspots; i++)
+        if (strcmp(spots[i].name, name) == 0)
+            return &spots[i];
+    return NULL;
+}
+
+static void spot_set(const char *name, int c, int r)
+{
+    struct spot *s = spot_of(name);
+    if (s == NULL)
+    {
+        if ((spots = realloc(spots, (nspots + 1) * sizeof(*spots))) == NULL)
+            abort();
+        s = &spots[nspots++];
+        *s = (struct spot){ .name = strdup(name) };
+    }
+    s->c = c, s->r = r;
+    spots_changed = true;
+}
+
+static void desk_renamed(const char *from, const char *to) // it stays where it is
+{
+    struct spot *s = spot_of(from);
+    if (s)
+        spot_set(to, s->c, s->r);
+}
+
+static bool spots_path(char *out, size_t size, const char *end)
+{
+    const char *home = getenv("HOME");
+    if (home == NULL || snprintf(out, size, "%s/.config", home) >= (int)size)
+        return false;
+    mkdir(out, 0755);
+    return snprintf(out, size, "%s/.config/desktop-icons%s", home, end) < (int)size;
+}
+
+static void spots_load(void)
+{
+    char path[PATH_MAX], line[NAME_MAX + 40];
+    FILE *f = spots_path(path, sizeof(path), "") ? fopen(path, "r") : NULL;
+    while (f && fgets(line, sizeof(line), f))
+    {
+        int c, r, at = 0;
+        line[strcspn(line, "\n")] = '\0';
+        if (sscanf(line, "%d %d %n", &c, &r, &at) == 2 && at && line[at] && c >= 0 && r >= 0 && c < 1000 && r < 1000)
+            spot_set(line + at, c, r);
+    }
+    if (f)
+        fclose(f);
+    spots_changed = false;
+}
+
+static void spots_save(void) // a column, a row and the name, a line each
+{
+    char path[PATH_MAX], tmp[PATH_MAX];
+    FILE *f = spots_path(path, sizeof(path), "") && spots_path(tmp, sizeof(tmp), ".new") ? fopen(tmp, "w") : NULL;
+    spots_changed = false;
+    if (f == NULL)
+        return;
+    for (int i = 0; i < nspots; i++)
+        if (strchr(spots[i].name, '\n') == NULL)
+            fprintf(f, "%d %d %s\n", spots[i].c, spots[i].r, spots[i].name);
+    if (fclose(f) == 0) // a full disk leaves the old ones
+        rename(tmp, path);
+}
+
+static void desk_thumb(vui_window *win, void *ctx) // one picture at a time, the desktop is there already
+{
+    static bool waiting;
+    if (ctx) // desk_arrange: begin, if that is not under way
+    {
+        if (!waiting)
+            waiting = vui_timer(win, 1, false, desk_thumb, NULL) >= 0;
+        return;
+    }
+    waiting = false;
+    for (int i = 0; i < nents; i++)
+        if (ents[i].cell >= 0 && !ents[i].tried && !ents[i].dir && !ents[i].app && is_image(ents[i].name))
+        {
+            ents[i].tried = true;
+            if (make_thumb(&ents[i]))
+                vui_invalidate(view);
+            waiting = vui_timer(win, 1, false, desk_thumb, NULL) >= 0;
+            return;
+        }
+}
+
+static void desk_arrange(void) // a cell for every entry
+{
+    if (view->w == 0) // not laid out yet
+        return;
+    int all = desk_cells(), rows = desk_rows(), cols = all / rows, room = nents > all ? all - 1 : all, next = 0;
+    char *taken = calloc(all, 1);
+    if (taken == NULL)
+        abort();
+    more = nents - room > 0 ? nents - room : 0;
+    for (int i = 0; i < nents; i++)
+    {
+        struct spot *s = spot_of(ents[i].name);
+        int cell = s && s->c < cols && s->r < rows ? s->c * rows + s->r : -1;
+        ents[i].cell = cell >= 0 && cell < room && !taken[cell] ? cell : -1;
+        if (ents[i].cell >= 0)
+            taken[cell] = 1;
+    }
+    for (int i = 0; i < nents; i++)
+    {
+        if (ents[i].cell >= 0)
+            continue;
+        while (next < room && taken[next])
+            next++;
+        if (next == room) // what isn't seen isn't selected
+        {
+            ents[i].sel = false;
+            continue;
+        }
+        taken[next] = 1;
+        ents[i].cell = next;
+        if (spot_of(ents[i].name) == NULL)
+            spot_set(ents[i].name, next / rows, next % rows);
+    }
+    free(taken);
+    if (nents > 0 && jobs == 0) // the cells of what is gone; during a copy some wait for what comes
+    {
+        int kept = 0;
+        for (int i = 0; i < nspots; i++)
+        {
+            bool there = false;
+            for (int k = 0; k < nents && !there; k++)
+                there = strcmp(ents[k].name, spots[i].name) == 0;
+            if (there)
+                spots[kept++] = spots[i];
+            else
+                free(spots[i].name), spots_changed = true;
+        }
+        nspots = kept;
+    }
+    if (spots_changed)
+        spots_save();
+    desk_thumb(files_win, view);
+}
+
+// what was dropped at (x, y) takes the free cells nearest to there. here: they are the desktop's own and stay as they were
+// around the one that was grabbed; else they are coming, under the names transfer will give them
+static void desk_put(const char *paths, int x, int y, bool here)
+{
+    int all = desk_cells(), rows = desk_rows(), room = more ? all - 1 : all, to = cell_at(x, y, true), from = -1;
+    char *taken = calloc(all, 1), *comes = calloc(nents + 1, 1);
+    if (taken == NULL || comes == NULL)
+        abort();
+    for (const char *p = paths, *end; here && *p; p = *end ? end + 1 : end)
+    {
+        end = strchrnul(p, '\n');
+        const char *name = end;
+        while (name > p && name[-1] != '/')
+            name--;
+        for (int i = 0; i < nents; i++)
+            if (strlen(ents[i].name) == (size_t)(end - name) && strncmp(ents[i].name, name, end - name) == 0)
+            {
+                comes[i] = 1;
+                if (from < 0 || strcmp(ents[i].name, grabbed) == 0)
+                    from = ents[i].cell;
+            }
+    }
+    for (int i = 0; i < nents; i++)
+        if (ents[i].cell >= 0 && !comes[i])
+            taken[ents[i].cell] = 1;
+    int k = 0;
+    for (const char *p = paths; here ? k < nents : *p != '\0'; k++)
+    {
+        char path[PATH_MAX], name[PATH_MAX];
+        int c = to / rows, r = to % rows, best = -1, far = 0;
+        if (here)
+        {
+            if (!comes[k])
+                continue;
+            snprintf(name, sizeof(name), "%s", ents[k].name);
+            if (from >= 0 && ents[k].cell >= 0)
+                c += ents[k].cell / rows - from / rows, r += ents[k].cell % rows - from % rows;
+        }
+        else
+        {
+            const char *end = strchrnul(p, '\n');
+            snprintf(path, sizeof(path), "%.*s", (int)(end - p), p);
+            p = *end ? end + 1 : end;
+            struct stat st;
+            const char *slash = strrchr(path, '/');
+            if (slash == NULL || lstat(path, &st) < 0 || !free_name(name, sizeof(name), ".", slash + 1, S_ISDIR(st.st_mode)))
+                continue;
+            memmove(name, name + 2, strlen(name) - 1); // without "./"
+        }
+        for (int i = 0; i < room; i++)
+        {
+            int dc = i / rows - c, dr = i % rows - r, d = dc * dc + dr * dr;
+            if (!taken[i] && (best < 0 || d < far))
+                best = i, far = d;
+        }
+        if (best < 0)
+            break; // full
+        taken[best] = 1;
+        spot_set(name, best / rows, best % rows);
+    }
+    free(taken);
+    free(comes);
+    if (here)
+        desk_arrange(), vui_invalidate(view);
+}
+
+static int desk_next(int dx, int dy) // the entry that way from cur, the nearest and the least aside; cur if there is none
+{
+    int x, y, x0, y0, best = cur, score = 0;
+    if (cur >= nents)
+        return 0;
+    cell_xy(ents[cur].cell < 0 ? 0 : ents[cur].cell, &x0, &y0);
+    for (int i = 0; i < nents; i++)
+    {
+        if (ents[i].cell < 0)
+            continue;
+        cell_xy(ents[i].cell, &x, &y);
+        int along = (x - x0) * dx + (y - y0) * dy, aside = abs((x - x0) * dy) + abs((y - y0) * dx);
+        if (along > 0 && (best == cur || along + 3 * aside < score))
+            best = i, score = along + 3 * aside;
+    }
+    return best;
+}
+
 static void view_measure(vui_widget *w, int *pw, int *ph)
 {
     (void)w;
@@ -494,6 +805,11 @@ static void view_measure(vui_widget *w, int *pw, int *ph)
 static void view_layout(vui_widget *w)
 {
     (void)w;
+    if (desk) // the screen may have another size
+    {
+        desk_arrange();
+        return;
+    }
     int most = rows_all() - rows_shown();
     top_row = top_row > most ? most : top_row;
     top_row = top_row < 0 ? 0 : top_row;
@@ -501,12 +817,22 @@ static void view_layout(vui_widget *w)
 
 static void show_cur(void)
 {
+    if (desk)
+        return;
     int row = cur / cols();
     top_row = row < top_row ? row : row >= top_row + rows_shown() ? row - rows_shown() + 1 : top_row;
 }
 
 static int entry_at(int x, int y) // -1: none
 {
+    if (desk)
+    {
+        int cell = cell_at(x, y, false);
+        for (int i = 0; i < nents; i++)
+            if (cell >= 0 && ents[i].cell == cell)
+                return i;
+        return -1;
+    }
     if (x < view->x || y <= view->y || x >= view->x + view->w || y >= view->y + 1 + rows_shown() * cell_h())
         return -1;
     int c = as_grid ? (x - view->x) / TILE_W : 0, i = (top_row + (y - view->y - 1) / cell_h()) * cols() + c;
@@ -553,9 +879,17 @@ static void draw_row(vui_window *win, struct entry *t, int x, int y, int w)
     vui_text_fit(win, VUI_NORMAL, rtl ? x + w - 28 - (wide < room ? wide : room) : x + 28, y + 2, t->name, room, colour);
 }
 
+static void desk_text(vui_window *win, int x, int y, const char *text) // white in a dark outline: any wallpaper may be under it
+{
+    static const int8_t around[4][2] = { { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 } };
+    for (int i = 0; i < 4; i++)
+        vui_text_fit(win, VUI_NORMAL, x + around[i][0], y + around[i][1], text, TILE_W - 8, 0x000000);
+    vui_text_fit(win, VUI_NORMAL, x, y, text, TILE_W - 8, 0xFFFFFF);
+}
+
 static void draw_tile(vui_window *win, struct entry *t, int x, int y)
 {
-    if (!t->tried && !t->dir && !t->app && is_image(t->name))
+    if (!desk && !t->tried && !t->dir && !t->app && is_image(t->name))
     {
         t->tried = true;
         make_thumb(t);
@@ -568,6 +902,8 @@ static void draw_tile(vui_window *win, struct entry *t, int x, int y)
         char ext[8] = "";
         const char *dot = strrchr(t->name, '.');
         snprintf(ext, sizeof(ext), "%.4s", dot && dot[1] ? dot + 1 : "file");
+        if (desk && t->dir) // the tile alone says little there
+            vui_icon(win, "files", x + (TILE_W - 28) / 2, y + 24, 28, 0xFFFFFF);
         if (t->app && !vui_icon(win, t->app->file, x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon))
             vui_icon(win, "app", x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon);
         if (!t->dir && !t->app)
@@ -575,11 +911,41 @@ static void draw_tile(vui_window *win, struct entry *t, int x, int y)
     }
     int wide = vui_text_width(t->name);
     wide = wide < TILE_W - 8 ? wide : TILE_W - 8;
-    vui_text_fit(win, VUI_NORMAL, x + (TILE_W - wide) / 2, y + 6 + THUMB + 8, t->name, TILE_W - 8, vui_theme.fg);
+    if (desk && !t->sel)
+        desk_text(win, x + (TILE_W - wide) / 2, y + 6 + THUMB + 8, t->name);
+    else
+        vui_text_fit(win, VUI_NORMAL, x + (TILE_W - wide) / 2, y + 6 + THUMB + 8, t->name, TILE_W - 8, vui_theme.fg);
+}
+
+static void desk_draw(vui_widget *w) // the window's root has drawn the wallpaper
+{
+    int x, y;
+    for (int i = 0; i < nents; i++)
+    {
+        if (ents[i].cell < 0)
+            continue;
+        cell_xy(ents[i].cell, &x, &y);
+        if (ents[i].sel)
+            vui_fill_round(w->win, x + 1, y, TILE_W - 2, TILE_H, 6, vui_theme.button_hot);
+        draw_tile(w->win, &ents[i], x, y);
+    }
+    if (more)
+    {
+        char text[64];
+        snprintf(text, sizeof(text), vui_trn("%d more…", "%d more…", more), more);
+        cell_xy(desk_cells() - 1, &x, &y);
+        int wide = vui_text_width(text);
+        desk_text(w->win, x + (TILE_W - (wide < TILE_W - 8 ? wide : TILE_W - 8)) / 2, y + TILE_H / 2 - 8, text);
+    }
 }
 
 static void view_draw(vui_widget *w)
 {
+    if (desk)
+    {
+        desk_draw(w);
+        return;
+    }
     int bar = rows_all() > rows_shown() ? 6 : 0, n = cols(), ch = cell_h();
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
     vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
@@ -609,7 +975,11 @@ static void move_to(int i, int mods) // the keys: Shift selects from the anchor 
     if (nents == 0)
         return;
     i = i < 0 ? 0 : i >= nents ? nents - 1 : i;
-    if (mods & VUI_SHIFT)
+    if (desk && ents[i].cell < 0) // it isn't seen
+        return;
+    if (desk && mods & VUI_SHIFT) // no order, so no range: one more
+        cur = i, ents[i].sel = true;
+    else if (mods & VUI_SHIFT)
     {
         cur = i;
         for (int k = 0; k < nents; k++)
@@ -654,7 +1024,7 @@ static int view_key(const struct vui_event *e)
         if (ch == 'a')
         {
             for (int i = 0; i < nents; i++)
-                ents[i].sel = true;
+                ents[i].sel = ents[i].cell >= 0;
             show_status();
             vui_invalidate(view);
         }
@@ -663,6 +1033,11 @@ static int view_key(const struct vui_event *e)
         return ch == 'a' || act >= 0;
     }
     if (e->mods & VUI_ALT)
+        return 0;
+    int dx = (e->key == VUI_KEY_RIGHT) - (e->key == VUI_KEY_LEFT), dy = (e->key == VUI_KEY_DOWN) - (e->key == VUI_KEY_UP);
+    if (desk && (dx || dy))
+        return move_to(selected() ? desk_next(dx, dy) : cur, e->mods), 1;
+    if (desk && (e->key == VUI_KEY_BACKSPACE || e->key == 104 || e->key == 109))
         return 0;
     switch (e->key)
     {
@@ -697,6 +1072,8 @@ static int view_event(vui_widget *w, const struct vui_event *e)
         return view_key(e);
     if (e->type == VUI_SCROLL)
     {
+        if (desk)
+            return 0;
         int was = top_row;
         top_row -= e->delta * (as_grid ? 1 : 3);
         view_layout(w);
@@ -710,6 +1087,8 @@ static int view_event(vui_widget *w, const struct vui_event *e)
         vui_focus(w);
         down = e->button == 0 ? i : -1, down_x = e->x, down_y = e->y;
         lone = false;
+        if (desk && more && e->button == 0 && e->clicks == 2 && cell_at(e->x, e->y, false) == desk_cells() - 1)
+            vui_open_file(cwd); // all of them, in a window
         if (e->button == 0 && i >= 0 && e->clicks == 2)
         {
             down = -1;
@@ -739,6 +1118,7 @@ static int view_event(vui_widget *w, const struct vui_event *e)
     }
     if (e->type == VUI_POINTER_MOVE && down >= 0 && (abs(e->x - down_x) >= 6 || abs(e->y - down_y) >= 6))
     {
+        snprintf(grabbed, sizeof(grabbed), "%s", ents[down].name);
         down = -1;
         drag_selected();
         return 1;
@@ -821,6 +1201,57 @@ static void install_apps(const char *paths)
     start_transfer(from.st_dev == to.st_dev, paths, dir);
 }
 
+// the apps among what was dropped on the desktop ("app:" and a program's file, or an installed bundle's path) become links in
+// dest, by the pointer if that is the desktop itself, where an app that has one already gets no second. paths keeps the others
+static void link_apps(char *paths, const char *dest, int x, int y)
+{
+    char *kept = paths;
+    bool loaded = false;
+    for (char *p = paths, *end; *p; p = end)
+    {
+        end = strchrnul(p, '\n');
+        size_t n = end - p;
+        end += *end != '\0';
+        char line[PATH_MAX], path[PATH_MAX * 2], name[sizeof(apps[0].name)];
+        snprintf(line, sizeof(line), "%.*s", (int)n, p);
+        bool named = strncmp(line, "app:", 4) == 0;
+        if (!loaded && (named || (line[0] == '/' && n > 4 && strcmp(line + n - 4, ".app") == 0)))
+            load_apps(), again(), loaded = true; // again: the entries point into apps
+        int app = loaded ? app_named(named ? line + 4 : line) : -1;
+        if (app < 0)
+        {
+            if (!named)
+                memmove(kept, p, end - p), kept += end - p;
+            continue;
+        }
+        bool bundle = apps[app].file[0] == '/';
+        snprintf(line, sizeof(line), "%s%s", bundle ? "" : APPS "/", apps[app].file);
+        int have = 0;
+        while (have < nents && ents[have].app != &apps[app])
+            have++;
+        if (strcmp(dest, cwd) == 0 && have < nents)
+            full_path(path, sizeof(path), ents[have].name);
+        else
+        {
+            snprintf(name, sizeof(name), "%s", _(apps[app].name));
+            for (char *c = name; (c = strchr(c, '/')) != NULL;)
+                *c = '-';
+            errno = ENAMETOOLONG;
+            if (!free_name(path, sizeof(path), dest, name, true) || symlink(line, path) < 0)
+            {
+                vui_message_box(_("Desktop"), strerror(errno));
+                continue;
+            }
+        }
+        if (strcmp(dest, cwd) == 0)
+        {
+            again();
+            desk_put(path, x, y, true);
+        }
+    }
+    *kept = '\0';
+}
+
 // something was dropped on the window: into the folder or place under the pointer, else into this folder. On the same disk
 // it moves, from another it is copied
 static void on_drop(vui_window *win, int x, int y, void *ctx)
@@ -829,15 +1260,19 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
     char dest[PATH_MAX * 2 + 2], trash[PATH_MAX];
     char *paths = vui_drop_payload();
     struct stat from, to;
-    int i = entry_at(x, y), p = x >= places->x && x < places->x + places->w && y > places->y ? (y - places->y - 1) / PLACE_H : nplaces;
+    int i = entry_at(x, y), p = !desk && x >= places->x && x < places->x + places->w && y > places->y ? (y - places->y - 1) / PLACE_H : nplaces;
     snprintf(dest, sizeof(dest), "%s", p < nplaces ? place_path[p] : cwd);
     if (i >= 0 && ents[i].dir && !ents[i].sel)
         full_path(dest, sizeof(dest), ents[i].name);
+    if (desk)
+        link_apps(paths, dest, x, y);
     char first[PATH_MAX];
     snprintf(first, sizeof(first), "%.*s", (int)strcspn(paths, "\n"), paths);
     char *slash = strrchr(first, '/');
     bool here = slash && strlen(dest) == (size_t)(slash - first) && strncmp(dest, first, slash - first) == 0;
-    if (first[0] == '/' && strcmp(dest, APPS) == 0)
+    if (desk && here && strcmp(dest, cwd) == 0)
+        desk_put(paths, x, y, true);
+    else if (first[0] == '/' && strcmp(dest, APPS) == 0)
         install_apps(paths);
     else if (first[0] != '/' || here || lstat(first, &from) < 0 || stat(dest, &to) < 0)
         ; // text, a program, or back where it was
@@ -851,7 +1286,11 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
             vui_message_box(_("Trash"), _("Cannot move that to the trash."));
     }
     else
+    {
+        if (desk && strcmp(dest, cwd) == 0)
+            desk_put(paths, x, y, false);
         start_transfer(from.st_dev == to.st_dev, paths, dest);
+    }
     free(paths);
 }
 
@@ -965,7 +1404,7 @@ static void on_action(int item, void *ctx)
     int i = only();
     if (in_apps() && item >= ACT_CUT && item <= ACT_TRASH)
     {
-        vui_message_box(_("Applications"), _("Applications can be opened from here, or dragged to the dock."));
+        vui_message_box(_("Applications"), _("Applications can be opened from here, or dragged to the dock or the desktop."));
         return;
     }
     switch (item)
@@ -984,7 +1423,9 @@ static void on_action(int item, void *ctx)
     case ACT_TRASH: to_trash(); break;
     case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), empty_trash, NULL); break;
     case ACT_SHOW_TRASH:
-        if (trash_dir(dir, sizeof(dir)) == 0 && chdir(dir) == 0)
+        if (desk && trash_dir(dir, sizeof(dir)) == 0)
+            vui_open_file(dir);
+        else if (trash_dir(dir, sizeof(dir)) == 0 && chdir(dir) == 0)
             show();
         break;
     case ACT_RESTORE: // the selected entry of the trash folder goes back
@@ -994,13 +1435,26 @@ static void on_action(int item, void *ctx)
         break;
     case ACT_BACKUPS: show_backups(); break;
     case ACT_PUT_BACK: restore_selected(); break;
-    case ACT_HIDDEN: hidden_too = !hidden_too, again(); break;
+    case ACT_HIDDEN: hidden_too = !desk && !hidden_too, again(); break;
     }
 }
+
+static void desk_action(int item, void *ctx) { on_action(((const int *)ctx)[item], NULL); }
 
 static void on_actions(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
+    static const char *const icon[] = { N_("Open") "\tEnter", ("-" N_("Cut") "\tCtrl X"), N_("Copy") "\tCtrl C",
+                                        ("-" N_("Rename…") "\tF2"), ("-" N_("Move to the trash") "\tDelete") };
+    static const int icon_acts[] = { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_RENAME, ACT_TRASH };
+    static const char *const ground[] = { N_("New folder…") "\tCtrl Shift N", N_("Paste") "\tCtrl V", ("-" N_("Show the trash")) };
+    static const int ground_acts[] = { ACT_NEW, ACT_PASTE, ACT_SHOW_TRASH };
+    if (desk) // on an icon, or beside them
+    {
+        bool any = selected() > 0;
+        vui_menu(_("Actions"), any ? icon : ground, any ? 5 : 3, desk_action, (void *)(any ? icon_acts : ground_acts));
+        return;
+    }
     static const char *const items[] = { N_("Open") "\tEnter", ("-" N_("Cut") "\tCtrl X"), N_("Copy") "\tCtrl C", N_("Paste") "\tCtrl V",
                                          ("-" N_("Rename…") "\tF2"), N_("New folder…") "\tCtrl Shift N",
                                          ("-" N_("Move to the trash") "\tDelete"), N_("Empty the trash"), N_("Show the trash"), N_("Restore from the trash"),
@@ -1017,13 +1471,14 @@ static void when_copied(vui_window *win, void *ctx)
         vui_quit(win);
 }
 
+#define FCHECK(c) do { if (!(c)) { printf("files-selftest: %s (line %d)\n", #c, __LINE__); bad++; } } while (0)
+
 static int test_copying(const char *home) // the keys, a real child, and the names it gives
 {
     int bad = 0;
     struct stat st;
     if (vui_modal_window()) // "lost.txt is back"
         vui_window_close(vui_modal_window());
-#define FCHECK(c) do { if (!(c)) { printf("files-selftest: %s (line %d)\n", #c, __LINE__); bad++; } } while (0)
     mkdir("a folder", 0755), mkdir("a folder/deep", 0755);
     close(creat("a folder/deep/one.txt", 0640));
     FILE *f = fopen("two words.txt", "w");
@@ -1133,8 +1588,182 @@ static int test_copying(const char *home) // the keys, a real child, and the nam
     return bad;
 }
 
+static bool cell_is(const char *name, int cell)
+{
+    for (int i = 0; i < nents; i++)
+        if (strcmp(ents[i].name, name) == 0)
+            return ents[i].cell == cell;
+    return false;
+}
+
+static void drop_on(int cell, const char *path)
+{
+    int x, y;
+    cell_xy(cell, &x, &y);
+    vui_drag_start(files_win, "", path);
+    on_drop(files_win, x + TILE_W / 2, y + TILE_H / 2, NULL);
+}
+
+static int test_desktop(const char *home) // files --desktop --selftest, run by wm with an empty home
+{
+    int bad = 0, x, y;
+    char path[PATH_MAX], name[40];
+    vui_update(files_win); // laid out
+    int all = desk_cells(), rows = desk_rows();
+    FCHECK(all > 40 && rows > 4);
+    close(creat("b.txt", 0644)), close(creat("c.txt", 0644)), mkdir("a folder", 0755);
+    again();
+    FCHECK(nents == 3 && cell_is("a folder", 0) && cell_is("b.txt", 1) && cell_is("c.txt", 2));
+    close(creat("late.txt", 0644)), look_again(files_win, NULL); // in the second in which the folder was read
+    FCHECK(nents == 4 && cell_is("late.txt", 3));
+    unlink("late.txt"), look_again(files_win, NULL);
+    FCHECK(nents == 3);
+    snprintf(path, sizeof(path), "%s/b.txt", cwd);
+    drop_on(10, path); // moved; the others stay, and so does what comes: the first free cell
+    FCHECK(cell_is("a folder", 0) && cell_is("b.txt", 10) && cell_is("c.txt", 2));
+    drop_on(2, path); // taken: beside it
+    FCHECK(cell_is("c.txt", 2) && (cell_is("b.txt", 1) || cell_is("b.txt", 3)));
+    drop_on(10, path);
+    FCHECK(trash_remove_tree("c.txt") == 0);
+    again();
+    close(creat("0.txt", 0644)); // it would be the first if they were sorted
+    again();
+    FCHECK(cell_is("0.txt", 1) && cell_is("a folder", 0) && cell_is("b.txt", 10));
+    // two together keep their places to each other
+    for (int i = 0; i < nents; i++)
+        ents[i].sel = !ents[i].dir;
+    char *both = selected_paths();
+    strcpy(grabbed, "0.txt");
+    drop_on(3, both);
+    free(both);
+    FCHECK(cell_is("0.txt", 3) && cell_is("b.txt", 12));
+    // a rename keeps the cell, and all of it is in the file
+    ask_name("Rename", "b.txt", "z.txt");
+    name_given(name_box, name_box->win);
+    FCHECK(cell_is("z.txt", 12) && access("z.txt", F_OK) == 0);
+    for (int i = 0; i < nspots; i++)
+        free(spots[i].name);
+    nspots = 0;
+    spots_load();
+    again();
+    FCHECK(nspots == 3 && cell_is("z.txt", 12) && cell_is("0.txt", 3) && cell_is("a folder", 0));
+    // a cell outside this screen is kept, the icon shown in another
+    spot_set("z.txt", 99, 1);
+    again();
+    FCHECK(cell_is("z.txt", 1) && spot_of("z.txt") && spot_of("z.txt")->c == 99);
+    // a click selects, one beside them none; the arrows go by the places
+    cell_xy(3, &x, &y);
+    struct vui_event e = { .type = VUI_POINTER_DOWN, .x = x + 50, .y = y + 40, .clicks = 1 };
+    view_event(view, &e);
+    e.type = VUI_POINTER_UP;
+    view_event(view, &e);
+    FCHECK(only() >= 0 && strcmp(ents[only()].name, "0.txt") == 0);
+    press(files_win, 103, 0, false); // up
+    FCHECK(only() >= 0 && strcmp(ents[only()].name, "z.txt") == 0);
+    cell_xy(20, &x, &y);
+    e = (struct vui_event){ .type = VUI_POINTER_DOWN, .x = x + 50, .y = y + 40, .clicks = 1 };
+    view_event(view, &e);
+    FCHECK(selected() == 0);
+    // from another folder: to the cell under the pointer; onto a folder: into it
+    snprintf(path, sizeof(path), "%s/from.txt", home);
+    close(creat(path, 0644));
+    drop_on(20, path);
+    FCHECK(jobs == 1);
+    vui_timer(files_win, 50, true, when_copied, NULL);
+    vui_run(files_win);
+    FCHECK(cell_is("from.txt", 20) && access(path, F_OK) != 0);
+    snprintf(path, sizeof(path), "%s/from.txt", cwd);
+    drop_on(0, path);
+    for (int t = 0; t < 100 && access("a folder/from.txt", F_OK) != 0; t++)
+        usleep(50000);
+    FCHECK(access("a folder/from.txt", F_OK) == 0 && access("from.txt", F_OK) != 0);
+    select_name("0.txt");
+    on_action(ACT_TRASH, NULL);
+    snprintf(path, sizeof(path), "%s/.trash/0.txt", home);
+    FCHECK(access("0.txt", F_OK) != 0 && access(path, F_OK) == 0 && cell_is("a folder", 0));
+    // apps: links by the pointer, one for each app; an installed bundle stays where it is; the other files still come
+    char hello[] = "/Applications/Hello.app";
+    drop_on(20, "app:calc\napp:edit\napp:no-such-app");
+    int calc = nents, edit = nents, bundle = nents, plain = nents;
+    #define FIND(var, test) for (var = 0; var < nents && !(test); var++)
+    FIND(calc, ents[calc].app && strcmp(ents[calc].app->file, "calc") == 0);
+    FIND(edit, ents[edit].app && strcmp(ents[edit].app->file, "edit") == 0);
+    FCHECK(nents == 4 && calc < nents && edit < nents && (ents[calc].cell == 20 || ents[edit].cell == 20)
+           && (abs(ents[calc].cell - ents[edit].cell) == 1 || abs(ents[calc].cell - ents[edit].cell) == rows));
+    FCHECK(calc < nents && readlink(ents[calc].name, path, sizeof(path)) == (ssize_t)strlen(APPS "/calc"));
+    snprintf(path, sizeof(path), "%s/plain.txt", home);
+    close(creat(path, 0644));
+    char mixed[PATH_MAX + 64];
+    snprintf(mixed, sizeof(mixed), "%s\n%s\napp:calc", hello, path);
+    drop_on(25, mixed);
+    for (int t = 0; t < 100 && access(path, F_OK) == 0; t++)
+        usleep(50000);
+    again();
+    FIND(calc, ents[calc].app && strcmp(ents[calc].app->file, "calc") == 0);
+    FIND(bundle, ents[bundle].app && strcmp(ents[bundle].app->file, hello) == 0);
+    FIND(plain, strcmp(ents[plain].name, "plain.txt") == 0);
+    FCHECK(nents == 6 && calc < nents && bundle < nents && plain < nents && access("/Applications/Hello.app/Info", R_OK) == 0);
+    FCHECK(abs(ents[bundle].cell - 25) <= rows && abs(ents[calc].cell - 25) <= rows && !ents[bundle].dir);
+    drop_on(0, "app:calc"); // into a folder
+    FIND(calc, ents[calc].app && strcmp(ents[calc].app->file, "calc") == 0);
+    snprintf(path, sizeof(path), "a folder/%s", calc < nents ? ents[calc].name : "");
+    FCHECK(nents == 6 && app_link(path) >= 0);
+    snprintf(path, sizeof(path), "%s", bundle < nents ? ents[bundle].name : ""); // to the trash goes the link
+    select_name(path);
+    on_action(ACT_TRASH, NULL);
+    FCHECK(access(path, F_OK) != 0 && access("/Applications/Hello.app/Info", R_OK) == 0);
+    for (int i = nents - 1; i >= 0; i--)
+        if (ents[i].app || strcmp(ents[i].name, "plain.txt") == 0)
+            unlink(ents[i].name);
+    again();
+    // more than there are cells
+    for (int i = 0; i < all; i++)
+        snprintf(name, sizeof(name), "many%d", i), close(creat(name, 0644));
+    again();
+    int shown = 0;
+    for (int i = 0; i < nents; i++)
+        shown += ents[i].cell >= 0 && ents[i].cell < all - 1;
+    FCHECK(nents == all + 2 && more == 3 && shown == all - 1);
+    vui_update(files_win);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--desktop") == 0)
+    {
+        const char *home = getenv("HOME");
+        snprintf(cwd, sizeof(cwd), "%s/Desktop", home ? home : "");
+        mkdir(cwd, 0755);
+        if (home == NULL || chdir(cwd) != 0 || (files_win = vui_window_new(_("Desktop"), 0, 0)) == NULL)
+            return 1;
+        desk = true;
+        vui_window_desktop(files_win);
+        vui_box_set(vui_root(files_win), 0, 0);
+        view = calloc(1, sizeof(vui_widget));
+        vui_widget_init(view, vui_root(files_win), &view_ops);
+        view->flags |= VUI_FOCUSABLE | VUI_EXPAND;
+        vui_name(view, _("Desktop"));
+        vui_on_drop(files_win, on_drop, NULL);
+        spots_load();
+        show();
+        vui_focus(view);
+        vui_timer(files_win, 1000, true, look_again, NULL);
+        if (argc > 2 && strcmp(argv[2], "--selftest") == 0)
+        {
+            int bad = test_desktop(home);
+            close(creat("/tmp/deskhome/done", 0644));
+            printf(bad ? "desktop-selftest: %d bad\n" : "desktop-selftest: ok\n", bad);
+            return bad != 0;
+        }
+        return vui_run(files_win);
+    }
+    if (argc > 1 && strcmp(argv[1], "--desktop-wait") == 0) // make test: wm does not go on for a desktop alone
+    {
+        for (int i = 0; i < 600 && access("/tmp/deskhome/done", F_OK) != 0; i++)
+            usleep(100000);
+        return 0;
+    }
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
     vui_window *win = vui_window_new(_("Files"), 600, 0);
     if (win == NULL)

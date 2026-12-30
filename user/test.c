@@ -1523,6 +1523,107 @@ static bool dnd_wait(const struct wm_window *w, int type, int ms, struct wm_even
     return false;
 }
 
+// test --wm-desktop, run by wm: a window that is the desktop (WM_REQ_DESKTOP) stays under the other one, gets the clicks and
+// drops beside it, has the keys after a click until Alt+Tab, and Alt+F4 does not close it
+static int wm_desktop_client(void)
+{
+    struct wm_window one = wm_first(), desk;
+    size_t size1, size2;
+    uint32_t screen[4] = { 0 }, *p1 = wm_window_pixels(&one, &size1);
+    lock_input = open("/dev/input", O_WRONLY);
+    int info = open("/dev/fbinfo", O_RDONLY);
+    if (info >= 0)
+        read(info, screen, sizeof(screen));
+    if (p1 == NULL || lock_input < 0 || screen[0] < 600 || wm_open_window(&desk) < 0)
+        return printf("wm-desktop: no windows or input\n"), 1;
+    int w = (int)screen[0], h = (int)screen[1];
+    uint32_t *p2 = wm_window_pixels(&desk, &size2);
+    for (int i = 0; i < 32 * 24; i++)
+        p1[i] = WM_TEST_COLOUR + 14;
+    for (int i = 0; i < w * h; i++)
+        p2[i] = WM_TEST_COLOUR + 20;
+    wm_window_present_rows(&one, 32, 24, 0, 0); // centred
+    wm_window_send(&desk, WM_REQ_DESKTOP, 0, NULL);
+    wm_window_present_rows(&desk, w, h, 0, 0);
+    usleep(300000);
+    long all = count_on_screen(WM_TEST_COLOUR + 20);
+    struct wm_event e;
+    dnd_abs(20, h - 20);
+    usleep(100000);
+    dnd_button(1);
+    bool focus = dnd_wait(&desk, WM_FOCUS, 1000, &e) && e.a == 1;
+    bool pointer = dnd_wait(&desk, WM_POINTER, 1000, &e) && e.a == 20 && e.b == h - 20;
+    dnd_button(0);
+    long over = count_on_screen(WM_TEST_COLOUR + 14); // still over it
+    lock_tap(46);
+    bool key = dnd_wait(&desk, WM_KEY, 1000, &e) && e.a == 46;
+    lock_key(56, 1), lock_tap(62), lock_key(56, 0); // Alt+F4
+    bool closed = dnd_wait(&desk, WM_CLOSE, 300, &e);
+    lock_key(56, 1), lock_tap(15), lock_key(56, 0); // Alt+Tab
+    bool back = dnd_wait(&desk, WM_FOCUS, 1000, &e) && e.a == 0;
+    dnd_abs(w / 2, h / 2 + 15);
+    usleep(100000);
+    dnd_button(1);
+    wm_window_send(&one, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(30, h - 40);
+    usleep(100000);
+    dnd_button(0);
+    bool dropped = dnd_wait(&desk, WM_DROP, 1000, &e) && e.a == 30 && e.b == h - 40;
+    bool ok = all > (long)w * h * 9 / 10 && over >= ALL_BUT_CORNERS(2) && focus && pointer && key && !closed && back && dropped;
+    printf(ok ? "wm-desktop: ok\n" : "wm-desktop: %ld of it shows, %ld of the window; focus %d pointer %d key %d closed %d back %d dropped %d\n",
+           all, over, focus, pointer, key, closed, back, dropped);
+    return !ok;
+}
+
+// test --wm-desk, run by wm beside --wm-desk-seen: libvui's desktop, which crashes the first time and has a line the second
+#define DESK_CRASHED "/tmp/desk-crashed"
+static int wm_desk_program(void)
+{
+    vui_window *win = vui_window_new("desktop", 0, 0);
+    if (win == NULL)
+        return 1;
+    bool again = access(DESK_CRASHED, F_OK) == 0;
+    vui_window_desktop(win);
+    if (again)
+        vui_line(vui_root(win), VUI_COLOUR(accent));
+    vui_update(win);
+    if (!again)
+    {
+        close(creat(DESK_CRASHED, 0600));
+        abort();
+    }
+    return vui_run(win);
+}
+
+// wm starts it again, and it draws the picture of the settings. When this window goes, wm ends: the desktop alone does not keep it
+static int wm_desk_seen(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL)
+        return 1;
+    wm_present(32, 24);
+    long line = 0, wall = 0;
+    for (int i = 0; i < 50 && line < 500; i++)
+    {
+        usleep(300000);
+        line = count_on_screen(0x8FA9C4);
+    }
+    wall = count_on_screen(0x654321);
+    wm_resolution("1024x768"); // a smaller screen: it is as big as that, its line 8 px from each side
+    long line2 = 0, wall2 = 0;
+    for (int i = 0; i < 20 && line2 != 1024 - 16; i++)
+    {
+        usleep(300000);
+        line2 = count_on_screen(0x8FA9C4);
+    }
+    wall2 = count_on_screen(0x654321);
+    bool ok = line >= 500 && wall > 100000 && line2 == 1024 - 16 && wall2 > 1024 * 768 * 9 / 10;
+    printf(ok ? "wm-desk: ok\n" : "wm-desk: line %ld wallpaper %ld, at 1024x768 %ld and %ld\n", line, wall, line2, wall2);
+    return !ok;
+}
+
 static int wm_dnd_client(void)
 {
     struct wm_window one = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, two, pop;
@@ -2561,6 +2662,18 @@ static void test_graphics(void)
     unsetenv("HOME");
     check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop shows the picture named in the settings");
     printf("%s", out);
+    unlink(DESK_CRASHED);
+    setenv("HOME", "/tmp/confhome", 1);
+    char *deskwm[] = { "/bin/wm", "/bin/test", "--wm-desk-seen", "+", "/bin/test", "--wm-desk", NULL };
+    status = run_capture(deskwm, out, sizeof(out));
+    unsetenv("HOME");
+    unlink(DESK_CRASHED);
+    check(exited_with(status, 0) && strstr(out, "wm-desk: ok\n") != NULL, "wm: a desktop program draws the wallpaper, is started again after a crash, follows the screen's size, and does not keep wm going");
+    printf("%s", out);
+    char *desktop[] = { "/bin/wm", "/bin/test", "--wm-desktop", NULL };
+    status = run_capture(desktop, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-desktop: ok\n") == 0, "wm: the desktop's window is under the others, gets the clicks and drops beside them, and the keys until Alt+Tab; Alt+F4 leaves it");
+    printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
@@ -2682,7 +2795,7 @@ static void test_graphics(void)
         setenv("HOME", "/tmp/dockhome", 1);
         char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
         status = run_capture(docktest, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, apps dropped on it are pinned, a mark shows where; a long path stays whole");
+        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, but not on the desktop, apps dropped on it are pinned, a mark shows where; a long path stays whole");
         printf("%s", out);
         old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
         free(old_home);
@@ -2691,6 +2804,16 @@ static void test_graphics(void)
         status = run_capture(files, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
         printf("%s", out);
+        old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+        sh("rm -rf /tmp/deskhome; mkdir -p /tmp/deskhome");
+        setenv("HOME", "/tmp/deskhome", 1);
+        char *deskicons[] = { "/bin/wm", "/bin/files", "--desktop", "--selftest", "+", "/bin/files", "--desktop-wait", NULL };
+        status = run_capture(deskicons, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit; apps dropped there become links to them");
+        printf("%s", out);
+        old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
+        free(old_home);
+        sh("rm -rf /tmp/deskhome");
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
@@ -9274,8 +9397,8 @@ static const char *only; // the groups to run, comma separated and without test_
 
 struct soak_seen { long free_kb, wm_kb, panel_kb, processes; };
 
-// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps. What they
-// are is counted in *all; sig is sent to the apps. The number of apps.
+// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps (the
+// files started before this one is the desktop). What they are is counted in *all; sig is sent to the apps. The number of apps.
 static int soak_apps(int sig, struct soak_seen *seen)
 {
     int apps = 0, wm = getppid();
@@ -9296,7 +9419,8 @@ static int soak_apps(int sig, struct soak_seen *seen)
             seen->wm_kb = kb;
         else if (strncmp(text, "Name:\tpanel\n", 12) == 0)
             seen->panel_kb = kb;
-        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0 && parent && uid && atoi(uid + 6) == (int)getuid()
+        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0
+                 && !(strncmp(text, "Name:\tfiles\n", 12) == 0 && pid < getpid()) && parent && uid && atoi(uid + 6) == (int)getuid()
                  && atoi(parent + 7) != getpid())
         {
             apps++;
@@ -9421,6 +9545,9 @@ static int soak_client(int seconds, unsigned seed)
             usleep(20000 + soak_rnd(60000));
         }
         struct soak_seen none = { 0 };
+        lock_key(56, 1); // Alt+Tab: the last click may have given the keys to the desktop, which Alt+F4 leaves
+        lock_tap(15);
+        lock_key(56, 0);
         for (int i = 0; i < 12 && soak_apps(0, &none) > 0; i++) // Alt+F4, also to what asks about unsaved text
         {
             lock_tap(1);
@@ -9483,7 +9610,7 @@ static void test_soak(void)
     if (pid == 0)
     {
         session_become(pw, login);
-        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
         execv(argv[0], argv);
         _exit(127);
     }
@@ -9587,6 +9714,12 @@ int main(int argc, char **argv)
         return wm_conf_client(0x654321);
     if (argc == 2 && strcmp(argv[1], "--wm-idle") == 0)
         return wm_idle_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-desktop") == 0)
+        return wm_desktop_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-desk") == 0)
+        return wm_desk_program();
+    if (argc == 2 && strcmp(argv[1], "--wm-desk-seen") == 0)
+        return wm_desk_seen();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
     if (argc == 2 && strcmp(argv[1], "--qt-panel") == 0)

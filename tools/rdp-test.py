@@ -13,8 +13,11 @@ def ok(cond, what):
         sys.exit(1)
 def colours(v): return len(set(v.px[i:i + 4].hex() for i in range(0, len(v.px), 4004)))
 def login(v, user, password):
-    v.run(20, lambda: v.ready and colours(v) > 4)
-    v.run(2)
+    ok(v.run(60, lambda: v.ready and colours(v) > 4), "the login screen shows")
+    before = -1
+    while before != v.rects: # keys typed before its window is there, and still, are lost
+        before = v.rects
+        v.run(2)
     v.type(user + "\n" + password + "\n")
 
 s = socket.create_connection(("127.0.0.1", port), 30) # an old client without TLS
