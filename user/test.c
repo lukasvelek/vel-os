@@ -2297,6 +2297,10 @@ static int vui_client(void)
         VCHECK(vui_run(tw) == 0 && strcmp(vui_tooltip_shown(tw) ? vui_tooltip_shown(tw) : "", "a tooltip") == 0);
         vui_send(tw, WM_POINTER, 1, 1, 0); // the pointer moves off the button: it goes
         VCHECK(vui_tooltip_shown(tw) == NULL);
+        char said[160]; // an icon in the place of the text, which stays its name and becomes its tooltip
+        vui_button_icon(tipped, "up");
+        vui_describe(tipped, said, sizeof(said));
+        VCHECK(vui_update(tw) == 0 && tipped->pw == 31 && strcmp(tipped->tip, "Tip") == 0 && strncmp(said, "Tip", 3) == 0);
         vui_window_close(tw);
     }
     // M32c: the scale: at 2 a 10x10 canvas shows as 20x20 pixels on the screen, and the pointer is halved

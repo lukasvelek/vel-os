@@ -367,7 +367,7 @@ Apps need nine widgets for everything in these mockups. Build them in libvui (M2
 | --- | --- | --- |
 | Toggle | 30 × 16, knob 12px, 2px inset | Off: track `CONTROL_OFF`, knob `ICON` on the left. On: track `ACCENT_ON`, knob `TEXT_STRONG` on the right. Click anywhere on the row to flip it |
 | Slider | Track 4px high, radius 2. Thumb 14px circle | Track `CONTROL_OFF`, filled part `ACCENT`, thumb `TEXT_STRONG`. Can have a small and a large "A" at each end for size settings |
-| Button | Height 26, 12px side padding, radius 6 | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
+| Button | Height 26, 12px side padding, radius 6. One with an icon (15px, `TEXT`) has 8px, and its text as the tooltip | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
 | Text field | Height 26, 8px side padding, radius 6 | `CHROME` background, `TEXT`. Placeholder `TEXT_MUTED`. Focused: 1px `ACCENT` outline. Search fields start with a 12px search icon |
 | Sidebar list | Item height 26, 8px side padding, 8px between icon and label | Background `TITLE_UNFOCUSED`, width 150. Selected item: `HOVER` rounded rectangle (radius 5) |
 | Settings row | Height 36, label left, control right | 1px `ROW_LINE` under each row except the last |

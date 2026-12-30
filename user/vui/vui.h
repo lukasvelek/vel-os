@@ -139,6 +139,7 @@ void vui_label_look(vui_widget *label, int style, int colour); // VUI_STRONG and
 vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx);
 void vui_button_set_default(vui_widget *button); // the dialog's default: ACCENT_ON
 void vui_button_set_text(vui_widget *button, const char *text);
+void vui_button_icon(vui_widget *button, const char *icon); // one of icons.h's in the place of its text, which becomes its tooltip
 
 // One of n items: a button with the chosen one's text that opens a menu of them; on_change runs when another is picked.
 // The items are copied, each as _() gives it

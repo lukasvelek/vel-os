@@ -1133,6 +1133,7 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
     (void)ctx;
     as_grid = !as_grid;
     vui_button_set_text(w, as_grid ? _("List") : _("Grid"));
+    vui_button_icon(w, as_grid ? "list" : "grid");
     show_cur();
     view_layout(view);
     vui_focus(view);
@@ -1775,9 +1776,9 @@ int main(int argc, char **argv)
         chdir("/");
     vui_widget *root = vui_root(win);
     vui_widget *bar = vui_hbox(root);
-    vui_button(bar, _("Up"), on_up, NULL);
-    vui_button(bar, _("Actions"), on_actions, NULL);
-    vui_button(bar, _("Grid"), on_view, NULL);
+    vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
+    vui_button_icon(vui_button(bar, _("Actions"), on_actions, NULL), "more");
+    vui_button_icon(vui_button(bar, _("Grid"), on_view, NULL), "grid");
     path_label = vui_label(bar, "");
     vui_widget *body = vui_hbox(root);
     vui_box_set(body, 0, 6);

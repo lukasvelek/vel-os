@@ -1409,6 +1409,7 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
 struct button {
     vui_widget base;
     char *text;
+    const char *icon;  // drawn instead of the text, or NULL
     vui_callback on_click;
     void *ctx;
     bool hot, down, is_default;
@@ -1423,7 +1424,7 @@ static void button_measure(vui_widget *w, int *pw, int *ph)
     int widest = vui_text_width(b->text);
     for (int i = 0; i < b->n; i++)
         widest = imax(widest, vui_text_width(b->items[i]));
-    *pw = widest + 24 + (b->items ? 19 : 0); // UI.md: 12 px each side, 26 high
+    *pw = b->icon ? 15 + 16 : widest + 24 + (b->items ? 19 : 0); // UI.md: 12 px each side (8 beside an icon), 26 high
     *ph = 26;
 }
 
@@ -1434,6 +1435,11 @@ static void button_draw(vui_widget *w)
                     : b->hot ? vui_theme.button_hot : vui_theme.button;
     fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, face, vui_has_focus(w) ? vui_theme.accent : face);
     int ty = w->y + (w->h - VUI_FONT_H) / 2;
+    if (b->icon)
+    {
+        vui_icon(w->win, b->icon, w->x + (w->w - 15) / 2, w->y + (w->h - 15) / 2, 15, vui_theme.fg);
+        return;
+    }
     if (b->items) // the text at its start and a chevron at its end
     {
         vui_text(w->win, vui_rtl() ? w->x + w->w - 12 - vui_text_width(b->text) : w->x + 12, ty, b->text, vui_theme.fg);
@@ -1528,6 +1534,14 @@ void vui_button_set_text(vui_widget *button, const char *text)
     struct button *b = (struct button *)button;
     free(b->text);
     b->text = xstrdup(text);
+    vui_changed(button);
+}
+
+void vui_button_icon(vui_widget *button, const char *icon)
+{
+    struct button *b = (struct button *)button;
+    b->icon = icon;
+    vui_tooltip(button, b->text);
     vui_changed(button);
 }
 
