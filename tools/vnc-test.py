@@ -12,8 +12,11 @@ def ok(cond, what):
 
 ALL = [16, 7, -308, -26]
 def login(v, user, password):
-    v.run(20, lambda: len(set(v.px[i:i + 4].hex() for i in range(0, len(v.px), 4004))) > 4)
-    v.run(2)
+    ok(v.run(60, lambda: len(set(v.px[i:i + 4].hex() for i in range(0, len(v.px), 4004))) > 4), "the login screen shows")
+    before = -1
+    while before != v.bytes: # keys typed before its window is there, and still, are lost
+        before = v.bytes
+        v.run(2)
     v.type(user + "\n" + password + "\n")
 
 v = Rfb(port, [0, -308])
