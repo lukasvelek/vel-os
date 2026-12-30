@@ -99,7 +99,7 @@ static void refresh(vui_window *win, void *ctx)
     }
     if (f)
         fclose(f);
-    int len = snprintf(text, sizeof(text), _("Memory %ld of %ld MiB"), (total - avail) / 1024, total / 1024);
+    int len = snprintf(text, sizeof(text), _("Memory used %ld MiB of %ld MiB"), (total - avail) / 1024, total / 1024);
     if (stotal > 0) // M65
         snprintf(text + len, sizeof(text) - (size_t)len, _(", swap %ld of %ld MiB"), (stotal - sfree) / 1024, stotal / 1024);
     vui_label_set_text(memory, text);

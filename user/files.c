@@ -902,7 +902,7 @@ static void draw_tile(vui_window *win, struct entry *t, int x, int y)
         char ext[8] = "";
         const char *dot = strrchr(t->name, '.');
         snprintf(ext, sizeof(ext), "%.4s", dot && dot[1] ? dot + 1 : "file");
-        if (desk && t->dir) // the tile alone says little there
+        if (t->dir)
             vui_icon(win, "files", x + (TILE_W - 28) / 2, y + 24, 28, 0xFFFFFF);
         if (t->app && !vui_icon(win, t->app->file, x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon))
             vui_icon(win, "app", x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon);

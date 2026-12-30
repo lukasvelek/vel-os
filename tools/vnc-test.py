@@ -33,8 +33,28 @@ def panels(procs): # the panel's own children (an update check) carry its name t
     lines = [l.split() for l in procs.split("\n") if l.strip()]
     return {l[0] for l in lines if l[4] == "panel" and not any(m[0] == l[1] and m[4] == "panel" for m in lines)}
 procs = on("ps")
-first = panels(procs)
-ok(len(first) == 1 and " term" in procs, "the session runs: panel and term\n" + ("" if len(first) == 1 else procs))
+ok(len(panels(procs)) == 1 and " term" not in procs, "the session runs: the panel and no terminal\n" + procs)
+
+def corner(): return bytes(v.px[(y * v.w + x) * 4 + 1] for y in range(40, 200, 3) for x in range(v.w - 200, v.w - 8, 3)) # where the calendar opens
+def calendar(x, what):
+    closed = corner()
+    v.click(x, 12)
+    ok(v.run(8, lambda: sum(a != b for a, b in zip(corner(), closed)) > len(closed) / 2), "a click on the %s opens the calendar" % what)
+    v.run(1); v.png(out + "/calendar-%s.png" % what)
+    v.key(0xff1b, 1), v.key(0xff1b, 0)
+    ok(v.run(8, lambda: corner() == closed), "and Esc closes it")
+    v.run(1) # a press right after it closed is taken for the one that closed it
+calendar(v.w - 90, "date")
+calendar(v.w - 25, "clock")
+
+old = panels(on("ps"))
+on("kill -SEGV " + " ".join(old)) # as a crash, with no window open
+v.run(8)
+first = panels(on("ps"))
+ok(len(first) == 1 and first != old, "a panel that crashed comes back, and the session goes on: %r, %r" % (old, first))
+v.click(v.w // 2 - 141, v.h - 38) # the first of the dock's seven tiles
+v.run(6)
+ok(" term" in on("ps"), "the dock opens a terminal")
 
 v.type("dash\n")
 v.run(2)

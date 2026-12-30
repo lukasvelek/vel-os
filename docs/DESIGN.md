@@ -1584,7 +1584,7 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 ### How M61a works
 
 - `make iso` makes `build/vel-os.iso` (BIOS and UEFI, also for a USB stick): Limine loads the root filesystem into memory
-  and the kernel runs from that RAM disk, so the machine's own disk is not touched. It logs in by itself, and the terminal
+  and the kernel runs from that RAM disk, so the machine's own disk is not touched. It logs in by itself, and a terminal
   says how to install. Tested with 2.5 GiB of memory.
 - The **Installer** (`user/installer.c`) starts with the live desktop and is in its menu: language and keyboard, where to install,
   encryption and recovery, the account, a summary, progress. It is a window in front of `vinstall --list` and

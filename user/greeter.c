@@ -1,6 +1,6 @@
 // greeter (M27): the graphical login. init runs `wm greeter FD` as root; this checks a user name and
 // password (auth.h, as login does), writes the name to FD, a pipe from init, and exits, which ends
-// that wm. init then starts the user's own session (`wm panel term`). Restart and Shut down are
+// that wm. init then starts the user's own session (wm with the panel and the desktop). Restart and Shut down are
 // here too: nobody is logged in and the greeter is root's.
 #include <dirent.h>
 #include <pwd.h>

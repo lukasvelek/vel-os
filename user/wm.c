@@ -2943,7 +2943,11 @@ int main(int argc, char **argv)
             if (gone == reader)
                 reader = 0;
             else if (gone == panel_pid || gone == desk_pid)
+            {
                 *(gone == panel_pid ? &repanel : &redesk) = WIFSIGNALED(status) && WTERMSIG(status) != SIGTERM && WTERMSIG(status) != SIGKILL && WTERMSIG(status) != SIGHUP && WTERMSIG(status) != SIGINT;
+                panel_pid = gone == panel_pid ? 0 : panel_pid;
+            }
+        alive += panel_pid > 0 || repanel; // with no window open too, a panel that crashed comes back instead of ending the session
         static long long panel_started_ms;
         if (repanel && panel_idx < 0 && !quit_deadline && now_ms() - panel_started_ms >= 5000) // it crashed: another
         {

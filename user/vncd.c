@@ -273,7 +273,7 @@ static int session_for(const struct passwd *pw)
         int up[2] = { fcntl(s->d.draw, F_DUPFD, 40), fcntl(s->d.wm_end, F_DUPFD, 40) };
         session_become(pw, s->login);
         display_exec(&(struct display){ .draw = up[0], .wm_end = up[1] },
-                     (char *[]){ "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", "+", "/bin/term", NULL });
+                     (char *[]){ "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", NULL });
     }
     if (s->wm < 0)
         s->ended = time(NULL);

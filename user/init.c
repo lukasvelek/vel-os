@@ -1,5 +1,5 @@
 // The first user process (root). Runs the desktop session (M27): the graphical greeter in a wm of its
-// own; when someone logs in, that wm ends and the user's session, `wm panel term`, runs as them; when
+// own; when someone logs in, that wm ends and the user's session, wm with the panel and the desktop, runs as them; when
 // it ends (log out) the greeter comes back, and a restart or shutdown asked for in the panel is done
 // here. If wm cannot run, or the greeter is left with Ctrl+Alt+Backspace, the text login on the
 // console runs once instead, the recovery path. With "text" on the kernel command line (the
@@ -153,7 +153,7 @@ static struct local *session_start(const struct passwd *pw)
         snprintf(fd, sizeof(fd), "%d", fcntl(pair[1], F_DUPFD, 40)); // above those wm gives its programs
         session_become(pw, s->login);
         setenv("WM_SEAT", fd, 1);
-        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", "+", "/bin/term", NULL };
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", NULL };
         execv(argv[0], argv);
         _exit(127);
     }
