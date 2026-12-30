@@ -9,12 +9,17 @@ qemu= ; trap 'kill $qemu 2> /dev/null || true; rm -f "$work"' EXIT
 fail() { echo "make test-rdp: FAILED ($1)"; tail -15 "$log" | cut -c1-200; exit 1; }
 cp --sparse=always "$img" "$work"
 ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
+echo term > "$dir/autostart" # Open at login: the checks type into a terminal
 start=$(sgdisk -i 2 "$work" | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
 debugfs -w "$work?offset=$((start * 512))" > /dev/null 2> "$dir/debugfs.log" << END
 rm /etc/vsvc/ssh.off
 write root/etc/vsvc/ssh.off /etc/vsvc/ssh
 rm /etc/vsvc/rdp.off
 write root/etc/vsvc/rdp.off /etc/vsvc/rdp
+mkdir /home/user/.config
+sif /home/user/.config uid 1000
+sif /home/user/.config gid 1000
+write $dir/autostart /home/user/.config/autostart
 mkdir /home/user/.ssh
 write $dir/key.pub /home/user/.ssh/authorized_keys
 sif /home/user/.ssh uid 1000

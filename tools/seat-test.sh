@@ -12,6 +12,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$dir/key"
 sed -n 's/^user:\([^:]*\):1000:1000:.*/anna:\1:1001:1001:anna:\/home\/anna:\/bin\/dash/p' root/etc/passwd | cat root/etc/passwd - > "$dir/passwd"
 sed -n 's/^user:/anna:/p' root/etc/shadow | cat root/etc/shadow - > "$dir/shadow"
 echo 'anna:x:1001:' | cat root/etc/group - > "$dir/group"
+echo term > "$dir/autostart" # Open at login: the checks type into a terminal
 start=$(sgdisk -i 2 "$work" | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
 debugfs -w "$work?offset=$((start * 512))" > /dev/null 2> "$dir/debugfs.log" << END
 rm /etc/passwd
@@ -31,6 +32,14 @@ write root/etc/vsvc/ssh.off /etc/vsvc/ssh
 mkdir /home/anna
 sif /home/anna uid 1001
 sif /home/anna gid 1001
+mkdir /home/anna/.config
+sif /home/anna/.config uid 1001
+sif /home/anna/.config gid 1001
+write $dir/autostart /home/anna/.config/autostart
+mkdir /home/user/.config
+sif /home/user/.config uid 1000
+sif /home/user/.config gid 1000
+write $dir/autostart /home/user/.config/autostart
 mkdir /home/user/.ssh
 write $dir/key.pub /home/user/.ssh/authorized_keys
 sif /home/user/.ssh uid 1000
