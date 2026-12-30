@@ -130,7 +130,9 @@ uint32_t inotify_cookie(void)
 static int64_t inotify_read(struct file *f, void *buf, uint64_t len)
 {
     struct inotify *in = f->priv;
-    for (;;)
+    uint8_t *chunk = kmalloc(len < QUEUE_BYTES ? len + 1 : QUEUE_BYTES); // the user's buffer may fault: not under the lock
+    int64_t r = chunk == NULL ? -ENOMEM : 0;
+    while (r == 0)
     {
         uint64_t generation = poll_generation();
         uint64_t flags = spin_lock_irqsave(&in->lock);
@@ -144,27 +146,28 @@ static int64_t inotify_read(struct file *f, void *buf, uint64_t len)
             take += sizeof(h) + h.len;
         }
         if (in->used > 0 && take == 0)
+            r = -EINVAL; // as Linux: the buffer cannot hold the next event
+        else if (take > 0)
         {
-            spin_unlock_irqrestore(&in->lock, flags);
-            return -EINVAL; // as Linux: the buffer cannot hold the next event
-        }
-        if (take > 0)
-        {
-            memcpy(buf, in->buf, take);
+            memcpy(chunk, in->buf, take);
             memmove(in->buf, in->buf + take, in->used - take);
             in->used -= take;
             if (in->used == 0)
                 in->overflowed = false;
-            spin_unlock_irqrestore(&in->lock, flags);
-            return take;
+            r = take;
         }
         spin_unlock_irqrestore(&in->lock, flags);
-        if (f->flags & SYS_SOCK_NONBLOCK)
-            return -EAGAIN;
-        if (signal_pending())
-            return -EINTR;
-        poll_wait(generation, timer_ns() + 100000000ULL);
+        if (r == 0 && (f->flags & SYS_SOCK_NONBLOCK))
+            r = -EAGAIN;
+        else if (r == 0 && signal_pending())
+            r = -EINTR;
+        else if (r == 0)
+            poll_wait(generation, timer_ns() + 100000000ULL);
     }
+    if (r > 0)
+        memcpy(buf, chunk, (size_t)r);
+    kfree(chunk);
+    return r;
 }
 
 static int16_t inotify_poll(struct file *f, int16_t events)

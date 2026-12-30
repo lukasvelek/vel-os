@@ -589,8 +589,8 @@ static vui_window *open_calendar(vui_widget *w, void *ctx)
 
 // ---- the dock (M37c) ----
 // ~/.config/dock: a line per pinned program (its file in /usr/share/apps); dock-autohide in the settings hides it until
-// the pointer reaches the bottom. A tile dragged along the dock changes places, dragged off it is unpinned; an app dragged
-// here from Files is pinned
+// the pointer reaches the bottom. A tile dragged along the dock changes places, dragged off it is unpinned, but one
+// dropped on the desktop is linked there and stays; an app dragged here from Files is pinned
 #define TILE 38 // and 8 px under it for the dot
 
 static vui_widget *dock_row;
@@ -637,14 +637,6 @@ static int windows_of(const char *prog, int *ids) // its open windows; ids may b
 static bool launching(int app)
 {
     return app >= 0 && launched_ms[app] && now_ms() - launched_ms[app] < 10000 && windows_of(apps[app].prog, NULL) == 0;
-}
-
-static int app_named(const char *file)
-{
-    for (int i = 0; i < napps; i++)
-        if (strcmp(apps[i].file, file) == 0)
-            return i;
-    return -1;
 }
 
 static int app_of_prog(const char *prog)
@@ -900,10 +892,12 @@ static void tile_menu(struct tile *t)
 
 static bool can_pin(int app) { return app >= 0 && strcmp(apps[app].file, "settings") != 0; } // Settings is always there, last
 
-// what is dragged is "app:" and an app's file (from a tile, search or Files' Applications), or a bundle's path; a line each
+// what is dragged is "app:" and an app's file (from a tile, search or Files' Applications), or the path of a bundle or of a link
+// to an app (from the desktop); a line each
 static int dragged_app(const char *line) // in apps[], or -1
 {
     int app = app_named(strncmp(line, "app:", 4) == 0 ? line + 4 : line);
+    app = app < 0 && line[0] == '/' ? app_link(line) : app;
     return can_pin(app) ? app : -1;
 }
 
@@ -924,11 +918,18 @@ static int drop_place(int x, int *mark) // among the pins; mark: the x of the ga
     return at;
 }
 
+static bool on_desktop; // the tile that is dragged was dropped there: a link to its app, and it stays pinned
+
 static void on_dock_event(vui_window *w, const struct wm_event *e, void *ctx)
 {
     (void)ctx;
     if (e->type != WM_DROP)
         return;
+    if (e->c == 2)
+    {
+        on_desktop = true;
+        return;
+    }
     int old = mark_x;
     mark_x = -1;
     char *text = e->a >= 0 ? vui_drop_payload() : NULL;
@@ -977,17 +978,18 @@ static int tile_event(vui_widget *w, const struct vui_event *e)
     }
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
         t->pressed = true;
-    else if (e->type == VUI_POINTER_MOVE && t->pressed && !in && can_pin(t->app))
+    else if (e->type == VUI_POINTER_MOVE && t->pressed && !in && t->app >= 0)
     {
         char payload[sizeof(apps[0].file) + 4];
         snprintf(payload, sizeof(payload), "app:%s", apps[t->app].file);
         vui_drag_start(dock, t->label, payload);
         t->pressed = false;
         t->dragged = true;
+        on_desktop = false;
     }
     else if (e->type == VUI_POINTER_UP && e->button == 0)
     {
-        if (t->dragged && (e->x < -TILE || e->x > vui_root(dock)->w + TILE || e->y < -TILE)) // well off the dock
+        if (t->dragged && !on_desktop && (e->x < -TILE || e->x > vui_root(dock)->w + TILE || e->y < -TILE)) // well off the dock
         {
             snprintf(dragged_off, sizeof(dragged_off), "%s", apps[t->app].file);
             vui_timer(dock, 1, false, unpin, NULL); // not from here: it destroys this tile
@@ -1225,6 +1227,14 @@ static int selftest(void)
     load_pins();
     ok = pin_index(far) == 0 && ok;
     set_pin(far, -1);
+    vui_widget *t = dock_row->first; // Calendar, to the desktop: it stays
+    struct wm_event p = { .type = WM_POINTER, .a = t->x + 5, .b = t->y + 5, .c = 1 }, on_desk = { .type = WM_DROP, .c = 2 };
+    vui_handle_event(dock, &p);
+    p.a = 10, p.b = -3 * TILE;
+    vui_handle_event(dock, &p);
+    vui_handle_event(dock, &on_desk);
+    p.c = 0;
+    vui_handle_event(dock, &p);
     drag_tile("terminal", 10, -2 * TILE, false);
     vui_timer(dock, 200, false, end_test, NULL);
     vui_run(dock);

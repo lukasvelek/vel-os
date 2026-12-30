@@ -6,6 +6,8 @@
 #include "core/sched.h"
 #include "core/spinlock.h"
 #include "core/syscall.h"
+#include "core/syscall_impl.h"
+#include "lib/string.h"
 #include "mm/heap.h"
 
 // Linux's sizes, which its programs count on: two that write to each other before they read hang with less (GStreamer's
@@ -22,44 +24,71 @@ struct pipe {
     char *buf;
 };
 
+// n bytes of the pipe from position at, out of it or into it; p's lock held, so mem is the kernel's: a user's page may
+// fault, however lately it was checked (another thread forks or unmaps it)
+static void copy(struct pipe *p, uint64_t at, char *mem, uint64_t n, bool in)
+{
+    uint64_t first = p->size - at % p->size;
+    if (first > n)
+        first = n;
+    char *part[2] = { p->buf + at % p->size, p->buf };
+    memcpy(in ? part[0] : mem, in ? mem : part[0], first);
+    memcpy(in ? part[1] : mem + first, in ? mem + first : part[1], n - first);
+}
+
 static int64_t pipe_read(struct file *f, void *buf, uint64_t len)
 {
     struct pipe *p = f->priv;
-    char *dst = buf;
+    char small[512], *chunk = small;
+    uint64_t room = sizeof(small), n;
+    int64_t err = 0;
 
     if (len == 0)
         return 0;
 
     uint64_t flags = spin_lock_irqsave(&p->lock);
-
-    while (p->head == p->tail)
+    for (;;)
     {
+        n = p->head - p->tail < len ? p->head - p->tail : len;
+        if (n > room && chunk == small)
+        {
+            spin_unlock_irqrestore(&p->lock, flags);
+            char *big = kmalloc(n);
+            if (big != NULL)
+                chunk = big, room = n;
+            else
+                len = room; // as much as fits
+            flags = spin_lock_irqsave(&p->lock);
+            continue; // another reader may have been here
+        }
+        if (n > 0)
+            break;
         if (p->writers == 0)
-        {
-            spin_unlock_irqrestore(&p->lock, flags);
-            return 0; // end of file: nobody can write any more
-        }
+            break; // end of file: nobody can write any more
         if (f->flags & O_NONBLOCK)
-        {
-            spin_unlock_irqrestore(&p->lock, flags);
-            return -EAGAIN;
-        }
-        if (signal_pending())
-        {
-            spin_unlock_irqrestore(&p->lock, flags);
-            return -EINTR;
-        }
+            err = -EAGAIN;
+        else if (signal_pending())
+            err = -EINTR;
+        if (err < 0)
+            break;
         wait_on(&p->readable, &p->lock);
     }
 
-    uint64_t n = 0;
-    while (n < len && p->tail != p->head)
-        dst[n++] = p->buf[p->tail++ % p->size];
-
-    wake_all(&p->writable);
+    if (n > room)
+        n = room;
+    copy(p, p->tail, chunk, n, false);
+    p->tail += n;
+    if (n > 0)
+        wake_all(&p->writable);
     spin_unlock_irqrestore(&p->lock, flags);
-    poll_notify();
-    return n;
+    if (n > 0)
+    {
+        poll_notify();
+        memcpy(buf, chunk, n);
+    }
+    if (chunk != small)
+        kfree(chunk);
+    return err < 0 ? err : (int64_t)n;
 }
 
 // p's lock held
@@ -81,14 +110,24 @@ static void grow(struct pipe *p)
 static int64_t pipe_write(struct file *f, const void *buf, uint64_t len)
 {
     struct pipe *p = f->priv;
-    const char *src = buf;
-    uint64_t n = 0;
+    char small[512], *chunk = len > sizeof(small) ? kmalloc(len < PIPE_MAX ? len : PIPE_MAX) : small;
+    uint64_t n = 0, from = 0, have = 0; // chunk holds the user's bytes from..have
     int64_t err = 0;
+    if (chunk == NULL)
+        return -ENOMEM;
 
     uint64_t flags = spin_lock_irqsave(&p->lock);
 
     while (n < len)
     {
+        if (n == have)
+        {
+            spin_unlock_irqrestore(&p->lock, flags);
+            from = n;
+            have = len - n < PIPE_MAX ? len : n + PIPE_MAX;
+            memcpy(chunk, (const char *)buf + from, have - from); // the user's buffer, outside the lock (it may fault)
+            flags = spin_lock_irqsave(&p->lock);
+        }
         if (p->readers == 0)
         {
             err = -EPIPE;
@@ -114,14 +153,20 @@ static int64_t pipe_write(struct file *f, const void *buf, uint64_t len)
             continue;
         }
 
-        while (n < len && p->head - p->tail < p->size)
-            p->buf[p->head++ % p->size] = src[n++];
+        uint64_t k = p->size - (p->head - p->tail);
+        if (k > have - n)
+            k = have - n;
+        copy(p, p->head, chunk + (n - from), k, true);
+        p->head += k;
+        n += k;
         wake_all(&p->readable);
     }
 
     spin_unlock_irqrestore(&p->lock, flags);
     if (n > 0)
         poll_notify();
+    if (chunk != small)
+        kfree(chunk);
 
     if (err == -EPIPE)
         process_kill(thread_current_process()->pid, SIGPIPE);
@@ -166,6 +211,17 @@ static int16_t pipe_poll(struct file *f, int16_t events)
     return r;
 }
 
+static int64_t pipe_ioctl(struct file *f, uint64_t request, uint64_t arg)
+{
+    struct pipe *p = f->priv;
+    if (request != SYS_FIONREAD)
+        return -ENOTTY;
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+    int32_t n = (int32_t)(p->head - p->tail);
+    spin_unlock_irqrestore(&p->lock, flags);
+    return copy_to_user(arg, &n, sizeof(n)) < 0 ? -EFAULT : 0;
+}
+
 static int64_t wrong_end(struct file *f, const void *buf, uint64_t len)
 {
     (void)f, (void)buf, (void)len;
@@ -178,8 +234,8 @@ static int64_t wrong_end_read(struct file *f, void *buf, uint64_t len)
     return -EBADF;
 }
 
-static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close, .poll = pipe_poll };
-static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close, .poll = pipe_poll };
+static const struct file_ops read_end_ops = { .read = pipe_read, .write = wrong_end, .close = pipe_close, .poll = pipe_poll, .ioctl = pipe_ioctl };
+static const struct file_ops write_end_ops = { .read = wrong_end_read, .write = pipe_write, .close = pipe_close, .poll = pipe_poll, .ioctl = pipe_ioctl };
 
 void pipe_create(struct file **read_end, struct file **write_end)
 {

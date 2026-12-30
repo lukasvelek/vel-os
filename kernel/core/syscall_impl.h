@@ -34,6 +34,8 @@ int64_t linux_timerfd(uint64_t clock, uint64_t flags); // SYS_TIMERFD and the tw
 int64_t linux_timerfd_set(int64_t fd, bool absolute, uint64_t user_new, uint64_t user_old);
 int64_t linux_timerfd_get(int64_t fd, uint64_t out);
 int64_t linux_statfs(uint64_t path, int64_t fd, uint64_t out); // SYS_STATFS too; path 0: fd
+int64_t sys_chroot(uint64_t user_path); // syscall.c, for Linux programs, as is:
+int64_t sys_seccomp_filter(uint64_t user_prog); // user_prog: struct sock_fprog
 // path, absolute and canonical, becomes the one under /compat/linux (inside the process's root) if there is something there
 void linux_path(char *path, size_t root_len);
 

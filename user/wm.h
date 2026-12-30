@@ -74,7 +74,8 @@
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
 //   When the button goes up over a window, this one too, that window gets WM_DROP (a, b = position in it); over
-//   nothing, nothing happens. The dock gets it too, and while a drag moves over it as well, with c = 1 (-1, -1: it left).
+//   nothing, nothing happens. The dock gets it too, and while a drag moves over it as well, with c = 1 (-1, -1: it left);
+//   c = 2: its own drag ended on the desktop (told before the button's release).
 // WM_REQ_NOTIFY: (M32b) `text` (up to 40 characters) shows in a box at the top right of the screen for four seconds, over
 //   everything but the lock screen; a new one replaces it.
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
@@ -106,13 +107,16 @@
 // WM_REQ_CONFINE: (M54c) from velrun, before it starts an app without the permission for the user's files: from here on this
 //   window may only ask for what concerns itself, not start programs or change the desktop. There is no way back; the
 //   program's further windows are found out by /proc/PID/status, Confined
+// WM_REQ_DESKTOP: before the first present: this window is the desktop: as big as the screen, no bar, under every window, never
+//   raised. It draws the wallpaper itself and gets clicks, the wheel and drops where no window is; the keys (WM_FOCUS) after a
+//   click on it, or when no window is open. Only one program can be the desktop; wm draws the wallpaper while there is none.
 // WM_REQ_QUIT asks every window to close first (WM_CLOSE) and ends wm when they are gone; if one is still open
 //   after 30 s (its program asked about unsaved work and the user kept it), the log out is cancelled.
 enum { WM_REQ_PRESENT = 1, WM_REQ_TITLE, WM_REQ_PANEL, WM_REQ_SPAWN, WM_REQ_RAISE, WM_REQ_QUIT, WM_REQ_LAYOUT, WM_REQ_CURSOR,
        WM_REQ_MAXIMIZE, WM_REQ_MINIMIZE, WM_REQ_RESOLUTION, WM_REQ_UNLOCK, WM_REQ_POPUP, WM_REQ_DRAG, WM_REQ_NOTIFY,
        WM_REQ_KILL, WM_REQ_LOCK, WM_REQ_MENU, WM_REQ_MENU_PICK, WM_REQ_DOCK, WM_REQ_APP, WM_REQ_CLOSE, WM_REQ_RELOAD,
        WM_REQ_IME, WM_REQ_IME_PREEDIT, WM_REQ_IME_COMMIT, WM_REQ_IME_KEY, WM_REQ_IME_TOGGLE, WM_REQ_CARET,
-       WM_REQ_POPUP_AT, WM_REQ_SWITCH, WM_REQ_CONFINE, WM_REQ_SPAWN_PART };
+       WM_REQ_POPUP_AT, WM_REQ_SWITCH, WM_REQ_CONFINE, WM_REQ_SPAWN_PART, WM_REQ_DESKTOP };
 enum { WM_CURSOR_ARROW = 0, WM_CURSOR_TEXT = 1 };
 enum { WM_EXIT_REBOOT = 10, WM_EXIT_SHUTDOWN = 11 };
 struct wm_request {
@@ -132,7 +136,7 @@ struct wm_event {
                      //   (-1, -1) with no buttons: the pointer left the window
                      // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit)
                      // WM_FOCUS: a = 1 the window is on top and gets the keys, 0 it lost them
-                     // WM_DROP: a drag ended over the window: a, b = position in it (c = 1, to the dock: it is still going on)
+                     // WM_DROP: a drag ended over the window: a, b = position in it (c = 1 or 2, to the dock: see WM_REQ_DRAG)
                      // WM_SCROLL: the wheel turned over the window: a = notches (positive up), b, c = position in the window
                      // WM_RESIZE: wm wants the window to be a x b pixels (the user dragged an edge, or maximized
                      //   it): redraw at that size and present it (a program that ignores this keeps its size)

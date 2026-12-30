@@ -240,10 +240,10 @@ $(B)/root/Applications/Hello.app/Info: user/bundle/hello.c user/bundle/greet.c t
 # Ports are PIE programs linked against libc.so.
 PORT_CFLAGS := $(filter-out -fno-PIC,$(USER_CFLAGS)) -fPIE -w # their warnings are not ours to fix
 PORT_LDFLAGS := -m $(LD_EMULATION) -pie -z max-page-size=0x1000 --dynamic-linker=/lib/ld.so -L$(SYSROOT)/lib
-# built only when asked for (make test-rust, test-swift, test-swift-dev, test-gpu; make repo RUST=1 MESA=1 SWIFT_DEV=1): they take long, or are too big for the image
-EXTRA_PORTS := rust swift mesa swift-calculator swift-dev
+# built only when asked for (make test-rust, test-swift, test-swift-dev, test-gpu, test-chromium; make repo RUST=1 MESA=1 SWIFT_DEV=1 CHROMIUM=1): they take long, or are too big for the image
+EXTRA_PORTS := rust swift mesa swift-calculator swift-dev chromium
 SWIFT_PORTS := $(if $(SWIFT_APPS),swift-calculator)# make SWIFT_APPS=1: in the image and the repository after all
-REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa) $(if $(SWIFT_DEV),swift-dev)
+REPO_EXTRA := $(if $(RUST),rust) $(if $(MESA),mesa) $(if $(SWIFT_DEV),swift-dev) $(if $(CHROMIUM),chromium)
 $(if $(wildcard ports/*/recipe),,$(error ports/ is empty: git submodule update --init))
 # PREBUILT=release: the packages that the ports' own CI built from the very commit of ports/ that is here
 ifeq ($(PREBUILT),release)
@@ -282,9 +282,11 @@ $(B)/ports/sdl_mixer/installed: $(B)/ports/sdl2/installed # SDL_mixer is built a
 $(B)/ports/curl/installed: $(B)/ports/mbedtls/installed $(B)/ports/zlib/installed
 $(B)/ports/sdl2_image/installed $(B)/ports/sdl2_net/installed: $(B)/ports/sdl2/installed
 $(B)/ports/sdl2_ttf/installed: $(B)/ports/sdl2/installed $(B)/ports/freetype/installed
-$(B)/ports/nginx/installed: $(B)/ports/openssl/installed $(B)/ports/zlib/installed
+$(B)/ports/nginx/installed: $(B)/ports/openssl/installed $(B)/ports/zlib/installed $(B)/ports/pcre2/installed
 $(B)/ports/ffmpeg/installed: $(B)/ports/sdl2/installed $(B)/ports/zlib/installed
-$(B)/ports/postgresql/installed: $(B)/ports/zlib/installed
+$(B)/ports/postgresql/installed: $(B)/ports/zlib/installed $(B)/ports/openssl/installed
+$(B)/ports/php/installed: $(foreach p,zlib openssl mbedtls curl sqlite libiconv libxml2 libpng libjpeg-turbo libwebp freetype postgresql,$(B)/ports/$(p)/installed)
+$(B)/ports/libxml2/installed: $(B)/ports/libiconv/installed
 $(B)/ports/mupdf/installed: $(B)/ports/llvm/installed # libc++ headers
 $(B)/ports/mpfr/installed: $(B)/ports/gmp/installed
 $(B)/ports/glib/installed: $(B)/ports/libffi/installed $(B)/ports/pcre2/installed $(B)/ports/libiconv/installed $(B)/ports/zlib/installed # M52a
@@ -617,7 +619,7 @@ test-headless: $(B)/vel-os.img
 test-mirror: $(B)/vel-os.img
 	@sh tools/mirror-test.sh $(B)/vel-os.img $(OVMF)
 
-.PHONY: test-ps2 test-vnc test-seat test-rdp test-rust test-swift test-swift-dev test-gpu
+.PHONY: test-ps2 test-vnc test-seat test-rdp test-rust test-swift test-swift-dev test-gpu test-chromium
 test-gpu: $(B)/vel-os.img $(B)/ports/mesa/installed tools/gpu-test.c # M40a: OpenGL on the host's GPU and on llvmpipe
 	$(CC) $(PORT_CFLAGS) -c tools/gpu-test.c -o $(B)/gpu-test.o
 	$(LD) $(PORT_LDFLAGS) $(SYSROOT)/lib/crt1.o $(B)/gpu-test.o -lc $(BUILTINS) -o $(B)/gpu-test
@@ -628,7 +630,10 @@ test-rust: $(B)/vel-os.img $(B)/ports/rust/installed # M35b: rustc and cargo at 
 test-swift: $(B)/vel-os.img $(B)/ports/swift/installed $(B)/ports/swift-calculator/pkg/.PKGINFO # M49a: a Swift package built here, run on VEL OS
 	sh tools/swift-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift/build $(B)/ports/swift-calculator/pkg
 test-swift-dev: $(B)/vel-os.img $(B)/ports/swift-dev/pkg/.PKGINFO $(VPKG_KEY) # M49b: the Swift compiler on VEL OS itself
-	sh tools/swift-dev-test.sh $(B)/vel-os.img $(OVMF) $(B)/ports/swift-dev/pkg $(VPKG_KEY)
+	sh tools/swift-dev-test.sh $(B)/vel-os.img $(OVMF) $(VPKG_KEY) $(B)/ports/swift-dev/pkg
+
+test-chromium: $(B)/vel-os.img $(B)/ports/chromium/pkg/.PKGINFO $(VPKG_KEY) # M38b: Chromium installed, run with its sandbox, removed
+	sh tools/chromium-test.sh $(B)/vel-os.img $(OVMF) $(VPKG_KEY) $(B)/ports/chromium/pkg
 
 test-rdp: $(B)/vel-os.img
 	sh tools/rdp-test.sh $(B)/vel-os.img $(OVMF)

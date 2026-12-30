@@ -3,6 +3,7 @@
 #include "core/spinlock.h"
 #include "core/syscall.h"
 #include "fs/file.h"
+#include "lib/string.h"
 
 static spinlock_t lock = SPINLOCK_INIT; // guards everything below
 static struct sys_input_event queue[256];
@@ -108,26 +109,42 @@ bool input_pending(void)
     return __atomic_load_n(&count, __ATOMIC_RELAXED) > 0;
 }
 
+// (in and out by a few events: the user's buffer may fault, so it isn't touched under the lock)
 int64_t input_read(void *buf, uint64_t len)
 {
-    struct sys_input_event *out = buf;
-    uint64_t flags = spin_lock_irqsave(&lock);
-    uint64_t n = len / sizeof(*out) < count ? len / sizeof(*out) : count;
-    for (uint64_t i = 0; i < n; i++)
-        out[i] = queue[(head + i) % (sizeof(queue) / sizeof(queue[0]))];
-    head = (head + n) % (sizeof(queue) / sizeof(queue[0]));
-    count -= n;
-    spin_unlock_irqrestore(&lock, flags);
-    return n * sizeof(*out);
+    struct sys_input_event *out = buf, some[16];
+    uint64_t want = len / sizeof(*out), done = 0, n;
+    do
+    {
+        uint64_t flags = spin_lock_irqsave(&lock);
+        n = want - done < count ? want - done : count;
+        if (n > sizeof(some) / sizeof(some[0]))
+            n = sizeof(some) / sizeof(some[0]);
+        for (uint64_t i = 0; i < n; i++)
+            some[i] = queue[(head + i) % (sizeof(queue) / sizeof(queue[0]))];
+        head = (head + n) % (sizeof(queue) / sizeof(queue[0]));
+        count -= n;
+        spin_unlock_irqrestore(&lock, flags);
+        memcpy(out + done, some, n * sizeof(*out));
+        done += n;
+    } while (n > 0);
+    return done * sizeof(*out);
 }
 
 // whole events written to /dev/input join the queue as if a device sent them (their time is replaced)
 int64_t input_inject(const void *buf, uint64_t len)
 {
     const struct sys_input_event *in = buf;
-    uint64_t flags = spin_lock_irqsave(&lock);
-    for (uint64_t i = 0; i < len / sizeof(*in); i++)
-        push(in[i].type, in[i].code, in[i].value);
-    spin_unlock_irqrestore(&lock, flags);
-    return len / sizeof(*in) * sizeof(*in);
+    struct sys_input_event some[16];
+    const uint64_t all = len / sizeof(*in);
+    for (uint64_t done = 0, n; done < all; done += n)
+    {
+        n = all - done < sizeof(some) / sizeof(some[0]) ? all - done : sizeof(some) / sizeof(some[0]);
+        memcpy(some, in + done, n * sizeof(*in));
+        uint64_t flags = spin_lock_irqsave(&lock);
+        for (uint64_t i = 0; i < n; i++)
+            push(some[i].type, some[i].code, some[i].value);
+        spin_unlock_irqrestore(&lock, flags);
+    }
+    return all * sizeof(*in);
 }

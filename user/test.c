@@ -1523,6 +1523,107 @@ static bool dnd_wait(const struct wm_window *w, int type, int ms, struct wm_even
     return false;
 }
 
+// test --wm-desktop, run by wm: a window that is the desktop (WM_REQ_DESKTOP) stays under the other one, gets the clicks and
+// drops beside it, has the keys after a click until Alt+Tab, and Alt+F4 does not close it
+static int wm_desktop_client(void)
+{
+    struct wm_window one = wm_first(), desk;
+    size_t size1, size2;
+    uint32_t screen[4] = { 0 }, *p1 = wm_window_pixels(&one, &size1);
+    lock_input = open("/dev/input", O_WRONLY);
+    int info = open("/dev/fbinfo", O_RDONLY);
+    if (info >= 0)
+        read(info, screen, sizeof(screen));
+    if (p1 == NULL || lock_input < 0 || screen[0] < 600 || wm_open_window(&desk) < 0)
+        return printf("wm-desktop: no windows or input\n"), 1;
+    int w = (int)screen[0], h = (int)screen[1];
+    uint32_t *p2 = wm_window_pixels(&desk, &size2);
+    for (int i = 0; i < 32 * 24; i++)
+        p1[i] = WM_TEST_COLOUR + 14;
+    for (int i = 0; i < w * h; i++)
+        p2[i] = WM_TEST_COLOUR + 20;
+    wm_window_present_rows(&one, 32, 24, 0, 0); // centred
+    wm_window_send(&desk, WM_REQ_DESKTOP, 0, NULL);
+    wm_window_present_rows(&desk, w, h, 0, 0);
+    usleep(300000);
+    long all = count_on_screen(WM_TEST_COLOUR + 20);
+    struct wm_event e;
+    dnd_abs(20, h - 20);
+    usleep(100000);
+    dnd_button(1);
+    bool focus = dnd_wait(&desk, WM_FOCUS, 1000, &e) && e.a == 1;
+    bool pointer = dnd_wait(&desk, WM_POINTER, 1000, &e) && e.a == 20 && e.b == h - 20;
+    dnd_button(0);
+    long over = count_on_screen(WM_TEST_COLOUR + 14); // still over it
+    lock_tap(46);
+    bool key = dnd_wait(&desk, WM_KEY, 1000, &e) && e.a == 46;
+    lock_key(56, 1), lock_tap(62), lock_key(56, 0); // Alt+F4
+    bool closed = dnd_wait(&desk, WM_CLOSE, 300, &e);
+    lock_key(56, 1), lock_tap(15), lock_key(56, 0); // Alt+Tab
+    bool back = dnd_wait(&desk, WM_FOCUS, 1000, &e) && e.a == 0;
+    dnd_abs(w / 2, h / 2 + 15);
+    usleep(100000);
+    dnd_button(1);
+    wm_window_send(&one, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(30, h - 40);
+    usleep(100000);
+    dnd_button(0);
+    bool dropped = dnd_wait(&desk, WM_DROP, 1000, &e) && e.a == 30 && e.b == h - 40;
+    bool ok = all > (long)w * h * 9 / 10 && over >= ALL_BUT_CORNERS(2) && focus && pointer && key && !closed && back && dropped;
+    printf(ok ? "wm-desktop: ok\n" : "wm-desktop: %ld of it shows, %ld of the window; focus %d pointer %d key %d closed %d back %d dropped %d\n",
+           all, over, focus, pointer, key, closed, back, dropped);
+    return !ok;
+}
+
+// test --wm-desk, run by wm beside --wm-desk-seen: libvui's desktop, which crashes the first time and has a line the second
+#define DESK_CRASHED "/tmp/desk-crashed"
+static int wm_desk_program(void)
+{
+    vui_window *win = vui_window_new("desktop", 0, 0);
+    if (win == NULL)
+        return 1;
+    bool again = access(DESK_CRASHED, F_OK) == 0;
+    vui_window_desktop(win);
+    if (again)
+        vui_line(vui_root(win), VUI_COLOUR(accent));
+    vui_update(win);
+    if (!again)
+    {
+        close(creat(DESK_CRASHED, 0600));
+        abort();
+    }
+    return vui_run(win);
+}
+
+// wm starts it again, and it draws the picture of the settings. When this window goes, wm ends: the desktop alone does not keep it
+static int wm_desk_seen(void)
+{
+    size_t size;
+    uint32_t *px = wm_pixels(&size);
+    if (px == NULL)
+        return 1;
+    wm_present(32, 24);
+    long line = 0, wall = 0;
+    for (int i = 0; i < 50 && line < 500; i++)
+    {
+        usleep(300000);
+        line = count_on_screen(0x8FA9C4);
+    }
+    wall = count_on_screen(0x654321);
+    wm_resolution("1024x768"); // a smaller screen: it is as big as that, its line 8 px from each side
+    long line2 = 0, wall2 = 0;
+    for (int i = 0; i < 20 && line2 != 1024 - 16; i++)
+    {
+        usleep(300000);
+        line2 = count_on_screen(0x8FA9C4);
+    }
+    wall2 = count_on_screen(0x654321);
+    bool ok = line >= 500 && wall > 100000 && line2 == 1024 - 16 && wall2 > 1024 * 768 * 9 / 10;
+    printf(ok ? "wm-desk: ok\n" : "wm-desk: line %ld wallpaper %ld, at 1024x768 %ld and %ld\n", line, wall, line2, wall2);
+    return !ok;
+}
+
 static int wm_dnd_client(void)
 {
     struct wm_window one = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, two, pop;
@@ -2561,6 +2662,18 @@ static void test_graphics(void)
     unsetenv("HOME");
     check(exited_with(status, 0) && strcmp(out, "wm-conf: ok\n") == 0, "wm: the desktop shows the picture named in the settings");
     printf("%s", out);
+    unlink(DESK_CRASHED);
+    setenv("HOME", "/tmp/confhome", 1);
+    char *deskwm[] = { "/bin/wm", "/bin/test", "--wm-desk-seen", "+", "/bin/test", "--wm-desk", NULL };
+    status = run_capture(deskwm, out, sizeof(out));
+    unsetenv("HOME");
+    unlink(DESK_CRASHED);
+    check(exited_with(status, 0) && strstr(out, "wm-desk: ok\n") != NULL, "wm: a desktop program draws the wallpaper, is started again after a crash, follows the screen's size, and does not keep wm going");
+    printf("%s", out);
+    char *desktop[] = { "/bin/wm", "/bin/test", "--wm-desktop", NULL };
+    status = run_capture(desktop, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-desktop: ok\n") == 0, "wm: the desktop's window is under the others, gets the clicks and drops beside them, and the keys until Alt+Tab; Alt+F4 leaves it");
+    printf("%s", out);
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
@@ -2682,7 +2795,7 @@ static void test_graphics(void)
         setenv("HOME", "/tmp/dockhome", 1);
         char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
         status = run_capture(docktest, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, apps dropped on it are pinned, a mark shows where; a long path stays whole");
+        check(exited_with(status, 0) && strstr(out, "panel-selftest: ok\n") != NULL, "dock: tiles dragged along it change places, off it they are unpinned, but not on the desktop, apps dropped on it are pinned, a mark shows where; a long path stays whole");
         printf("%s", out);
         old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
         free(old_home);
@@ -2691,6 +2804,16 @@ static void test_graphics(void)
         status = run_capture(files, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
         printf("%s", out);
+        old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+        sh("rm -rf /tmp/deskhome; mkdir -p /tmp/deskhome");
+        setenv("HOME", "/tmp/deskhome", 1);
+        char *deskicons[] = { "/bin/wm", "/bin/files", "--desktop", "--selftest", "+", "/bin/files", "--desktop-wait", NULL };
+        status = run_capture(deskicons, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit; apps dropped there become links to them");
+        printf("%s", out);
+        old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
+        free(old_home);
+        sh("rm -rf /tmp/deskhome");
         char *term[] = { "/bin/wm", "/bin/term", "--selftest", NULL };
         status = run_capture(term, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "term-selftest: ok\n") != NULL, "term: two tabs, find in each, a profile's colours, Japanese kept for drawing");
@@ -4770,6 +4893,65 @@ static void test_python(void)
     cli_check("/usr/bin/python3 -c \"import socket, select, struct, zlib, hashlib, subprocess, threading; t = threading.Thread(target=print, args=(zlib.crc32(b'a'),)); t.start(); t.join()\"", "3904355907", "python: socket, zlib, hashlib, subprocess and a thread");
 }
 
+// M35b: PHP's extensions that lean on a library or on the system, its programs, and php -S
+static void test_php(void)
+{
+    sh("rm -rf /tmp/php; mkdir -p /tmp/php/www");
+    write_file("/tmp/php/all.php",
+               "<?php\n"
+               "error_reporting(E_ALL);\n"
+               "set_error_handler(function ($n, $text, $file, $line) { if (!(error_reporting() & $n)) return false; throw new ErrorException($text, 0, $n, $file, $line); });\n"
+               "function same($got, $want, $what) { if ($got !== $want) { echo \"$what: \", var_export($got, true), \"\\n\"; exit(1); } }\n"
+               "same(json_encode(['a' => preg_match_all('/\\pL/u', 'při')]), '{\"a\":3}', 'json, pcre');\n"
+               "same(mb_strtoupper('při'), 'PŘI', 'mbstring');\n"
+               "same(iconv('UTF-8', 'ISO-8859-2', 'při'), \"p\\xf8i\", 'iconv');\n"
+               "same(gzdecode(gzencode('hello')), 'hello', 'zlib');\n"
+               "$db = new PDO('sqlite:/tmp/php/t.db'); $db->exec('create table t(x); insert into t values (6)');\n"
+               "same($db->query('select x * 7 from t')->fetchColumn(), 42, 'pdo_sqlite');\n"
+               "$d = new DOMDocument(); $d->loadXML('<a><b n=\"1\">při</b><b n=\"2\"/></a>');\n"
+               "same((new DOMXPath($d))->evaluate('string(//b[@n=1])'), 'při', 'dom, xpath');\n"
+               "same((string)simplexml_import_dom($d)->b[1]['n'], '2', 'simplexml');\n"
+               "$h = Dom\\HTMLDocument::createFromString('<!DOCTYPE html><p class=x>hi'); same($h->querySelector('p.x')->textContent, 'hi', 'html');\n"
+               "$w = new XMLWriter(); $w->openMemory(); $w->writeElement('q', '<'); $xml = $w->outputMemory(); same($xml, '<q>&lt;</q>', 'xmlwriter');\n"
+               "$r = XMLReader::XML($xml); $r->read(); same($r->readString(), '<', 'xmlreader');\n"
+               "$x = xml_parser_create(); xml_set_character_data_handler($x, function ($p, $s) use (&$text) { $text .= $s; });\n"
+               "xml_parse($x, \"<?xml version='1.0' encoding='ISO-8859-2'?><a>p\\xf8i</a>\", true); same($text, 'při', 'xml');\n"
+               "$g = imagecreatetruecolor(64, 48); imagefill($g, 0, 0, 0x3060c0);\n"
+               "imagettftext($g, 20, 0, 4, 40, 0xffffff, '/usr/share/fonts/noto/NotoSans-Regular.ttf', 'Ag');\n"
+               "same(count(array_unique(array_map(fn($i) => imagecolorat($g, $i % 64, intdiv($i, 64)), range(0, 64 * 48 - 1)))) > 8, true, 'text in a picture');\n"
+               "same(imagesx(imagescale($g, 32, 24)), 32, 'imagescale');\n"
+               "foreach (['png', 'jpeg', 'webp', 'gif'] as $t) {\n"
+               "    ob_start(); ('image' . $t)($g); $i = imagecreatefromstring(ob_get_clean());\n"
+               "    $c = imagecolorsforindex($i, imagecolorat($i, 1, 1)); same([imagesx($i), abs($c['blue'] - 0xc0) < 12, abs($c['red'] - 0x30) < 12], [64, true, true], $t);\n"
+               "}\n"
+               "same(function_exists('exif_read_data'), true, 'exif');\n"
+               "mysqli_report(MYSQLI_REPORT_OFF); $my = mysqli_init(); same([@$my->real_connect('127.0.0.1', 'me', '', '', 9), $my->connect_errno], [false, 2002], 'mysqli');\n" // no server in VEL OS to ask
+               "same(array_diff(['mysql', 'pgsql', 'sqlite'], PDO::getAvailableDrivers()), [], 'pdo drivers');\n"
+               "$key = random_bytes(32); $iv = random_bytes(12);\n"
+               "$box = openssl_encrypt('secret', 'aes-256-gcm', $key, 0, $iv, $tag);\n"
+               "same(openssl_decrypt($box, 'aes-256-gcm', $key, 0, $iv, $tag), 'secret', 'openssl');\n"
+               "same(password_verify('pw', password_hash('pw', PASSWORD_BCRYPT, ['cost' => 4])), true, 'password_hash');\n"
+               "same(password_verify('pw', crypt('pw', '$6$salt$')), true, 'crypt');\n"
+               "$f = new Fiber(function ($x) { return Fiber::suspend($x + 1) * 2; });\n"
+               "same($f->start(1), 2, 'fiber'); $f->resume(21); same($f->getReturn(), 42, 'fiber');\n"
+               "function deep($n) { return $n ? deep($n - 1) + 1 : 0; } same(deep(50000), 50000, 'recursion');\n"
+               "same(shell_exec('echo out | cat'), \"out\\n\", 'shell_exec');\n"
+               "$p = proc_open(['cat'], [['pipe', 'r'], ['pipe', 'w']], $io);\n"
+               "fwrite($io[0], 'through cat'); fclose($io[0]); same(stream_get_contents($io[1]), 'through cat', 'proc_open'); same(proc_close($p), 0, 'proc_close');\n"
+               "$pid = pcntl_fork(); if ($pid === 0) exit(7); pcntl_waitpid($pid, $s); same(pcntl_wexitstatus($s), 7, 'pcntl');\n"
+               "same((new DateTime('2026-07-01 12:00', new DateTimeZone('Europe/Prague')))->getTimestamp(), 1782900000, 'date');\n"
+               "$a = new Phar('/tmp/php/a.phar'); $a['i.php'] = '<?php return 5;'; unset($a); same(include 'phar:///tmp/php/a.phar/i.php', 5, 'phar');\n"
+               "echo \"all of it\\n\";\n");
+    check(works("out=$(php -d phar.readonly=0 /tmp/php/all.php); [ \"$out\" = 'all of it' ] || { echo \"$out\"; exit 1; }"),
+          "php: its extensions (XML and pictures among them), fibers, programs it starts, and a phar archive");
+    write_file("/tmp/php/www/index.php", "<?php header('X-By: php'); echo strrev($_POST['q'] ?? 'none');\n");
+    check(works("cd /tmp/php; php -S 127.0.0.1:8090 -t www > server.log 2>&1 & server=$!\n"
+                "i=0; until [ \"$(curl -s -d q=olleh http://127.0.0.1:8090/)\" = hello ]; do i=$((i + 1)); [ $i -lt 50 ] || { cat /tmp/php/server.log; kill $server; exit 1; }; sleep 0.1; done\n"
+                "[ \"$(php -r 'echo file_get_contents(\"http://127.0.0.1:8090/\"); $c = curl_init(\"http://127.0.0.1:8090/\"); curl_exec($c);')\" = enonenon ]; ok=$?\n"
+                "kill $server; exit $ok"), "php -S serves a page, and php fetches it with its streams and with curl");
+    sh("rm -rf /tmp/php");
+}
+
 static void test_cli_ports(void)
 {
     write_file("/tmp/z.txt", "hello\n");
@@ -5368,12 +5550,25 @@ static void test_web_server(void)
     write_file("/tmp/web/nginx.conf", "pid /tmp/web/nginx.pid;\nerror_log /tmp/web/error.log;\nworker_processes 2;\nevents { worker_connections 64; }\n"
                "http {\n access_log /tmp/web/access.log;\n client_body_temp_path /tmp/web/body;\n proxy_temp_path /tmp/web/proxy;\n gzip on;\n"
                " server {\n  listen 127.0.0.1:8443 ssl;\n  ssl_certificate /tmp/web/cert.pem;\n  ssl_certificate_key /tmp/web/key.pem;\n"
-               "  location / { root /tmp/web/html; }\n }\n}\n");
+               "  root /tmp/web/html;\n  location / { rewrite ^/hello/(\\w+)$ /hello.php?name=$1 last; }\n"
+               "  location ~ \\.php$ { include /etc/nginx/fastcgi.conf; fastcgi_pass unix:/run/php-fpm.sock; }\n }\n}\n");
     check(works("/usr/sbin/nginx -c /tmp/web/nginx.conf && sleep 1 && kill -0 $(cat /tmp/web/nginx.pid) || { cat /tmp/web/error.log; exit 1; }"), "nginx starts, with two workers");
     check(works("cd /tmp/web && python3 -c \"\nimport ssl, urllib.request\nc = ssl.create_default_context(cafile='cert.pem')\n"
                 "assert urllib.request.urlopen('https://localhost:8443/', context=c).read() == b'a page over https\\n'\n"
                 "try:\n    urllib.request.urlopen('https://localhost:8443/')\n    raise SystemExit('an unknown certificate was taken')\n"
                 "except urllib.error.URLError: pass\n\""), "python fetches a page over https from it, and not without knowing the certificate");
+    check(works("cd /tmp/web && php -r '$get = fn($tls) => @file_get_contents(\"https://localhost:8443/\", false, stream_context_create([\"ssl\" => $tls]));"
+                " exit($get([\"cafile\" => \"cert.pem\"]) === \"a page over https\\n\" && $get([]) === false ? 0 : 1);'"), "php does, too");
+    write_file("/tmp/web/html/hello.php", "<?php session_save_path('/tmp'); session_start(); $n = $_SESSION['n'] = ($_SESSION['n'] ?? 0) + 1;\n"
+               "echo \"$_GET[name] \", strlen($_POST['q'] ?? ''), \" $n \", posix_getuid(), ' ', $_SERVER['HTTPS'];\n");
+    check(works("cd /tmp/web; php-fpm && head -c 200000 /dev/zero | tr '\\0' x > big\n"
+                "get() { curl -s --cacert cert.pem -b jar -c jar \"$@\"; }\n"
+                "a=$(get --data-urlencode q@big https://localhost:8443/hello/velos); b=$(get https://localhost:8443/hello/again)\n"
+                "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do curl -s --cacert cert.pem \"https://localhost:8443/hello/n$i\" > out$i & done; wait %2 %3 %4 %5 %6 %7 %8 %9 %10 %11 %12 %1\n"
+                "[ \"$a|$b\" = 'velos 200000 1 65534 on|again 0 2 65534 on' ] && [ \"$(cat out1 out12)\" = 'n1 0 1 65534 onn12 0 1 65534 on' ]; ok=$?\n"
+                "[ $ok = 0 ] || { echo \"$a|$b\"; cat out1 out12 /var/log/php-fpm.log error.log; }\n"
+                "kill -QUIT $(cat /run/php-fpm.pid); i=0; while [ -e /run/php-fpm.pid ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; rm -f /tmp/sess_*; [ $ok = 0 ] && [ ! -e /run/php-fpm.pid ]"),
+          "php-fpm answers nginx: rewritten addresses, a big form, a session, twelve at once, as nobody");
     check(works("kill -QUIT $(cat /tmp/web/nginx.pid); i=0; while [ -e /tmp/web/nginx.pid ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ ! -e /tmp/web/nginx.pid ]"),
           "nginx ends when told to");
     sh("rm -rf /tmp/web");
@@ -5560,11 +5755,17 @@ static void test_databases(void)
                     "[ \"$(psql -U me -d postgres -Atc \"select count(*), max(s) from t where n % 2 = 0\")\" = '2500|row 998' ]\n"
                     "pg_ctl -w -m immediate stop; pg_ctl -w -l /tmp/pg.log -o '-k /tmp' start\n" // a crash: the journal must bring it back
                     "[ \"$(psql -U me -h 127.0.0.1 -d postgres -Atc 'select sum(n) from t')\" = 12502500 ]\n"
+                    // PHP's two drivers, over the socket and over TLS
+                    "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=localhost -keyout /tmp/pg/server.key -out /tmp/pg/server.crt 2> /dev/null; chmod 600 /tmp/pg/server.key\n"
+                    "psql -U me -d postgres -c 'alter system set ssl = on'; pg_ctl reload; sleep 1\n"
+                    "[ \"$(php -r '$p = new PDO(\"pgsql:host=/tmp;port=5439;dbname=postgres;user=me\"); $q = $p->prepare(\"select s from t where n = ?\"); $q->execute([7]); echo $q->fetchColumn();"
+                    " $c = pg_connect(\"host=127.0.0.1 port=5439 dbname=postgres user=me sslmode=require\");"
+                    " echo pg_fetch_result(pg_query($c, \"select ssl from pg_stat_ssl where pid = pg_backend_pid()\"), 0, 0);')\" = 'row 7t' ]\n"
                     "pg_ctl -w -m fast stop; rm -rf /tmp/pg /tmp/pg.log") ? 0 : 1);
     }
     int status = 0;
     waitpid(pid, &status, 0);
-    check(exited_with(status, 0), "postgresql: a table, an index and a query, also after a crash");
+    check(exited_with(status, 0), "postgresql: a table, an index and a query, also after a crash, and from php over TLS");
     if (!exited_with(status, 0))
         works("grep -v '^mlibc\\|^In func\\|^__ensure' /tmp/pg.log | tail -n 30; exit 1"), sh("kill $(head -n 1 /tmp/pg/postmaster.pid); sleep 2; rm -rf /tmp/pg /tmp/pg.log");
 }
@@ -9196,8 +9397,8 @@ static const char *only; // the groups to run, comma separated and without test_
 
 struct soak_seen { long free_kb, wm_kb, panel_kb, processes; };
 
-// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps. What they
-// are is counted in *all; sig is sent to the apps. The number of apps.
+// every process whose parent is wm (or that wm's end would leave alone) but the shell and this one: the apps (the
+// files started before this one is the desktop). What they are is counted in *all; sig is sent to the apps. The number of apps.
 static int soak_apps(int sig, struct soak_seen *seen)
 {
     int apps = 0, wm = getppid();
@@ -9218,7 +9419,8 @@ static int soak_apps(int sig, struct soak_seen *seen)
             seen->wm_kb = kb;
         else if (strncmp(text, "Name:\tpanel\n", 12) == 0)
             seen->panel_kb = kb;
-        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0 && parent && uid && atoi(uid + 6) == (int)getuid()
+        else if (pid != getpid() && strncmp(text, "Name:\time\n", 10) != 0
+                 && !(strncmp(text, "Name:\tfiles\n", 12) == 0 && pid < getpid()) && parent && uid && atoi(uid + 6) == (int)getuid()
                  && atoi(parent + 7) != getpid())
         {
             apps++;
@@ -9343,6 +9545,9 @@ static int soak_client(int seconds, unsigned seed)
             usleep(20000 + soak_rnd(60000));
         }
         struct soak_seen none = { 0 };
+        lock_key(56, 1); // Alt+Tab: the last click may have given the keys to the desktop, which Alt+F4 leaves
+        lock_tap(15);
+        lock_key(56, 0);
         for (int i = 0; i < 12 && soak_apps(0, &none) > 0; i++) // Alt+F4, also to what asks about unsaved text
         {
             lock_tap(1);
@@ -9405,7 +9610,7 @@ static void test_soak(void)
     if (pid == 0)
     {
         session_become(pw, login);
-        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", "+", "/bin/test", "--soak", seconds, seed, NULL };
         execv(argv[0], argv);
         _exit(127);
     }
@@ -9509,6 +9714,12 @@ int main(int argc, char **argv)
         return wm_conf_client(0x654321);
     if (argc == 2 && strcmp(argv[1], "--wm-idle") == 0)
         return wm_idle_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-desktop") == 0)
+        return wm_desktop_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-desk") == 0)
+        return wm_desk_program();
+    if (argc == 2 && strcmp(argv[1], "--wm-desk-seen") == 0)
+        return wm_desk_seen();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
     if (argc == 2 && strcmp(argv[1], "--qt-panel") == 0)
@@ -9589,6 +9800,7 @@ int main(int argc, char **argv)
     GROUP(test_key_revocation);
     GROUP(test_cli_ports);
     GROUP(test_python);
+    GROUP(test_php);
     GROUP(test_vupdate);
     GROUP(test_posix);
     GROUP(test_posix_gaps);

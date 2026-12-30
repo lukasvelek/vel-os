@@ -21,11 +21,11 @@ bool elf_is_32bit(const void *head); // of a file elf_check accepts
 
 // Checks that the file (size bytes, starting with head) is an x86_64 or i386 executable (ET_EXEC) or
 // position-independent one (ET_DYN: PIE or ld.so) we can load. 0 with *span (ET_DYN: bytes from its
-// address 0 to the end of its last segment; ET_EXEC: 0) and *interp (its PT_INTERP path, a string
-// inside head, or NULL), or -ENOEXEC.
-int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, const char **interp);
+// address 0 to the end of its last segment; ET_EXEC: 0) and where in the file its PT_INTERP path is, with
+// its NUL (patchelf puts it at the end; *interp_len 0: it has none), or -ENOEXEC.
+int elf_check(const void *head, size_t head_len, uint64_t size, uint64_t *span, uint64_t *interp_at, uint64_t *interp_len);
 
-// Whether the program (checked by elf_check, which gave interp) makes Linux's system calls (M50a): its ld.so is glibc's or
+// Whether the program (checked by elf_check; interp: its PT_INTERP path or NULL) makes Linux's system calls (M50a): its ld.so is glibc's or
 // musl's, or, linked statically, it says so (a GNU ABI note or OS ABI).
 // shortcut: a static program that says nothing (Go's) counts as Linux's only under /compat/linux
 bool elf_is_linux(const void *head, size_t head_len, const char *interp);

@@ -153,7 +153,7 @@ static struct local *session_start(const struct passwd *pw)
         snprintf(fd, sizeof(fd), "%d", fcntl(pair[1], F_DUPFD, 40)); // above those wm gives its programs
         session_become(pw, s->login);
         setenv("WM_SEAT", fd, 1);
-        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/ime", "+", "/bin/term", NULL };
+        char *argv[] = { "/bin/wm", "/bin/panel", "+", "/bin/files", "--desktop", "+", "/bin/ime", "+", "/bin/term", NULL };
         execv(argv[0], argv);
         _exit(127);
     }

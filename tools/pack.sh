@@ -8,7 +8,7 @@
 set -eu
 recipe=$1 root=$2 out=$3
 name=$(basename "$(dirname "$recipe")")
-version= depends= desc=
+version= depends= desc= setuid= # setuid: the one file that runs as its owner, root; vpkg has a list of those it allows
 . "$recipe"
 [ -n "$version" ] || { echo "pack: $recipe has no version=" >&2; exit 1; }
 
@@ -43,7 +43,9 @@ grep -E '^(bin|lib|usr/bin|usr/sbin|usr/libexec|Applications|compat)/' "$out/lis
 grep -vE '^(bin|lib|usr/bin|usr/sbin|usr/libexec|Applications|compat)/' "$out/list" > "$out/data" || true
 opts="--format=ustar --hard-dereference --owner=0 --group=0 --numeric-owner --mtime=@0"
 tar -cf "$out/pkg.tar" $opts --mode=0644 -C "$out" .PKGINFO
+[ -z "$setuid" ] || { grep -vxF "$setuid" "$out/exec" > "$out/rest"; mv "$out/rest" "$out/exec"; }
 tar -rf "$out/pkg.tar" $opts --mode=0755 -C "$root" -T "$out/exec"
+[ -z "$setuid" ] || tar -rf "$out/pkg.tar" $opts --mode=04755 -C "$root" "$setuid"
 tar -rf "$out/pkg.tar" $opts --mode=0644 -C "$root" -T "$out/data"
 tar -rf "$out/pkg.tar" $opts --mode=0755 --no-recursion -C "$root" -T "$out/dirs"
 gzip -n -9 < "$out/pkg.tar" > "$out/$name-$version.vpkg"

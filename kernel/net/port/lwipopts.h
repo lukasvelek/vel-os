@@ -48,6 +48,8 @@ void *lwip_port_calloc(size_t count, size_t size);
 #define LWIP_SOCKET_POLL            1
 #define LWIP_PROVIDE_ERRNO          1 // Linux's errno numbers, the same as syscall.h
 #define SO_REUSE                    1
+#define LWIP_SO_RCVBUF              1 // counts what waits to be read, for FIONREAD
+#define LWIP_FIONREAD_LINUXMODE     1 // of datagrams: the next one's size
 #define MEMP_NUM_NETCONN            16384 // also the number of sockets the whole system can have open (M51b)
 
 #define LWIP_TCPIP_CORE_LOCKING_INPUT 1 // a card's receive thread takes the packets through the stack itself

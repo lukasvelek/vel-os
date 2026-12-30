@@ -55,7 +55,7 @@ static const char *fault_name(uint32_t ec, int sig)
 static void user_fault(struct interrupt_frame *f, uint64_t far)
 {
     uint32_t ec = EC(f->esr), status = f->esr & 0x3F;
-    int sig = SIGILL;
+    int sig = SIGILL, code = 1; // ILL_ILLOPC, and for the misaligned BUS_ADRALN
     if (ec == EC_CODE_ABORT || ec == EC_DATA_ABORT)
     {
         if (status == 0x21)
@@ -63,19 +63,19 @@ static void user_fault(struct interrupt_frame *f, uint64_t far)
         else if ((status & 0x3C) == 0x08 && vmm_user_touched(far))
             return;       // only its access flag was clear
         else
-            sig = process_page_fault(far, ec == EC_DATA_ABORT && is_write(f->esr), ec == EC_CODE_ABORT);
+            sig = process_page_fault(far, ec == EC_DATA_ABORT && is_write(f->esr), ec == EC_CODE_ABORT, &code);
         if (sig == 0)
             return;
     }
     else if (ec == EC_PC_ALIGN || ec == EC_SP_ALIGN)
         sig = SIGBUS;
     else if (ec == EC_FP)
-        sig = SIGFPE;
+        sig = SIGFPE, code = 14; // FPE_FLTUNK
     else if (ec == EC_STEP || ec == EC_BRK)
-        sig = SIGTRAP;
+        sig = SIGTRAP, code = ec == EC_STEP ? 2 : 0x80; // TRAP_TRACE, SI_KERNEL
 
     bool abort = ec == EC_CODE_ABORT || ec == EC_DATA_ABORT;
-    if (sig != SIGKILL && signal_fault(f, sig, ec == EC_STEP ? 2 : ec == EC_BRK ? 0x80 : 0, abort ? far : f->pc))
+    if (sig != SIGKILL && signal_fault(f, sig, code, abort ? far : f->pc))
         return; // its handler runs
 
     struct process *p = thread_current_process();

@@ -40,6 +40,7 @@ If OVMF is not at `/usr/share/ovmf/OVMF.fd`, pass its path: `make run OVMF=/path
 | `make run GL=1` | `make run` with 3D for VEL OS's programs, on the host's OpenGL |
 | `make test-swift` | M49a, M49b: builds the swift port (about 10 minutes the first time; downloads the Swift compiler for Ubuntu, 1 GB) and with it the package `tools/swift-test` and the port `swift-calculator`, and runs them on VEL OS |
 | `make test-swift-dev` | M49b: packs the swift-dev port (after the swift port), installs it with vpkg on a copy of the image with a larger root, and makes and builds apps there with `swiftapp`. About 10 minutes without KVM |
+| `make test-chromium` | M38b: packs the chromium port (downloads 226 MB from Debian), installs it with vpkg on a copy of the image with a larger root, draws a page with its sandbox on, opens its window and a file dialog on the desktop, checks that it doesn't start without the sandbox's helper, and removes it. A few minutes without KVM |
 | `make test-late` | Boots `build/vel-os.img` with `testlate`: only the slow groups at the end of `/bin/test`, to debug them in minutes instead of a whole `make test` (tools/test-late.sh). `TESTS="ptrace,files firewall"` picks groups: each word gets its own machine, all at the same time, with its serial output in `build/test-late<N>.log` |
 | `make test-desktop` | A long desktop session in three machines at once, an hour each (`SOAK=600` for ten minutes, `SEEDS=soak` for one machine): apps are opened, used at random (keys, clicks, drags, halves of the screen) and closed, round after round (`/bin/test --soak`). Fails if anything crashes, or if memory or processes grow between the second quarter of the time and the last |
 | `make test-headless` | M51a, M55d: boots without a screen and manages the machine from here with `ssh`, `scp` and `sftp`; kills a service; logs in on the serial line; then checks that the watchdog resets a dead kernel (tools/headless-test.sh). Needs OpenSSH's clients |
@@ -547,6 +548,21 @@ swiftapp install                         # and copies it to ~/Applications, for 
 A Ctrl click on an error's place in the terminal opens the Editor there. `Info` is the bundle's (above), `share/` goes into it, and
 `Package.swift` takes
 dependencies as anywhere: from `https://` (GitHub), a git repository on this machine (`file://`) or a path. A Linux tree of one's own in `/compat/linux` is in the way if it has the same files.
+
+### Chromium
+
+For the sites that NetSurf can't show: Debian's Chromium, with its own sandbox (DESIGN.md, "How Linux sandboxes work"). A package that no image has;
+it needs 650 MB free while it installs, so a larger disk than `make run`'s, and an x86_64 processor.
+
+```sh
+make repo CHROMIUM=1                     # on the build host, an Ubuntu or a Debian
+rm build/vel-os.img && make run ROOT_MB=4096   # an image that is there already keeps its size. This one's files are lost
+```
+
+Then, on VEL OS, `sudo vpkg install chromium`, and it is among the applications; `chromium ADDRESS` in the terminal works too.
+
+A browser has to be kept new. For the next version put a later day into `snapshot=` in `ports/chromium/recipe`; the build says which `version=` goes
+with it. Then `make repo CHROMIUM=1` again, and `sudo vpkg update` on VEL OS.
 
 ## 7. Workflow
 
