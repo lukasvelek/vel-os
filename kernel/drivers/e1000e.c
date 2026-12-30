@@ -10,7 +10,8 @@
 #include "mm/pmm.h"
 #include "net/net.h"
 
-// Intel 82574 (e1000e, QEMU's default network card on q35) and 82540EM (e1000, QEMU -device e1000).
+// Intel 82574 (e1000e, QEMU's default network card on q35), 82540EM (e1000, QEMU -device e1000)
+// and 82545EM (VMware's e1000).
 // Both use the same legacy descriptors: NDESC to receive into and NDESC to send from, each with a
 // 2 KiB buffer. The interrupt (MSI-X or MSI on the 82574, the legacy INTx line on the 82540, which
 // has no MSI) only wakes the receivers; sends are reaped when their slot comes round again.
@@ -245,5 +246,6 @@ static int e1000e_probe(struct pci_device *pd)
 static const struct pci_id e1000e_ids[] = { { 0x8086, 0x10d3, PCI_ANY, PCI_ANY }, { 0 } };
 const struct pci_driver e1000e_driver = { "e1000e", e1000e_ids, e1000e_probe };
 
-static const struct pci_id e1000_ids[] = { { 0x8086, 0x100e, PCI_ANY, PCI_ANY }, { 0 } };
+// 100e: 82540EM (QEMU, VirtualBox); 100f: 82545EM (VMware)
+static const struct pci_id e1000_ids[] = { { 0x8086, 0x100e, PCI_ANY, PCI_ANY }, { 0x8086, 0x100f, PCI_ANY, PCI_ANY }, { 0 } };
 const struct pci_driver e1000_driver = { "e1000", e1000_ids, e1000e_probe };

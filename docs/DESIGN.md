@@ -551,7 +551,7 @@ M16 was done before M15: nothing in it needs a filesystem. M15 added unmounting 
   is the default route; the boot log prints each address as it arrives.
 - **Drivers.** virtio-net (modern only; 16 receive and 16 send buffers of 2 KiB; the handshake and
   queue setup are now shared with virtio-blk in `drivers/virtio.c`), the Intel 82574 (e1000e,
-  legacy descriptors, 32 each way) and the original e1000 (82540EM), added after M24 to the same
+  legacy descriptors, 32 each way) and the original e1000 (82540EM, and VMware's 82545EM), added after M24 to the same
   driver (`e1000e.c`; it differs in the EEPROM register layout, has no IVAR and no MSI).
 - **Legacy INTx**, for the e1000. `pci_enable_irq` falls back to the device's interrupt pin when it
   has neither MSI-X nor MSI, and records it; once uACPI has loaded the namespace (and `_PIC(1)` has
