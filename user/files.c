@@ -126,6 +126,8 @@ static void read_folder(bool same) // same: this folder again, what was selected
         vui_label_set_text(path_label, cwd);
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
+    if (labs((long)(time(NULL) - cwd_changed.tv_sec)) <= 1) // times are in seconds: what changes after this may get the same one
+        cwd_changed.tv_nsec = -1; // no folder's: look_again reads it once more
     if (in_apps())
     {
         load_apps();
@@ -1612,6 +1614,10 @@ static int test_desktop(const char *home) // files --desktop --selftest, run by 
     close(creat("b.txt", 0644)), close(creat("c.txt", 0644)), mkdir("a folder", 0755);
     again();
     FCHECK(nents == 3 && cell_is("a folder", 0) && cell_is("b.txt", 1) && cell_is("c.txt", 2));
+    close(creat("late.txt", 0644)), look_again(files_win, NULL); // in the second in which the folder was read
+    FCHECK(nents == 4 && cell_is("late.txt", 3));
+    unlink("late.txt"), look_again(files_win, NULL);
+    FCHECK(nents == 3);
     snprintf(path, sizeof(path), "%s/b.txt", cwd);
     drop_on(10, path); // moved; the others stay, and so does what comes: the first free cell
     FCHECK(cell_is("a folder", 0) && cell_is("b.txt", 10) && cell_is("c.txt", 2));
