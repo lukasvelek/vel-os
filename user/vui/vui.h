@@ -139,6 +139,7 @@ void vui_label_look(vui_widget *label, int style, int colour); // VUI_STRONG and
 vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx);
 void vui_button_set_default(vui_widget *button); // the dialog's default: ACCENT_ON
 void vui_button_set_text(vui_widget *button, const char *text);
+void vui_button_icon(vui_widget *button, const char *icon); // one of icons.h's in the place of its text, which becomes its tooltip
 
 // One of n items: a button with the chosen one's text that opens a menu of them; on_change runs when another is picked.
 // The items are copied, each as _() gives it
@@ -283,6 +284,10 @@ vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void 
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
 void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 150 wide, rows of 26
 void vui_list_icon(vui_widget *list, int index, const char *icon); // icons.h; the name is kept, not copied
+// Columns under a row of headings that stays when the list scrolls: a row's cells have a tab between them. width 0: the
+// room the others leave (one column); numbers: at the column's end. columns must stay valid (a static array)
+struct vui_column { const char *title; int width; bool numbers; };
+void vui_list_columns(vui_widget *list, const struct vui_column *columns, int count);
 void vui_list_clear(vui_widget *list);
 int vui_list_count(vui_widget *list);
 const char *vui_list_item(vui_widget *list, int index);

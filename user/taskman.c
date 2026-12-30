@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
 
@@ -57,6 +58,13 @@ static void cluster_tick(void) // each second: takes what vcluster said so far. 
 static void refresh(vui_window *win, void *ctx)
 {
     (void)win, (void)ctx;
+    static struct { int pid; long cpu; } before[256]; // each process's processor time at the last refresh, in ms
+    static int nbefore;
+    static long long then;
+    long cpus[256];
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    long long now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000, all = (now - then) * sysconf(_SC_NPROCESSORS_ONLN);
     int keep = vui_list_selected(list) >= 0 ? pids[vui_list_selected(list)] : -1, n = 0, sel = -1;
     vui_list_clear(list);
     DIR *proc = opendir("/proc");
@@ -64,7 +72,9 @@ static void refresh(vui_window *win, void *ctx)
     {
         if (!isdigit((unsigned char)d->d_name[0]))
             continue;
-        char path[300], line[128], name[64] = "?", state = '?', row[128];
+        char path[300], line[128], name[64] = "?", state = '?', row[256], share[16] = "";
+        long rss = 0;
+        cpus[n] = 0;
         snprintf(path, sizeof(path), "/proc/%s/status", d->d_name);
         FILE *f = fopen(path, "r");
         if (f == NULL)
@@ -73,10 +83,16 @@ static void refresh(vui_window *win, void *ctx)
         {
             sscanf(line, "Name:\t%63[^\n]", name);
             sscanf(line, "State:\t%c", &state);
+            sscanf(line, "VmRSS:\t%ld", &rss);
+            sscanf(line, "CpuTime:\t%ld", &cpus[n]);
         }
         fclose(f);
         pids[n] = atoi(d->d_name);
-        snprintf(row, sizeof(row), "%5d  %c  %s", pids[n], state, name);
+        for (int i = 0; i < nbefore && all > 0; i++) // of all the processors; none yet for a new process
+            if (before[i].pid == pids[n])
+                snprintf(share, sizeof(share), "%lld %%", (cpus[n] - before[i].cpu) * 100 / all);
+        snprintf(row, sizeof(row), "%s\t%d\t%s\t%ld.%ld MiB\t%s", name, pids[n], state == 'T' ? _("Stopped") : state == 'Z' ? _("Zombie") : _("Running"),
+                 rss / 1024, rss % 1024 * 10 / 1024, share);
         vui_list_add(list, row);
         if (pids[n] == keep)
             sel = n;
@@ -84,6 +100,9 @@ static void refresh(vui_window *win, void *ctx)
     }
     if (proc)
         closedir(proc);
+    for (int i = 0; i < n; i++)
+        before[i].pid = pids[i], before[i].cpu = cpus[i];
+    nbefore = n, then = now;
     if (sel >= 0)
         vui_list_select(list, sel);
 
@@ -117,11 +136,14 @@ static void on_end(vui_widget *w, void *ctx)
 
 int main(void)
 {
-    vui_window *win = vui_window_new(_("Tasks"), 360, 0);
+    vui_window *win = vui_window_new(_("Tasks"), 460, 0);
     if (win == NULL)
         return 1;
     vui_widget *root = vui_root(win);
+    static const struct vui_column columns[] = { { N_("Name"), 0, false }, { N_("PID"), 60, true }, { N_("State"), 90, false },
+                                                { N_("Memory"), 90, true }, { N_("CPU"), 50, true } };
     list = vui_list(root, 14, NULL, NULL);
+    vui_list_columns(list, columns, 5);
     memory = vui_label(root, "");
     vui_widget *bar = vui_hbox(root);
     vui_button(bar, _("End task"), on_end, NULL);

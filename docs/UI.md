@@ -243,7 +243,7 @@ Every window has a 30px title bar with three round controls on the left and a ce
 - **Apps:** a link to a program in `/usr/share/apps` or to an installed `.app` bundle is that app: it has the app's icon, and opening it starts the app (a bundle through `velrun`). An app dropped on the desktop from the dock, the search's results or Applications in Files, or an installed bundle dragged from its folder, becomes such a link under the app's name; the app itself stays where it is. An app that has a link there already gets no second one, the icon moves to the drop. Moving a link to the trash leaves the app installed.
 - **The cells** are kept in `~/.config/desktop-icons`, a line each: column, row, name. On a screen too small for a cell, its icon is shown in a free one, and goes back on a larger screen. When there are more icons than cells, the last cell says "3 more…"; a double click there opens `~/Desktop` in Files.
 - **Names** are white in a dark outline, so any wallpaper can be under them. A selected icon has a `HOVER` rectangle behind it.
-- **Keys and menus** are those of Files: a double click or Enter opens (a folder in a window of its own), Ctrl or Shift and click select more, F2 renames, Delete moves to the trash, the arrows go to the nearest icon that way. A right click on an icon has Open, Cut, Copy, Rename and Move to the trash; beside them New folder, Paste and Show the trash.
+- **Keys and menus** are those of Files: a double click or Enter opens (a folder in a window of its own), Ctrl or Shift and click select more, F2 renames, Delete moves to the trash, the arrows go to the nearest icon that way. A right click on an icon has Open, Cut, Copy, Rename and Move to the trash; beside them New folder, New file (an empty one, "New file.txt" unless it is given another name), Paste and Show the trash. While the desktop or a Files window has the keys, the panel has a File menu with these too.
 
 ## Top panel and vel menu
 
@@ -293,7 +293,7 @@ Log out, Restart and Shut down ask for confirmation in a small centred dialog. A
 
 ## Dock
 
-The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running.
+The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running: one for each open window, three at most.
 
 ### Dock layout
 
@@ -302,7 +302,7 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 | Bar | `CHROME`, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
 | Tile | 38 × 38, `TILE`, radius 10, 9px apart |
 | Icon | 20px, centred on the tile. `ICON` by default, or the app's own muted tint (folders `SAND`, editor `ACCENT`) |
-| Running dot | 4px circle, `DOT`, centred 6px below the tile |
+| Running dot | 4px circle, `DOT`, centred 6px below the tile; two or three are 3px apart |
 | Order | Pinned apps in the order the user set, then running apps that aren't pinned. Settings is last |
 
 ### Dock behavior
@@ -367,7 +367,7 @@ Apps need nine widgets for everything in these mockups. Build them in libvui (M2
 | --- | --- | --- |
 | Toggle | 30 × 16, knob 12px, 2px inset | Off: track `CONTROL_OFF`, knob `ICON` on the left. On: track `ACCENT_ON`, knob `TEXT_STRONG` on the right. Click anywhere on the row to flip it |
 | Slider | Track 4px high, radius 2. Thumb 14px circle | Track `CONTROL_OFF`, filled part `ACCENT`, thumb `TEXT_STRONG`. Can have a small and a large "A" at each end for size settings |
-| Button | Height 26, 12px side padding, radius 6 | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
+| Button | Height 26, 12px side padding, radius 6. One with an icon (15px, `TEXT`) has 8px, and its text as the tooltip | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
 | Text field | Height 26, 8px side padding, radius 6 | `CHROME` background, `TEXT`. Placeholder `TEXT_MUTED`. Focused: 1px `ACCENT` outline. Search fields start with a 12px search icon |
 | Sidebar list | Item height 26, 8px side padding, 8px between icon and label | Background `TITLE_UNFOCUSED`, width 150. Selected item: `HOVER` rounded rectangle (radius 5) |
 | Settings row | Height 36, label left, control right | 1px `ROW_LINE` under each row except the last |

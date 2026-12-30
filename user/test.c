@@ -2267,6 +2267,26 @@ static int vui_client(void)
     vui_send(win, WM_POINTER, list->x + 10, list->y + 6, 1);
     vui_send(win, WM_POINTER, list->x + 10, list->y + 6, 0);
     VCHECK(context_count == 1);
+    // columns: the headings are no row, and a row's cells are read with a space between them
+    vui_window *cw = vui_window_new("columns", 300, 0);
+    if (cw)
+    {
+        static const struct vui_column columns[] = { { "Name", 0, false }, { "Size", 60, true } };
+        char said[160];
+        vui_widget *table = vui_list(vui_root(cw), 3, NULL, NULL);
+        int plain = table->h;
+        vui_list_columns(table, columns, 2);
+        vui_list_add(table, "one\t1"), vui_list_add(table, "two\t2");
+        VCHECK(vui_update(cw) == 0 && table->h > plain);
+        vui_send(cw, WM_POINTER, table->x + 10, table->y + 6, 1);
+        vui_send(cw, WM_POINTER, table->x + 10, table->y + 6, 0);
+        VCHECK(vui_list_selected(table) == -1);
+        vui_send(cw, WM_POINTER, table->x + 10, table->y + table->h - 1 - 18 - 6, 1); // the second of three rows
+        vui_send(cw, WM_POINTER, table->x + 10, table->y + table->h - 1 - 18 - 6, 0);
+        vui_describe(table, said, sizeof(said));
+        VCHECK(vui_list_selected(table) == 1 && strncmp(said, "two 2", 5) == 0);
+        vui_window_close(cw);
+    }
     // M32b: tabs, a scroll area and a tooltip, in a window of their own
     vui_window *tw = vui_window_new("tabs", 0, 0);
     VCHECK(tw != NULL);
@@ -2297,6 +2317,10 @@ static int vui_client(void)
         VCHECK(vui_run(tw) == 0 && strcmp(vui_tooltip_shown(tw) ? vui_tooltip_shown(tw) : "", "a tooltip") == 0);
         vui_send(tw, WM_POINTER, 1, 1, 0); // the pointer moves off the button: it goes
         VCHECK(vui_tooltip_shown(tw) == NULL);
+        char said[160]; // an icon in the place of the text, which stays its name and becomes its tooltip
+        vui_button_icon(tipped, "up");
+        vui_describe(tipped, said, sizeof(said));
+        VCHECK(vui_update(tw) == 0 && tipped->pw == 31 && strcmp(tipped->tip, "Tip") == 0 && strncmp(said, "Tip", 3) == 0);
         vui_window_close(tw);
     }
     // M32c: the scale: at 2 a 10x10 canvas shows as 20x20 pixels on the screen, and the pointer is halved

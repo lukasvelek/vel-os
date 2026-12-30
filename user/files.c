@@ -435,6 +435,16 @@ static char old_name[NAME_MAX + 1]; // "": a new folder
 static vui_widget *name_box;
 static void desk_renamed(const char *from, const char *to);
 
+static bool naming_file; // a new file's name is asked for, not a new folder's
+
+static int make_named(const char *name)
+{
+    if (!naming_file)
+        return mkdir(name, 0777);
+    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    return fd < 0 ? -1 : close(fd);
+}
+
 static void name_given(vui_widget *w, void *ctx)
 {
     (void)w;
@@ -448,7 +458,7 @@ static void name_given(vui_widget *w, void *ctx)
         vui_message_box(_("Files"), _("That can't be a name."));
     else if (lstat(name, &st) == 0)
         vui_message_box(_("Files"), _("There is something with that name already."));
-    else if (old_name[0] ? rename(old_name, name) < 0 : mkdir(name, 0777) < 0)
+    else if (old_name[0] ? rename(old_name, name) < 0 : make_named(name) < 0)
         vui_message_box(_("Files"), strerror(errno));
     else if (desk && old_name[0])
         desk_renamed(old_name, name);
@@ -482,11 +492,12 @@ static void ask_name(const char *title, const char *old, const char *suggested)
     press(win, 30, 'a', true); // all of it is selected: typing replaces it
 }
 
-static void new_folder(void)
+static void new_entry(bool file)
 {
     char path[PATH_MAX];
-    if (free_name(path, sizeof(path), ".", _("New folder"), true))
-        ask_name(_("New folder"), "", path + 2);
+    naming_file = file;
+    if (free_name(path, sizeof(path), ".", file ? _("New file.txt") : _("New folder"), !file))
+        ask_name(file ? _("New file") : _("New folder"), "", path + 2);
 }
 
 static void delete_selected(void *ctx)
@@ -1013,7 +1024,7 @@ static void drag_selected(void) // the paths are the payload (the editor opens a
 
 static void on_actions(vui_widget *w, void *ctx);
 static void on_action(int item, void *ctx);
-enum { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_RENAME, ACT_NEW, ACT_TRASH, ACT_EMPTY, ACT_SHOW_TRASH, ACT_RESTORE, ACT_BACKUPS, ACT_PUT_BACK, ACT_HIDDEN };
+enum { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_RENAME, ACT_NEW, ACT_NEW_FILE, ACT_TRASH, ACT_EMPTY, ACT_SHOW_TRASH, ACT_RESTORE, ACT_BACKUPS, ACT_PUT_BACK, ACT_HIDDEN };
 
 static int view_key(const struct vui_event *e)
 {
@@ -1133,6 +1144,7 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
     (void)ctx;
     as_grid = !as_grid;
     vui_button_set_text(w, as_grid ? _("List") : _("Grid"));
+    vui_button_icon(w, as_grid ? "list" : "grid");
     show_cur();
     view_layout(view);
     vui_focus(view);
@@ -1419,7 +1431,7 @@ static void on_action(int item, void *ctx)
         if (i >= 0)
             ask_name(_("Rename"), ents[i].name, ents[i].name);
         break;
-    case ACT_NEW: new_folder(); break;
+    case ACT_NEW: case ACT_NEW_FILE: new_entry(item == ACT_NEW_FILE); break;
     case ACT_TRASH: to_trash(); break;
     case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), empty_trash, NULL); break;
     case ACT_SHOW_TRASH:
@@ -1447,19 +1459,29 @@ static void on_actions(vui_widget *w, void *ctx)
     static const char *const icon[] = { N_("Open") "\tEnter", ("-" N_("Cut") "\tCtrl X"), N_("Copy") "\tCtrl C",
                                         ("-" N_("Rename…") "\tF2"), ("-" N_("Move to the trash") "\tDelete") };
     static const int icon_acts[] = { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_RENAME, ACT_TRASH };
-    static const char *const ground[] = { N_("New folder…") "\tCtrl Shift N", N_("Paste") "\tCtrl V", ("-" N_("Show the trash")) };
-    static const int ground_acts[] = { ACT_NEW, ACT_PASTE, ACT_SHOW_TRASH };
+    static const char *const ground[] = { N_("New folder…") "\tCtrl Shift N", N_("New file…"), N_("Paste") "\tCtrl V", ("-" N_("Show the trash")) };
+    static const int ground_acts[] = { ACT_NEW, ACT_NEW_FILE, ACT_PASTE, ACT_SHOW_TRASH };
     if (desk) // on an icon, or beside them
     {
         bool any = selected() > 0;
-        vui_menu(_("Actions"), any ? icon : ground, any ? 5 : 3, desk_action, (void *)(any ? icon_acts : ground_acts));
+        vui_menu(_("Actions"), any ? icon : ground, any ? 5 : 4, desk_action, (void *)(any ? icon_acts : ground_acts));
         return;
     }
     static const char *const items[] = { N_("Open") "\tEnter", ("-" N_("Cut") "\tCtrl X"), N_("Copy") "\tCtrl C", N_("Paste") "\tCtrl V",
-                                         ("-" N_("Rename…") "\tF2"), N_("New folder…") "\tCtrl Shift N",
+                                         ("-" N_("Rename…") "\tF2"), N_("New folder…") "\tCtrl Shift N", N_("New file…"),
                                          ("-" N_("Move to the trash") "\tDelete"), N_("Empty the trash"), N_("Show the trash"), N_("Restore from the trash"),
                                          ("-" N_("Show the backups")), N_("Restore from the backup"), ("-" N_("Show or hide hidden files") "\tCtrl H") };
     vui_menu(_("Actions"), items, sizeof(items) / sizeof(items[0]), on_action, NULL);
+}
+
+static void panel_menu(void) // the File menu in the panel; without a panel there are the Actions button and the right click
+{
+    static const char *const items[] = { N_("New folder…") "\tCtrl Shift N", N_("New file…"), ("-" N_("Open") "\tEnter"), N_("Rename…") "\tF2",
+                                         ("-" N_("Move to the trash") "\tDelete"), N_("Show the trash") };
+    static const int acts[] = { ACT_NEW, ACT_NEW_FILE, ACT_OPEN, ACT_RENAME, ACT_TRASH, ACT_SHOW_TRASH };
+    vui_widget *bar = vui_menubar(vui_root(files_win));
+    bar->flags |= VUI_HIDDEN;
+    vui_menubar_add(bar, N_("File"), items, 6, desk_action, (void *)acts);
 }
 
 // ---- files --selftest DIR: what make test checks ----
@@ -1724,6 +1746,14 @@ static int test_desktop(const char *home) // files --desktop --selftest, run by 
     for (int i = 0; i < nents; i++)
         shown += ents[i].cell >= 0 && ents[i].cell < all - 1;
     FCHECK(nents == all + 2 && more == 3 && shown == all - 1);
+    // a new file is empty, and the next one gets another name
+    struct stat st;
+    on_action(ACT_NEW_FILE, NULL);
+    name_given(name_box, name_box->win);
+    FCHECK(stat(_("New file.txt"), &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 0);
+    on_action(ACT_NEW_FILE, NULL);
+    FCHECK(strcmp(vui_textbox_text(name_box), _("New file.txt")) != 0);
+    vui_quit(name_box->win);
     vui_update(files_win);
     return bad;
 }
@@ -1745,6 +1775,7 @@ int main(int argc, char **argv)
         view->flags |= VUI_FOCUSABLE | VUI_EXPAND;
         vui_name(view, _("Desktop"));
         vui_on_drop(files_win, on_drop, NULL);
+        panel_menu();
         spots_load();
         show();
         vui_focus(view);
@@ -1775,9 +1806,9 @@ int main(int argc, char **argv)
         chdir("/");
     vui_widget *root = vui_root(win);
     vui_widget *bar = vui_hbox(root);
-    vui_button(bar, _("Up"), on_up, NULL);
-    vui_button(bar, _("Actions"), on_actions, NULL);
-    vui_button(bar, _("Grid"), on_view, NULL);
+    vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
+    vui_button_icon(vui_button(bar, _("Actions"), on_actions, NULL), "more");
+    vui_button_icon(vui_button(bar, _("Grid"), on_view, NULL), "grid");
     path_label = vui_label(bar, "");
     vui_widget *body = vui_hbox(root);
     vui_box_set(body, 0, 6);
@@ -1803,6 +1834,7 @@ int main(int argc, char **argv)
     vui_name(view, _("Files"));
     status = vui_label(root, "");
     files_win = win;
+    panel_menu();
     vui_on_drop(win, on_drop, NULL);
     show();
     vui_focus(view);

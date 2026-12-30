@@ -1752,3 +1752,27 @@ msgid_plural "%d more…"
 msgstr[0] "Ještě %d…"
 msgstr[1] "Ještě %d…"
 msgstr[2] "Ještě %d…"
+
+msgid "PID"
+msgstr "PID"
+
+msgid "State"
+msgstr "Stav"
+
+msgid "CPU"
+msgstr "Procesor"
+
+msgid "Stopped"
+msgstr "Zastaven"
+
+msgid "Zombie"
+msgstr "Zombie"
+
+msgid "New file"
+msgstr "Nový soubor"
+
+msgid "New file…"
+msgstr "Nový soubor…"
+
+msgid "New file.txt"
+msgstr "Nový soubor.txt"

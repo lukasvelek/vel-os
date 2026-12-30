@@ -52,6 +52,13 @@ on("kill -SEGV " + " ".join(old)) # as a crash, with no window open
 v.run(8)
 first = panels(on("ps"))
 ok(len(first) == 1 and first != old, "a panel that crashed comes back, and the session goes on: %r, %r" % (old, first))
+v.click(112, 12), v.run(2) # the desktop's File menu, with no window open and after the panel's restart
+v.png(out + "/desktop-file.png")
+for sym in 0xff54, 0xff54, 0xff0d: v.key(sym, 1), v.key(sym, 0), v.run(1) # down, down, Enter: New file
+v.png(out + "/new-file.png")
+v.type("\n"), v.run(3)
+ok(on("cd ~/Desktop; ls") == "New file.txt\n", "the desktop's File menu in the panel makes a file")
+on("rm ~/Desktop/*.txt"); v.run(3)
 v.click(v.w // 2 - 141, v.h - 38) # the first of the dock's seven tiles
 v.run(6)
 ok(" term" in on("ps"), "the dock opens a terminal")
