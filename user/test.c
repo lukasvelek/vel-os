@@ -2219,6 +2219,15 @@ static int vui_client(void)
         vui_textbox_set_text(name, "in");
         vui_key(dlg, VUI_KEY_ENTER);
         VCHECK(dialog_path[0] == 0 && vui_modal_window() == dlg && vui_textbox_text(name)[0] == 0);
+        vui_widget *bar = vui_root(dlg)->first; // a click on a name suggested for the path, which the dialog does not block
+        vui_send(dlg, WM_KEY, 29, 1, 0), vui_key(dlg, 38), vui_send(dlg, WM_KEY, 29, 0, 0);
+        struct wm_event letter = { .type = WM_KEY, .b = 1, .c = 1, .text = "o" };
+        vui_handle_event(dlg, &letter);
+        vui_window *popup = vui_pathbar_popup(bar);
+        VCHECK(popup && vui_update(popup) == 0 && strcmp(vui_pathbar_suggested(bar, 0), "old") == 0 && vui_modal_window() == dlg);
+        if (popup)
+            vui_send(popup, WM_POINTER, 40, 15, 1), vui_send(popup, WM_POINTER, 40, 15, 0);
+        VCHECK(vui_pathbar_popup(bar) == NULL && strcmp(vui_textbox_text(name), "old") == 0);
         vui_type_path(dlg, "nothing/here");
         VCHECK(vui_modal_window() != NULL && vui_modal_window() != dlg); // no such folder
         vui_window_close(vui_modal_window());
@@ -2880,7 +2889,7 @@ static void test_graphics(void)
         sh("rm -rf /tmp/dockhome");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, favorite folders added, removed, renamed and deleted, a net over rows and tiles, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, names suggested for a typed path, favorite folders added, removed, renamed and deleted, a net over rows and tiles, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
         printf("%s", out);
         old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
         sh("rm -rf /tmp/deskhome; mkdir -p /tmp/deskhome");

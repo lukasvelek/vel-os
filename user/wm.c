@@ -1518,7 +1518,7 @@ static void present(int idx, const struct wm_request *r)
             c->x = c->w < screen.width ? (int)(screen.width - c->w) / 2 : 0;
         if (over_y)
             c->y = clamp(bottom_edge() - (int)c->h, top_edge() + BAR, (int)screen.height);
-        if (first && !c->panel)
+        if ((first && !c->panel) || (!same && c->popup && c->anchor.set)) // a popup that changes stays at its place, also above it
             place(c);
         if (first && !c->panel && !c->lock && !c->ime)
             start_anim(c, c->popup ? POPPING : OPENING);
