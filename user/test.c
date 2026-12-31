@@ -2982,7 +2982,7 @@ static void test_graphics(void)
         sh("mkdir -p /tmp/thumbs/.config/vsvc /tmp/thumbs-backup/2027-01-15-080000 && echo back > /tmp/thumbs-backup/2027-01-15-080000/lost.txt");
         write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
         char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-        sh("mkdir -p /tmp/dockhome");
+        sh("mkdir -p /tmp/dockhome; rm -f /var/cache/vupdate-check/result"); // the first run's update tests left it: the panel would tell of an update
         setenv("HOME", "/tmp/dockhome", 1);
         char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
         status = run_capture(docktest, out, sizeof(out));
