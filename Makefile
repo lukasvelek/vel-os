@@ -92,7 +92,7 @@ $(VCRYPT_BINS:%=$(B)/root/bin/%): $(B)/user/vcrypt_header.o
 # linked into the programs that open windows with it. Its callers include <velos/vui.h>.
 VUI_OBJ := $(B)/user/vui/vui.o
 VUI_LIB := $(SYSROOT)/lib/libvui.a
-VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc calendar logs diskuse archive ime vauth search velimg velrun appupdate disks installer vms
+VUI_BINS := welcome paint test term greeter panel edit files view taskman settings store lock calc timer calendar logs diskuse archive ime vauth search velimg velrun appupdate disks installer vms
 VUI_STB := $(B)/user/vui/stb.o
 # M39a: libvui's text is FreeType, HarfBuzz and FriBidi (static, from their ports), linked into every libvui program
 TEXT_PORTS := freetype harfbuzz fribidi

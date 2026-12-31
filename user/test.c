@@ -2944,6 +2944,16 @@ static void test_graphics(void)
         status = run_capture(calc, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "calc-selftest: ok\n") != NULL, "calc: precedence, brackets, powers, roots, functions, errors; = again repeats the last operation; the scientific keypad fits");
         printf("%s", out);
+        char *timer[] = { "/bin/wm", "/bin/timer", "--selftest", NULL };
+        sh("mkdir -p /tmp/timerhome");
+        char *was_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+        setenv("HOME", "/tmp/timerhome", 1);
+        status = run_capture(timer, out, sizeof(out));
+        was_home ? setenv("HOME", was_home, 1) : unsetenv("HOME");
+        free(was_home);
+        sh("rm -rf /tmp/timerhome");
+        check(exited_with(status, 0) && strstr(out, "timer-selftest: ok\n") != NULL, "timer: lengths typed and remembered, five at once, pause, ringing; closing it minimizes it while one runs, and a log out asks");
+        printf("%s", out);
         char *cal[] = { "/bin/calendar", "--selftest", NULL };
         status = run_capture(cal, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months");

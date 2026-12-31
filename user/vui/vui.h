@@ -379,6 +379,7 @@ void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM
 // root draws the wallpaper of the settings (what is in it must not paint its own background: no boxes)
 void vui_window_banner(vui_window *win); // before its first update: the panel's notifications (wm.h WM_REQ_POPUP)
 void vui_window_desktop(vui_window *win);
+void vui_window_minimize(vui_window *win); // hides it; its tile in the dock shows it again
 void vui_window_fit(vui_window *win);   // its size follows its content again at the next update
 void vui_window_overlay(vui_window *win); // the same, but in the middle of the screen, a fifth down, and with the keys: the search
 void vui_window_popup(vui_window *win); // before its first update: no bar, at the pointer, closed by a click elsewhere (M37b)

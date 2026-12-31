@@ -54,7 +54,7 @@
 //   (the default) or WM_CURSOR_TEXT.
 // WM_REQ_MAXIMIZE: this window fills the screen below the panel (`width` = 1), or goes back (0). wm
 //   asks for the size with WM_RESIZE; the user can do it with the bar's middle box or a double click.
-// WM_REQ_MINIMIZE: (panel only) hides the window `width` (the id of a WM_WINDOW event); WM_REQ_RAISE shows it.
+// WM_REQ_MINIMIZE: hides the window that asks; from the panel the window `width` (the id of a WM_WINDOW event). WM_REQ_RAISE shows it.
 // WM_REQ_RESOLUTION: (M28e) the screen shows `text` ("1024x768"): not bigger than the boot mode, and
 //   only with virtio-gpu. Windows keep their places where they fit; the panel and maximized windows
 //   get WM_RESIZE. The mode goes back to the boot one when wm exits.

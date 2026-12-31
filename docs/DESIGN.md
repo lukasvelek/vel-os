@@ -1692,6 +1692,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - A live activity (`vel_activity`, `user/activities.h`) is a connection to the same socket that stays open: the app sends what
   to show, with the times to count down to, and the panel draws and counts by itself, so the app needn't wake up each second.
   The end of the connection ends it, also when the app crashes. An app whose notifications are turned off has none.
+- The Timer (`user/timer.c`) uses both: its countdowns are one activity, and one that is over sends an urgent notification,
+  which also shows in silent mode. A close while one runs minimizes the window (`WM_REQ_MINIMIZE`, which a program may ask for
+  its own); at a log out it asks.
 - wm sends its own (a saved screenshot, a cancelled log out) the same way, without waiting; the panel translates them.
 
 ### How M65 works

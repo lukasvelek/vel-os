@@ -3293,6 +3293,11 @@ void vui_window_desktop(vui_window *win)
     wm_window_send(&win->wm, WM_REQ_DESKTOP, 0, NULL);
 }
 
+void vui_window_minimize(vui_window *win)
+{
+    wm_window_send(&win->wm, WM_REQ_MINIMIZE, 0, NULL);
+}
+
 void vui_window_fit(vui_window *win)
 {
     win->sized = false; // measured again: the window takes its content's size

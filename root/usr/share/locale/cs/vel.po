@@ -1932,3 +1932,36 @@ msgstr "Od"
 
 msgid "To"
 msgstr "Do"
+
+msgid "Timer"
+msgstr "Časovač"
+
+msgid "%d min"
+msgstr "%d min"
+
+msgid "Time's up"
+msgstr "Čas vypršel"
+
+msgid "Last used"
+msgstr "Naposledy"
+
+msgid "Pause"
+msgstr "Pozastavit"
+
+msgid "Resume"
+msgstr "Pokračovat"
+
+msgid "Stop"
+msgstr "Zastavit"
+
+msgid "Length"
+msgstr "Délka"
+
+msgid "Five timers at once are the most."
+msgstr "Najednou může běžet nejvýše pět časovačů."
+
+msgid "Type minutes, or 1:30 for a minute and a half."
+msgstr "Napište minuty, nebo třeba 1:30 pro minutu a půl."
+
+msgid "Timers are running. Stop them?"
+msgstr "Běží časovače. Zastavit je?"
