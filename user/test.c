@@ -9930,6 +9930,16 @@ int main(int argc, char **argv)
         return wm_desk_seen();
     if (argc == 5 && strcmp(argv[1], "--notify") == 0) // TITLE TEXT COMMAND: for the panel's selftest and test_app_updates
         return vel_notify(argv[2], argv[3], NOTIFY_NORMAL, argv[4]) < 0;
+    if (argc >= 2 && strcmp(argv[1], "--activity") == 0) // [SECONDS]: for the panel's selftest, one that changes, for two seconds
+    {
+        struct activity_msg m = { .nlines = 1, .line = { { .label = "First", .value = "soon" }, { .label = "Second", .value = "later" } } };
+        int fd = vel_activity(-1, &m);
+        usleep(200000);
+        m.nlines = 2, m.line[0].from = time(NULL), m.line[0].until = time(NULL) + 5399;
+        fd = vel_activity(fd, &m);
+        sleep(argc > 2 ? atoi(argv[2]) : 2);
+        return fd < 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--wm-banner") == 0)
         return wm_banner_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
