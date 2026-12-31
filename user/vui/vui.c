@@ -224,6 +224,7 @@ struct vui_window {
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
     vui_widget *root, *focus, *hover, *grab;
     vui_widget *pathbar;        // its vui_pathbar, which Ctrl+L goes to, or NULL
+    vui_window *over;           // the dialog that was modal when this one opened, or NULL
     bool active, need_layout, sized, opened, quit;
     struct area dirty[WM_AREAS]; // what needs redrawing
     int ndirty;
@@ -3788,8 +3789,11 @@ void vui_window_close(vui_window *win)
             windows[i] = windows[--nwindows];
             break;
         }
+    for (int i = 0; i < nwindows; i++)
+        if (windows[i]->over == win)
+            windows[i]->over = win->over;
     if (modal_win == win)
-        modal_win = NULL;
+        modal_win = win->over; // a file dialog that asked or complained
     if (last_menu == win)
         last_menu = NULL;
     if (win->px != win->shm)
@@ -4123,6 +4127,7 @@ vui_window *vui_message_box(const char *title, const char *text)
     {
         vui_label(vui_root(win), text);
         vui_button_set_default(vui_button(vui_root(win), _("OK"), message_ok, win));
+        win->over = vui_modal_window();
         modal_win = win;
     }
     return win;
@@ -4161,6 +4166,7 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
     vui_widget *row = vui_hbox(vui_root(win));
     vui_button_set_default(vui_button(row, _("Yes"), confirm_yes, c));
     vui_button(row, _("No"), confirm_no, c);
+    win->over = vui_modal_window();
     modal_win = win;
     return win;
 }
@@ -4313,7 +4319,7 @@ bool vui_filter_match(const char *filter, const char *name)
 
 static void dialog_show(struct dialog *d)
 {
-    vui_label_set_text(d->path, d->dir);
+    vui_pathbar_set(d->path, d->dir);
     vui_list_clear(d->list);
     vui_list_add(d->list, "../");
     char *names[512]; // shortcut: the first 512 entries
@@ -4361,6 +4367,19 @@ static void dialog_overwrite(void *ctx)
     free(o);
 }
 
+static bool dialog_go(const char *dir, const char *name, void *ctx) // a path typed or clicked: that folder, and the file goes to the name box
+{
+    struct dialog *d = ctx;
+    if (access(dir, R_OK | X_OK) != 0)
+        return false;
+    snprintf(d->dir, sizeof(d->dir), "%s", dir);
+    dialog_show(d);
+    if (name)
+        vui_textbox_set_text(d->name, name);
+    vui_focus(d->name);
+    return true;
+}
+
 static void dialog_choose(vui_widget *w, void *ctx)
 {
     (void)w;
@@ -4374,6 +4393,14 @@ static void dialog_choose(vui_widget *w, void *ctx)
     else
         snprintf(path, sizeof(path), "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
     struct stat st;
+    char dir[PATH_MAX];
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) // a folder is gone into, not opened or replaced
+    {
+        if (realpath(path, dir) != NULL && dialog_go(dir, "", d))
+            return;
+        vui_message_box(d->win->title, strerror(errno));
+        return;
+    }
     if (d->save && stat(path, &st) == 0) // asks before overwriting
     {
         struct overwrite *o = xcalloc(sizeof(*o));
@@ -4502,7 +4529,8 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     if (!dir || !realpath(dir, d->dir))
         strcpy(d->dir, "/");
     vui_widget *root = vui_root(d->win);
-    d->path = vui_label(root, "");
+    d->path = vui_pathbar(root, save, dialog_go, d);
+    d->path->flags &= ~VUI_EXPAND; // in height it is one line
     d->list = vui_list(root, 10, dialog_select, d);
     vui_list_on_activate(d->list, dialog_activate, d);
     vui_widget *row = vui_hbox(root);
