@@ -115,6 +115,7 @@ void vui_destroy(vui_widget *w);                  // w and everything under it l
 void vui_measure(vui_widget *w);                  // measure op into w->pw, w->ph
 void vui_place(vui_widget *w, int x, int y, int width, int height); // set its box and run its layout
 void vui_invalidate(vui_widget *w);               // redraw it
+void vui_invalidate_rect(vui_widget *w, int x, int y, int width, int height); // only that part of its window
 void vui_changed(vui_widget *w);                  // its content changed: measures again, and lays out if its size did
 void vui_focus(vui_widget *w);                    // gives it the keys (it must be focusable)
 bool vui_has_focus(vui_widget *w);                // it has the keys, and the window is on top
@@ -301,6 +302,7 @@ int vui_list_count(vui_widget *list);
 const char *vui_list_item(vui_widget *list, int index);
 void vui_list_on_activate(vui_widget *list, vui_callback cb, void *ctx); // double click or Enter on the selected row
 int vui_list_selected(vui_widget *list);                // -1: none
+int vui_list_at(vui_widget *list, int y);               // the row at a pointer's y, -1: none
 void vui_list_select(vui_widget *list, int index);      // does not call on_select
 
 // Raw pixels and events, for programs that paint. The canvas keeps its own width x height pixels
@@ -320,6 +322,7 @@ struct vui_theme {
 extern struct vui_theme vui_theme; // change it before building the widgets, or call vui_changed on them
 void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t colour);
 void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t colour); // 1 pixel outline
+void vui_tint(vui_window *win, int x, int y, int width, int height, uint32_t colour, int alpha); // over what is there; alpha to 255
 void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour); // blended corners
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes

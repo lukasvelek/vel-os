@@ -2880,14 +2880,14 @@ static void test_graphics(void)
         sh("rm -rf /tmp/dockhome");
         char *files[] = { "/bin/wm", "/bin/files", "--selftest", "/tmp/thumbs", NULL };
         status = run_capture(files, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
+        check(exited_with(status, 0) && strstr(out, "files-selftest: ok\n") != NULL, "files: a thumbnail from the sandboxed child, none for a bad image, places, favorite folders added, removed, renamed and deleted, a net over rows and tiles, a Japanese name, a file back from the backup; copies, moves and taken names, a selection, a name with spaces opened; the programs in Applications, and a bundle dropped there installed");
         printf("%s", out);
         old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
         sh("rm -rf /tmp/deskhome; mkdir -p /tmp/deskhome");
         setenv("HOME", "/tmp/deskhome", 1);
         char *deskicons[] = { "/bin/wm", "/bin/files", "--desktop", "--selftest", "+", "/bin/files", "--desktop-wait", NULL };
         status = run_capture(deskicons, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit; apps dropped there become links to them");
+        check(exited_with(status, 0) && strstr(out, "desktop-selftest: ok\n") != NULL, "desktop: icons keep their cells when others come, go and are renamed; a net selects them; dragged to another, into a folder, from elsewhere, to the trash; a smaller screen, and more than fit; apps dropped there become links to them");
         printf("%s", out);
         old_home ? setenv("HOME", old_home, 1) : unsetenv("HOME");
         free(old_home);

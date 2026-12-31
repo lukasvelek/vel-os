@@ -304,6 +304,16 @@ void vui_fill(vui_window *win, int x, int y, int width, int height, uint32_t col
             win->px[yy * stride + xx] = colour;
 }
 
+void vui_tint(vui_window *win, int x, int y, int width, int height, uint32_t colour, int alpha)
+{
+    int x0 = P(win, imax(x, win->cx0)), x1 = P(win, imin(x + width, win->cx1));
+    int y0 = P(win, imax(y, win->cy0)), y1 = P(win, imin(y + height, win->cy1));
+    int stride = PW(win);
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = x0; xx < x1; xx++)
+            win->px[yy * stride + xx] = mix(win->px[yy * stride + xx], colour, alpha);
+}
+
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height)
 {
     int x0 = imax(imax(x, win->cx0), 0), x1 = imin(imin(x + width, win->cx1), win->w);
@@ -853,6 +863,12 @@ void vui_invalidate(vui_widget *w)
 {
     if (w->win)
         dirty_rect(w->win, w->x, w->y, w->w, w->h);
+}
+
+void vui_invalidate_rect(vui_widget *w, int x, int y, int width, int height)
+{
+    if (w->win)
+        dirty_rect(w->win, x, y, width, height);
 }
 
 void vui_changed(vui_widget *w)
@@ -2818,6 +2834,13 @@ const char *vui_list_item(vui_widget *list, int index)
 {
     struct list *l = (struct list *)list;
     return index >= 0 && index < l->n ? l->items[index] : NULL;
+}
+
+int vui_list_at(vui_widget *list, int y)
+{
+    const struct list *l = (const struct list *)list;
+    int row = list_row(l, y);
+    return row < l->top + l->rows && row < l->n ? row : -1;
 }
 
 void vui_list_select(vui_widget *list, int index)

@@ -1831,6 +1831,24 @@ msgstr "Aplikace"
 msgid "Applications can be opened from here, or dragged to the dock or the desktop."
 msgstr "Aplikace odsud lze otevřít nebo přetáhnout do doku či na plochu."
 
+msgid "Favorites"
+msgstr "Oblíbené"
+
+msgid "Add to the favorites"
+msgstr "Přidat do oblíbených"
+
+msgid "Remove from the favorites"
+msgstr "Odebrat z oblíbených"
+
+msgid "The usual folders again"
+msgstr "Znovu obvyklé složky"
+
+msgid "Replace the favorites by the usual folders?"
+msgstr "Nahradit oblíbené obvyklými složkami?"
+
+msgid "Only a folder can be a favorite."
+msgstr "Oblíbená může být jen složka."
+
 msgid "%s is not an application."
 msgstr "%s není aplikace."
 
