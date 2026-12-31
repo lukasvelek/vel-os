@@ -1683,7 +1683,10 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   process has to be there when it is looked up.
 - `open` is a command that a click starts. That of an app without the files permission is not used, since it would run
   without the app's limits: the click then shows the app. `velrun` lets such apps see the socket's folder.
-- `user/notices.h` is the panel's side. `notice_goes` alone decides what happens to a notification.
+- `user/notices.h` is the panel's side. `notice_goes` alone decides what happens to a notification (nothing, center only, or
+  a banner too), so a new rule, such as a focus mode that lets some apps through, goes there. What the person decided is in
+  `user/notify_rules.h`, which Settings shares: silent mode and the apps turned off.
+- The last 100 are in `~/.local/state/vel/notifications` (mode 0600), a line each, written half a second after a change.
 - The banners are one window of the panel, which wm knows by `WM_REQ_POPUP` 3: under the panel's right end, over the windows
   and under menus, and a click elsewhere leaves it. Only the panel's program gets one.
 - wm sends its own (a saved screenshot, a cancelled log out) the same way, without waiting; the panel translates them.
@@ -2586,6 +2589,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/epoll.c:19` | more data for a pipe that was never read since the last event is no new event, as it is on Linux |
 | `kernel/fs/fuse.c:14` | so an error of the last flush is lost, and one of open comes from the first read or write |
 | `kernel/fs/fuse.c:419` | no devices, sockets and pipes there |
+| `user/notices.h:297` | two desktops of one person (one over the network) keep a list each, and the file is the last one's to write |
 | `ports/chromium/recipe:5` | x86_64 only; Debian has it for ARM too, to be taken when the Linux layer has been tried with it there |
 | `ports/llvm/recipe:31` | for aarch64 (M44) only the C++ libraries, no compiler there yet; when the system is to build itself on it |
 | `user/dockervm.c:8` | containers' file changes from VEL OS's side cause no inotify events in them, and chown in a shared folder does nothing |

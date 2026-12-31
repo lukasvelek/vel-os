@@ -5445,8 +5445,7 @@ static void scroll_layout(vui_widget *w)
 static void scroll_draw(vui_widget *w)
 {
     struct scroll *s = (struct scroll *)w;
-    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
-    if (s->content->ph > w->h) // the thumb
+    if (s->content->ph > w->h) // the thumb; what is behind it is the box's the area is in
     {
         int thumb = imax(w->h * w->h / s->content->ph, 12);
         int at = (w->h - thumb) * s->offset / (s->content->ph - w->h);

@@ -30,7 +30,7 @@
 #define MAX_WINDOWS 16
 
 static vui_window *win;
-static vui_widget *vel_button, *app_label, *menus_box, *ime_button, *sound_button, *net_button, *clock_button;
+static vui_widget *vel_button, *app_label, *menus_box, *ime_button, *sound_button, *net_button, *clock_button, *bell_button;
 static char clock_shown[8], date_shown[32], net_shown[48];
 
 static struct {
@@ -306,7 +306,7 @@ static void menus_changed(void) // the items come one by one: the buttons are ma
 static void show_items(void)
 {
     bool narrow = vui_root(win)->w && vui_root(win)->w < 1024;
-    struct { vui_widget *w; bool hidden; } items[] = { { menus_box, false }, { ime_button, narrow }, { sound_button, narrow }, { net_button, narrow } };
+    struct { vui_widget *w; bool hidden; } items[] = { { menus_box, false }, { ime_button, narrow }, { sound_button, narrow }, { net_button, narrow }, { bell_button, narrow } };
     vui_menu_button_lead(clock_button, narrow || vel_setting_int("panel-date", 1) == 0 ? "" : date_shown);
     static bool was_narrow;
     if (narrow != was_narrow)
@@ -368,6 +368,8 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
         clock_shown[0] = '\0'; // the time zone, perhaps
         refresh();
         show_items();
+        bell_update();
+        center_changed();
         bool hide = vel_setting_int("dock-autohide", 0) == 1;
         if (dock && hide != autohide)
             vui_window_dock(dock, hide);
@@ -494,6 +496,7 @@ static void tick(vui_window *w, void *ctx)
     if (ticks++ % 5 == 0)
     {
         refresh();
+        bell_update(); // the silent hours
         check_updates();
         check_app_updates();
     }
@@ -1265,6 +1268,54 @@ static bool notices_work(void)
         printf("panel-selftest: a banner stays\n"), ok = false;
     notice_add(&n);
     click_card(card_at(0), 100);
+    // the center: the last ones, kept on the disk
+    int kept = nhist, unread = 0;
+    for (int i = 0; i < nhist; i++)
+        unread += !hist[i].read;
+    history_save(NULL, NULL);
+    nhist = 0;
+    history_load();
+    if (kept != 8 || nhist != kept || unread != 4 || strcmp(hist[0].title, "open") != 0 || strcmp(hist[7].app, "test") != 0 || strcmp(hist[7].open, "touch /tmp/panel-notified") != 0)
+        printf("panel-selftest: the history has %d of %d, %d unread\n", nhist, kept, unread), ok = false;
+    open_center(bell_button, NULL);
+    vui_update(center);
+    vui_widget *first = center ? vui_root(center)->last->first->first : NULL; // the scroll area's content's
+    if (first == NULL || first->ops != &card_ops || strcmp(((struct card *)first)->n.title, "open") != 0)
+        printf("panel-selftest: the center does not show it\n"), ok = false;
+    else
+    {
+        struct wm_event e = { .type = WM_POINTER, .a = first->x + first->w - 15, .b = first->y + 15, .c = 1 };
+        vui_handle_event(center, &e);
+        e.c = 0;
+        vui_handle_event(center, &e);
+        run_for(100);
+        if (nhist != kept - 1 || !center || hist[0].read != true)
+            printf("panel-selftest: closing one in the center left %d\n", nhist), ok = false;
+    }
+    if (center)
+        vui_window_close(center);
+    // silent: only in the center, but the system's own apps may be urgent; turned off: nowhere, but the system's go there
+    struct notice app = { .prog = "some", .title = "x" }, own = { .prog = "calc", .file = "calc", .title = "x", .urgency = NOTIFY_URGENT }, sys = { .title = "x" };
+    silent_set(true);
+    int quiet = notice_goes(&app) * 100 + notice_goes(&own) * 10 + notice_goes(&sys);
+    silent_set(false);
+    app_allowed("notifications", "some", 0), app_allowed("notifications", NOTIFY_SYSTEM, 0);
+    int off = notice_goes(&app) * 100 + notice_goes(&own) * 10 + notice_goes(&sys);
+    app_allowed("notifications", "some", 1), app_allowed("notifications", NOTIFY_SYSTEM, 1);
+    if (quiet != 121 || off != 21 || notice_goes(&app) != NOTICE_BANNER)
+        printf("panel-selftest: silent %d, turned off %d\n", quiet, off), ok = false;
+    // 22:00 to 7:00: by hand counts until the hours turn next
+    setenv("TZ", "UTC0", 1), tzset(); // mlibc's mktime knows only that zone
+    struct silent_hours h = { true, "22:00", "07:00" };
+    struct tm tm = { .tm_year = 126, .tm_mon = 11, .tm_mday = 30, .tm_hour = 23, .tm_isdst = -1 };
+    time_t night = mktime(&tm), hour = 3600;
+    if (!silent_at(night, &h, false, 0) || !silent_at(night + 7 * hour, &h, false, 0) || silent_at(night + 8 * hour, &h, false, 0) || silent_at(night - 2 * hour, &h, true, night - 30 * hour)
+        || silent_at(night + hour, &h, false, night) || !silent_at(night + 24 * hour, &h, false, night) || !silent_at(night + 12 * hour, &h, true, night + 10 * hour))
+        printf("panel-selftest: the silent hours\n"), ok = false;
+    h.on = false;
+    if (silent_at(night, &h, false, 0) || !silent_at(night, &h, true, night - 300 * hour) || silent_minutes("24:00") >= 0 || silent_minutes("7:05") != 425)
+        printf("panel-selftest: silent mode by hand\n"), ok = false;
+    unsetenv("TZ"), tzset();
     struct stat st;
     for (int i = 0; i < 30 && stat(seen, &st) < 0; i++)
         usleep(100000);
@@ -1355,7 +1406,9 @@ int main(int argc, char **argv)
     sound_button = vui_menu_button(bar, VUI_NORMAL, "", "sound", open_sound, NULL);
     net_button = vui_menu_button(bar, VUI_NORMAL, "", "network", open_net, NULL);
     clock_button = vui_menu_button(bar, VUI_STRONG, "00:00", NULL, open_calendar, NULL);
+    bell_button = vui_menu_button(bar, VUI_NORMAL, "", "bell", open_center, NULL);
     vui_gap(bar, 4);
+    history_load();
     refresh();
     vui_on_event(win, on_wm_event, NULL);
     load_pins();

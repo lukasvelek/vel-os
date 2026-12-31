@@ -1,14 +1,19 @@
-// The panel's part of notifications (v1.1.0): listens for them (notify.h), finds out whose each is and shows banners.
+// The panel's part of notifications (v1.1.0): listens for them (notify.h), finds out whose each is, shows banners and keeps
+// the last ones in the notification center, the bell's popup.
 // Included by panel.c only, whose windows[], apps[] and win it uses.
 #include <errno.h>
 #include <stdint.h>
 #include "notify.h"
+#include "notify_rules.h"
 #include "vui/reader.h"
 
 struct notice {
     char app[64], file[256], prog[64]; // whose: the name shown, its file in apps[] ("": none has it) and its program
     char title[96], text[256], open[512];
     int urgency;
+    time_t when;
+    bool read;   // seen in the center, or clicked
+    unsigned id; // of its own, while the panel runs
 };
 
 static void show_app(const char *prog, int app); // raises its window or starts it
@@ -20,6 +25,12 @@ static void notice_from_system(struct notice *n)
 {
     snprintf(n->app, sizeof(n->app), "%s", _("System"));
     n->file[0] = n->prog[0] = '\0';
+}
+
+static const char *notice_id(const struct notice *n) // what the rules know its sender by: short enough for a line of app_allowed's
+{
+    const char *base = strrchr(n->file, '/');
+    return n->prog[0] == '\0' ? NOTIFY_SYSTEM : base ? base + 1 : n->file[0] ? n->file : n->prog;
 }
 
 static bool notice_confined(int pid) // its files are closed (velrun); if it can't be told, they are
@@ -62,10 +73,11 @@ static void notice_from(struct notice *n, int pid)
     }
 }
 
-// ---- banners: the newest three, in one window at the top right (vui_window_banner) ----
+// ---- one of them, in a banner or in the center ----
 
 #define BANNERS 3
 #define BANNER_MS 6000
+#define CENTER_H 440 // of its list at most
 #define CARD_W 320
 #define CARD_LINES 3 // of the text at most
 #define CARD_X 42    // where the words start, after the icon
@@ -78,6 +90,9 @@ struct card {
 };
 static vui_window *banner;
 static int banner_timer;
+static vui_window *center; // the popup, while it is open
+static void notice_read(unsigned id);
+static void notice_drop(unsigned id);
 
 // how many bytes of s go on its next line: whole words if at least one fits
 static int notice_line(const char *s, int width)
@@ -117,11 +132,29 @@ static void notice_text(vui_window *w, int x, int y, const char *s, int width, i
     }
 }
 
+static int card_height(const struct notice *n)
+{
+    return 10 + (2 + notice_lines(n->text, CARD_W - CARD_X - 12, CARD_LINES)) * VUI_FONT_H + 10;
+}
+
 static void card_measure(vui_widget *w, int *pw, int *ph)
 {
-    struct card *c = (struct card *)w;
     *pw = CARD_W;
-    *ph = 10 + (2 + notice_lines(c->n.text, CARD_W - CARD_X - 12, CARD_LINES)) * VUI_FONT_H + 10;
+    *ph = card_height(&((struct card *)w)->n);
+}
+
+static void notice_time(char *out, size_t size, time_t when) // "15:04", before today "30 Dec"
+{
+    time_t now = time(NULL);
+    struct tm tm, today;
+    localtime_r(&when, &tm);
+    localtime_r(&now, &today);
+    char month[8];
+    strftime(month, sizeof(month), "%b", &tm);
+    if (tm.tm_yday == today.tm_yday && tm.tm_year == today.tm_year)
+        strftime(out, size, "%H:%M", &tm);
+    else
+        snprintf(out, size, _("%d %s"), tm.tm_mday, _(month));
 }
 
 static void card_draw(vui_widget *w)
@@ -133,9 +166,15 @@ static void card_draw(vui_widget *w)
     if (!vui_icon(w->win, c->n.file[0] ? c->n.file : c->n.prog[0] ? "app" : "about", w->x + 12, w->y + 12, 20, p->icon))
         vui_icon(w->win, "app", w->x + 12, w->y + 12, 20, p->icon);
     int x = w->x + CARD_X, width = w->w - CARD_X - 12;
-    vui_text_fit(w->win, VUI_SMALL, x, w->y + 10, c->n.app, width - 20, p->text_secondary);
+    char when[24] = "";
+    if (w->win == center)
+        notice_time(when, sizeof(when), c->n.when);
+    int right = c->hover ? 20 : vui_text_width_as(VUI_SMALL, when, 99) + 8;
+    vui_text_fit(w->win, VUI_SMALL, x, w->y + 10, c->n.app, width - right, p->text_secondary);
     if (c->hover)
         vui_icon(w->win, "close", w->x + w->w - 24, w->y + 12, 12, c->on_close ? p->text_strong : p->text_secondary);
+    else
+        vui_text_as(w->win, VUI_SMALL, w->x + w->w - 4 - right, w->y + 10, when, 99, p->text_secondary);
     vui_text_fit(w->win, VUI_STRONG, x, w->y + 10 + VUI_FONT_H, c->n.title, width, p->text_strong);
     notice_text(w->win, x, w->y + 10 + 2 * VUI_FONT_H, c->n.text, width, CARD_LINES, p->text);
 }
@@ -149,6 +188,7 @@ static void notice_open(const struct notice *n)
 }
 
 static void banner_tick(vui_window *w, void *ctx);
+static void center_changed(void);
 
 static int card_event(vui_widget *w, const struct vui_event *e)
 {
@@ -166,10 +206,18 @@ static int card_event(vui_widget *w, const struct vui_event *e)
     {
         if (c->pressed && in)
         {
+            c->on_close && w->win == center ? notice_drop(c->n.id) : notice_read(c->n.id);
             if (!c->on_close)
                 notice_open(&c->n);
-            c->gone = true;
-            vui_timer(win, 1, false, banner_tick, NULL); // not from here: it destroys this card
+            if (w->win != center)
+            {
+                c->gone = true;
+                vui_timer(win, 1, false, banner_tick, NULL); // not from here: it destroys this card
+            }
+            else if (c->on_close)
+                center_changed();
+            else
+                vui_quit(center);
         }
         c->pressed = false;
     }
@@ -178,6 +226,8 @@ static int card_event(vui_widget *w, const struct vui_event *e)
 }
 
 static const struct vui_ops card_ops = { card_measure, NULL, card_draw, card_event, NULL };
+
+// ---- banners: the newest three, in one window at the top right (vui_window_banner) ----
 
 // shows these, the newest first: the window's content is made again
 static void banner_show(const struct card *cards, int n)
@@ -242,19 +292,240 @@ static void banner_tick(vui_window *w, void *ctx)
         banner_show(keep, n);
 }
 
+// ---- the center ----
+// The last HISTORY of them, the newest first, in ~/.local/state/vel/notifications: a line each, its fields between tabs.
+// shortcut: two desktops of one person (one over the network) keep a list each, and the file is the last one's to write
+
+#define HISTORY 100
+static struct notice hist[HISTORY];
+static int nhist;
+static unsigned last_id;
+static int save_timer;
+
+static void history_load(void)
+{
+    char path[256], *line = NULL;
+    size_t cap = 0;
+    FILE *f = state_file(path, sizeof(path), "notifications") ? fopen(path, "r") : NULL;
+    while (f && nhist < HISTORY && getline(&line, &cap, f) > 0)
+    {
+        char *field[9], *rest = line;
+        int n = 0;
+        line[strcspn(line, "\n")] = '\0';
+        while (n < 9 && (field[n] = strsep(&rest, "\t")) != NULL)
+            n++;
+        if (n < 9)
+            continue;
+        struct notice *h = &hist[nhist++];
+        memset(h, 0, sizeof(*h));
+        h->when = (time_t)strtoll(field[0], NULL, 10);
+        h->urgency = atoi(field[1]);
+        h->read = field[2][0] == '1';
+        snprintf(h->app, sizeof(h->app), "%s", field[3]);
+        snprintf(h->file, sizeof(h->file), "%s", field[4]);
+        snprintf(h->prog, sizeof(h->prog), "%s", field[5]);
+        snprintf(h->title, sizeof(h->title), "%s", field[6]);
+        snprintf(h->text, sizeof(h->text), "%s", field[7]);
+        snprintf(h->open, sizeof(h->open), "%s", field[8]);
+        h->id = ++last_id;
+        if (h->prog[0] == '\0') // the language may be another now
+            notice_from_system(h);
+    }
+    free(line);
+    if (f)
+        fclose(f);
+}
+
+static void history_save(vui_window *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    char path[256], tmp[264];
+    save_timer = 0;
+    if (!state_file(path, sizeof(path), "notifications"))
+        return;
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); // nobody else reads them
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (f == NULL)
+        return;
+    for (int i = 0; i < nhist; i++)
+        fprintf(f, "%lld\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", (long long)hist[i].when, hist[i].urgency, hist[i].read, hist[i].app, hist[i].file,
+                hist[i].prog, hist[i].title, hist[i].text, hist[i].open);
+    if (fclose(f) == 0)
+        rename(tmp, path);
+}
+
+static void bell_update(void) // its number is how many are new
+{
+    int unread = 0;
+    for (int i = 0; i < nhist; i++)
+        unread += !hist[i].read;
+    static int shown = -1;
+    bool silent = silent_now();
+    if (shown == unread * 2 + silent)
+        return;
+    shown = unread * 2 + silent;
+    char text[8] = "";
+    if (unread)
+        snprintf(text, sizeof(text), "%d", unread);
+    vui_menu_button_lead(bell_button, text);
+    vui_menu_button_set(bell_button, _("Notifications"), silent ? "bell-off" : "bell");
+}
+
+static void history_changed(void)
+{
+    bell_update();
+    if (save_timer <= 0) // not once for each of many
+        save_timer = vui_timer(win, 500, false, history_save, NULL);
+}
+
+static void notice_read(unsigned id)
+{
+    for (int i = 0; i < nhist; i++)
+        if (hist[i].id == id && !hist[i].read)
+            hist[i].read = true, history_changed();
+}
+
+static void notice_drop(unsigned id)
+{
+    for (int i = 0; i < nhist; i++)
+        if (hist[i].id == id)
+        {
+            memmove(&hist[i], &hist[i + 1], (size_t)(--nhist - i) * sizeof(hist[0]));
+            return history_changed();
+        }
+}
+
+static void on_clear_all(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    nhist = 0;
+    history_changed();
+    center_changed();
+}
+
+static void on_silent(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    silent_set(vui_checkbox_checked(w));
+    wm_reload(); // Settings shows it too
+}
+
+static void center_gone(vui_widget *w) { (void)w; center = NULL; }
+static void nothing_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = *ph = 0; }
+static const struct vui_ops center_ops = { nothing_measure, NULL, NULL, NULL, center_gone }; // the popup's first child: tells when it closes
+
+static void center_fill(vui_window *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    if (center == NULL)
+        return;
+    vui_widget *root = vui_root(center);
+    while (root->first->next)
+        vui_destroy(root->first->next);
+    vui_gap(root, 8);
+    vui_widget *top = vui_hbox(root);
+    vui_box_set(top, 0, 8);
+    vui_box_colour(top, VUI_COLOUR(menu));
+    vui_gap(top, 4);
+    vui_widget *name = vui_label(top, _("Notifications"));
+    vui_label_look(name, VUI_STRONG, VUI_COLOUR(text_strong));
+    vui_expand(name);
+    if (nhist > 0)
+        vui_button(top, _("Clear all"), on_clear_all, NULL);
+    vui_gap(top, 4);
+    vui_gap(root, 4);
+    vui_widget *silent = vui_hbox(root);
+    vui_box_set(silent, 0, 8);
+    vui_box_colour(silent, VUI_COLOUR(menu));
+    vui_gap(silent, 4);
+    vui_expand(vui_label(silent, _("Silent mode")));
+    vui_name(vui_checkbox(silent, "", silent_now(), on_silent, NULL), _("Silent mode"));
+    vui_gap(silent, 4);
+    vui_gap(root, 8);
+    vui_line(root, VUI_COLOUR(separator));
+    if (nhist == 0)
+    {
+        vui_gap(root, 16);
+        vui_widget *none = vui_hbox(root);
+        vui_box_set(none, 0, 0);
+        vui_box_colour(none, VUI_COLOUR(menu));
+        vui_gap(none, 12);
+        vui_label_look(vui_label(none, _("No notifications")), VUI_NORMAL, VUI_COLOUR(text_muted));
+        vui_gap(none, CARD_W - 12 - vui_text_width(_("No notifications")));
+        vui_gap(root, 16);
+    }
+    else
+    {
+        int h = 0;
+        for (int i = 0; i < nhist && h < CENTER_H; i++)
+            h += card_height(&hist[i]) + (i > 0);
+        vui_widget *list = vui_scroll(root, h < CENTER_H ? h : CENTER_H);
+        vui_box_set(list, 0, 0);
+        vui_box_colour(list, VUI_COLOUR(menu));
+        for (int i = 0; i < nhist; i++)
+        {
+            if (i > 0)
+                vui_line(list, VUI_COLOUR(separator));
+            struct card *c = calloc(1, sizeof(*c));
+            c->n = hist[i];
+            vui_widget_init(&c->w, list, &card_ops);
+        }
+    }
+    vui_window_fit(center);
+}
+
+static void center_changed(void) // while it is open; later: this may be called from one of its widgets
+{
+    if (center)
+        vui_timer(win, 1, false, center_fill, NULL);
+}
+
+static vui_window *open_center(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    center = vui_popup_under(w);
+    if (center == NULL)
+        return NULL;
+    vui_box_set(vui_root(center), 0, 0);
+    vui_widget_init(calloc(1, sizeof(vui_widget)), vui_root(center), &center_ops);
+    center_fill(NULL, NULL);
+    for (int i = 0; i < nhist; i++)
+        hist[i].read = true;
+    history_changed();
+    return center;
+}
+
 // ---- what happens to one ----
 
 // the only place that decides it: rules (an app turned off, silent mode) go in here
 enum { NOTICE_NOTHING, NOTICE_CENTER, NOTICE_BANNER };
 static int notice_goes(const struct notice *n)
 {
-    (void)n;
+    bool system = n->prog[0] == '\0'; // crashes, updates, new background items: always in the center
+    if (!app_allowed("notifications", notice_id(n), -1))
+        return system ? NOTICE_CENTER : NOTICE_NOTHING;
+    if (silent_now() && !(n->urgency == NOTIFY_URGENT && !system && n->file[0] && n->file[0] != '/')) // an app of the system itself, as the timer, breaks through
+        return NOTICE_CENTER;
     return NOTICE_BANNER;
 }
 
-static void notice_add(const struct notice *n)
+static void notice_add(struct notice *n)
 {
-    if (notice_goes(n) != NOTICE_BANNER)
+    notifier_seen(notice_id(n), n->app);
+    int goes = notice_goes(n);
+    if (goes == NOTICE_NOTHING)
+        return;
+    n->id = ++last_id;
+    n->when = time(NULL);
+    n->read = false;
+    if (nhist == HISTORY)
+        nhist--;
+    memmove(&hist[1], &hist[0], (size_t)nhist++ * sizeof(hist[0]));
+    hist[0] = *n;
+    history_changed();
+    center_changed();
+    if (goes != NOTICE_BANNER || center) // it shows there already
         return;
     static struct card cards[BANNERS + 1];
     int have = banner_cards(cards + 1);
@@ -342,7 +613,7 @@ static void on_notice(vui_window *w, int fd, void *ctx)
         return;
     snprintf(n.title, sizeof(n.title), "%s", n.prog[0] ? m.title : _(m.title)); // wm's come in English
     strcpy(n.text, m.text);
-    if (!confined)
+    if (!confined && strpbrk(m.open, "\t\n") == NULL) // the history's separators
         strcpy(n.open, m.open);
     n.urgency = m.urgency == NOTIFY_URGENT ? NOTIFY_URGENT : NOTIFY_NORMAL;
     notice_add(&n);

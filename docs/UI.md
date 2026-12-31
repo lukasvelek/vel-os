@@ -352,6 +352,12 @@ Banners come up under the panel's right end, 10px from the screen's edge and 8px
 
 - A banner goes away after 6 seconds, not while the pointer is over it. An urgent one stays until it is clicked or closed.
 - A click opens what the notification is about, or the app that sent it.
+- The bell at the panel's right end has the number of new ones before it, and a line through it while silent mode is on. It
+  opens the center: a popup with "Clear all", the silent mode switch and the last 100, the newest first. Each shows when it
+  came, or the × while the pointer is over it.
+- Silent mode, by hand or every day between two times: no banners, the center still gets everything. A finished timer, or
+  another urgent one of the system's apps, shows all the same. By hand counts until the daily hours next begin or end.
+- Settings, Notifications has a switch for each app that has sent one. The system's own always reach the center.
 - Banners never take the keyboard, and they are not shown on the lock screen. The screen reader reads them.
 
 ## Menus
