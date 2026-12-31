@@ -706,6 +706,12 @@ msgstr "Archivy"
 msgid "Calculator"
 msgstr "Kalkulačka"
 
+msgid "Scientific"
+msgstr "Vědecká"
+
+msgid "Angles in degrees or radians"
+msgstr "Úhly ve stupních nebo v radiánech"
+
 msgid "Disk usage"
 msgstr "Využití disku"
 
@@ -1185,9 +1191,6 @@ msgstr "Vymazat disk…"
 
 msgid "Erasing…"
 msgstr "Maže se…"
-
-msgid "Error"
-msgstr "Chyba"
 
 msgid "Every partition on %s and everything on them will be lost."
 msgstr "Přijdete o všechny oddíly na %s i o vše, co na nich je."
