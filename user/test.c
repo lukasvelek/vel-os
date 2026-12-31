@@ -1257,6 +1257,8 @@ static int qt_panel_client(void)
         }
         else if (step == 1 && read_file(path, clip, sizeof(clip)) > 0 && strcmp(clip, "from qt") == 0)
         {
+            for (int t = 0; t < 50 && count_on_screen(0x1C1F24) <= 100 * 40; t++) // qttest looks for its window when it pastes, and wm may still be bringing it in
+                usleep(100000);
             write_file(path, "from vel");
             struct wm_request r = { .type = WM_REQ_MENU_PICK, .width = (uint32_t)window, .height = (uint32_t)paste };
             write(WM_FD_REQUESTS, &r, sizeof(r));
