@@ -46,6 +46,7 @@ static void dock_tick(void);
 static int bundles_changed; // M54a: events from the Applications folders
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
 #include "notices.h"
+#include "events.h"
 #include "activities.h"
 
 // every 5 s (M32c) and on WM_RELOAD: the sound and network icons
@@ -502,6 +503,7 @@ static void tick(vui_window *w, void *ctx)
         check_app_updates();
     }
     dock_tick();
+    calendar_tick();
     time_t now = time(NULL);
     struct tm tm;
 
@@ -525,6 +527,8 @@ static void tick(vui_window *w, void *ctx)
 // N_("Web browser") (ports/netsurf) N_("Jun") N_("Jul") N_("Aug") N_("Sep") N_("Oct") N_("Nov") N_("Dec")
 
 // ---- the calendar under the clock (M37b) ----
+static uint32_t calendar_dots; // the days that have events
+
 static void calendar_measure(vui_widget *w, int *pw, int *ph)
 {
     (void)w;
@@ -532,13 +536,23 @@ static void calendar_measure(vui_widget *w, int *pw, int *ph)
     *ph = 8 * 20;
 }
 
+static void calendar_dot(const struct occurrence *o, void *ctx)
+{
+    long first = *(long *)ctx, last = floor_div(o->end > o->start ? o->end - 1 : o->start, DAY_MIN);
+    for (long d = floor_div(o->start, DAY_MIN); d <= last; d++)
+        if (d >= first && d < first + 31)
+            calendar_dots |= 1u << (d - first);
+}
+
 static void calendar_draw(vui_widget *w)
 {
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    static const int days_in[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    int year = tm.tm_year + 1900, days = days_in[tm.tm_mon] + (tm.tm_mon == 1 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    int year = tm.tm_year + 1900, days = month_length(year, tm.tm_mon + 1);
+    long first = day_number(year, tm.tm_mon + 1, 1);
+    calendar_dots = 0;
+    events_between(first * DAY_MIN, (first + days) * DAY_MIN, calendar_dot, &first);
     char text[32];
     static const char *const months[] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May "), N_("June"), N_("July"),
                                          N_("August"), N_("September"), N_("October"), N_("November"), N_("December") }; // "May ": the short one is "May"
@@ -550,7 +564,7 @@ static void calendar_draw(vui_widget *w)
         const char *name = _(names[(d + 7 - vui_week_sunday()) % 7]);
         vui_text(w->win, w->x + d * 28 + (28 - vui_text_width(name)) / 2, w->y + 22, name, vui_theme.disabled);
     }
-    int col = (tm.tm_wday + 6 + vui_week_sunday() + 35 - (tm.tm_mday - 1)) % 7; // the 1st's (mlibc's mktime gives no weekday)
+    int col = (day_weekday(first) + vui_week_sunday()) % 7;
     for (int day = 1, row = 0; day <= days; day++)
     {
         int x = w->x + col * 28, y = w->y + 42 + row * 20;
@@ -558,6 +572,8 @@ static void calendar_draw(vui_widget *w)
         if (day == tm.tm_mday)
             vui_fill_round(w->win, x + 2, y, 24, 18, THEME_RADIUS_ITEM, vui_theme.accent_on);
         vui_text(w->win, x + (28 - vui_text_width(text)) / 2, y + 1, text, day == tm.tm_mday ? vui_theme.strong : vui_theme.fg);
+        if (calendar_dots >> (day - 1) & 1)
+            vui_fill_round(w->win, x + 12, y + 14, 4, 4, 2, day == tm.tm_mday ? vui_theme.strong : vui_theme.accent);
         if (++col == 7)
             col = 0, row++;
     }
@@ -1346,7 +1362,6 @@ static bool notices_work(void)
     if (quiet != 121 || off != 21 || notice_goes(&app) != NOTICE_BANNER)
         printf("panel-selftest: silent %d, turned off %d\n", quiet, off), ok = false;
     // 22:00 to 7:00: by hand counts until the hours turn next
-    setenv("TZ", "UTC0", 1), tzset(); // mlibc's mktime knows only that zone
     struct silent_hours h = { true, "22:00", "07:00" };
     struct tm tm = { .tm_year = 126, .tm_mon = 11, .tm_mday = 30, .tm_hour = 23, .tm_isdst = -1 };
     time_t night = mktime(&tm), hour = 3600;
@@ -1356,7 +1371,6 @@ static bool notices_work(void)
     h.on = false;
     if (silent_at(night, &h, false, 0) || !silent_at(night, &h, true, night - 300 * hour) || silent_minutes("24:00") >= 0 || silent_minutes("7:05") != 425)
         printf("panel-selftest: silent mode by hand\n"), ok = false;
-    unsetenv("TZ"), tzset();
     struct stat st;
     for (int i = 0; i < 30 && stat(seen, &st) < 0; i++)
         usleep(100000);

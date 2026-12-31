@@ -1,31 +1,31 @@
 // Calendar (M37f): the panel's month calendar at full size. Previous and Next (or Page Up and Page Down, and the
 // arrow keys a day or a week at a time) move through the months; Today goes back. The week starts as the region has it.
-// calendar --selftest checks the month arithmetic (make test).
+// Beside it are the selected day's events (events.h), to add, change and delete; a day that has some has dots.
+// calendar --selftest checks the month arithmetic, the rules of events that repeat, and the window (make test).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <velos/vui.h>
+#include <velos/theme.h>
+#include "events.h"
 
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 #define CELL_W 56
 #define CELL_H 40
 
 static int year, month, day;       // the day selected (month 0 to 11)
 static int today_y, today_m, today_d;
-static vui_widget *grid, *title;
+static vui_widget *grid, *title, *day_title, *day_list;
+static vui_window *win;
+static int dots[32];          // how many events each day of the month has
 
-static int days_in(int y, int m)
-{
-    static const int n[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    return n[m] + (m == 1 && y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
-}
+static void day_show(void);
+static void event_new(vui_widget *w, void *ctx);
 
-static int weekday(int y, int m, int d) // 0 Monday (Sakamoto's method)
-{
-    static const int t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
-    y -= m < 2;
-    return ((y + y / 4 - y / 100 + y / 400 + t[m] + d) % 7 + 6) % 7;
-}
+static int days_in(int y, int m) { return month_length(y, m + 1); }
+static int weekday(int y, int m, int d) { return day_weekday(day_number(y, m + 1, d)); } // 0 Monday
+static long selected(void) { return day_number(year, month + 1, day); }
 
 static int column(int y, int m, int d) { return (weekday(y, m, d) + vui_week_sunday()) % 7; } // in the grid
 
@@ -55,6 +55,14 @@ static void move_months(int n)
         day = days_in(year, month);
 }
 
+static void count_dots(const struct occurrence *o, void *ctx)
+{
+    long first = *(long *)ctx, last = floor_div(o->end > o->start ? o->end - 1 : o->start, DAY_MIN);
+    for (long d = floor_div(o->start, DAY_MIN); d <= last; d++)
+        if (d >= first && d < first + 31)
+            dots[d - first + 1]++;
+}
+
 static void refresh(void)
 {
     static const char *const names[] = { "January", "February", "March", "April", "May ", "June", "July", "August",
@@ -62,7 +70,11 @@ static void refresh(void)
     char text[48];
     snprintf(text, sizeof(text), "%s %d", _(names[month]), year);
     vui_label_set_text(title, text);
+    long first = day_number(year, month + 1, 1);
+    memset(dots, 0, sizeof(dots));
+    events_between(first * DAY_MIN, (first + days_in(year, month)) * DAY_MIN, count_dots, &first);
     vui_invalidate(grid);
+    day_show();
 }
 
 static void grid_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 7 * CELL_W; *ph = 7 * CELL_H; }
@@ -70,6 +82,7 @@ static void grid_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 7 * C
 static void grid_draw(vui_widget *w)
 {
     static const char *const names[] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
+    const struct vel_theme *p = vui_palette();
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
     int cw = w->w / 7;
     for (int d = 0; d < 7; d++)
@@ -89,6 +102,9 @@ static void grid_draw(vui_widget *w)
         if (today)
             vui_fill_round(w->win, x + cw / 2 - 14, y + 6, 28, CELL_H - 12, 6, vui_theme.accent_on);
         vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (CELL_H - VUI_FONT_H) / 2, text, today ? vui_theme.strong : vui_theme.fg);
+        int n = dots[d] < 3 ? dots[d] : 3;
+        for (int i = 0; i < n; i++)
+            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + CELL_H - 11, 4, 4, 2, today ? vui_theme.strong : p->accent);
         if (++col == 7)
             col = 0, row++;
     }
@@ -102,7 +118,11 @@ static int grid_event(vui_widget *w, const struct vui_event *e)
         int cw = w->w / 7, col = (e->x - w->x) / cw, row = (e->y - w->y) / CELL_H;
         int d = (row - 1) * 7 + col - column(year, month, 1) + 1;
         if (row >= 1 && d >= 1 && d <= days_in(year, month))
+        {
             day = d, refresh();
+            if (e->clicks == 2)
+                event_new(NULL, NULL);
+        }
         return 1;
     }
     if (e->type != VUI_KEY)
@@ -115,6 +135,7 @@ static int grid_event(vui_widget *w, const struct vui_event *e)
     case VUI_KEY_DOWN: move_days(7); break;
     case 104: move_months(-1); break; // Page Up
     case 109: move_months(1); break;  // Page Down
+    case VUI_KEY_ENTER: event_new(NULL, NULL); return 1;
     default: return 0;
     }
     refresh();
@@ -127,8 +148,668 @@ static void on_prev(vui_widget *w, void *ctx) { (void)w, (void)ctx; move_months(
 static void on_next(vui_widget *w, void *ctx) { (void)w, (void)ctx; move_months(1); refresh(); }
 static void on_today(vui_widget *w, void *ctx) { (void)w, (void)ctx; year = today_y, month = today_m, day = today_d; refresh(); }
 
+// ---- dates and times as text ----
+
+static void date_text(char *out, size_t size, long d) // as people write one here: "31. 12. 2026", or "2026-12-31"
+{
+    int y, m, dd;
+    day_date(d, &y, &m, &dd);
+    if (_("YYYY-MM-DD")[0] == 'D')
+        snprintf(out, size, "%d. %d. %d", dd, m, y);
+    else
+        snprintf(out, size, "%04d-%02d-%02d", y, m, dd);
+}
+
+// min to max numbers of up to four digits, one of the characters of `between` and maybe spaces after each but the last
+static bool numbers(const char *s, const char *between, int *out, int min, int max)
+{
+    for (int i = 0;; i++)
+    {
+        int digits = 0;
+        for (s += strspn(s, " "), out[i] = 0; *s >= '0' && *s <= '9' && digits < 4; s++, digits++)
+            out[i] = out[i] * 10 + *s - '0';
+        s += strspn(s, " ");
+        if (digits == 0)
+            return false;
+        if (*s == '\0')
+            return i + 1 >= min;
+        if (i + 1 == max || strchr(between, *s++) == NULL)
+            return false;
+    }
+}
+
+static bool date_parse(const char *s, long *d) // both of them
+{
+    int n[3], y, m, dd;
+    if (!numbers(s, "-./", n, 3, 3))
+        return false;
+    y = n[0] > 31 ? n[0] : n[2], m = n[1], dd = n[0] > 31 ? n[2] : n[0];
+    if (y < 1970 || y > 9999 || m < 1 || m > 12 || dd < 1 || dd > month_length(y, m))
+        return false;
+    *d = day_number(y, m, dd);
+    return true;
+}
+
+static void time_text(char *out, size_t size, long at) { snprintf(out, size, "%ld:%02ld", at % DAY_MIN / 60, at % 60); }
+
+static bool time_parse(const char *s, long *min) // "14:30", "14.30" or "14"
+{
+    int n[2] = { 0 };
+    if (!numbers(s, ":.", n, 1, 2))
+        return false;
+    *min = n[0] * 60 + n[1];
+    return n[0] < 24 && n[1] < 60;
+}
+
+static void short_date(char *out, size_t size, long d) // "31 Dec"
+{
+    static const char *const names[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    int y, m, dd;
+    day_date(d, &y, &m, &dd);
+    snprintf(out, size, _("%d %s"), dd, _(names[m - 1]));
+}
+
+static void when_text(char *out, size_t size, const struct occurrence *o) // "14:00 – 15:30", "All day", "31 Dec 22:00 – 1 Jan 2:00"
+{
+    long first = o->start / DAY_MIN, last = (o->end > o->start ? o->end - 1 : o->start) / DAY_MIN;
+    char from[32], to[32], a[16], b[16];
+    short_date(from, sizeof(from), first);
+    short_date(to, sizeof(to), last);
+    if (o->event->all_day)
+    {
+        if (first == last)
+            snprintf(out, size, "%s", _("All day"));
+        else
+            snprintf(out, size, "%s – %s", from, to);
+        return;
+    }
+    time_text(a, sizeof(a), o->start);
+    time_text(b, sizeof(b), o->end);
+    if (o->start == o->end)
+        snprintf(out, size, "%s", a);
+    else if (first == last)
+        snprintf(out, size, "%s – %s", a, b);
+    else
+        snprintf(out, size, "%s %s – %s %s", from, a, to, b);
+}
+
+// ---- an event's window ----
+
+static const int repeats[][2] = { { 0, 1 }, { 'D', 1 }, { 'W', 1 }, { 'W', 2 }, { 'M', 1 }, { 'Y', 1 } }; // freq, every
+static struct {
+    vui_window *win;
+    char uid[80];     // "": a new one
+    long at;          // the start of the occurrence that was clicked
+    long length;      // kept when the start changes
+    vui_widget *title, *all_day, *day[2], *time[2], *repeat, *until, *until_row, *place, *note, *problem;
+} ed;
+static vui_window *ask_win; // which ones to delete
+
+static void ed_closed(vui_window *w, void *ctx)
+{
+    (void)ctx;
+    vui_window_close(w);
+    if (w == ask_win)
+        ask_win = NULL;
+    else
+        ed.win = NULL;
+}
+
+static struct event *own_event(const char *uid)
+{
+    for (int i = 0; i < nevents; i++)
+        if (strcmp(events[i].source, EVENTS_OWN) == 0 && strcmp(events[i].uid, uid) == 0)
+            return &events[i];
+    return NULL;
+}
+
+static void save(void)
+{
+    if (!events_save())
+        vui_message_box(_("Calendar"), _("The events can't be saved."));
+    events_changed(); // it is ours
+    refresh();
+}
+
+static void close_event(void) // both windows, but not from one of their buttons
+{
+    if (ask_win)
+        vui_quit(ask_win);
+    if (ed.win)
+        vui_quit(ed.win);
+    ask_win = ed.win = NULL; // vui_run frees them
+}
+
+static bool ed_when(int i, long *at) // the start (0) or the end (1); an all-day event ends with its last day
+{
+    long d, t = 0;
+    if (!date_parse(vui_textbox_text(ed.day[i]), &d) || (!vui_checkbox_checked(ed.all_day) && !time_parse(vui_textbox_text(ed.time[i]), &t)))
+        return false;
+    *at = d * DAY_MIN + t + (i && vui_checkbox_checked(ed.all_day) ? DAY_MIN : 0);
+    return true;
+}
+
+static void ed_show(int i, long at)
+{
+    char text[32];
+    date_text(text, sizeof(text), (i && vui_checkbox_checked(ed.all_day) ? at - 1 : at) / DAY_MIN);
+    vui_textbox_set_text(ed.day[i], text);
+    if (vui_checkbox_checked(ed.all_day))
+        return;
+    time_text(text, sizeof(text), at);
+    vui_textbox_set_text(ed.time[i], text);
+}
+
+static void on_when(vui_widget *w, void *ctx) // the end follows the start
+{
+    (void)ctx;
+    static bool busy; // its own change of the end
+    long start, end;
+    if (busy || !ed_when(0, &start))
+        return;
+    busy = true;
+    if (w == ed.day[1] || w == ed.time[1])
+    {
+        if (ed_when(1, &end) && end >= start)
+            ed.length = end - start;
+    }
+    else
+        ed_show(1, start + ed.length);
+    busy = false;
+}
+
+static void on_all_day(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    bool on = vui_checkbox_checked(w);
+    for (int i = 0; i < 2; i++)
+        ed.time[i]->flags = on ? ed.time[i]->flags | VUI_HIDDEN : ed.time[i]->flags & ~VUI_HIDDEN;
+    ed.length = on ? (ed.length + DAY_MIN - 1) / DAY_MIN * DAY_MIN : 60;
+    if (on && ed.length == 0)
+        ed.length = DAY_MIN;
+    on_when(ed.all_day, NULL);
+    vui_window_fit(ed.win);
+}
+
+static void on_repeat(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    ed.until_row->flags = vui_choice_selected(w) ? ed.until_row->flags & ~VUI_HIDDEN : ed.until_row->flags | VUI_HIDDEN;
+    vui_window_fit(ed.win);
+}
+
+static bool set_text(char **to, const char *text)
+{
+    char *copy = strdup(text);
+    if (copy == NULL)
+        return false;
+    free(*to);
+    *to = copy;
+    return true;
+}
+
+static const char *ed_save(void) // what is wrong, or NULL
+{
+    long start, end, until = 0;
+    int repeat = vui_choice_selected(ed.repeat);
+    if (vui_textbox_text(ed.title)[0] == '\0')
+        return _("Give it a name.");
+    if (!ed_when(0, &start) || !ed_when(1, &end))
+        return vui_checkbox_checked(ed.all_day) ? _("The date isn't right.") : _("The date or the time isn't right.");
+    if (end < start)
+        return _("It ends before it starts.");
+    if (repeat && vui_textbox_text(ed.until)[0])
+    {
+        if (!date_parse(vui_textbox_text(ed.until), &until))
+            return _("The date isn't right.");
+        until = until * DAY_MIN + DAY_MIN - 1;
+        if (until < start)
+            return _("It ends before it starts.");
+    }
+    struct event *e = own_event(ed.uid);
+    if (e == NULL)
+    {
+        if ((e = event_add()) == NULL)
+            return _("The events can't be saved.");
+        unsigned char random[8] = { 0 };
+        getentropy(random, sizeof(random));
+        char uid[80];
+        snprintf(uid, sizeof(uid), "%lld-%02x%02x%02x%02x@velos", (long long)time(NULL), random[0], random[1], random[2], random[3]);
+        if (!set_text(&e->uid, uid) || !set_text(&e->source, EVENTS_OWN) || !set_text(&e->title, ""))
+            return event_free(e), nevents--, _("The events can't be saved.");
+    }
+    for (int i = 0; i < e->nskip; i++) // the days it leaves out stay so at another hour
+        e->skip[i] += start % DAY_MIN - e->start % DAY_MIN;
+    e->start = start, e->length = end - start;
+    e->all_day = vui_checkbox_checked(ed.all_day);
+    memset(&e->rule, 0, sizeof(e->rule));
+    e->rule.freq = (char)repeats[repeat][0], e->rule.every = repeats[repeat][1], e->rule.until = until;
+    set_text(&e->title, vui_textbox_text(ed.title));
+    set_text(&e->place, vui_textbox_text(ed.place));
+    set_text(&e->note, vui_textbox_text(ed.note));
+    int y, m, d;
+    day_date(start / DAY_MIN, &y, &m, &d);
+    if (ed.uid[0] == '\0') // where it is now
+        year = y, month = m - 1, day = d;
+    save();
+    return NULL;
+}
+
+static void on_save(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    const char *wrong = ed_save();
+    if (wrong)
+    {
+        vui_label_set_text(ed.problem, wrong);
+        vui_window_fit(ed.win);
+    }
+    else
+        close_event();
+}
+
+static void delete_all(void *ctx)
+{
+    (void)ctx;
+    struct event *e = own_event(ed.uid);
+    if (e)
+    {
+        event_free(e);
+        memmove(e, e + 1, (size_t)(&events[nevents] - (e + 1)) * sizeof(*e));
+        nevents--;
+        save();
+    }
+    close_event();
+}
+
+static void on_delete_all(vui_widget *w, void *ctx) { (void)w; delete_all(ctx); }
+
+static void on_delete_one(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    struct event *e = own_event(ed.uid);
+    if (e)
+        event_skip(e, ed.at), save();
+    close_event();
+}
+
+static void on_ask_no(vui_widget *w, void *ctx) { (void)w, (void)ctx; vui_quit(ask_win), ask_win = NULL; }
+
+static void on_delete(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    const struct event *e = own_event(ed.uid);
+    if (e == NULL || ask_win)
+        return;
+    if (e->rule.freq == 0)
+    {
+        vui_confirm(_("Calendar"), _("Delete this event?"), delete_all, NULL);
+        return;
+    }
+    if ((ask_win = vui_window_new(_("Calendar"), 0, 0)) == NULL)
+        return;
+    vui_on_close(ask_win, ed_closed, NULL);
+    vui_widget *root = vui_root(ask_win);
+    vui_box_set(root, 12, 8);
+    vui_label(root, _("This event repeats. Delete only this one, or all of them?"));
+    vui_widget *row = vui_hbox(root);
+    vui_box_set(row, 0, 8);
+    vui_button_set_default(vui_button(row, _("Only this one"), on_delete_one, NULL));
+    vui_button(row, _("All of them"), on_delete_all, NULL);
+    vui_button(row, _("Cancel"), on_ask_no, NULL);
+}
+
+struct form_name { vui_widget w; const char *text; }; // all as wide, so what is beside them is in one column
+
+static void name_measure(vui_widget *w, int *pw, int *ph)
+{
+    int width = vui_text_width(((struct form_name *)w)->text);
+    *pw = width > 80 ? width : 80, *ph = VUI_FONT_H;
+}
+
+static void name_draw(vui_widget *w)
+{
+    vui_text_fit(w->win, VUI_NORMAL, w->x, w->y + (w->h - VUI_FONT_H) / 2, ((struct form_name *)w)->text, w->w, vui_palette()->text);
+}
+static const struct vui_ops name_ops = { name_measure, NULL, name_draw, NULL, NULL };
+
+static vui_widget *ed_row(const char *name) // a line of the form: its name, then what is put in it
+{
+    vui_widget *row = vui_hbox(vui_root(ed.win));
+    vui_box_set(row, 0, 8);
+    struct form_name *n = calloc(1, sizeof(*n));
+    n->text = name;
+    vui_widget_init(&n->w, row, &name_ops);
+    return row;
+}
+
+static vui_widget *ed_text(const char *name, const char *text)
+{
+    vui_widget *box = vui_textbox(ed_row(name), 30);
+    vui_expand(box);
+    vui_name(box, name);
+    vui_textbox_set_text(box, text ? text : "");
+    return box;
+}
+
+// e: NULL makes a new one that starts at `at`
+static void event_window(const struct event *e, long at)
+{
+    static const char *const names[] = { N_("Never"), N_("Every day"), N_("Every week"), N_("Every two weeks"), N_("Every month"), N_("Every year") };
+    const char *choices[COUNT(names)];
+    if (ed.win)
+        vui_window_close(ed.win);
+    if (ask_win)
+        vui_window_close(ask_win), ask_win = NULL;
+    memset(&ed, 0, sizeof(ed));
+    if ((ed.win = vui_window_new(e ? _("Event") : _("New event"), 0, 0)) == NULL)
+        return;
+    vui_on_close(ed.win, ed_closed, NULL);
+    snprintf(ed.uid, sizeof(ed.uid), "%s", e ? e->uid : "");
+    ed.at = at;
+    ed.length = e ? e->length : 60;
+    vui_widget *root = vui_root(ed.win);
+    vui_box_set(root, 12, 8);
+    ed.title = ed_text(_("Name"), e ? e->title : "");
+    ed.all_day = vui_checkbox(root, _("All day"), e && e->all_day, on_all_day, NULL);
+    long start = e ? e->start : at;
+    for (int i = 0; i < 2; i++)
+    {
+        vui_widget *row = ed_row(i ? _("Ends") : _("Starts"));
+        ed.day[i] = vui_textbox(row, 13);
+        ed.time[i] = vui_textbox(row, 6);
+        vui_textbox_placeholder(ed.day[i], _("YYYY-MM-DD"), false);
+        vui_name(ed.day[i], i ? _("Ends") : _("Starts"));
+        vui_name(ed.time[i], _("Time"));
+        if (e && e->all_day)
+            ed.time[i]->flags |= VUI_HIDDEN;
+        ed_show(i, i ? start + ed.length : start);
+        vui_textbox_on_change(ed.day[i], on_when, NULL);
+        vui_textbox_on_change(ed.time[i], on_when, NULL);
+    }
+    int repeat = 0;
+    for (int i = 0; i < COUNT(names); i++)
+    {
+        choices[i] = _(names[i]);
+        if (e && e->rule.freq == repeats[i][0] && (e->rule.freq == 0 || e->rule.every == repeats[i][1]))
+            repeat = i;
+    }
+    ed.repeat = vui_choice(ed_row(_("Repeats")), choices, COUNT(names), repeat, on_repeat, NULL);
+    vui_name(ed.repeat, _("Repeats"));
+    ed.until_row = ed_row(_("Until"));
+    ed.until = vui_textbox(ed.until_row, 13);
+    vui_name(ed.until, _("Until"));
+    vui_textbox_placeholder(ed.until, _("for ever"), false);
+    if (e && e->rule.until)
+    {
+        char text[32];
+        date_text(text, sizeof(text), e->rule.until / DAY_MIN);
+        vui_textbox_set_text(ed.until, text);
+    }
+    if (repeat == 0)
+        ed.until_row->flags |= VUI_HIDDEN;
+    ed.place = ed_text(_("Place"), e ? e->place : "");
+    ed.note = ed_text(_("Note"), e ? e->note : "");
+    ed.problem = vui_label(root, "");
+    vui_label_look(ed.problem, VUI_NORMAL, VUI_COLOUR(text_secondary));
+    vui_widget *row = vui_hbox(root);
+    vui_box_set(row, 0, 8);
+    vui_button_set_default(vui_button(row, _("Save"), on_save, NULL));
+    if (e)
+        vui_button(row, _("Delete"), on_delete, NULL);
+    vui_textbox_on_enter(ed.title, on_save, NULL);
+    vui_focus(ed.title);
+}
+
+static void event_new(vui_widget *w, void *ctx) // the next whole hour today, 9:00 on another day
+{
+    (void)w, (void)ctx;
+    long now = wall_time(time(NULL)), hour = selected() == now / DAY_MIN && now % DAY_MIN < 23 * 60 ? now % DAY_MIN / 60 + 1 : 9;
+    event_window(NULL, selected() * DAY_MIN + hour * 60);
+}
+
+// ---- the selected day's events ----
+
+#define DAY_W 220
+#define DAY_EVENTS 200
+static struct occurrence of_day[DAY_EVENTS];
+static int nof_day;
+struct day_row { vui_widget w; int i; bool hover; };
+
+static void row_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = DAY_W, *ph = 42; }
+
+static void row_draw(vui_widget *w)
+{
+    const struct day_row *r = (struct day_row *)w;
+    const struct vel_theme *p = vui_palette();
+    if (r->i >= nof_day)
+        return;
+    const struct occurrence *o = &of_day[r->i];
+    char text[160];
+    if (r->hover || vui_has_focus(w))
+        vui_fill_round(w->win, w->x, w->y + 1, w->w, w->h - 2, THEME_RADIUS_ITEM, p->hover);
+    vui_fill_round(w->win, w->x + 5, w->y + 7, 3, w->h - 14, 1, p->accent);
+    vui_text_fit(w->win, VUI_STRONG, w->x + 15, w->y + 5, o->event->title, w->w - 20, p->text_strong);
+    when_text(text, sizeof(text), o);
+    if (o->event->place && o->event->place[0])
+        snprintf(text + strlen(text), sizeof(text) - strlen(text), ", %s", o->event->place);
+    vui_text_fit(w->win, VUI_NORMAL, w->x + 15, w->y + 22, text, w->w - 20, p->text_secondary);
+}
+
+static int row_event(vui_widget *w, const struct vui_event *e)
+{
+    struct day_row *r = (struct day_row *)w;
+    if (e->type == VUI_POINTER_MOVE || e->type == VUI_POINTER_LEAVE)
+    {
+        r->hover = e->type == VUI_POINTER_MOVE;
+        vui_invalidate(w);
+        return 1;
+    }
+    if ((e->type == VUI_POINTER_DOWN && e->button == 0) || (e->type == VUI_KEY && (e->key == VUI_KEY_ENTER || e->key == VUI_KEY_SPACE)))
+    {
+        event_window(of_day[r->i].event, of_day[r->i].start);
+        return 1;
+    }
+    return 0;
+}
+
+static const struct vui_ops day_row_ops = { row_measure, NULL, row_draw, row_event, NULL };
+
+static void width_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = DAY_W + 16, *ph = 0; }
+static const struct vui_ops width_ops = { width_measure, NULL, NULL, NULL, NULL }; // as wide on a day without events
+
+static void day_take(const struct occurrence *o, void *ctx) // all-day ones first, then by when they start
+{
+    (void)ctx;
+    int at = nof_day < DAY_EVENTS ? nof_day++ : -1;
+    if (at < 0)
+        return;
+    for (; at > 0 && (of_day[at - 1].event->all_day != o->event->all_day ? o->event->all_day : of_day[at - 1].start > o->start); at--)
+        of_day[at] = of_day[at - 1];
+    of_day[at] = *o;
+}
+
+static void day_show(void)
+{
+    static const char *const names[] = { N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday"), N_("Sunday") };
+    char text[96], date[32];
+    short_date(date, sizeof(date), selected());
+    snprintf(text, sizeof(text), "%s %s", _(names[day_weekday(selected())]), date);
+    vui_label_set_text(day_title, text);
+    nof_day = 0;
+    events_between(selected() * DAY_MIN, (selected() + 1) * DAY_MIN, day_take, NULL);
+    while (day_list->first)
+        vui_destroy(day_list->first);
+    for (int i = 0; i < nof_day; i++)
+    {
+        struct day_row *r = calloc(1, sizeof(*r));
+        r->i = i;
+        vui_widget_init(&r->w, day_list, &day_row_ops);
+        r->w.flags |= VUI_FOCUSABLE;
+        when_text(date, sizeof(date), &of_day[i]);
+        snprintf(text, sizeof(text), "%.50s, %s", of_day[i].event->title, date);
+        vui_name(&r->w, text);
+    }
+    if (nof_day == 0)
+        vui_label_look(vui_label(day_list, _("No events")), VUI_NORMAL, VUI_COLOUR(text_muted));
+}
+
+static void now(void) // what day it is
+{
+    int y, m;
+    day_date(floor_div(wall_time(time(NULL)), DAY_MIN), &y, &m, &today_d);
+    today_y = y, today_m = m - 1;
+}
+
+static void tick(vui_window *w, void *ctx) // midnight, and changes from elsewhere
+{
+    (void)w, (void)ctx;
+    int was = today_d;
+    bool was_selected = year == today_y && month == today_m && day == today_d;
+    now();
+    if (was != today_d && was_selected)
+        year = today_y, month = today_m, day = today_d;
+    bool changed = events_changed();
+    if (changed)
+        events_load();
+    if (changed || was != today_d)
+        refresh();
+}
+
+static int found;
+static long found_first, found_last;
+static void find(const struct occurrence *o, void *ctx)
+{
+    (void)ctx;
+    if (found++ == 0)
+        found_first = o->start;
+    found_last = o->start;
+}
+
+static long at(int y, int m, int d, int minutes) { return day_number(y, m, d) * DAY_MIN + minutes; }
+
+static int rules_work(void)
+{
+    static const struct { const char *lines; int n; int first[3], last[3]; } cases[] = { // in 2026
+        { "DTSTART:20260105T090000\nDURATION:PT1H\n", 1, { 2026, 1, 5 }, { 2026, 1, 5 } },
+        { "DTSTART:20260105T090000\nRRULE:FREQ=DAILY;COUNT=10\n", 10, { 2026, 1, 5 }, { 2026, 1, 14 } },
+        { "DTSTART:20200101T090000\nRRULE:FREQ=DAILY\n", 365, { 2026, 1, 1 }, { 2026, 12, 31 } },
+        { "DTSTART:20260105T090000\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260204\n", 6, { 2026, 1, 5 }, { 2026, 2, 4 } },
+        { "DTSTART:20260131T090000\nRRULE:FREQ=MONTHLY\n", 7, { 2026, 1, 31 }, { 2026, 12, 31 } },
+        { "DTSTART:20260101T090000\nRRULE:FREQ=MONTHLY;BYDAY=-1FR\n", 12, { 2026, 1, 30 }, { 2026, 12, 25 } },
+        { "DTSTART:20260101T090000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\n", 12, { 2026, 1, 30 }, { 2026, 12, 31 } },
+        { "DTSTART:20240229T090000\nRRULE:FREQ=YEARLY\n", 0, { 0 }, { 0 } },
+        { "DTSTART;VALUE=DATE:20101224\nRRULE:FREQ=YEARLY\n", 1, { 2026, 12, 24 }, { 2026, 12, 24 } },
+        { "DTSTART:20200101T090000\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=4TH\n", 1, { 2026, 11, 26 }, { 2026, 11, 26 } },
+        { "DTSTART:20260105T090000\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE:20260106T090000\n", 2, { 2026, 1, 5 }, { 2026, 1, 7 } },
+        { "DTSTART:20260105T090000\nRRULE:FREQ=DAILY;COUNT=3\nSTATUS:CANCELLED\n", 0, { 0 }, { 0 } },
+        { "DTSTART:20260105T090000\nBEGIN:VALARM\nDTSTART:20250101T000000\nEND:VALARM\n", 1, { 2026, 1, 5 }, { 2026, 1, 5 } },
+    };
+    int failed = 0;
+    for (int i = 0; i < COUNT(cases); i++)
+    {
+        char text[512];
+        snprintf(text, sizeof(text), "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:%d\n%sEND:VEVENT\nEND:VCALENDAR\n", i, cases[i].lines);
+        events_clear();
+        ics_parse(text, "x.ics");
+        found = 0;
+        events_between(at(2026, 1, 1, 0), at(2027, 1, 1, 0), find, NULL);
+        const int *f = cases[i].first, *l = cases[i].last;
+        if (found != cases[i].n || (found && (found_first / DAY_MIN != day_number(f[0], f[1], f[2]) || found_last / DAY_MIN != day_number(l[0], l[1], l[2]))))
+            printf("calendar-selftest: rule %d: %d of them\n", i, found), failed++;
+    }
+    events_clear();
+    return failed;
+}
+
+static int files_work(void) // folded lines, escapes, UTC, one of a series that moved; then what is saved reads the same
+{
+    int failed = 0;
+    char text[] = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:One\\, tw\r\n o\\nthree\r\nDTSTART:20260701T100000Z\r\nDTEND:20260701T113000Z\r\nEND:VEVENT\r\n"
+                  "BEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Series\r\nDTSTART:20260706T080000\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nEND:VEVENT\r\n"
+                  "BEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Moved\r\nRECURRENCE-ID:20260713T080000\r\nDTSTART:20260714T080000\r\nEND:VEVENT\r\n"
+                  "BEGIN:VEVENT\r\nUID:c\r\nSUMMARY:No start\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:d\r\nDTSTART:20260706T080000\r\n";
+    events_clear();
+    ics_parse(text, EVENTS_OWN);
+    events_settle();
+#define FCHECK(c) do { if (!(c)) { printf("calendar-selftest: %s\n", #c); failed++; } } while (0)
+    FCHECK(nevents == 3 && strcmp(events[0].title, "One, two\nthree") == 0);
+    FCHECK(events[0].start == wall_time(1782900000) && events[0].length == 90); // 10:00 UTC, here
+    found = 0;
+    events_between(at(2026, 7, 6, 0), at(2026, 7, 31, 0), find, NULL);
+    FCHECK(found == 3 && found_last == at(2026, 7, 14, 480));
+    while (nevents > 1)
+        event_free(&events[--nevents]);
+    events[0].rule = (struct rule){ .freq = 'W', .every = 2, .until = at(2026, 9, 1, DAY_MIN - 1) };
+    event_skip(&events[0], events[0].start + 14 * DAY_MIN);
+    long start = events[0].start;
+    FCHECK(events_save());
+    events_load();
+    FCHECK(nevents == 1 && strcmp(events[0].title, "One, two\nthree") == 0 && events[0].start == start && events[0].length == 90 && events[0].rule.freq == 'W'
+           && events[0].rule.every == 2 && events[0].rule.until == at(2026, 9, 1, DAY_MIN - 1) && events[0].nskip == 1);
+    events_clear();
+    long d, t;
+    FCHECK(date_parse("31. 12. 2026", &d) && d == day_number(2026, 12, 31) && date_parse("2026-12-31", &t) && t == d);
+    FCHECK(!date_parse("31.2.2026", &d) && !date_parse("2026-12", &d) && !date_parse("", &d) && !date_parse("1.1.2026x", &d));
+    FCHECK(time_parse("14:30", &t) && t == 870 && time_parse("9", &t) && t == 540 && !time_parse("24:00", &t) && !time_parse("12:60", &t) && !time_parse("x", &t));
+    struct tm tm = { .tm_year = 126, .tm_mon = 6, .tm_mday = 1, .tm_hour = 12, .tm_isdst = -1 };
+    time_t noon = mktime(&tm);
+    char *zone = getenv("TZ") ? strdup(getenv("TZ")) : NULL;
+    setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1); // the last Sundays: 28 March and 31 October 2027
+    tzset();
+    FCHECK(wall_time(1806148800) == at(2027, 3, 27, 780) && wall_time(1806235200) == at(2027, 3, 28, 840));
+    FCHECK(wall_epoch(at(2027, 3, 28, 840)) == 1806235200 && wall_epoch(at(2027, 10, 31, 780)) - wall_epoch(at(2027, 10, 30, 780)) == 90000);
+    zone ? setenv("TZ", zone, 1) : unsetenv("TZ");
+    free(zone);
+    tzset();
+    FCHECK(tm.tm_wday == 3 && tm.tm_hour == 12 && wall_time(noon) == at(2026, 7, 1, 720) && wall_epoch(at(2026, 7, 1, 720)) == noon);
+    return failed;
+}
+
+static int window_works(void)
+{
+    int failed = 0;
+    year = 2026, month = 11, day = 30;
+    refresh();
+    event_window(NULL, at(2026, 12, 30, 540));
+    FCHECK(ed_save() != NULL); // no name
+    vui_textbox_set_text(ed.title, "A name");
+    vui_textbox_set_text(ed.day[0], "31. 12. 2026");
+    vui_textbox_set_text(ed.time[0], "23:30");
+    on_when(ed.time[0], NULL);
+    long end = 0;
+    FCHECK(ed_when(1, &end) && end == at(2027, 1, 1, 30)); // the end moved with it
+    vui_update(ed.win);
+    FCHECK(vui_cut_off(vui_root(ed.win)) == 0);
+    FCHECK(ed_save() == NULL && nevents == 1 && day == 31 && nof_day == 1 && dots[31] == 1);
+    event_window(&events[0], events[0].start);
+    vui_textbox_set_text(ed.day[1], "2026-12-30");
+    FCHECK(ed_save() != NULL); // before it starts
+    vui_checkbox_set(ed.all_day, true);
+    on_all_day(ed.all_day, NULL);
+    FCHECK(ed_save() == NULL && events[0].all_day && events[0].length == DAY_MIN);
+    events[0].rule = (struct rule){ .freq = 'D', .every = 1 };
+    refresh();
+    if (failed || nof_day == 0)
+        return failed + 1;
+    event_window(of_day[0].event, of_day[0].start);
+    on_delete(NULL, NULL);
+    vui_update(ask_win);
+    FCHECK(vui_cut_off(vui_root(ask_win)) == 0);
+    on_delete_one(NULL, NULL);
+    FCHECK(nevents == 1 && nof_day == 0); // the next day still has it
+    move_days(1), refresh();
+    FCHECK(nof_day == 1);
+    delete_all(NULL);
+    FCHECK(nevents == 0 && nof_day == 0);
+    vui_update(win);
+    FCHECK(vui_cut_off(vui_root(win)) == 0);
+    return failed;
+}
+
 static int selftest(void)
 {
+
     int failed = 0;
 #define CCHECK(c) do { if (!(c)) { printf("calendar-selftest: %s\n", #c); failed++; } } while (0)
     CCHECK(weekday(2026, 11, 14) == 0); // 14 December 2026 is a Monday
@@ -147,19 +828,16 @@ static int selftest(void)
     CCHECK(month == 1 && day == 28);
     move_months(-2);
     CCHECK(year == 2025 && month == 11);
+    failed += rules_work() + files_work() + window_works();
     printf(failed ? "calendar-selftest: %d failed\n" : "calendar-selftest: ok\n", failed);
     return failed != 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
-        return selftest();
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    year = today_y = tm.tm_year + 1900, month = today_m = tm.tm_mon, day = today_d = tm.tm_mday;
-    vui_window *win = vui_window_new(_("Calendar"), 0, 0);
+    now();
+    year = today_y, month = today_m, day = today_d;
+    win = vui_window_new(_("Calendar"), 0, 0);
     if (win == NULL)
         return 1;
     vui_widget *root = vui_root(win);
@@ -168,10 +846,26 @@ int main(int argc, char **argv)
     vui_button(bar, _("Today"), on_today, NULL);
     vui_button(bar, "›", on_next, NULL);
     title = vui_label(bar, "");
+    vui_widget *both = vui_hbox(root), *side;
+    vui_box_set(both, 0, 12);
+    vui_expand(both);
     grid = calloc(1, sizeof(vui_widget));
-    vui_widget_init(grid, root, &grid_ops);
+    vui_widget_init(grid, both, &grid_ops);
+    side = vui_vbox(both);
+    vui_box_set(side, 0, 6);
+    vui_widget_init(calloc(1, sizeof(vui_widget)), side, &width_ops);
+    day_title = vui_label(side, "");
+    vui_label_look(day_title, VUI_STRONG, VUI_COLOUR(text_strong));
+    day_list = vui_scroll(side, 7 * CELL_H - 60);
+    vui_box_set(day_list, 0, 0);
+    vui_button(side, _("New event"), event_new, NULL);
+    events_changed();
+    if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
+        return selftest();
+    events_load();
     grid->flags |= VUI_FOCUSABLE | VUI_EXPAND;
     refresh();
     vui_focus(grid);
+    vui_timer(win, 2000, true, tick, NULL);
     return vui_run(win);
 }

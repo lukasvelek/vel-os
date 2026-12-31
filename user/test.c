@@ -2954,9 +2954,16 @@ static void test_graphics(void)
         sh("rm -rf /tmp/timerhome");
         check(exited_with(status, 0) && strstr(out, "timer-selftest: ok\n") != NULL, "timer: lengths typed and remembered, five at once, pause, ringing; closing it minimizes it while one runs, and a log out asks");
         printf("%s", out);
-        char *cal[] = { "/bin/calendar", "--selftest", NULL };
+        char *cal[] = { "/bin/wm", "/bin/calendar", "--selftest", NULL };
+        sh("mkdir -p /tmp/calhome");
+        was_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+        setenv("HOME", "/tmp/calhome", 1);
         status = run_capture(cal, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months");
+        was_home ? setenv("HOME", was_home, 1) : unsetenv("HOME");
+        free(was_home);
+        sh("rm -rf /tmp/calhome");
+        check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months; events that repeat, their file, adding, changing and deleting one; mktime");
+        printf("%s", out);
         char *logs[] = { "/bin/wm", "/bin/logs", "--selftest", NULL };
         status = run_capture(logs, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "logs-selftest: ok\n") != NULL, "logs: the kernel log from /dev/kmsg, filtered");
