@@ -133,7 +133,7 @@ static int selftest(void)
 #define CCHECK(c) do { if (!(c)) { printf("calendar-selftest: %s\n", #c); failed++; } } while (0)
     CCHECK(weekday(2026, 11, 14) == 0); // 14 December 2026 is a Monday
     CCHECK(weekday(2000, 0, 1) == 5);   // 1 January 2000 was a Saturday
-    setenv("LANG", "he_IL.UTF-8", 1);
+    setenv("LANG", "en_US.UTF-8", 1);
     CCHECK(column(2026, 11, 13) == 0 && column(2026, 11, 14) == 1); // where the week starts on Sunday
     setenv("LANG", "cs_CZ.UTF-8", 1);
     char number[] = "1.5 GB";

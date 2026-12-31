@@ -35,9 +35,9 @@ static vui_widget *row(const char *label)
 static void on_language(vui_widget *w, void *code)
 {
     (void)w;
-    static const char *const langs[][3] = { { "en", "C.UTF-8", "" }, { "cs", "cs_CZ.UTF-8", "CET-1CEST,M3.5.0,M10.5.0/3" }, { "he", "he_IL.UTF-8", "IST-2IDT,M3.4.4/26,M10.5.0" } };
+    static const char *const langs[][3] = { { "en", "C.UTF-8", "" }, { "cs", "cs_CZ.UTF-8", "CET-1CEST,M3.5.0,M10.5.0/3" } };
     char zone[64];
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 2; i++)
         if (strcmp(langs[i][0], code) == 0)
         {
             keep("language", code);
@@ -68,7 +68,6 @@ static void page_language(void)
     vui_widget *r = row(N_("Language"));
     vui_button(r, "English", on_language, "en");
     vui_button(r, "Čeština", on_language, "cs");
-    vui_button(r, "עברית", on_language, "he");
     vui_checkbox(row(N_("Screen reader (Ctrl+Alt+S)")), "", vel_setting_int("reader", 0) == 1, on_check, "reader");
     vui_checkbox(row(N_("Larger text")), "", vel_setting_int("scale", 100) == 150, on_larger, NULL);
     vui_checkbox(row(N_("High contrast")), "", strcmp(theme, "contrast") == 0, on_contrast, NULL);

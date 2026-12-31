@@ -28,7 +28,7 @@ the C library.
 
 - Window server with a top panel, app menus, a dock, notifications and a lock screen
 - Dark, light and high-contrast themes, display scaling, and a screen reader
-- Text in many scripts, including right to left, and input methods; the interface is partly translated into Czech and Hebrew
+- Text in many scripts, including right to left, and input methods; the interface is partly translated into Czech
 - Apps: terminal, file manager, tabbed editor, image viewer, settings, task manager, package store, archive manager,
   calculator, calendar, logs, disk usage, file search and paint
 - Printing to IPP printers

@@ -108,7 +108,7 @@ static void on_language(vui_widget *w, void *code)
 {
     (void)w;
     vel_setting_set("language", code);
-    setenv("LANG", strcmp(code, "cs") == 0 ? "cs_CZ.UTF-8" : strcmp(code, "he") == 0 ? "he_IL.UTF-8" : "C.UTF-8", 1);
+    setenv("LANG", strcmp(code, "cs") == 0 ? "cs_CZ.UTF-8" : "C.UTF-8", 1);
     if (strcmp(code, "cs") == 0)
         vel_setting_set("layout", "cz"), wm_layout("cz");
     wm_reload();
@@ -148,7 +148,6 @@ static void page_content(void)
             vui_widget *r = row(_("Language"));
             vui_button(r, "English", on_language, "en");
             vui_button(r, "Čeština", on_language, "cs");
-            vui_button(r, "עברית", on_language, "he");
             r = row(_("Keyboard layout"));
             vui_button(r, "us", on_layout, "us");
             vui_button(r, "cz", on_layout, "cz");

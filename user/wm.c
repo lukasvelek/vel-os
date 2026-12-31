@@ -2330,7 +2330,7 @@ static int idle_secs;
 // M63: the session's language, for every program wm starts: the user's setting, else /etc/locale (the login screen's)
 static void set_language(void)
 {
-    static const char *const known[][2] = { { "en", "C.UTF-8" }, { "cs", "cs_CZ.UTF-8" }, { "he", "he_IL.UTF-8" } };
+    static const char *const known[][2] = { { "en", "C.UTF-8" }, { "cs", "cs_CZ.UTF-8" } };
     char code[8] = "";
     vel_setting("language", code, sizeof(code), "");
     FILE *f = code[0] ? NULL : fopen("/etc/locale", "r");

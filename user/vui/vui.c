@@ -163,7 +163,7 @@ const char *vui_tr(const char *text)
 const char *vui_trn(const char *one, const char *many, long n)
 {
     const struct text *t = text_find(one);
-    // shortcut: Czech's rule and English's (Hebrew's too) are built in; read Plural-Forms when a language needs another
+    // shortcut: Czech's rule and English's are built in; read Plural-Forms when a language needs another
     int form = strcmp(language(), "cs") == 0 ? (n == 1 ? 0 : n >= 2 && n <= 4 ? 1 : 2) : n != 1;
     return t && t->str[form] && t->str[form][0] ? t->str[form] : n == 1 ? one : many;
 }
