@@ -104,3 +104,36 @@ if ! grep -q "VEL OS: late" $f; then
 		s/store_float(dest, type, is_negative ? -INFINITY : INFINITY);/store_float(dest, type, late(is_negative ? -INFINITY : INFINITY));/' $f
 	[ "$(grep -c '[( ]late(' $f)" = 7 ]
 fi
+
+# mktime was timegm: it took local times for UTC, and set neither the weekday nor what was out of range
+f=ansi/generic/time.cpp
+if ! grep -q "VEL OS: mktime" $f; then
+	sed -i '/^time_t mktime(struct tm \*tm) {/,/^}/d; s/return mktime(&t);/return timegm(\&t);/
+		s/^\t\tmktime(&t);/\t\t{ time_t at = timegm(\&t); gmtime_r(\&at, \&t); }/' $f # a zone's own rules: UTC, and the weekday
+	cat >> $f <<'X'
+
+// VEL OS: mktime
+time_t mktime(struct tm *tm) {
+	int months = tm->tm_mon % 12 < 0 ? tm->tm_mon % 12 + 12 : tm->tm_mon % 12;
+	tm->tm_year += (tm->tm_mon - months) / 12;
+	tm->tm_mon = months;
+	time_t wall = timegm(tm), t[2];
+	bool right[2];
+	int dst[2];
+	for (int i = 0; i < 2; i++) { // with the offset of the day before, then of the day after: they differ when the clocks change
+		struct tm at;
+		time_t near = wall + (i ? 86400 : -86400);
+		localtime_r(&near, &at);
+		t[i] = wall - at.tm_gmtoff;
+		localtime_r(&t[i], &at);
+		right[i] = t[i] + at.tm_gmtoff == wall;
+		dst[i] = at.tm_isdst > 0;
+	}
+	// an hour that comes twice: the one tm_isdst asks for, else the first. One that is left out: an hour later
+	int pick = right[0] && right[1] ? tm->tm_isdst >= 0 && dst[0] != (tm->tm_isdst > 0) && dst[1] == (tm->tm_isdst > 0) : !right[0] && right[1];
+	time_t result = t[pick];
+	localtime_r(&result, tm);
+	return result;
+}
+X
+fi
