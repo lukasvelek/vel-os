@@ -55,6 +55,7 @@
 #include "vui/files.h"
 static int sh(const char *command);
 #include "sound.h"
+#include "notify.h"
 #include "trash.h"
 #include "wm.h"
 #include "efiboot.h"
@@ -1671,6 +1672,53 @@ static int wm_desk_seen(void)
     return !ok;
 }
 
+// test --wm-banner, run by wm: as the panel, whose notifications' window is under its right end, also after it changes its size,
+// gets the clicks there, and a click beside it leaves it
+static int wm_banner_client(void)
+{
+    struct wm_window bar = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, note;
+    size_t size;
+    uint32_t screen[4] = { 0 }, *px = wm_window_pixels(&bar, &size);
+    int info = open("/dev/fbinfo", O_RDONLY);
+    if (info >= 0)
+        read(info, screen, sizeof(screen));
+    lock_input = open("/dev/input", O_WRONLY);
+    if (px == NULL || lock_input < 0 || screen[0] < 600)
+        return printf("wm-banner: no window or input\n"), 1;
+    for (uint32_t i = 0; i < screen[0] * 26; i++)
+        px[i] = 0x202020;
+    wm_window_send(&bar, WM_REQ_PANEL, 0, NULL);
+    wm_window_present_rows(&bar, screen[0], 26, 0, 0);
+    uint32_t *p = wm_open_window(&note) == 0 ? wm_window_pixels(&note, &size) : NULL;
+    if (p == NULL)
+        return printf("wm-banner: no second window\n"), 1;
+    for (int i = 0; i < 120 * 80; i++)
+        p[i] = WM_TEST_COLOUR + 16;
+    wm_window_send(&note, WM_REQ_POPUP, 3, NULL);
+    struct wm_event e;
+    bool ok = true;
+    for (int i = 0; i < 2; i++) // 100 x 40, then 120 x 80
+    {
+        int w = i ? 120 : 100, h = i ? 80 : 40;
+        wm_window_present_rows(&note, w, h, 0, 0);
+        usleep(300000);
+        dnd_abs((int)screen[0] - 11 - w + 7, 26 + 9 + 12);
+        dnd_button(1), dnd_button(0);
+        bool in = false;
+        while (dnd_wait(&note, WM_POINTER, 300, &e))
+            in |= e.a == 7 && e.b == 12 && e.c == 1;
+        long shown = count_on_screen(WM_TEST_COLOUR + 16);
+        if (!in || shown < w * h - 100 || shown > w * h)
+            printf("wm-banner: %d x %d: clicked %d, %ld pixels\n", w, h, in, shown), ok = false;
+    }
+    dnd_abs(300, 300);
+    dnd_button(1), dnd_button(0);
+    if (dnd_wait(&note, WM_CLOSE, 300, &e))
+        printf("wm-banner: a click elsewhere closed it\n"), ok = false;
+    printf(ok ? "wm-banner: ok\n" : "wm-banner: FAILED\n");
+    return !ok;
+}
+
 static int wm_dnd_client(void)
 {
     struct wm_window one = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, two, pop;
@@ -1751,11 +1799,7 @@ static int wm_dnd_client(void)
     lock_tap(1);
     bool escaped = dnd_wait(&pop2, WM_CLOSE, 1000, &e);
 
-    // a notification shows in the corner; Print Screen writes a PNG (and shows one)
-    long base = count_on_screen(0x262A31) + count_on_screen(0xFBFBFC); // theme.h's MENU, dark and light
-    wm_notify("hello");
-    usleep(300000);
-    long toast = count_on_screen(0x262A31) + count_on_screen(0xFBFBFC) - base;
+    // Print Screen writes a PNG
     lock_tap(99);
     bool shot = false;
     for (int i = 0; i < 50 && !shot; i++)
@@ -1820,11 +1864,11 @@ static int wm_dnd_client(void)
     if (!docked || !left)
         printf("wm-dnd: the dock got no drop, or did not hear of the drag: over %d left %d\n", hovered, left);
 
-    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && toast > 300 && shot && chrome;
+    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
-        printf("wm-dnd: toast pixels %ld screenshot %d bar pixels %ld close pixels %ld\n", toast, shot, bar, closes);
+        printf("wm-dnd: screenshot %d bar pixels %ld close pixels %ld\n", shot, bar, closes);
     return !ok;
 }
 
@@ -2814,6 +2858,10 @@ static void test_graphics(void)
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
+    printf("%s", out);
+    char *bannerwm[] = { "/bin/wm", "/bin/test", "--wm-banner", NULL };
+    status = run_capture(bannerwm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-banner: ok\n") == 0, "wm: the panel's notifications are under its right end, get the clicks there, and stay after one elsewhere");
     printf("%s", out);
     char *welcome[] = { "/bin/wm", "/bin/welcome", "--selftest", NULL };
     status = run_capture(welcome, out, sizeof(out));
@@ -6544,6 +6592,23 @@ static void test_app_updates(void)
     check(exited_with(run_capture(probe, out, sizeof(out)), 1) && exited_with(run_capture(netprobe, out, sizeof(out)), 0)
               && stat("/tmp/au/home/.config/org.velos.probe", &st) == 0,
           "app permissions: a bundle without the network permission cannot open a socket");
+    // notifications: an app without the files permission reaches the panel, also a panel that started after it did
+    setenv("NOTIFY_SOCKET", "/tmp/au/notify/main", 1);
+    char *noteprobe[] = { "/bin/velrun", "/tmp/au/home/Applications/Probe.app", "--notify", "A title", "And a text", "rm -rf /", NULL };
+    bool nobody = exited_with(run_capture(noteprobe, out, sizeof(out)), 1); // and velrun made the folder
+    struct sockaddr_un na = { .sun_family = AF_UNIX, .sun_path = "/tmp/au/notify/main" };
+    int ns = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    bool heard = false;
+    if (ns >= 0 && bind(ns, (struct sockaddr *)&na, sizeof(na)) == 0 && listen(ns, 4) == 0 && exited_with(run_capture(noteprobe, out, sizeof(out)), 0))
+    {
+        struct notify_msg m = { 0 };
+        int nc = accept(ns, NULL, NULL);
+        heard = nc >= 0 && recv(nc, &m, sizeof(m), 0) == (ssize_t)sizeof(m) && m.op == NOTIFY_SHOW && strcmp(m.title, "A title") == 0 && strcmp(m.text, "And a text") == 0;
+        close(nc);
+    }
+    close(ns);
+    unsetenv("NOTIFY_SOCKET");
+    check(nobody && heard, "app permissions: an app without the files permission can send notifications");
     mkdir("/tmp/au/home/.config/vel", 0755);
     app_allowed("network", "org.velos.netprobe", 0);
     int refused = exited_with(run_capture(netprobe, out, sizeof(out)), 1);
@@ -9863,6 +9928,10 @@ int main(int argc, char **argv)
         return wm_desk_program();
     if (argc == 2 && strcmp(argv[1], "--wm-desk-seen") == 0)
         return wm_desk_seen();
+    if (argc == 5 && strcmp(argv[1], "--notify") == 0) // TITLE TEXT COMMAND: for the panel's selftest and test_app_updates
+        return vel_notify(argv[2], argv[3], NOTIFY_NORMAL, argv[4]) < 0;
+    if (argc == 2 && strcmp(argv[1], "--wm-banner") == 0)
+        return wm_banner_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
     if (argc == 2 && strcmp(argv[1], "--qt-panel") == 0)

@@ -377,6 +377,7 @@ void vui_window_panel(vui_window *win);
 void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM_REQ_DOCK); again to change auto-hide
 // this window is the desktop (wm.h WM_REQ_DESKTOP): call it before the first vui_update. It is as big as the screen, and its
 // root draws the wallpaper of the settings (what is in it must not paint its own background: no boxes)
+void vui_window_banner(vui_window *win); // before its first update: the panel's notifications (wm.h WM_REQ_POPUP)
 void vui_window_desktop(vui_window *win);
 void vui_window_fit(vui_window *win);   // its size follows its content again at the next update
 void vui_window_overlay(vui_window *win); // the same, but in the middle of the screen, a fifth down, and with the keys: the search

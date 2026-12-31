@@ -41,6 +41,7 @@
 #include "theme.h"
 #include "round.h"
 #include "wm.h"
+#include "notify.h"
 #include "areas.h"
 #include "remote.h"
 #include "keysym.h"
@@ -80,6 +81,7 @@ struct client {
     bool command_bad;   // it got too long
     bool panel;         // the panel: no bar, at (0, 0), on top of everything (and the dock)
     bool dock;          // M37c: the dock: like the panel, centred at the bottom
+    bool banner;        // the panel's notifications: like the dock, at the top right
     bool desktop;       // the desktop: like the panel, but as big as the screen and under the windows
     bool confined;      // M54c: an app without the permission for the user's files (WM_REQ_CONFINE)
     char app[24];       // M37c: its program's name (argv[0]'s last part, or WM_REQ_APP), for the dock
@@ -108,6 +110,7 @@ static struct client clients[MAX_CLIENTS + GHOSTS];
 static int order[MAX_CLIENTS], norder;   // windows (not the panel), back to front: the last has the keyboard
 static int panel_idx = -1;
 static int dock_idx = -1;                // M37c: the dock, a second surface of the panel's program
+static int banner_idx = -1;              // the panel's notifications
 static int ime_idx = -1;                 // M39b: the input method's window
 static int desk_idx = -1;                // the desktop (WM_REQ_DESKTOP)
 static bool desk_keys;                   // it was clicked: it has the keys though windows are open
@@ -129,8 +132,6 @@ static int pressed_idx = -1, pressed_control; // the window control the button w
 static int drag_src = -1;                 // M32b: the client whose drag (WM_REQ_DRAG) is on: its payload is in a file it wrote
 static bool drag_on_dock;                 // it is over the dock, which was told so
 static char drag_label[64];
-static char note[48];                    // M32b: the notification on the screen, if any
-static long long note_until;
 static const struct vel_theme *theme = &vel_theme_dark; // M37a: the palette, theme in the settings (read_settings)
 static uint32_t wallpaper = 0x2B3038; // the desktop colour (DESKTOP): read_settings
 static void read_settings(void);
@@ -615,7 +616,7 @@ static void draw_shadow(int x0, int y0, int x1, int y1, int r, int strength)
 // the dock, a popup, the candidates: a picture with rounded corners and a 1 px outline around it
 static void draw_framed(struct client *c, int r)
 {
-    if (c->dock || c->popup)
+    if (c->dock || c->popup || c->banner)
         draw_shadow(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, c->popup ? 5 : 4); // a menu's is stronger
     fill_round(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, true, true, theme->outline);
     draw_picture(c, r - 1, true);
@@ -793,6 +794,8 @@ static void compose(void)
         draw_picture(&clients[panel_idx], 0, false);
     if (dock_shown())
         draw_moving(&clients[dock_idx], true, SC(14));
+    if (!locked && banner_idx >= 0 && clients[banner_idx].w > 0)
+        draw_moving(&clients[banner_idx], true, SC(THEME_RADIUS_MENU));
     for (int i = 0; !locked && i < npopups; i++)
         if (clients[popups[i]].w > 0)
             draw_moving(&clients[popups[i]], true, SC(THEME_RADIUS_MENU));
@@ -803,13 +806,6 @@ static void compose(void)
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
         draw_picture(&clients[lock_idx], 0, false);
     title_font_ready();
-    if (note[0] && !locked)
-    {
-        int w = title_width(note, sizeof(note)) + SC(24), x = (int)screen.width - w - 10, y = top_edge() + 8;
-        fill_round(x - 1, y - 1, x + w + 1, y + SC(26) + 1, SC(THEME_RADIUS_MENU), true, true, theme->outline);
-        fill_round(x, y, x + w, y + SC(26), SC(THEME_RADIUS_MENU) - 1, true, true, theme->menu);
-        draw_title(x + SC(12), y + SC(6), note, sizeof(note), theme->text, theme->menu);
-    }
     if (snap != FREE && dragging >= 0 && !locked) // what the dragged window would fill
     {
         int x0 = fill_x(snap), x1 = x0 + fill_w(snap), y0 = top_edge(), y1 = bottom_edge(), t = SC(3);
@@ -870,14 +866,13 @@ static void redraw(void)
     }
 }
 
-// M32b: a notification for four seconds; the main loop takes it down
-static long long now_ms(void);
-static void show_note(const char *text)
+// a notification of wm's own; without a panel nobody shows it
+#define N_(s) s // the panel translates it
+static void show_note(const char *text, const char *open)
 {
-    snprintf(note, sizeof(note), "%s", text);
-    note_until = now_ms() + 4000;
-    reader_send(READER_THEN, note);
-    dirty(top_edge() + 7, top_edge() + 10 + SC(26));
+    int fd = notify_send(text, "", NOTIFY_NORMAL, open);
+    if (fd >= 0)
+        close(fd);
 }
 
 // ---- clients ----
@@ -1044,6 +1039,8 @@ static void forget(int idx)
     c->lock = false;
     if (idx == tip_idx)
         tip_idx = -1;
+    if (idx == banner_idx)
+        banner_idx = -1;
     if (idx == pressed_idx)
         pressed_idx = -1;
     drop_popup(idx);
@@ -1295,7 +1292,7 @@ static void accept_window(void)
 static bool for_confined(uint32_t type)
 {
     return type == WM_REQ_PRESENT || type == WM_REQ_TITLE || type == WM_REQ_CURSOR || type == WM_REQ_MAXIMIZE || type == WM_REQ_POPUP || type == WM_REQ_POPUP_AT
-        || type == WM_REQ_DRAG || type == WM_REQ_NOTIFY || type == WM_REQ_MENU || type == WM_REQ_APP || type == WM_REQ_CARET || type == WM_REQ_CONFINE;
+        || type == WM_REQ_DRAG || type == WM_REQ_MENU || type == WM_REQ_APP || type == WM_REQ_CARET || type == WM_REQ_CONFINE;
 }
 
 // ends the program of a window, but never the panel or the lock screen, whose dialogs are windows they opened themselves
@@ -1416,6 +1413,12 @@ static void place(struct client *c)
     c->y = y + step < edge ? edge : y + step;
 }
 
+static void place_banner(struct client *c) // under the panel's right end, whatever its size
+{
+    c->x = (int)screen.width - (int)c->w - SC(10) - 1;
+    c->y = top_edge() + SC(8) + 1;
+}
+
 static void place_dock(struct client *c) // centred at the bottom, whatever its size
 {
     c->x = ((int)screen.width - (int)c->w) / 2;
@@ -1520,8 +1523,10 @@ static void present(int idx, const struct wm_request *r)
             c->y = clamp(bottom_edge() - (int)c->h, top_edge() + BAR, (int)screen.height);
         if ((first && !c->panel) || (!same && c->popup && c->anchor.set)) // a popup that changes stays at its place, also above it
             place(c);
-        if (first && !c->panel && !c->lock && !c->ime)
-            start_anim(c, c->popup ? POPPING : OPENING);
+        if (c->banner && !same)
+            place_banner(c), dirty_window(c);
+        if (first && (!c->panel || c->banner) && !c->lock && !c->ime)
+            start_anim(c, c->popup || c->banner ? POPPING : OPENING);
         if (c->pinned & 4)
             c->x = c->pin_x - (int)c->w;
         if (c->pinned & 8)
@@ -1548,14 +1553,14 @@ static void present(int idx, const struct wm_request *r)
             load_wall(wall_path); // frees wm's: this window has the wallpaper now
             update_focus();
         }
-        else if (first && c->panel && !c->ime)
+        else if (first && c->panel && !c->ime && !c->banner)
         {
             for (int i = 0; i < norder; i++) // a panel that comes late: the windows that are there
                 tell_panel(order[i], true);
             if (idx == panel_idx)
                 show_menus(menus_shown);
         }
-        else if (first && !c->popup && !c->ime)
+        else if (first && !c->popup && !c->ime && !c->banner)
         {
             raise_window(idx);
             tell_panel(idx, true);
@@ -1666,11 +1671,16 @@ static void read_requests(int idx)
                 if (layout_find(r.text) >= 0)
                     layout = layout_find(r.text);
                 break;
-            case WM_REQ_NOTIFY:
-                show_note(r.text);
-                break;
             case WM_REQ_POPUP:
-                if (c->w == 0 && !c->panel && !c->lock && !c->popup)
+                if (r.width == 3) // the panel's notifications
+                {
+                    if (banner_idx < 0 && panel_idx >= 0 && idx != panel_idx && c->owner == clients[panel_idx].pid && c->w == 0 && !c->panel && !c->popup)
+                    {
+                        banner_idx = idx;
+                        c->panel = c->banner = true;
+                    }
+                }
+                else if (c->w == 0 && !c->panel && !c->lock && !c->popup)
                 {
                     c->popup = true;
                     c->keys = r.width == 1;
@@ -1832,6 +1842,8 @@ static int shell_at(int x, int y)
 {
     if (locked)
         return -1;
+    if (banner_idx >= 0 && clients[banner_idx].w > 0 && in_picture(&clients[banner_idx], x, y))
+        return banner_idx;
     if (panel_idx >= 0 && clients[panel_idx].w > 0 && x < (int)clients[panel_idx].w && y < (int)clients[panel_idx].h)
         return panel_idx;
     if (dock_shown())
@@ -1983,6 +1995,8 @@ static void screen_changed(void) // screen has a new size: everything finds its 
             continue;
         if (c->dock)
             place_dock(c);
+        else if (c->banner)
+            place_banner(c);
         else if (c->desktop)
             tell(c, WM_RESIZE, screen.width, screen.height, 0);
         else if (c->panel)
@@ -2445,7 +2459,9 @@ static void screenshot(void)
         snprintf(path, sizeof(path), "/tmp/screenshot-%ld.png", (long)time(NULL));
         saved = png_write(path, back, screen.width, screen.height) == 0;
     }
-    show_note(saved ? "Screenshot saved" : "Screenshot failed");
+    char open[2 * sizeof(path)] = "view ";
+    wm_quote(open + strlen(open), sizeof(open) - strlen(open), path);
+    show_note(saved ? N_("Screenshot saved") : N_("Screenshot failed"), saved ? open : NULL);
 }
 
 // ---- a headless desktop's viewer (remote.h) ----
@@ -2892,6 +2908,12 @@ int main(int argc, char **argv)
     if (back == NULL)
         return 1;
     signal(SIGPIPE, SIG_IGN); // a client that exited: its read() of 0 says so
+    if (headless && getenv("XDG_RUNTIME_DIR")) // the same person may have the screen's desktop too: its panel has notify_path()'s usual one
+    {
+        char at[100];
+        snprintf(at, sizeof(at), "%s/notify/%d", getenv("XDG_RUNTIME_DIR"), (int)getpid());
+        setenv("NOTIFY_SOCKET", at, 1);
+    }
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
     snprintf(socket_path, sizeof(socket_path), "/tmp/wm-%d.sock", (int)getpid());
     strcpy(addr.sun_path, socket_path);
@@ -2991,7 +3013,7 @@ int main(int argc, char **argv)
             if (now_ms() >= quit_deadline)
             {
                 quit_deadline = 0;
-                show_note(exit_status == 0 ? "Log out cancelled" : exit_status == WM_EXIT_REBOOT ? "Restart cancelled" : "Shut down cancelled");
+                show_note(exit_status == 0 ? N_("Log out cancelled") : exit_status == WM_EXIT_REBOOT ? N_("Restart cancelled") : N_("Shut down cancelled"), NULL);
             }
         }
         static long long lock_started_ms;
@@ -3000,11 +3022,6 @@ int main(int argc, char **argv)
             relock = false;
             lock_started_ms = now_ms();
             start_lock();
-        }
-        if (note[0] && now_ms() >= note_until)
-        {
-            note[0] = '\0';
-            dirty(top_edge() + 7, top_edge() + 10 + SC(26));
         }
         int idle = locked || paused ? 0 : idle_seconds();
         if (idle > 0 && now_ms() - last_input_ms >= idle * 1000LL)
@@ -3034,8 +3051,6 @@ int main(int argc, char **argv)
         long long idle_left = idle > 0 ? idle * 1000LL - (now_ms() - last_input_ms) : -1;
         if (idle_left >= 0 && (wait < 0 || idle_left < wait))
             wait = idle_left > 0 ? (int)idle_left : 1;
-        if (note[0] && (wait < 0 || wait > note_until - now_ms()))
-            wait = note_until - now_ms() > 0 ? (int)(note_until - now_ms()) : 1;
         if ((relock || repanel || redesk) && (wait < 0 || wait > 200))
             wait = 200;
         if (step >= 0 && (wait < 0 || wait > step))

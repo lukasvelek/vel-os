@@ -38,7 +38,7 @@
 
 // shortcut: fixed tables of timers and watched descriptors (vui_timer and vui_watch_fd fail when full)
 #define MAX_TIMERS 16
-#define MAX_WATCHES 8
+#define MAX_WATCHES 16
 #define MAX_WINDOWS 8 // a program's windows
 
 // ---- translations (M63) ----
@@ -3275,6 +3275,11 @@ void vui_window_dock(vui_window *win, bool autohide)
 {
     win->dock = true;
     wm_window_send(&win->wm, WM_REQ_DOCK, autohide, NULL);
+}
+
+void vui_window_banner(vui_window *win)
+{
+    wm_window_send(&win->wm, WM_REQ_POPUP, 3, NULL);
 }
 
 void vui_window_desktop(vui_window *win)
