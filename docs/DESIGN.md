@@ -1694,7 +1694,10 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   The end of the connection ends it, also when the app crashes. An app whose notifications are turned off has none.
 - The calendar's events (`user/events.h`) are iCalendar files in `~/.local/share/calendar`; the Calendar app writes `local.ics`,
   the panel reads all of them for its dots and shows the event that is on now as a live activity itself, so the Calendar needn't
-  run. Times are the wall clock's, without a zone. Of `RRULE` everything but BYWEEKNO, BYYEARDAY and hours is read.
+  run. Links to calendars (`~/.config/calendar-links`, only the person can read it) and a country's public holidays
+  (`user/calendar_links.h`) are downloaded into the same folder by `calendar --refresh`, once an hour from the panel; a VTIMEZONE in
+  the file is followed. The holidays come from nagerholidays.com when the person picks a country, 30 days apart at least; none are in
+  the image, since that project doesn't say whether its data may be passed on. Times are the wall clock's, without a zone. Of `RRULE` everything but BYWEEKNO, BYYEARDAY and hours is read.
 - The Timer (`user/timer.c`) uses both: its countdowns are one activity, and one that is over sends an urgent notification,
   which also shows in silent mode. A close while one runs minimizes the window (`WM_REQ_MINIMIZE`, which a program may ask for
   its own); at a log out it asks.
@@ -2599,7 +2602,8 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/fs/fuse.c:14` | so an error of the last flush is lost, and one of open comes from the first read or write |
 | `kernel/fs/fuse.c:419` | no devices, sockets and pipes there |
 | `user/notices.h:297` | two desktops of one person (one over the network) keep a list each, and the file is the last one's to write |
-| `user/events.h:158` | a yearly rule by weekday without a month, by week number or by day of the year repeats in the month it starts in |
+| `user/events.h:162` | a yearly rule by weekday without a month, by week number or by day of the year repeats in the month it starts in |
+| `user/events.h:208` | an event in a time zone its file doesn't describe is shown as if it were in the person's own |
 | `ports/chromium/recipe:5` | x86_64 only; Debian has it for ARM too, to be taken when the Linux layer has been tried with it there |
 | `ports/llvm/recipe:31` | for aarch64 (M44) only the C++ libraries, no compiler there yet; when the system is to build itself on it |
 | `user/dockervm.c:8` | containers' file changes from VEL OS's side cause no inotify events in them, and chown in a shared folder does nothing |

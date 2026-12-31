@@ -422,6 +422,17 @@ static void calendar_line(const struct occurrence *o, void *ctx) // the first to
         m->line[at] = l;
 }
 
+static void calendar_refresh(void) // the calendars from elsewhere, once an hour
+{
+    char path[512], country[8];
+    struct stat st;
+    vel_setting("holidays", country, sizeof(country), "");
+    if (country[0] == '\0' && (session_path(path, sizeof(path), ".config/calendar-links") == NULL || stat(path, &st) < 0 || st.st_size == 0))
+        return;
+    if (events_folder(path, sizeof(path), EVENTS_STAMP) && (stat(path, &st) < 0 || labs((long)(time(NULL) - st.st_mtime)) >= 3600))
+        wm_spawn("calendar --refresh");
+}
+
 static void calendar_tick(void) // once a second
 {
     static long shown = -1;
@@ -432,6 +443,7 @@ static void calendar_tick(void) // once a second
     if (!changed && now == shown)
         return;
     shown = now;
+    calendar_refresh();
     struct activity_msg m = { .op = NOTIFY_ACTIVITY };
     events_between(now, now + 1, calendar_line, &m);
     struct activity *a = activity_of(CALENDAR_FD);
