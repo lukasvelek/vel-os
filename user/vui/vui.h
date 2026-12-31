@@ -163,6 +163,14 @@ void vui_textbox_placeholder(vui_widget *tb, const char *text, bool search); // 
 void vui_textbox_on_enter(vui_widget *tb, vui_callback cb, void *ctx);
 void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx);
 
+// A folder's path in pieces to click ("…" is what there is no room for). A click beside them or on the last one, Enter and
+// Ctrl+L make it a text field: a path from /, from ~ or from this folder; Esc gives up. go opens dir (absolute, no links in
+// it), puts the focus where it belongs and calls vui_pathbar_set; name: a file in it was typed, else NULL. false: errno
+// says why not. new_too: the file may be one that does not exist. One in a window.
+typedef bool (*vui_path_go)(const char *dir, const char *name, void *ctx);
+vui_widget *vui_pathbar(vui_widget *parent, bool new_too, vui_path_go go, void *ctx);
+void vui_pathbar_set(vui_widget *bar, const char *path); // the path it has already: what is being typed stays
+
 // The text clipboard the textboxes use (Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A): a file in /tmp that all of a
 // user's programs share. get returns a malloc'd string (empty if there is none).
 void vui_clipboard_set(const char *text);

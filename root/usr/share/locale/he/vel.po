@@ -1858,3 +1858,6 @@ msgstr "קובץ חדש…"
 
 msgid "New file.txt"
 msgstr "קובץ חדש.txt"
+
+msgid "Path"
+msgstr "נתיב"

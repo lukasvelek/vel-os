@@ -1257,6 +1257,8 @@ static int qt_panel_client(void)
         }
         else if (step == 1 && read_file(path, clip, sizeof(clip)) > 0 && strcmp(clip, "from qt") == 0)
         {
+            for (int t = 0; t < 50 && count_on_screen(0x1C1F24) <= 100 * 40; t++) // qttest looks for its window when it pastes, and wm may still be bringing it in
+                usleep(100000);
             write_file(path, "from vel");
             struct wm_request r = { .type = WM_REQ_MENU_PICK, .width = (uint32_t)window, .height = (uint32_t)paste };
             write(WM_FD_REQUESTS, &r, sizeof(r));
@@ -1842,6 +1844,17 @@ static void vui_key(vui_window *win, int code)
     vui_send(win, WM_KEY, code, 0, 0);
 }
 
+static void vui_type_path(vui_window *win, const char *path) // Ctrl+L, the path and Enter
+{
+    vui_send(win, WM_KEY, 29, 1, 0);
+    vui_key(win, 38);
+    vui_send(win, WM_KEY, 29, 0, 0);
+    struct wm_event k = { .type = WM_KEY, .b = 1, .c = 1 };
+    for (; *path; path++)
+        k.text[0] = *path, k.text[1] = '\0', vui_handle_event(win, &k);
+    vui_key(win, VUI_KEY_ENTER);
+}
+
 // test --vui-client, run by wm: widgets driven with synthetic events. A click calls the button's
 // callback, typed keys reach the focused textbox, Tab moves the focus, and only the rows of what
 // changed are presented: wm shows a marker we left in a row that was presented and not one in a
@@ -2193,6 +2206,41 @@ static int vui_client(void)
         unlink("/tmp/q");
         vui_window_close(dlg);
     }
+    // its path bar, and a folder in the name box: it goes there; a file that is there is named, a new one only to save
+    mkdir("/tmp/dlg", 0755), mkdir("/tmp/dlg/in", 0755), close(creat("/tmp/dlg/in/old", 0600));
+    for (int save = 0; save < 2; save++)
+    {
+        dialog_path[0] = 0;
+        dlg = vui_file_dialog("Pick", save, "/tmp/dlg", NULL, dialog_done, NULL);
+        VCHECK(dlg != NULL && vui_update(dlg) == 0);
+        if (dlg == NULL)
+            break;
+        vui_widget *name = vui_root(dlg)->first->next->next->first;
+        vui_textbox_set_text(name, "in");
+        vui_key(dlg, VUI_KEY_ENTER);
+        VCHECK(dialog_path[0] == 0 && vui_modal_window() == dlg && vui_textbox_text(name)[0] == 0);
+        vui_type_path(dlg, "nothing/here");
+        VCHECK(vui_modal_window() != NULL && vui_modal_window() != dlg); // no such folder
+        vui_window_close(vui_modal_window());
+        VCHECK(vui_modal_window() == dlg); // the dialog still blocks the others after that
+        vui_type_path(dlg, "/tmp/dlg/in/new");
+        VCHECK((vui_modal_window() == dlg) == save && (strcmp(vui_textbox_text(name), "new") == 0) == save);
+        if (vui_modal_window() != dlg)
+            vui_window_close(vui_modal_window());
+        vui_type_path(dlg, "/tmp/dlg/in/old");
+        VCHECK(strcmp(vui_textbox_text(name), "old") == 0 && dialog_path[0] == 0);
+        vui_key(dlg, VUI_KEY_ENTER);
+        if (save && vui_modal_window() && vui_modal_window() != dlg) // replace it?
+        {
+            vui_window *q = vui_modal_window();
+            vui_key(q, VUI_KEY_ENTER);
+            vui_window_close(q);
+        }
+        VCHECK(strcmp(dialog_path, "/tmp/dlg/in/old") == 0);
+        vui_window_close(dlg);
+        VCHECK(vui_modal_window() == NULL);
+    }
+    unlink("/tmp/dlg/in/old"), rmdir("/tmp/dlg/in"), rmdir("/tmp/dlg");
     // M32b: the clipboard holds other types, a file dialog's filter
     size_t clen = 0;
     vui_clipboard_set_data("text/html", "<b>x</b>", 8);
