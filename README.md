@@ -102,6 +102,7 @@ DOOM's game data isn't included. Put your own WAD at `root/doom/doom.wad` before
 | Ctrl+Alt+Esc | Force quit |
 | Ctrl+Alt+S | Screen reader on or off |
 | Print Screen | Screenshot |
+| Esc, while the logo is shown at boot | The boot's messages |
 
 ## Make targets
 

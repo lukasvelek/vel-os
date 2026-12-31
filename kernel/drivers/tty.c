@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "drivers/tty.h"
+#include "drivers/console.h"
 #include "core/kprintf.h"
 #include "core/process.h"
 #include "core/sched.h"
@@ -146,6 +147,8 @@ static void input_locked(struct tty *t, char c, int64_t *sig_group, int *sig)
 
 void tty_input(struct tty *t, const char *s, uint64_t len)
 {
+    if (t == &console_tty && len == 1 && s[0] == 27 && console_details()) // Esc while the boot logo is shown
+        return;
     int64_t group = 0;
     int sig = 0;
     uint64_t flags = spin_lock_irqsave(&t->lock);
@@ -183,6 +186,8 @@ int64_t tty_read(struct tty *t, void *buf, uint64_t len, bool nonblock)
     char chunk[TTY_LINE_MAX];
     if (len == 0)
         return 0;
+    if (t == &console_tty)
+        console_details();
     if (len > sizeof(chunk))
         len = sizeof(chunk);
     int64_t bg = process_tty_background(t, SIGTTIN);

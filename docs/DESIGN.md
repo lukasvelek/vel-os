@@ -751,6 +751,10 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   100 ms slices.
 - **The console steps aside:** while `/dev/fb0` is open the kernel console only updates its text
   grid (flanterm doesn't draw); closing it redraws the whole console.
+- **The boot logo** (issue 30): `console_init` draws it over the empty console, and until something ends it the text
+  only goes into the grid, as above (the serial line and `/dev/kmsg` have it all the same). What ends it: Esc
+  (`tty_input`), a read of the console's terminal (the passphrase of an encrypted disk, the text login), a panic, and the
+  first write to `/dev/fb0`. With `text` or a test on the kernel command line there is none.
 - **virtio-gpu** (`drivers/virtio_gpu.c`, QEMU's `-vga none -device virtio-vga`, the default now):
   one 2D resource backed by the framebuffer Limine set up (its own physical memory), shown on
   scanout 0. Everything still draws into that memory; a kernel thread sends the changed rows to the
@@ -2326,7 +2330,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/arch/x86_64/keyboard.c:66` | arrows, alt etc. ignored; handle when the shell needs them |
 | `kernel/drivers/pty.c:62` | a pty's echo that doesn't fit the master's output ring is dropped |
 | `kernel/drivers/pty.c:121` | what the master writes that doesn't fit the slave's input ring is dropped |
-| `kernel/drivers/tty.c:195` | VMIN above 1 is taken as 1 and VTIME is only a timeout for the first byte (VMIN 0); count bytes and the time between them if a program needs it |
+| `kernel/drivers/tty.c:200` | VMIN above 1 is taken as 1 and VTIME is only a timeout for the first byte (VMIN 0); count bytes and the time between them if a program needs it |
 | `kernel/drivers/usb_hid.c:16` | no key repeat here (wm repeats keys for its clients), no caps lock or keypad; add them when the shell needs them |
 | `kernel/drivers/usb_hid.c:148` | scaled to screen pixels: Linux says the range by ioctl, which we lack |
 | `kernel/drivers/usb_hid.c:159` | devices with report IDs (several reports) are refused; parse them when one needs it |
@@ -2343,7 +2347,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | Where | Shortcut |
 |---|---|
 | `kernel/drivers/watchdog.c:10` | sees a dead kernel, not a dead service (vsvc restarts those) |
-| `kernel/drivers/console.c:82` | flanterm doesn't say which rows it drew |
+| `kernel/drivers/console.c:149` | flanterm doesn't say which rows it drew |
 | `kernel/drivers/e1000e.c:234` | the pages and the struct stay allocated |
 | `kernel/drivers/hda.c:19` | no jack sensing, widget power states or Intel's TCSEL/snoop quirks; the M29 laptops (the comment in the code ends here) |
 | `kernel/drivers/hda.c:166` | an entry marking a range of nodes is taken as the single node it names |

@@ -92,6 +92,7 @@ static int64_t fb_write(struct file *f, const void *buf, uint64_t len)
     if (n == 0 && len > 0)
         return -ENOSPC;
     memcpy(fb_bytes + f->offset, buf, n);
+    console_drawn(); // the boot logo is over
     screen_changed(f->offset / fb_info.pitch, (f->offset + n - 1) / fb_info.pitch + 1);
     f->offset += n;
     return n;
