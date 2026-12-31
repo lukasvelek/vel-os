@@ -2788,7 +2788,8 @@ static void test_graphics(void)
     static const struct { const char *lang, *want, *plurals; } langs[] = { // M63
         { "C.UTF-8", "settings-selftest: ok, Display, sidebar on the left\n", "Save changes to 1 file?|Save changes to 2 files?|Save changes to 5 files?\n" },
         { "cs_CZ.UTF-8", "settings-selftest: ok, Obrazovka, sidebar on the left\n", "Uložit změny v 1 souboru?|Uložit změny ve 2 souborech?|Uložit změny v 5 souborech?\n" },
-        { "he_IL.UTF-8", "settings-selftest: ok, תצוגה, sidebar on the right\n", "לשמור את השינויים בקובץ 1?|לשמור את השינויים ב-2 קבצים?|לשמור את השינויים ב-5 קבצים?\n" } };
+        // no texts of its own: English, in a layout mirrored for a right-to-left language
+        { "ar_EG.UTF-8", "settings-selftest: ok, Display, sidebar on the right\n", "Save changes to 1 file?|Save changes to 2 files?|Save changes to 5 files?\n" } };
     bool no_key = access("/run/ssh-fingerprint", F_OK) != 0; // the longest text on the Sharing page
     if (no_key)
         write_file("/run/ssh-fingerprint", "Fingerprint: SHA256:WmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmWmW\n");
@@ -2800,9 +2801,9 @@ static void test_graphics(void)
         bool ok = exited_with(status, 0) && strstr(out, langs[i].want) != NULL;
         if (!ok)
             fputs(out, stdout);
-        check(ok, "settings: no text cut off, in English, Czech and Hebrew (mirrored)");
+        check(ok, "settings: no text cut off, in English, Czech and mirrored for a right-to-left language");
         status = run_capture(plurals, out, sizeof(out));
-        check(exited_with(status, 0) && strcmp(out, langs[i].plurals) == 0, "translations: the plural forms of English, Czech and Hebrew");
+        check(exited_with(status, 0) && strcmp(out, langs[i].plurals) == 0, "translations: the plural forms of English and Czech, and English for a language without texts");
     }
     unsetenv("LANG");
     if (no_key)

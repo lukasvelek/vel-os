@@ -51,7 +51,7 @@ static void on_option(vui_widget *w, void *key);
 static struct { const char *key; const struct option *options; int n; const char *unset; } option_keys[] = {
 #define OPTIONS(key, unset, ...) { key, (const struct option[]){ __VA_ARGS__ }, sizeof((const struct option[]){ __VA_ARGS__ }) / sizeof(struct option), unset }
     OPTIONS("lock-idle", "0", { N_("Never"), "0" }, { N_("1 min"), "60" }, { N_("5 min"), "300" }, { N_("15 min"), "900" }),
-    OPTIONS("language", "en", { "English", "en" }, { "Čeština", "cs" }, { "עברית", "he" }), // M63: what /usr/share/locale has
+    OPTIONS("language", "en", { "English", "en" }, { "Čeština", "cs" }), // M63: what /usr/share/locale has
     OPTIONS("layout", "us", { N_("English (US)"), "us" }, { N_("Czech"), "cz" }),
     OPTIONS("timezone", "UTC0", { "UTC", "UTC0" }, { N_("Prague"), "CET-1CEST,M3.5.0,M10.5.0/3" }, { N_("London"), "GMT0BST,M3.5.0/1,M10.5.0" },
             { N_("New York"), "EST5EDT,M3.2.0,M11.1.0" }),
