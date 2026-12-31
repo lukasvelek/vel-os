@@ -246,7 +246,7 @@ static int anim_fall(const struct client *c) // how far below its place it start
 
 static void dirty_window(struct client *c)
 {
-    int e = c->panel && !c->dock ? 0 : BORDER + shadow_reach(); // the outline
+    int e = c->panel && !c->dock && !c->banner ? 0 : BORDER + shadow_reach(); // the outline
     dirty_rect(c->x - e, c->y - (c->panel || c->popup ? e : BAR + e), c->x + (int)c->w + e, c->y + (int)c->h + e + anim_fall(c));
 }
 
