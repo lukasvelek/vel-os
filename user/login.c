@@ -3,6 +3,7 @@
 #define _DEFAULT_SOURCE
 #include <grp.h>
 #include <pwd.h>
+#include <velos/settings.h>
 #include "auth.h"
 #include "keyring.h"
 
@@ -49,6 +50,7 @@ int main(void)
     setenv("HOME", pw->pw_dir, 1);
     setenv("USER", pw->pw_name, 1);
     setenv("SHELL", pw->pw_shell, 1);
+    vel_zone_apply(); // as the user: it reads their settings
     char *argv[] = { pw->pw_shell, NULL };
     execv(argv[0], argv);
     perror("login: cannot start the shell");

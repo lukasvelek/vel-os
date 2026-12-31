@@ -134,7 +134,7 @@ struct wm_event {
                      //   c = 0: wm did not say (a client that makes its own events)
                      // WM_POINTER: a, b = position in the window, c = buttons (bit 0 left, 1 right, 2 middle);
                      //   (-1, -1) with no buttons: the pointer left the window
-                     // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit)
+                     // WM_CLOSE: the close box was clicked (nothing else happens: the program should exit); a = 1: WM_REQ_QUIT, a log out, asks
                      // WM_FOCUS: a = 1 the window is on top and gets the keys, 0 it lost them
                      // WM_DROP: a drag ended over the window: a, b = position in it (c = 1 or 2, to the dock: see WM_REQ_DRAG)
                      // WM_SCROLL: the wheel turned over the window: a = notches (positive up), b, c = position in the window

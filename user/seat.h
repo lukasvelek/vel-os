@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <velos/settings.h>
 #include "raw_syscall.h"
 #include "keyring.h"
 
@@ -66,6 +67,7 @@ static inline void session_become(const struct passwd *pw, long login)
     char run[64];
     snprintf(run, sizeof(run), "/run/user/%u", (unsigned)pw->pw_uid);
     setenv("XDG_RUNTIME_DIR", run, 1);
+    vel_zone_apply();
     chdir(pw->pw_dir);
 }
 

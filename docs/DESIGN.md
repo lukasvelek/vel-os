@@ -962,8 +962,10 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   non-whole scales are not done. `make test` shows a 10x10 canvas as 400 screen pixels at 2x and 100 at 1x.
   Programs that don't use libvui (the terminal's own drawing, SDL games, wm's bars and menus) ignore it.
   **Time zone and network address** (M32c): Settings has UTC, Prague, London and New York buttons that write a POSIX
-  TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) to `~/.config/timezone`; the panel reads it every 5 s and sets `TZ` for
-  itself, so its clock follows (programs started later by wm do not: `/etc/localtime` stays the system's zone).
+  TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) to `~/.config/timezone`; the panel sets `TZ` for
+  itself, so its clock follows. *Since then* every program does (`vel_zone_apply`): a session starts with the user's zone
+  (wm, the user's services, a text login), wm gives a new one to what it starts later, and libvui's programs change over
+  while they run. A shell that is running keeps the old one, and the system's services have `/etc/localtime`.
   A new file `/proc/net/status` (`net_format_status`) lists each card as `name address/prefix gateway` or `name none`;
   the panel shows the first address, and re-reads the volume every 5 s so its label follows Settings. `make test`
   checks a TZ string's rules for New York and Prague in summer and the status line. There is still no page to
@@ -2506,13 +2508,12 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/mlibc/sysdeps.cpp:1000` | only the kernel's four limits count (descriptors, processes, address space, locked memory); others are accepted and ignored |
 | `user/mlibc/sysdeps.cpp:1032` | the signal mask argument is ignored (a signal still ends the wait with EINTR) |
 | `user/mlibc/sysdeps.cpp:1133` | the signal mask is ignored (not applied during the wait), no exceptional conditions |
-| `user/panel.c:48` | only the panel's own clock follows the zone; programs started later by wm don't |
 | `user/pdf.h:85` | at most 512 pages |
 | `user/png.h:2` | the image data is a zlib stream of stored (uncompressed) blocks, so a file is as big as the raw pixels (3 bytes each); compress it (zlib is a port) when the files matter. |
 | `user/pulsed.c:649` | a chunk half sent to soundd makes this fail; the program asks again or keeps the old rate |
 | `user/rdp.h:6` | lossless bitmaps, no RemoteFX or H.264: fine on a local network, slow for moving pictures over a thin line; one monitor; 32-bit colour only |
 | `user/rfb.h:5` | the clipboard is Latin-1, RFB's own; other characters become '?' (the Extended Clipboard encoding has UTF-8) |
-| `user/seat.h:73` | they belong to the user's first session and stop with it, even if another one goes on |
+| `user/seat.h:75` | they belong to the user's first session and stop with it, even if another one goes on |
 | `user/sound.h:13` | in /tmp, there is no /run; anyone can race to bind it before soundd starts |
 | `user/soundd.c:58` | linear, not a filtered resampler (aliasing when going down is not removed); stereo only |
 | `user/term.c:69` | quiet while a program has the whole screen (vim, less); reading the line the cursor is on when somebody needs it |

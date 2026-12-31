@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define VEL_SETTINGS_MAX 32
@@ -98,6 +99,19 @@ static inline bool vel_setting(const char *key, char *out, size_t n, const char 
             return snprintf(out, n, "%s", values[i]), true;
     snprintf(out, n, "%s", dflt);
     return false;
+}
+
+// this program's local time, and that of those it starts, is the zone in the settings (without one it stays the system's,
+// /etc/localtime); true if it is another than before. libvui does it for its programs, also when the zone changes
+static inline bool vel_zone_apply(void)
+{
+    char tz[64];
+    const char *was = getenv("TZ");
+    if (!vel_setting("timezone", tz, sizeof(tz), "") || tz[0] == '\0' || (was && strcmp(was, tz) == 0))
+        return false;
+    setenv("TZ", tz, 1);
+    tzset();
+    return true;
 }
 
 static inline long vel_setting_int(const char *key, long dflt)

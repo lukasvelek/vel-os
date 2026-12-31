@@ -1719,7 +1719,7 @@ static void read_requests(int idx)
                     quit_deadline = now_ms() + 30000;
                     for (int i = 0; i < MAX_CLIENTS; i++)
                         if (closes_first(&clients[i]))
-                            tell(&clients[i], WM_CLOSE, 0, 0, 0);
+                            tell(&clients[i], WM_CLOSE, 1, 0, 0);
                 }
                 break;
             case WM_REQ_DOCK: // M37c
@@ -2348,6 +2348,7 @@ static void set_language(void)
 // M37d: wm's settings (<velos/settings.h>), at the start and on WM_REQ_RELOAD
 static void read_settings(void)
 {
+    vel_zone_apply(); // for the programs started from here on
     char word[16], pic[PATH_MAX];
     vel_setting("theme", word, sizeof(word), "dark");
     const struct vel_theme *want = vel_theme_named(word);

@@ -3228,6 +3228,7 @@ vui_window *vui_window_new(const char *title, int width, int height)
     ((struct box *)win->root)->padding = 8;
     ((struct box *)win->root)->spacing = 6;
     theme_load(); // the user's theme; WM_RELOAD reads it again (M37d)
+    vel_zone_apply();
     windows[nwindows++] = win;
     wm_window_send(&win->wm, WM_REQ_APP, 0, program_invocation_short_name); // M37c: the dock groups windows by program
     return win;
@@ -3830,6 +3831,9 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
 
 static vui_window *modal_win; // the newest message box, confirm or file dialog: the program's other windows get no input while it is open
 static vui_window *last_menu; // the menu a menu bar opened last
+static bool logging_out;      // the last WM_CLOSE was a log out's
+
+bool vui_logging_out(void) { return logging_out; }
 
 void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
 {
@@ -3922,6 +3926,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->on_event(win, e, win->event_ctx);
         break;
     case WM_CLOSE:
+        logging_out = e->a == 1;
         if (win->on_close)
             win->on_close(win, win->close_ctx);
         else if (!win->desk_h) // Ctrl+W and Ctrl+Q leave the desktop
@@ -4814,12 +4819,13 @@ static bool theme_load(void)
     return changed;
 }
 
-// WM_RELOAD: the scale, double-click time and theme again
+// WM_RELOAD: the scale, double-click time, time zone and theme again
 static void theme_tick(vui_window *win, void *ctx)
 {
     (void)win, (void)ctx;
     scale_check();
-    if (!theme_load())
+    bool zone = vel_zone_apply();
+    if (!theme_load() && !zone)
         return;
     for (int i = 0; i < nwindows; i++)
         vui_invalidate(windows[i]->root);
