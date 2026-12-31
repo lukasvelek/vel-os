@@ -214,6 +214,8 @@ static netconn_callback lwip_event; // what lwIP's socket layer does with a conn
 static void on_event(struct netconn *conn, enum netconn_evt evt, u16_t len)
 {
     struct lwip_sock *k = conn->callback_arg.socket >= 0 ? lwip_socket_dbg_get_socket(conn->callback_arg.socket) : NULL;
+    if (k != NULL && k->conn != conn) // netconn_delete tells of the close again, when the number may be another connection's
+        return;
     bool could_send = k != NULL && k->sendevent != 0;
     lwip_event(conn, evt, len);
     if (k != NULL && (evt == NETCONN_EVT_ERROR || (evt == NETCONN_EVT_SENDPLUS && !could_send) || (evt == NETCONN_EVT_RCVPLUS && k->rcvevent <= 1)))

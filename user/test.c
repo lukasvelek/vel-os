@@ -4572,6 +4572,21 @@ static void test_net(void)
     check(RAW3(SYS_CONNECT, u, 16, 16) == -EFAULT, "connect checks the address");
     close(u);
 
+    // two processes that get each other's socket numbers: a socket's end must not make the next one with its number readable
+    pid_t churn = fork();
+    int readable = 0;
+    for (int i = 0; i < 20000; i++)
+    {
+        struct pollfd p = { .fd = socket(AF_INET, SOCK_DGRAM, 0), .events = POLLIN };
+        readable += poll(&p, 1, 0) != 0;
+        close(p.fd);
+    }
+    if (churn == 0)
+        _exit(readable != 0);
+    int churned = -1;
+    waitpid(churn, &churned, 0);
+    check(readable == 0 && exited_with(churned, 0), "a new socket has nothing to read, whatever had its number before");
+
     // TCP over the loopback interface
     struct sockaddr_in addr, peer;
     socklen_t len = sizeof(peer);
