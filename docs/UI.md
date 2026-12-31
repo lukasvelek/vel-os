@@ -22,7 +22,7 @@ The screen has three layers, drawn bottom to top: the desktop, the windows, then
 | Panel | Top edge, full width | Height 26 (25 + 1px bottom line) | Always on top. Windows can't be moved under it. |
 | Work area | Between the panel and the dock zone | Screen height − 26 − 64 | Maximized windows fill this exactly. |
 | Dock zone | Bottom 64px | Dock height 54, 10px from the bottom edge | Centered horizontally, width fits its icons. |
-| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. |
+| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. A new user has the picture `ridges`. |
 
 - **New windows** open at the centre of the work area. Each next one is offset 24px right and down. It wraps back to the start when it would go past the work area.
 - **Window placement:** a title bar can't go above the panel's bottom line (y ≥ 26). At least 40px of every title bar stays on screen horizontally, so a window can always be dragged back.
@@ -430,7 +430,7 @@ Settings has a section list on the left and rows of options on the right. The wi
 | Section | Rows | Milestone |
 | --- | --- | --- |
 | Display | Resolution (list), Scale | M28 (virtio-gpu) |
-| Appearance | Wallpaper (thumbnail picker), Dark mode (toggle), Show date in panel (toggle), Hide dock automatically (toggle), Interface size (slider: 100%, 125%, 150%, 200%) | M28 |
+| Appearance | Wallpaper (thumbnail picker: the colors, and under them the pictures in `/usr/share/images`, the user's own and "+"), Dark mode (toggle), Show date in panel (toggle), Hide dock automatically (toggle), Interface size (slider: 100%, 125%, 150%, 200%) | M28 |
 | Keyboard | Layout (English US, Czech), Key repeat delay and rate (sliders) | M28 |
 | Mouse | Pointer speed (slider), Double-click speed (slider), Natural scrolling (toggle) | M28 |
 | Sound | Output volume (slider), Output device (list) | M28 |

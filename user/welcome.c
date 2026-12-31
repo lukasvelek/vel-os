@@ -57,7 +57,8 @@ static void on_check(vui_widget *w, void *key) { keep(key, vui_checkbox_checked(
 static void on_contrast(vui_widget *w, void *ctx) { (void)ctx; vui_theme_set(vui_checkbox_checked(w) ? "contrast" : "dark"); }
 static void on_larger(vui_widget *w, void *ctx) { (void)ctx; vui_scale_set(vui_checkbox_checked(w) ? 150 : 100); }
 static void on_theme(vui_widget *w, void *name) { (void)w; vui_theme_set(name); }
-static void on_colour(vui_widget *w, void *hex) { (void)w; keep("wallpaper", hex); }
+static void on_picture(vui_widget *w, void *path) { (void)w; keep("wallpaper-image", path); }
+static void on_colour(vui_widget *w, void *hex) { (void)w; vel_setting_set("wallpaper-image", ""); keep("wallpaper", hex); }
 static void on_layout(vui_widget *w, void *name) { (void)w; keep("layout", name); wm_layout(name); }
 static void on_zone(vui_widget *w, void *tz) { (void)w; keep("timezone", tz); }
 
@@ -144,7 +145,8 @@ static void page_look(void)
     vui_widget *r = row(N_("Theme"));
     vui_button(r, _("Dark"), on_theme, "dark");
     vui_button(r, _("Light"), on_theme, "light");
-    r = row(N_("Desktop colour"));
+    r = row(N_("Desktop"));
+    vui_button(r, _("Picture"), on_picture, FIRST_PICTURE);
     vui_button(r, _("Slate"), on_colour, "2B3038");
     vui_button(r, _("Blue"), on_colour, "204060");
     vui_button(r, _("Green"), on_colour, "205040");
@@ -222,7 +224,7 @@ static void finish(void)
         text[fread(text, 1, sizeof(text) - 1, f)] = '\0';
         fclose(f);
     }
-    if (!account_settings(user, uid, text))
+    if (!account_settings("", user, uid, text))
         fprintf(stderr, "welcome: the settings were not kept\n"); // the account works without them
     unlink(MARKER);
     sync();
@@ -304,6 +306,9 @@ int main(int argc, char **argv)
     vui_button_set_default(next);
     if (test)
         return selftest();
+    char now[128];
+    if (first_boot && !vel_setting("wallpaper-image", now, sizeof(now), ""))
+        keep("wallpaper-image", FIRST_PICTURE);
     show();
     return vui_run(win) < 0;
 }

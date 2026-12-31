@@ -99,18 +99,20 @@ static inline int account_add(const char *root, const char *name, const char *fu
     return ok ? uid : -1;
 }
 
-// gives the new user their first settings (~/.config/vel/settings), owned by them
-static inline bool account_settings(const char *name, int uid, const char *text)
+#define FIRST_PICTURE "/usr/share/images/ridges.jpg" // a new user's desktop (root/home/user has it too)
+
+// gives the new user (under `root`, as in account_add) their first settings (~/.config/vel/settings), owned by them
+static inline bool account_settings(const char *root, const char *name, int uid, const char *text)
 {
     char path[256];
     static const char *const dirs[] = { "/.config", "/.config/vel" };
     for (int i = 0; i < 2; i++)
     {
-        snprintf(path, sizeof(path), "/home/%s%s", name, dirs[i]);
+        snprintf(path, sizeof(path), "%s/home/%s%s", root, name, dirs[i]);
         if (mkdir(path, 0700) < 0 || chown(path, uid, uid) < 0)
             return false;
     }
-    snprintf(path, sizeof(path), "/home/%s/.config/vel/settings", name);
+    snprintf(path, sizeof(path), "%s/home/%s/.config/vel/settings", root, name);
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     bool ok = fd >= 0 && write(fd, text, strlen(text)) == (ssize_t)strlen(text) && fchown(fd, uid, uid) == 0;
     if (fd >= 0)

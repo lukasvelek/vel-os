@@ -1649,6 +1649,10 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
   program again in the same window.
 - The account is made by `user/account.h`, which the installer and `sudo passwd -a NAME` share. `passwd -a` leaves
   `welcome=1` in the new user's settings, so that user's first login shows the personal pages only.
+- **The first desktop** (issue 29): a new user, however the account is made, starts with `wallpaper-image` set to
+  `/usr/share/images/ridges.jpg` (`FIRST_PICTURE` in `user/account.h`; the live system's `user` has it from `root/home/user`).
+  It is written to their settings, not a default in the code, so an update changes nobody's desktop. `tools/backgrounds.c`
+  draws this picture and the two others Settings offers, `waves` and `dunes`.
 
 ### How M63 works
 
@@ -2409,7 +2413,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 |---|---|
 | `user/vinstall.c:511` | a repair keeps the packages the installing system lacks, but does not mend them; when a repair may use the network |
 | `user/vinstall.c:651` | hard links become separate files |
-| `user/vinstall.c:976` | the room packages take is guessed as four times their download; put the size into the index if the guess refuses a disk that would do |
+| `user/vinstall.c:981` | the room packages take is guessed as four times their download; put the size into the index if the guess refuses a disk that would do |
 | `user/crashd.c:14` | one crash at a time: two at once may mix their frames |
 | `ports/llvm/include/nl_types.h:2` | there are no catalogs, catopen always fails; drop this once mlibc has them |
 | `user/mlibc/sysdeps.cpp:781` | AT_SYMLINK_NOFOLLOW is ignored by fchownat, so a symlink's target changes owner (there is no lchown); add one when a program needs it |
@@ -2464,7 +2468,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/edit.c:7` | M37d: the Editor keeps each file in one buffer and keeps undo as whole copies (64 steps). A gap buffer when files get big |
 | `user/search.c:92` | the indexes are read from the disk (or its cache) for every search; keep them in memory when that is slow |
 | `user/settings.c:6` | M37d: a section's rows are rebuilt on every change of section or search |
-| `user/settings.c:612` | the output device row lists the one card the kernel drives; list them when soundd has more |
+| `user/settings.c:645` | the output device row lists the one card the kernel drives; list them when soundd has more |
 | `user/vsvc.c:268` | a day is 86400 s, so a service's at= time drifts by an hour across a DST change |
 | `user/vsvc.c:700` | vsvc wakes every half second instead of on SIGCHLD; a dead service is noticed up to 0.5 s late |
 | `user/thumb.c:103` | nearest-neighbour scaling; a box filter looks better for thumbnails shown big |

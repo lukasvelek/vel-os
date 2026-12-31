@@ -400,25 +400,28 @@ static void row_scale(vui_widget *r)
     vui_slider(r, 0, COUNT(scales) - 1, scale_at, on_scale, NULL);
 }
 
-// ---- the wallpaper picker: four colours, the picture if there is one, and a tile that chooses another ----
+// ---- the wallpaper picker: four colours; under them VEL OS's pictures, the user's own if there is one, and a tile that chooses another ----
 #define THUMB_W 64
 #define THUMB_H 40
 #define THUMB_GAP 8
 static const char *const wallpapers[] = { "", "204060", "205040", "000000" }; // "": the theme's
-static uint32_t *thumb;      // the picture's, or NULL
+static const char *const pictures[] = { "/usr/share/images/ridges.jpg", "/usr/share/images/waves.jpg", "/usr/share/images/dunes.jpg" };
+static uint32_t *shipped[COUNT(pictures)]; // their tiles, or NULL
+static uint32_t *thumb;      // the own picture's, or NULL
 static char thumb_of[PATH_MAX];
 
-static void load_thumb(void) // wallpaper-image, scaled to cover the tile
+static int picture_at(const char *path) // which of ours it is, or -1
 {
-    char path[PATH_MAX];
-    vel_setting("wallpaper-image", path, sizeof(path), "");
-    if (strcmp(path, thumb_of) == 0)
-        return;
-    snprintf(thumb_of, sizeof(thumb_of), "%s", path);
-    free(thumb);
-    thumb = NULL;
+    for (int i = 0; i < COUNT(pictures); i++)
+        if (strcmp(path, pictures[i]) == 0)
+            return i;
+    return -1;
+}
+
+static uint32_t *tile_of(const char *path) // scaled to cover the tile
+{
     int w, h;
-    uint32_t *img = path[0] ? vui_thumbnail(path, 0, &w, &h) : NULL;
+    uint32_t *img = vui_thumbnail(path, 4 * THUMB_W, &w, &h), *thumb = NULL;
     if (img && (thumb = malloc(THUMB_W * THUMB_H * 4)))
     {
         long cw = (long)w * THUMB_H > (long)h * THUMB_W ? (long)h * THUMB_W / THUMB_H : w, ch = cw * THUMB_H / THUMB_W; // the part used
@@ -427,39 +430,60 @@ static void load_thumb(void) // wallpaper-image, scaled to cover the tile
                 thumb[y * THUMB_W + x] = img[((h - ch) / 2 + y * ch / THUMB_H) * w + (w - cw) / 2 + x * cw / THUMB_W] & 0xFFFFFF;
     }
     free(img);
+    return thumb;
 }
 
-static int thumbs(void) { return COUNT(wallpapers) + (thumb ? 1 : 0) + 1; } // the last one adds
+static void load_thumb(void)
+{
+    char path[PATH_MAX];
+    for (int i = 0; i < COUNT(pictures); i++)
+        if (shipped[i] == NULL)
+            shipped[i] = tile_of(pictures[i]);
+    vel_setting("wallpaper-image", path, sizeof(path), "");
+    if (strcmp(path, thumb_of) == 0)
+        return;
+    snprintf(thumb_of, sizeof(thumb_of), "%s", path);
+    free(thumb);
+    thumb = path[0] && picture_at(path) < 0 ? tile_of(path) : NULL;
+}
+
+#define OWN (COUNT(wallpapers) + COUNT(pictures)) // the own picture's tile
+static int thumbs(void) { return OWN + (thumb ? 1 : 0) + 1; } // the last one adds
 
 static int thumb_selected(void)
 {
     char hex[16];
+    if (thumb || picture_at(thumb_of) >= 0)
+        return thumb ? OWN : COUNT(wallpapers) + picture_at(thumb_of);
     vel_setting("wallpaper", hex, sizeof(hex), "");
-    for (int i = 0; i < COUNT(wallpapers) && !thumb; i++)
+    for (int i = 0; i < COUNT(wallpapers); i++)
         if (strcmp(hex, wallpapers[i]) == 0)
             return i;
-    return thumb ? COUNT(wallpapers) : 0;
+    return 0;
 }
 
 static void picker_measure(vui_widget *w, int *pw, int *ph)
 {
     (void)w;
-    *pw = (COUNT(wallpapers) + 2) * (THUMB_W + THUMB_GAP) - THUMB_GAP + 6;
-    *ph = THUMB_H + 6; // room for the outline
+    *pw = (COUNT(pictures) + 2) * (THUMB_W + THUMB_GAP) - THUMB_GAP + 6;
+    *ph = 2 * THUMB_H + THUMB_GAP + 6; // room for the outline
 }
 
 static int thumb_x(vui_widget *w, int i) // the tiles end at the row's right end
 {
-    return vui_rtl() ? w->x + 3 + i * (THUMB_W + THUMB_GAP) : w->x + w->w - 3 - THUMB_W - (thumbs() - 1 - i) * (THUMB_W + THUMB_GAP);
+    int first = i < COUNT(wallpapers) ? 0 : COUNT(wallpapers), last = (first ? thumbs() : COUNT(wallpapers)) - 1;
+    return vui_rtl() ? w->x + 3 + (i - first) * (THUMB_W + THUMB_GAP) : w->x + w->w - 3 - THUMB_W - (last - i) * (THUMB_W + THUMB_GAP);
 }
+
+static int thumb_y(vui_widget *w, int i) { return w->y + 3 + (i < COUNT(wallpapers) ? 0 : THUMB_H + THUMB_GAP); }
 
 static void picker_draw(vui_widget *w)
 {
     const struct vel_theme *t = vui_palette();
-    int y = w->y + 3, selected = thumb_selected();
+    int selected = thumb_selected();
     for (int i = 0; i < thumbs(); i++)
     {
-        int x = thumb_x(w, i);
+        int x = thumb_x(w, i), y = thumb_y(w, i);
         if (i == selected) // 2 px, 1 px outside the tile
         {
             vui_fill_round(w->win, x - 3, y - 3, THUMB_W + 6, THUMB_H + 6, 8, t->accent);
@@ -470,7 +494,10 @@ static void picker_draw(vui_widget *w)
         else if (i < thumbs() - 1)
         {
             static uint32_t px[THUMB_W * THUMB_H];
-            memcpy(px, thumb, sizeof(px));
+            const uint32_t *from = i < OWN ? shipped[i - COUNT(wallpapers)] : thumb;
+            if (from == NULL)
+                continue;
+            memcpy(px, from, sizeof(px));
             const unsigned char *m = corner_mask(5);
             for (int k = 0; k < 25; k++)
                 for (int c = 0; c < 4; c++) // its corners, blended with the window
@@ -490,7 +517,7 @@ static void picker_draw(vui_widget *w)
         }
     }
     if (vui_has_focus(w))
-        vui_frame(w->win, thumb_x(w, selected) - 3, y - 3, THUMB_W + 6, THUMB_H + 6, t->text_strong);
+        vui_frame(w->win, thumb_x(w, selected) - 3, thumb_y(w, selected) - 3, THUMB_W + 6, THUMB_H + 6, t->text_strong);
 }
 
 static void picture_chosen(const char *path, void *ctx)
@@ -504,13 +531,16 @@ static void pick_wallpaper(vui_widget *w, int i)
 {
     if (i == thumbs() - 1)
         vui_file_dialog(_("Desktop picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
-    else if (i < COUNT(wallpapers))
+    else if (i < OWN)
     {
-        vel_setting_set("wallpaper-image", "");
-        keep("wallpaper", wallpapers[i]);
+        if (i < COUNT(wallpapers))
+            vel_setting_set("wallpaper-image", ""), keep("wallpaper", wallpapers[i]);
+        else
+            keep("wallpaper-image", pictures[i - COUNT(wallpapers)]);
         load_thumb();
     }
-    vui_invalidate(w);
+    if (w)
+        vui_invalidate(w);
 }
 
 static int picker_event(vui_widget *w, const struct vui_event *e)
@@ -518,7 +548,7 @@ static int picker_event(vui_widget *w, const struct vui_event *e)
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         for (int i = 0; i < thumbs(); i++)
-            if (e->x >= thumb_x(w, i) && e->x < thumb_x(w, i) + THUMB_W)
+            if (e->x >= thumb_x(w, i) && e->x < thumb_x(w, i) + THUMB_W && e->y >= thumb_y(w, i) && e->y < thumb_y(w, i) + THUMB_H)
                 return pick_wallpaper(w, i), 1;
         return 1;
     }
@@ -1079,6 +1109,14 @@ static int selftest(vui_window *win)
     load_thumb();
     if (thumb == NULL || thumb[0] == thumb[THUMB_W - 1])
         printf("settings-selftest: no picture in the wallpaper tile\n"), cut++;
+    if (thumb_selected() != OWN)
+        printf("settings-selftest: the own picture is not the chosen one\n"), cut++;
+    for (int i = 0; i < OWN; i++)
+    {
+        pick_wallpaper(NULL, i);
+        if (thumb_selected() != i || thumb || (i >= COUNT(wallpapers) && shipped[i - COUNT(wallpapers)] == NULL))
+            printf("settings-selftest: wallpaper %d can't be chosen\n", i), cut++;
+    }
     vel_setting_set("wallpaper-image", "");
     load_thumb();
     setenv("HOME", home, 1);
