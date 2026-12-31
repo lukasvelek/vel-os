@@ -223,6 +223,7 @@ struct vui_window {
     char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
     vui_widget *root, *focus, *hover, *grab;
+    vui_widget *pathbar;        // its vui_pathbar, which Ctrl+L goes to, or NULL
     bool active, need_layout, sized, opened, quit;
     struct area dirty[WM_AREAS]; // what needs redrawing
     int ndirty;
@@ -956,15 +957,20 @@ bool vui_has_focus(vui_widget *w)
     return w->win->focus == w && w->win->active;
 }
 
+static void path_leave(vui_widget *left);
+
 void vui_focus(vui_widget *w)
 {
     vui_window *win = w->win;
+    vui_widget *left = win->focus;
     if (win->focus == w || !(w->flags & VUI_FOCUSABLE))
         return;
     if (win->focus)
         vui_invalidate(win->focus);
     char how = win->focus ? READER_NOW : READER_THEN; // the first focus comes with the window, after its title
     win->focus = w;
+    if (left)
+        path_leave(left);
     vui_invalidate(w);
     if (win->active)
         say_widget(how, w);
@@ -2191,11 +2197,16 @@ static void tb_back(vui_widget *w, bool again)
 }
 
 // the event, and what it did for the reader: the character typed, removed or moved to; of a password only that it was one
+static const struct vui_ops path_ops;
+static void path_escape(vui_widget *field);
+
 static int textbox_event(vui_widget *w, const struct vui_event *e)
 {
     struct textbox *t = (struct textbox *)w;
     if (e->type != VUI_KEY)
         return textbox_input(w, e);
+    if (e->key == VUI_KEY_ESC && w->parent && w->parent->ops == &path_ops)
+        return path_escape(w), 1;
     int c = e->ch > 0 && e->ch < 128 ? e->ch | 0x20 : 0;
     if ((e->mods & VUI_CTRL) && (c == 'z' || c == 'y') && !t->password)
     {
@@ -2302,6 +2313,225 @@ void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx)
 {
     ((struct textbox *)tb)->on_change = cb;
     ((struct textbox *)tb)->change_ctx = ctx;
+}
+
+// ---- the path bar: a folder's path in pieces to click, or as a text to type ----
+
+#define CRUMB_PAD 5
+#define CRUMB_GAP 13 // the chevron between two pieces
+#define CRUMBS 32    // the most it shows
+
+struct pathbar {
+    vui_widget base;
+    vui_widget *field;    // over all of it while a path is typed, else hidden
+    char path[PATH_MAX];
+    int hover;            // the piece under the pointer, or -1
+    bool new_too;
+    vui_path_go go;
+    void *ctx;
+};
+
+struct crumb { int from, end, x, w; }; // path[from..end) is its name, path[0..end) where it leads; x from where the line starts; from < 0: "…"
+
+static const struct vui_ops path_ops;
+
+// the pieces, last first: as many as there is room for, then "…" for the rest
+static int path_crumbs(struct pathbar *p, struct crumb *out)
+{
+    int room = p->base.w - 2 * CRUMB_PAD, dots = vui_text_width("\u2026") + 2 * CRUMB_PAD, used = 0, n = 0;
+    for (int end = (int)strlen(p->path); end > 0;)
+    {
+        int from = end;
+        while (from > 0 && p->path[from - 1] != '/')
+            from--;
+        bool top = end == 1;
+        from = top ? 0 : from;
+        int w = vui_text_width_as(VUI_NORMAL, p->path + from, end - from) + 2 * CRUMB_PAD, rest = top ? 0 : CRUMB_GAP + dots;
+        if (n > 0 && (n == CRUMBS - 1 || used + CRUMB_GAP + w + rest > room))
+        {
+            out[n++] = (struct crumb){ -1, end, 0, dots };
+            break;
+        }
+        w = imax(imin(w, room - rest), 0); // the last one is there even if it has to be cut
+        used += w + (n ? CRUMB_GAP : 0);
+        out[n++] = (struct crumb){ from, end, 0, w };
+        end = top ? 0 : from > 1 ? from - 1 : 1;
+    }
+    for (int i = n - 1, x = CRUMB_PAD; i >= 0; x += out[i--].w + CRUMB_GAP)
+        out[i].x = x;
+    return n;
+}
+
+static int crumb_x(vui_widget *w, const struct crumb *c) { return vui_rtl() ? w->x + w->w - c->x - c->w : w->x + c->x; }
+
+static void path_measure(vui_widget *w, int *pw, int *ph)
+{
+    vui_measure(((struct pathbar *)w)->field);
+    *pw = 200;
+    *ph = 26; // the text field's
+}
+
+static void path_layout(vui_widget *w)
+{
+    vui_place(((struct pathbar *)w)->field, w->x, w->y, w->w, w->h);
+}
+
+static void path_draw(vui_widget *w)
+{
+    struct pathbar *p = (struct pathbar *)w;
+    struct crumb c[CRUMBS];
+    int n = path_crumbs(p, c), y = w->y + (w->h - VUI_FONT_H) / 2;
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
+    for (int i = 0; i < n; i++)
+    {
+        int x = crumb_x(w, &c[i]);
+        char name[NAME_MAX + 1];
+        snprintf(name, sizeof(name), "%.*s", c[i].from < 0 ? 3 : c[i].end - c[i].from, c[i].from < 0 ? "\u2026" : p->path + c[i].from);
+        if (p->hover == i)
+            fill_round(w->win, x, w->y + 3, c[i].w, w->h - 6, 5, palette->hover);
+        vui_text_fit(w->win, VUI_NORMAL, x + CRUMB_PAD, y, name, c[i].w - 2 * CRUMB_PAD, i == 0 ? vui_theme.strong : vui_theme.field_fg);
+        if (i < n - 1)
+            vui_icon(w->win, vui_rtl() ? "left" : "right", vui_rtl() ? x + c[i].w + 1 : x - CRUMB_GAP + 1, w->y + (w->h - 11) / 2, 11, palette->text_muted);
+    }
+}
+
+static void path_leave(vui_widget *left) // the keys left this widget: a path bar's field goes, and what was typed with it
+{
+    if (left->parent == NULL || left->parent->ops != &path_ops)
+        return;
+    left->flags |= VUI_HIDDEN;
+    left->win->need_layout = true;
+    vui_invalidate(left->parent);
+}
+
+static void path_edit(struct pathbar *p)
+{
+    struct textbox *t = (struct textbox *)p->field;
+    p->field->flags &= ~VUI_HIDDEN;
+    p->hover = -1;
+    p->base.win->need_layout = true;
+    if (p->base.win->focus != p->field)
+        vui_textbox_set_text(p->field, p->path);
+    t->anchor = 0;
+    t->cur = t->len;
+    vui_focus(p->field);
+    vui_invalidate(&p->base);
+}
+
+static void path_stop(struct pathbar *p)
+{
+    if (p->base.win->focus == p->field)
+        vui_focus(&p->base);
+}
+
+static void path_open(struct pathbar *p, char *path) // changes path
+{
+    char dir[PATH_MAX];
+    struct stat st;
+    const char *name = NULL;
+    bool there = stat(path, &st) == 0 || lstat(path, &st) == 0; // a link that leads nowhere is a file too
+    bool ok = there || (errno == ENOENT && p->new_too);
+    if (ok && !(there && S_ISDIR(st.st_mode))) // a file: its folder, and which one
+    {
+        char *slash = strrchr(path, '/');
+        *slash = '\0';
+        name = slash + 1;
+        if (name[0] == '\0')
+            errno = ENOENT, ok = false;
+    }
+    if (ok && realpath(path[0] ? path : "/", dir) != NULL && p->go(dir, name, p->ctx))
+        path_stop(p);
+    else
+        vui_message_box(p->base.win->title, strerror(errno)); // what was typed stays, to be put right
+}
+
+static void path_escape(vui_widget *field) // the path as it was, and the keys back where opening a folder puts them
+{
+    struct pathbar *p = (struct pathbar *)field->parent;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s", p->path);
+    path_stop(p);
+    path_open(p, path);
+}
+
+static void path_typed(vui_widget *w, void *ctx)
+{
+    struct pathbar *p = ctx;
+    const char *text = vui_textbox_text(w), *home = getenv("HOME");
+    char path[PATH_MAX];
+    bool at_home = home && text[0] == '~' && (text[1] == '\0' || text[1] == '/');
+    int n = text[0] == '/' ? snprintf(path, sizeof(path), "%s", text)
+          : snprintf(path, sizeof(path), "%s%s%s", at_home ? home : p->path, at_home ? "" : "/", text + at_home);
+    if (n >= (int)sizeof(path))
+        vui_message_box(w->win->title, strerror(ENAMETOOLONG));
+    else
+        path_open(p, path);
+}
+
+static int path_event(vui_widget *w, const struct vui_event *e)
+{
+    struct pathbar *p = (struct pathbar *)w;
+    if (e->type == VUI_KEY)
+        return e->key == VUI_KEY_ENTER ? path_edit(p), 1 : 0;
+    struct crumb c[CRUMBS];
+    int n = path_crumbs(p, c), at = -1;
+    for (int i = 0; i < n; i++)
+        if (e->type != VUI_POINTER_LEAVE && inside(w, e->x, e->y) && e->x >= crumb_x(w, &c[i]) && e->x < crumb_x(w, &c[i]) + c[i].w)
+            at = i;
+    if (e->type == VUI_POINTER_MOVE || e->type == VUI_POINTER_LEAVE)
+    {
+        if (at != p->hover)
+            vui_invalidate(w);
+        p->hover = at;
+        return 1;
+    }
+    if (e->type != VUI_POINTER_DOWN || e->button != 0)
+        return 0;
+    if (at <= 0) // beside them, or the folder that is open: a long path leaves no room beside
+        path_edit(p);
+    else
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%.*s", c[at].end, p->path);
+        path_open(p, path);
+    }
+    return 1;
+}
+
+static void path_destroy(vui_widget *w)
+{
+    if (w->win->pathbar == w)
+        w->win->pathbar = NULL;
+}
+
+static const struct vui_ops path_ops = { path_measure, path_layout, path_draw, path_event, path_destroy };
+
+vui_widget *vui_pathbar(vui_widget *parent, bool new_too, vui_path_go go, void *ctx)
+{
+    struct pathbar *p = new_widget(sizeof(*p), parent, &path_ops);
+    p->base.flags = VUI_FOCUSABLE | VUI_EXPAND;
+    p->field = vui_textbox(&p->base, 8);
+    p->field->flags |= VUI_HIDDEN;
+    vui_name(p->field, _("Path"));
+    vui_textbox_on_enter(p->field, path_typed, p);
+    p->hover = -1;
+    p->new_too = new_too;
+    p->go = go;
+    p->ctx = ctx;
+    p->base.win->pathbar = &p->base;
+    return &p->base;
+}
+
+void vui_pathbar_set(vui_widget *bar, const char *path)
+{
+    struct pathbar *p = (struct pathbar *)bar;
+    if (strcmp(p->path, path) == 0)
+        return; // the same folder read again: what is being typed stays
+    snprintf(p->path, sizeof(p->path), "%s", path);
+    vui_name(bar, path);
+    p->hover = -1;
+    path_stop(p);
+    vui_invalidate(bar);
 }
 
 // ---- list ----
@@ -3351,6 +3581,11 @@ static void on_key(vui_window *win, int code, bool pressed, const struct wm_even
     e.ch = from->c ? utf8_first(from->text) : key_char(code, win->mods & VUI_SHIFT, win->caps);
     if (deliver(win->focus, &e))
         return;
+    if (win->mods == VUI_CTRL && code == 38 && win->pathbar) // Ctrl+L: the path is typed
+    {
+        path_edit((struct pathbar *)win->pathbar);
+        return;
+    }
     if (win->mods == VUI_CTRL && (code == 17 || code == 16)) // Ctrl+W closes the window, Ctrl+Q all of the program's
     {
         struct wm_event close = { .type = WM_CLOSE };

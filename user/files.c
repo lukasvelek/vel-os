@@ -34,7 +34,7 @@ struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; u
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
-static vui_widget *view, *path_label, *status, *places;
+static vui_widget *view, *path_bar, *status, *places;
 static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid, hidden_too;
@@ -123,7 +123,7 @@ static void read_folder(bool same) // same: this folder again, what was selected
     if (getcwd(cwd, sizeof(cwd)) == NULL)
         strcpy(cwd, "/");
     if (!desk)
-        vui_label_set_text(path_label, cwd);
+        vui_pathbar_set(path_bar, cwd);
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
     if (labs((long)(time(NULL) - cwd_changed.tv_sec)) <= 1) // times are in seconds: what changes after this may get the same one
@@ -1139,6 +1139,20 @@ static int view_event(vui_widget *w, const struct vui_event *e)
 
 static const struct vui_ops view_ops = { view_measure, view_layout, view_draw, view_event, NULL };
 
+static bool on_path(const char *dir, const char *name, void *ctx) // from the path bar
+{
+    (void)ctx;
+    bool same = strcmp(dir, cwd) == 0;
+    if (chdir(dir) != 0)
+        return false;
+    hidden_too |= name && name[0] == '.';
+    read_folder(same);
+    if (name)
+        select_name(name), show_cur(), view_layout(view);
+    vui_focus(view);
+    return true;
+}
+
 static void on_view(vui_widget *w, void *ctx) // List or Grid
 {
     (void)ctx;
@@ -1495,12 +1509,70 @@ static void when_copied(vui_window *win, void *ctx)
 
 #define FCHECK(c) do { if (!(c)) { printf("files-selftest: %s (line %d)\n", #c, __LINE__); bad++; } } while (0)
 
+static void type_path(const char *text) // Ctrl+L, the text and Enter
+{
+    press(files_win, 38, 'l', true);
+    for (; *text; text++)
+        press(files_win, 0, *text, false);
+    press(files_win, VUI_KEY_ENTER, 0, false);
+}
+
+static int test_path(const char *home) // typed and clicked, in a folder of its own
+{
+    int bad = 0;
+    if (vui_modal_window()) // "lost.txt is back"
+        vui_window_close(vui_modal_window());
+    char deep[PATH_MAX], at[PATH_MAX], real[PATH_MAX];
+    snprintf(deep, sizeof(deep), "%s/paths", home);
+    FCHECK(mkdir(deep, 0755) == 0 && mkdir("paths/sub", 0755) == 0 && realpath(deep, real) != NULL);
+    close(creat("paths/sub/.seen", 0644));
+    vui_update(files_win);
+    type_path("~/paths");
+    FCHECK(strcmp(cwd, real) == 0 && vui_has_focus(view));
+    type_path("sub/.seen"); // a file: its folder, and it is selected, hidden or not
+    FCHECK(strcmp(strrchr(cwd, '/'), "/sub") == 0 && only() >= 0 && strcmp(ents[only()].name, ".seen") == 0);
+    hidden_too = false;
+    snprintf(at, sizeof(at), "%s", cwd);
+    press(files_win, 38, 'l', true); // typed text stays while the folder changes, and until it is right
+    press(files_win, 0, 'n', false), press(files_win, 0, 'o', false);
+    close(creat("new.txt", 0644));
+    again();
+    press(files_win, VUI_KEY_ENTER, 0, false);
+    FCHECK(vui_modal_window() != NULL && strcmp(cwd, at) == 0 && !vui_has_focus(view));
+    if (vui_modal_window())
+        vui_window_close(vui_modal_window());
+    press(files_win, VUI_KEY_BACKSPACE, 0, false), press(files_win, VUI_KEY_BACKSPACE, 0, false);
+    press(files_win, 0, '.', false), press(files_win, 0, '.', false), press(files_win, VUI_KEY_ENTER, 0, false);
+    FCHECK(vui_modal_window() == NULL && strcmp(cwd, real) == 0);
+    press(files_win, 38, 'l', true), press(files_win, 0, 'x', false), press(files_win, VUI_KEY_ESC, 0, false);
+    FCHECK(strcmp(cwd, real) == 0 && vui_has_focus(view));
+    vui_update(files_win);
+    struct wm_event click = { .type = WM_POINTER, .a = path_bar->x + (vui_rtl() ? path_bar->w - 9 : 9), .b = path_bar->y + 13, .c = 1 };
+    vui_handle_event(files_win, &click); // the first piece
+    click.c = 0;
+    vui_handle_event(files_win, &click);
+    FCHECK(strcmp(cwd, "/") == 0 && vui_has_focus(view));
+    char name[201]; // a folder whose name alone is too long for the bar: the first piece is "…", the folder it is in
+    memset(name, 'w', 200), name[200] = '\0';
+    FCHECK(chdir(deep) == 0 && mkdir(name, 0755) == 0);
+    type_path(deep), type_path(name);
+    FCHECK(strcmp(strrchr(cwd, '/') + 1, name) == 0);
+    vui_update(files_win);
+    click.c = 1;
+    vui_handle_event(files_win, &click);
+    click.c = 0;
+    vui_handle_event(files_win, &click);
+    FCHECK(strcmp(cwd, real) == 0);
+    rmdir(name), unlink("sub/.seen"), unlink("sub/new.txt"), rmdir("sub");
+    FCHECK(chdir(home) == 0 && rmdir(deep) == 0);
+    show();
+    return bad;
+}
+
 static int test_copying(const char *home) // the keys, a real child, and the names it gives
 {
     int bad = 0;
     struct stat st;
-    if (vui_modal_window()) // "lost.txt is back"
-        vui_window_close(vui_modal_window());
     mkdir("a folder", 0755), mkdir("a folder/deep", 0755);
     close(creat("a folder/deep/one.txt", 0640));
     FILE *f = fopen("two words.txt", "w");
@@ -1809,7 +1881,7 @@ int main(int argc, char **argv)
     vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
     vui_button_icon(vui_button(bar, _("Actions"), on_actions, NULL), "more");
     vui_button_icon(vui_button(bar, _("Grid"), on_view, NULL), "grid");
-    path_label = vui_label(bar, "");
+    path_bar = vui_pathbar(bar, false, on_path, NULL);
     vui_widget *body = vui_hbox(root);
     vui_box_set(body, 0, 6);
     vui_expand(body);
@@ -1866,6 +1938,7 @@ int main(int argc, char **argv)
         snprintf(want, sizeof(want), "%s/lost.txt", home);
         ok = ok && access(want, F_OK) == 0 && chdir(home) == 0;
         show();
+        ok = test_path(getenv("HOME")) == 0 && ok;
         ok = test_copying(getenv("HOME")) == 0 && ok; // not cwd, which changes
         printf(ok ? "files-selftest: ok\n" : "files-selftest: good %d bad %d places %d\n", good, bad, nplaces);
         return !ok;
