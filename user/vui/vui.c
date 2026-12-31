@@ -2215,15 +2215,16 @@ static void tb_back(vui_widget *w, bool again)
 
 // the event, and what it did for the reader: the character typed, removed or moved to; of a password only that it was one
 static const struct vui_ops path_ops;
-static void path_escape(vui_widget *field);
+static bool path_key(vui_widget *field, const struct vui_event *e);
+static void popup_anchor(vui_window *win, int x, int y, int w, int h, char side);
 
 static int textbox_event(vui_widget *w, const struct vui_event *e)
 {
     struct textbox *t = (struct textbox *)w;
     if (e->type != VUI_KEY)
         return textbox_input(w, e);
-    if (e->key == VUI_KEY_ESC && w->parent && w->parent->ops == &path_ops)
-        return path_escape(w), 1;
+    if (w->parent && w->parent->ops == &path_ops && path_key(w, e))
+        return 1;
     int c = e->ch > 0 && e->ch < 128 ? e->ch | 0x20 : 0;
     if ((e->mods & VUI_CTRL) && (c == 'z' || c == 'y') && !t->password)
     {
@@ -2337,6 +2338,9 @@ void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx)
 #define CRUMB_PAD 5
 #define CRUMB_GAP 13 // the chevron between two pieces
 #define CRUMBS 32    // the most it shows
+#define SUGGESTED 8  // names under a path that is typed
+#define SUGGEST_H 24 // a menu's row, and its edge
+#define SUGGEST_PAD 5
 
 struct pathbar {
     vui_widget base;
@@ -2346,6 +2350,9 @@ struct pathbar {
     bool new_too;
     vui_path_go go;
     void *ctx;
+    vui_window *popup;    // the suggestions while there are some, else NULL
+    struct found { char *name; bool folder; } found[SUGGESTED];
+    int nfound, at;       // at: the one the keys chose, or -1
 };
 
 struct crumb { int from, end, x, w; }; // path[from..end) is its name, path[0..end) where it leads; x from where the line starts; from < 0: "…"
@@ -2412,10 +2419,28 @@ static void path_draw(vui_widget *w)
     }
 }
 
+static void suggest_forget(struct pathbar *p)
+{
+    while (p->nfound)
+        free(p->found[--p->nfound].name);
+    p->at = -1;
+}
+
+static void suggest_end(struct pathbar *p)
+{
+    vui_window *popup = p->popup;
+    p->popup = NULL;
+    p->field->flags &= ~VUI_WANTS_TAB;
+    suggest_forget(p);
+    if (popup && alive(popup))
+        vui_window_close(popup);
+}
+
 static void path_leave(vui_widget *left) // the keys left this widget: a path bar's field goes, and what was typed with it
 {
     if (left->parent == NULL || left->parent->ops != &path_ops)
         return;
+    suggest_end((struct pathbar *)left->parent);
     left->flags |= VUI_HIDDEN;
     left->win->need_layout = true;
     vui_invalidate(left->parent);
@@ -2471,18 +2496,178 @@ static void path_escape(vui_widget *field) // the path as it was, and the keys b
     path_open(p, path);
 }
 
+static bool path_full(const struct pathbar *p, char *path) // what is typed, from /; false: it is too long
+{
+    const char *text = vui_textbox_text(p->field), *home = getenv("HOME");
+    bool at_home = home && text[0] == '~' && (text[1] == '\0' || text[1] == '/');
+    int n = text[0] == '/' ? snprintf(path, PATH_MAX, "%s", text)
+          : snprintf(path, PATH_MAX, "%s%s%s", at_home ? home : p->path, at_home ? "" : "/", text + at_home);
+    return n < PATH_MAX;
+}
+
 static void path_typed(vui_widget *w, void *ctx)
 {
-    struct pathbar *p = ctx;
-    const char *text = vui_textbox_text(w), *home = getenv("HOME");
     char path[PATH_MAX];
-    bool at_home = home && text[0] == '~' && (text[1] == '\0' || text[1] == '/');
-    int n = text[0] == '/' ? snprintf(path, sizeof(path), "%s", text)
-          : snprintf(path, sizeof(path), "%s%s%s", at_home ? home : p->path, at_home ? "" : "/", text + at_home);
-    if (n >= (int)sizeof(path))
+    if (!path_full(ctx, path))
         vui_message_box(w->win->title, strerror(ENAMETOOLONG));
     else
-        path_open(p, path);
+        path_open(ctx, path);
+}
+
+// ---- the names under a path that is typed: a popup that leaves the keys to the field ----
+struct suggest { vui_widget base; struct pathbar *bar; int hover; }; // hover: the row under the pointer, or -1
+
+static void suggest_measure(vui_widget *w, int *pw, int *ph)
+{
+    const struct pathbar *p = ((struct suggest *)w)->bar;
+    *pw = p->base.w;
+    *ph = p->nfound * SUGGEST_H + 2 * SUGGEST_PAD;
+}
+
+static void suggest_draw(vui_widget *w)
+{
+    const struct suggest *s = (struct suggest *)w;
+    const struct pathbar *p = s->bar;
+    bool rtl = vui_rtl();
+    vui_fill(w->win, w->x, w->y, w->w, w->h, palette->menu);
+    for (int i = 0; i < p->nfound; i++)
+    {
+        int x = w->x + SUGGEST_PAD, y = w->y + SUGGEST_PAD + i * SUGGEST_H, wide = w->w - 2 * SUGGEST_PAD, room = wide - 42;
+        if (i == p->at || i == s->hover)
+            fill_round(w->win, x, y, wide, SUGGEST_H, THEME_RADIUS_ITEM, palette->hover);
+        if (p->found[i].folder)
+            vui_icon(w->win, "files", rtl ? x + wide - 24 : x + 10, y + 5, 14, vui_theme.icon);
+        int tw = imin(vui_text_width(p->found[i].name), room);
+        vui_text_fit(w->win, VUI_NORMAL, rtl ? x + wide - 32 - tw : x + 32, y + (SUGGEST_H - VUI_FONT_H) / 2, p->found[i].name, room, palette->text);
+    }
+}
+
+static void suggest_take(struct pathbar *p, int i) // the last piece of what is typed becomes that name
+{
+    char text[PATH_MAX + NAME_MAX + 2];
+    const char *typed = vui_textbox_text(p->field), *slash = strrchr(typed, '/');
+    snprintf(text, sizeof(text), "%.*s%s%s", slash ? (int)(slash + 1 - typed) : 0, typed, p->found[i].name, p->found[i].folder ? "/" : "");
+    vui_textbox_set_text(p->field, text);
+}
+
+static int suggest_event(vui_widget *w, const struct vui_event *e)
+{
+    struct suggest *s = (struct suggest *)w;
+    struct pathbar *p = s->bar;
+    if (p->popup != w->win || e->type == VUI_KEY || e->type == VUI_SCROLL)
+        return 0; // it is closing
+    int row = e->type == VUI_POINTER_LEAVE || !inside(w, e->x, e->y) || e->y < w->y + SUGGEST_PAD ? -1 : (e->y - w->y - SUGGEST_PAD) / SUGGEST_H;
+    row = row < p->nfound ? row : -1;
+    if (row != s->hover)
+        vui_invalidate(w);
+    s->hover = row;
+    if (e->type == VUI_POINTER_UP && e->button == 0 && row >= 0)
+    {
+        suggest_take(p, row);
+        p->popup = NULL; // vui_run closes it: this is its own event
+        vui_quit(w->win);
+        suggest_end(p);
+        path_typed(p->field, p);
+    }
+    return 1;
+}
+
+static const struct vui_ops suggest_ops = { suggest_measure, NULL, suggest_draw, suggest_event, NULL };
+
+static void suggest_closed(vui_window *win, void *ctx) // Esc, or a click elsewhere
+{
+    struct pathbar *p = ctx;
+    vui_quit(win);
+    if (p->popup != win)
+        return;
+    p->popup = NULL;
+    suggest_end(p);
+}
+
+static void suggest_find(struct pathbar *p) // folders first, then by name
+{
+    char path[PATH_MAX];
+    const struct textbox *t = (struct textbox *)p->field;
+    suggest_forget(p);
+    if (t->len == 0 || t->cur != t->len || strcmp(t->buf, "~") == 0 || !path_full(p, path))
+        return;
+    char *name = strrchr(path, '/');
+    *name++ = '\0';
+    DIR *dir = opendir(path[0] ? path : "/"); // shortcut: the folder is read at every key
+    size_t len = strlen(name);
+    for (struct dirent *e; dir && (e = readdir(dir)) != NULL;)
+    {
+        const char *n = e->d_name;
+        struct stat st;
+        if (strncasecmp(n, name, len) != 0 || (n[0] == '.' && name[0] != '.') || strcmp(n, ".") == 0 || strcmp(n, "..") == 0)
+            continue;
+        bool folder = e->d_type == DT_DIR || ((e->d_type == DT_LNK || e->d_type == DT_UNKNOWN) && fstatat(dirfd(dir), n, &st, 0) == 0 && S_ISDIR(st.st_mode));
+        if (!folder && strcmp(n, name) == 0)
+            continue; // it is all there
+        int at = p->nfound;
+        while (at > 0 && (folder != p->found[at - 1].folder ? folder : strcasecmp(n, p->found[at - 1].name) < 0))
+            at--;
+        if (at == SUGGESTED)
+            continue;
+        if (p->nfound == SUGGESTED)
+            free(p->found[--p->nfound].name);
+        memmove(&p->found[at + 1], &p->found[at], (p->nfound++ - at) * sizeof(p->found[0]));
+        p->found[at] = (struct found){ xstrdup(n), folder };
+    }
+    if (dir)
+        closedir(dir);
+}
+
+static void path_suggest(vui_widget *field, void *ctx) // the text has changed
+{
+    struct pathbar *p = ctx;
+    suggest_find(p);
+    if (p->nfound == 0)
+        return suggest_end(p);
+    if (p->popup == NULL)
+    {
+        popup_anchor(field->win, p->base.x, p->base.y - 4, p->base.w, p->base.h + 8, 'b');
+        vui_window *win = vui_window_new("", 0, 0);
+        if (win == NULL)
+            return suggest_forget(p);
+        wm_window_send(&win->wm, WM_REQ_POPUP, 0, NULL);
+        vui_box_set(win->root, 0, 0);
+        vui_on_close(win, suggest_closed, p);
+        struct suggest *s = new_widget(sizeof(*s), win->root, &suggest_ops);
+        s->bar = p;
+        win->over = field->win; // a file dialog's gets the pointer too
+        p->popup = win;
+        field->flags |= VUI_WANTS_TAB;
+    }
+    ((struct suggest *)p->popup->root->first)->hover = -1;
+    vui_window_fit(p->popup);
+}
+
+static bool path_key(vui_widget *field, const struct vui_event *e) // the field's keys that are the path bar's; false: the text's
+{
+    struct pathbar *p = (struct pathbar *)field->parent;
+    if (e->key == VUI_KEY_ESC)
+        return path_escape(field), true;
+    if (p->nfound == 0)
+        return false;
+    if (e->key == VUI_KEY_TAB && (e->mods & VUI_SHIFT))
+        return move_focus(field->win, -1), true;
+    if (e->key == VUI_KEY_TAB)
+        return suggest_take(p, imax(p->at, 0)), path_suggest(field, p), true;
+    if (e->key == VUI_KEY_UP || e->key == VUI_KEY_DOWN)
+    {
+        p->at = e->key == VUI_KEY_DOWN ? (p->at + 1) % p->nfound : p->at <= 0 ? p->nfound - 1 : p->at - 1;
+        vui_say(p->found[p->at].name, -1);
+        vui_invalidate(p->popup->root);
+        return true;
+    }
+    if (e->key == VUI_KEY_ENTER)
+    {
+        if (p->at >= 0)
+            suggest_take(p, p->at);
+        suggest_end(p); // and the field opens it
+    }
+    return false;
 }
 
 static int path_event(vui_widget *w, const struct vui_event *e)
@@ -2517,6 +2702,10 @@ static int path_event(vui_widget *w, const struct vui_event *e)
 
 static void path_destroy(vui_widget *w)
 {
+    struct pathbar *p = (struct pathbar *)w;
+    suggest_forget(p); // its field is gone already
+    if (p->popup && alive(p->popup))
+        vui_window_close(p->popup);
     if (w->win->pathbar == w)
         w->win->pathbar = NULL;
 }
@@ -2531,6 +2720,8 @@ vui_widget *vui_pathbar(vui_widget *parent, bool new_too, vui_path_go go, void *
     p->field->flags |= VUI_HIDDEN;
     vui_name(p->field, _("Path"));
     vui_textbox_on_enter(p->field, path_typed, p);
+    vui_textbox_on_change(p->field, path_suggest, p);
+    p->at = -1;
     p->hover = -1;
     p->new_too = new_too;
     p->go = go;
@@ -2549,6 +2740,14 @@ void vui_pathbar_set(vui_widget *bar, const char *path)
     p->hover = -1;
     path_stop(p);
     vui_invalidate(bar);
+}
+
+vui_window *vui_pathbar_popup(vui_widget *bar) { return ((struct pathbar *)bar)->popup; }
+
+const char *vui_pathbar_suggested(vui_widget *bar, int i)
+{
+    const struct pathbar *p = (struct pathbar *)bar;
+    return i >= 0 && i < p->nfound ? p->found[i].name : NULL;
 }
 
 // ---- list ----
@@ -3647,7 +3846,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             scaled.a = scaled.a * 4 / s, scaled.b = scaled.b * 4 / s;
     }
     bool input = e->type == WM_KEY || e->type == WM_POINTER || e->type == WM_SCROLL || e->type == WM_DROP;
-    if (input && modal_win && modal_win != win && !modal_win->quit && alive(modal_win))
+    if (input && modal_win && modal_win != win && win->over != modal_win && !modal_win->quit && alive(modal_win))
         return; // shortcut: the blocked window is not raised over the dialog; it just does nothing
     switch (e->type)
     {
@@ -3699,6 +3898,8 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         win->active = e->a != 0;
         if (!win->active)
             win->mods = 0; // their releases go to another window: Ctrl+O's dialog
+        if (!win->active && win->pathbar)
+            suggest_end((struct pathbar *)win->pathbar);
         if (win->focus)
             vui_invalidate(win->focus);
         if (win->active)

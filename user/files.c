@@ -1926,6 +1926,42 @@ static int test_path(const char *home) // typed and clicked, in a folder of its 
     press(files_win, VUI_KEY_BACKSPACE, 0, false), press(files_win, VUI_KEY_BACKSPACE, 0, false);
     press(files_win, 0, '.', false), press(files_win, 0, '.', false), press(files_win, VUI_KEY_ENTER, 0, false);
     FCHECK(vui_modal_window() == NULL && strcmp(cwd, real) == 0);
+    // what is typed has suggestions: folders first, hidden ones only after a dot
+    FCHECK(mkdir("Song", 0755) == 0 && mkdir("song", 0755) == 0 && mkdir("song/deep", 0755) == 0);
+    close(creat("sad", 0644)), close(creat("song/deep/.dot", 0644));
+#define SUGGESTS(i, name) (vui_pathbar_suggested(path_bar, i) && strcmp(vui_pathbar_suggested(path_bar, i), name) == 0)
+    press(files_win, 38, 'l', true);
+    FCHECK(vui_pathbar_popup(path_bar) == NULL); // not before something is typed
+    press(files_win, 0, 's', false);
+    vui_window *popup = vui_pathbar_popup(path_bar);
+    FCHECK(popup != NULL && vui_update(popup) == 0 && strcasecmp(vui_pathbar_suggested(path_bar, 0), "song") == 0 && SUGGESTS(2, "sub") && SUGGESTS(3, "sad")
+           && vui_pathbar_suggested(path_bar, 4) == NULL);
+    press(files_win, 0, 'u', false);
+    FCHECK(SUGGESTS(0, "sub") && vui_pathbar_suggested(path_bar, 1) == NULL && vui_pathbar_popup(path_bar) == popup && vui_update(popup) == 0);
+    press(files_win, VUI_KEY_TAB, 0, false); // completed, and what is in it, without the hidden one
+    FCHECK(SUGGESTS(0, "new.txt") && vui_pathbar_suggested(path_bar, 1) == NULL && !vui_has_focus(view));
+    press(files_win, 0, '.', false);
+    FCHECK(SUGGESTS(0, ".seen"));
+    press(files_win, VUI_KEY_ESC, 0, false);
+    FCHECK(vui_pathbar_popup(path_bar) == NULL && strcmp(cwd, real) == 0 && vui_has_focus(view));
+    press(files_win, 38, 'l', true), press(files_win, 0, 's', false); // Up: the last one, a file, which Enter selects
+    press(files_win, VUI_KEY_UP, 0, false), press(files_win, VUI_KEY_ENTER, 0, false);
+    FCHECK(vui_pathbar_popup(path_bar) == NULL && strcmp(cwd, real) == 0 && only() >= 0 && strcmp(ents[only()].name, "sad") == 0);
+    press(files_win, 38, 'l', true); // Tab goes on into the folder, and a click opens
+    for (const char *c = "song/"; *c; c++)
+        press(files_win, 0, *c, false);
+    popup = vui_pathbar_popup(path_bar);
+    FCHECK(SUGGESTS(0, "deep") && popup != NULL && vui_update(popup) == 0);
+    if (popup)
+    {
+        struct wm_event on = { .type = WM_POINTER, .a = 40, .b = 15, .c = 1 };
+        vui_handle_event(popup, &on);
+        on.c = 0;
+        vui_handle_event(popup, &on);
+    }
+    FCHECK(vui_pathbar_popup(path_bar) == NULL && strcmp(strrchr(cwd, '/'), "/deep") == 0 && vui_has_focus(view));
+    FCHECK(chdir(deep) == 0 && trash_remove_tree("song") == 0 && rmdir("Song") == 0 && unlink("sad") == 0);
+    show();
     press(files_win, 38, 'l', true), press(files_win, 0, 'x', false), press(files_win, VUI_KEY_ESC, 0, false);
     FCHECK(strcmp(cwd, real) == 0 && vui_has_focus(view));
     vui_update(files_win);

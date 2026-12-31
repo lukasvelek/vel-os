@@ -2426,6 +2426,7 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `user/logs.c:4` | M37f: Logs reads the last 2000 lines of a log whole each time and does not follow it as it grows (Reload). Follow the file when someone watches a service's log live |
 | `user/diskuse.c:4` | M37f: Disk usage counts each file once per link it is found by (hard links twice) and draws text bars. Track inodes seen when hard links matter |
 | `user/files.c:15` | M37f: thumbnails are made while the grid is drawn, one child at a time, and kept while the file stays the same. A cache in ~/.cache and a background queue when folders of photos get big |
+| `user/vui/vui.c:2596` | #36: the suggestions under a typed path read its folder at every key. Keep the names while the folder stays the same when a folder on a slow disk or with very many files is felt |
 | `user/term.c:12` | M37f: an ended terminal tab stays in the row, and find searches the raw output (escape sequences included) without highlighting. A tab remove call in libvui and a real scrollback |
 | `user/edit.c:238` | Swift in the Editor: block comments don't nest, and only the first line of a `"""` text has a string's colour; carry more than a bool from line to line |
 | `user/term.c:293` | a Ctrl click finds no file whose name has characters outside ASCII; take them from `t->wide` |

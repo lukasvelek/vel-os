@@ -171,6 +171,10 @@ void vui_textbox_on_change(vui_widget *tb, vui_callback cb, void *ctx);
 typedef bool (*vui_path_go)(const char *dir, const char *name, void *ctx);
 vui_widget *vui_pathbar(vui_widget *parent, bool new_too, vui_path_go go, void *ctx);
 void vui_pathbar_set(vui_widget *bar, const char *path); // the path it has already: what is being typed stays
+// While a path is typed, what its folder has that begins like it is in a popup under it: Up and Down choose, Tab completes
+// (the first one, when none is chosen), Enter and a click open. The popup, or NULL, and its row i, or NULL:
+vui_window *vui_pathbar_popup(vui_widget *bar);
+const char *vui_pathbar_suggested(vui_widget *bar, int i);
 
 // The text clipboard the textboxes use (Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A): a file in /tmp that all of a
 // user's programs share. get returns a malloc'd string (empty if there is none).
