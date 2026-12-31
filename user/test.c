@@ -2827,9 +2827,10 @@ static void test_graphics(void)
         status = run_capture(paint, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "paint-selftest: ok\n") != NULL, "paint: strokes without gaps, a marker that covers once, the eraser, colours, undo and redo");
         printf("%s", out);
-        char *calc[] = { "/bin/calc", "--selftest", NULL };
+        char *calc[] = { "/bin/wm", "/bin/calc", "--selftest", NULL };
         status = run_capture(calc, out, sizeof(out));
-        check(exited_with(status, 0) && strstr(out, "calc-selftest: ok\n") != NULL, "calc: precedence, brackets, a leading minus, errors");
+        check(exited_with(status, 0) && strstr(out, "calc-selftest: ok\n") != NULL, "calc: precedence, brackets, powers, roots, functions, errors; = again repeats the last operation; the scientific keypad fits");
+        printf("%s", out);
         char *cal[] = { "/bin/calendar", "--selftest", NULL };
         status = run_capture(cal, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months");
