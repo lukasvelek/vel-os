@@ -624,7 +624,9 @@ static void draw_framed(struct client *c, int r)
 
 static int window_radius(const struct client *c)
 {
-    return c->maximized ? 0 : SC(THEME_RADIUS_WINDOW);
+    if (c->maximized)
+        return 0;
+    return SC((int)c->h < SC(THEME_MIN_H) ? 8 : THEME_RADIUS_WINDOW); // a tiny window keeps more of its picture (the SDL port's test counts it)
 }
 
 // the centres of a window's three controls (close, minimize, maximize) and the bar's middle

@@ -191,8 +191,8 @@ static void scale_check(void);
 
 struct vui_theme vui_theme = { // theme.h's dark palette until theme_load reads the file
     .bg = 0x2F343C, .fg = 0xD4D7DC, .button = 0x353A43, .button_hot = 0x3B414B, .button_down = 0x454B55,
-    .border = 0x4A505A, .field = 0x1C1F24, .field_fg = 0xD4D7DC, .accent = 0x8FA9C4, .accent_fg = 0x1C1F24,
-    .disabled = 0x5C626B, .strong = 0xECEEF1, .accent_on = 0x6F8BA8, .knob = 0xECEEF1, .knob_ring = 0xECEEF1, .icon = 0xC4C8CF,
+    .border = 0x4A505A, .field = 0x1C1F24, .field_fg = 0xD4D7DC, .accent = 0x62A8FF, .accent_fg = 0x1C1F24,
+    .disabled = 0x5C626B, .strong = 0xECEEF1, .accent_on = 0x1467D2, .knob = 0xECEEF1, .knob_ring = 0xECEEF1, .icon = 0xC4C8CF,
 };
 
 struct timer {
@@ -360,9 +360,9 @@ void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t co
 #define SYMBOL_FILE "/usr/share/fonts/DejaVuSans.ttf" // what Noto Sans lacks; the UI's font where the Noto port is not installed
 #define MONO_FILE "/usr/share/fonts/DejaVuSansMono.ttf"
 #define MAX_FACES 13
-static const struct { int em, baseline; bool strong; } styles[] = { // pixels at 100 %, in a line of VUI_FONT_H
-    [VUI_NORMAL] = { THEME_FONT_UI, 12, false }, [VUI_STRONG] = { THEME_FONT_UI, 12, true }, [VUI_SMALL] = { THEME_FONT_SMALL, 12, false },
-    [VUI_HEADING] = { THEME_FONT_HEADING, 13, true }, [VUI_MONO] = { THEME_FONT_UI, 12, false } };
+static const struct { int em, baseline, h; bool strong; } styles[] = { // pixels at 100 %, in a line of h
+    [VUI_NORMAL] = { THEME_FONT_UI, 12, VUI_FONT_H, false }, [VUI_STRONG] = { THEME_FONT_UI, 12, VUI_FONT_H, true }, [VUI_SMALL] = { THEME_FONT_SMALL, 12, VUI_FONT_H, false },
+    [VUI_HEADING] = { THEME_FONT_HEADING, 20, 26, true }, [VUI_MONO] = { THEME_FONT_UI, 12, VUI_FONT_H, false } };
 #define SIZE(style, scale) ((style) << 4 | (scale)) // what the caches key on
 
 static FT_Library ft;
@@ -680,7 +680,7 @@ static void blend_glyph(vui_window *win, int gx, int gy, const struct glyph *g, 
 // n bytes of text at most
 void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int n, uint32_t colour)
 {
-    if (y + VUI_FONT_H <= win->cy0 || y >= win->cy1)
+    if (y + styles[style].h <= win->cy0 || y >= win->cy1)
         return;
     n = (int)strnlen(text, n);
     if (font_ready())
@@ -1185,7 +1185,7 @@ static void label_measure(vui_widget *w, int *pw, int *ph)
     {
         int n = (int)strcspn(s, "\n");
         *pw = imax(*pw, vui_text_width_as(((struct label *)w)->style, s, n));
-        *ph += VUI_FONT_H + (*ph ? 2 : 0);
+        *ph += styles[((struct label *)w)->style].h + (*ph ? 2 : 0);
         if (s[n] == '\0')
             break;
         s += n;
@@ -1196,7 +1196,7 @@ static void label_draw(vui_widget *w)
 {
     struct label *l = (struct label *)w;
     int y = w->y + imax(w->h - w->ph, 0) / 2; // in the middle of a higher row
-    for (const char *s = l->text;; s++, y += VUI_FONT_H + 2)
+    for (const char *s = l->text;; s++, y += styles[l->style].h + 2)
     {
         int n = (int)strcspn(s, "\n");
         vui_text_as(w->win, l->style, vui_rtl() ? w->x + w->w - vui_text_width_as(l->style, s, n) : w->x, y, s, n,
@@ -1447,8 +1447,8 @@ static void button_measure(vui_widget *w, int *pw, int *ph)
     int widest = vui_text_width(b->text);
     for (int i = 0; i < b->n; i++)
         widest = imax(widest, vui_text_width(b->items[i]));
-    *pw = b->icon ? 15 + 16 : widest + 24 + (b->items ? 19 : 0); // UI.md: 12 px each side (8 beside an icon), 26 high
-    *ph = 26;
+    *pw = b->icon ? 15 + 16 : widest + 24 + (b->items ? 19 : 0); // UI.md: 12 px each side (8 beside an icon)
+    *ph = THEME_FIELD_H;
 }
 
 static void button_draw(vui_widget *w)
@@ -1456,7 +1456,7 @@ static void button_draw(vui_widget *w)
     struct button *b = (struct button *)w;
     uint32_t face = b->down ? vui_theme.button_down : b->is_default ? vui_theme.accent_on
                     : b->hot ? vui_theme.button_hot : vui_theme.button;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, face, vui_has_focus(w) ? vui_theme.accent : face);
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, face, vui_has_focus(w) ? vui_theme.accent : face);
     int ty = w->y + (w->h - VUI_FONT_H) / 2;
     if (b->icon)
     {
@@ -1469,7 +1469,7 @@ static void button_draw(vui_widget *w)
         vui_icon(w->win, "down", vui_rtl() ? w->x + 10 : w->x + w->w - 23, w->y + (w->h - 13) / 2, 13, palette->text_muted);
         return;
     }
-    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2, ty, b->text, b->is_default ? vui_theme.strong : vui_theme.fg);
+    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2, ty, b->text, b->is_default && !b->down ? 0xFFFFFF : vui_theme.fg);
 }
 
 static void choice_open(struct button *b);
@@ -1875,7 +1875,7 @@ static void textbox_scroll(vui_widget *w)
 static void textbox_measure(vui_widget *w, int *pw, int *ph)
 {
     *pw = ((struct textbox *)w)->columns * VUI_FONT_W + 2 * TEXT_PAD;
-    *ph = 26; // UI.md's text field
+    *ph = THEME_FIELD_H;
 }
 
 static void textbox_layout(vui_widget *w)
@@ -1897,7 +1897,7 @@ static void caret_report(vui_window *win, int x, int y, int h) // M39b: wm puts 
 static void textbox_draw(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
     int x0 = w->x + textbox_start(w), y = w->y + (w->h - VUI_FONT_H) / 2, x = x0, right = w->x + w->w - TEXT_PAD;
     if (t->search)
         vui_icon(w->win, "search", vui_rtl() ? w->x + w->w - TEXT_PAD - 12 : w->x + TEXT_PAD, w->y + (w->h - 12) / 2, 12, palette->text_muted);
@@ -1921,7 +1921,7 @@ static void textbox_draw(vui_widget *w)
             continue;
         int a = t->password ? tb_width(t, t->scroll, i) : vui_text_x(shown, i - t->scroll);
         int b = t->password ? a + tb_adv(t, i) : vui_text_x(shown, tb_next(t, i) - t->scroll);
-        vui_fill(w->win, x0 + imin(a, b), y, abs(b - a) ? abs(b - a) : tb_adv(t, i), VUI_FONT_H, vui_theme.accent);
+        vui_fill(w->win, x0 + imin(a, b), y, abs(b - a) ? abs(b - a) : tb_adv(t, i), VUI_FONT_H, mix_text(vui_theme.field, vui_theme.accent, 90)); // text reads on it
     }
     // M39b: the input method's pre-edit text at the caret, underlined, with the caret after it
     const char *pre = vui_has_focus(w) && !t->password ? w->win->preedit : "";
@@ -2392,7 +2392,7 @@ static void path_measure(vui_widget *w, int *pw, int *ph)
 {
     vui_measure(((struct pathbar *)w)->field);
     *pw = 200;
-    *ph = 26; // the text field's
+    *ph = THEME_FIELD_H;
 }
 
 static void path_layout(vui_widget *w)
@@ -2405,14 +2405,14 @@ static void path_draw(vui_widget *w)
     struct pathbar *p = (struct pathbar *)w;
     struct crumb c[CRUMBS];
     int n = path_crumbs(p, c), y = w->y + (w->h - VUI_FONT_H) / 2;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
     for (int i = 0; i < n; i++)
     {
         int x = crumb_x(w, &c[i]);
         char name[NAME_MAX + 1];
         snprintf(name, sizeof(name), "%.*s", c[i].from < 0 ? 3 : c[i].end - c[i].from, c[i].from < 0 ? "\u2026" : p->path + c[i].from);
         if (p->hover == i)
-            fill_round(w->win, x, w->y + 3, c[i].w, w->h - 6, 5, palette->hover);
+            fill_round(w->win, x, w->y + 3, c[i].w, w->h - 6, THEME_RADIUS_ITEM, palette->hover);
         vui_text_fit(w->win, VUI_NORMAL, x + CRUMB_PAD, y, name, c[i].w - 2 * CRUMB_PAD, i == 0 ? vui_theme.strong : vui_theme.field_fg);
         if (i < n - 1)
             vui_icon(w->win, vui_rtl() ? "left" : "right", vui_rtl() ? x + c[i].w + 1 : x - CRUMB_GAP + 1, w->y + (w->h - 11) / 2, 11, palette->text_muted);
@@ -2757,7 +2757,7 @@ struct list {
     char **items;
     const char **icons;         // icons.h's names or NULL
     int n, cap, rows, want_rows, selected, top;
-    int row_h;                  // 18, or UI.md's 26 in a sidebar
+    int row_h;                  // 22, or UI.md's 28 in a sidebar
     bool sidebar;
     const struct vui_column *columns; // or NULL
     int ncolumns, head;         // head: the headings' height, 0 without columns
@@ -2771,7 +2771,7 @@ struct list {
     int down_x, down_y;
 };
 
-#define ROW_H (VUI_FONT_H + 2)
+#define ROW_H (VUI_FONT_H + 6)
 #define BAR_W 6
 
 static void list_measure(vui_widget *w, int *pw, int *ph)
@@ -2990,7 +2990,7 @@ int vui_list_add(vui_widget *list, const char *text)
 void vui_list_sidebar(vui_widget *list)
 {
     ((struct list *)list)->sidebar = true;
-    ((struct list *)list)->row_h = 26;
+    ((struct list *)list)->row_h = 28;
     vui_changed(list);
 }
 
@@ -4809,8 +4809,8 @@ static struct vui_theme from_palette(const struct vel_theme *t)
                                .field_fg = t->text, .accent = t->accent, .accent_fg = t->content_dark,
                                .disabled = t->text_faint, .strong = t->text_strong, .accent_on = t->accent_on,
                                // UI.md: in light mode the knobs are white with a 1 px OUTLINE ring
-                               .knob = t == &vel_theme_light ? 0xFFFFFF : t->text_strong,
-                               .knob_ring = t == &vel_theme_light ? t->outline : t->text_strong, .icon = t->icon };
+                               .knob = vel_theme_is_light(t) ? 0xFFFFFF : t->text_strong,
+                               .knob_ring = vel_theme_is_light(t) ? t->outline : t->text_strong, .icon = t->icon };
 }
 
 static const struct vel_theme *palette = &vel_theme_dark;

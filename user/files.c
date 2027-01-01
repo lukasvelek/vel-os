@@ -610,7 +610,7 @@ static void to_trash(void)
 // ---- the view: rows, or tiles of the thumbnail or the first letters with the name under it (M37f) ----
 #define TILE_W 104
 #define TILE_H 100
-#define ROW_H 20
+#define ROW_H 22
 
 static int cols(void) { return as_grid && view->w / TILE_W > 0 ? view->w / TILE_W : 1; }
 static int cell_h(void) { return as_grid ? TILE_H : ROW_H; }

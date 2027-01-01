@@ -538,6 +538,9 @@ msgstr "Tmavý"
 msgid "Light"
 msgstr "Světlý"
 
+msgid "Accent color"
+msgstr "Barva zvýraznění"
+
 msgid "High contrast"
 msgstr "Vysoký kontrast"
 

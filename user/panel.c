@@ -571,9 +571,9 @@ static void calendar_draw(vui_widget *w)
         snprintf(text, sizeof(text), "%d", day);
         if (day == tm.tm_mday)
             vui_fill_round(w->win, x + 2, y, 24, 18, THEME_RADIUS_ITEM, vui_theme.accent_on);
-        vui_text(w->win, x + (28 - vui_text_width(text)) / 2, y + 1, text, day == tm.tm_mday ? vui_theme.strong : vui_theme.fg);
+        vui_text(w->win, x + (28 - vui_text_width(text)) / 2, y + 1, text, day == tm.tm_mday ? 0xFFFFFF : vui_theme.fg);
         if (calendar_dots >> (day - 1) & 1)
-            vui_fill_round(w->win, x + 12, y + 14, 4, 4, 2, day == tm.tm_mday ? vui_theme.strong : vui_theme.accent);
+            vui_fill_round(w->win, x + 12, y + 14, 4, 4, 2, day == tm.tm_mday ? 0xFFFFFF : vui_theme.accent);
         if (++col == 7)
             col = 0, row++;
     }

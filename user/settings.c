@@ -51,6 +51,8 @@ static void on_option(vui_widget *w, void *key);
 
 static struct { const char *key; const struct option *options; int n; const char *unset; } option_keys[] = {
 #define OPTIONS(key, unset, ...) { key, (const struct option[]){ __VA_ARGS__ }, sizeof((const struct option[]){ __VA_ARGS__ }) / sizeof(struct option), unset }
+    OPTIONS("accent", "blue", { N_("Blue"), "blue" }, { N_("Purple"), "purple" }, { N_("Pink"), "pink" }, { N_("Red"), "red" }, { N_("Orange"), "orange" },
+            { N_("Green"), "green" }, { N_("Slate"), "slate" }), // theme.h's vel_accents
     OPTIONS("lock-idle", "0", { N_("Never"), "0" }, { N_("1 min"), "60" }, { N_("5 min"), "300" }, { N_("15 min"), "900" }),
     OPTIONS("language", "en", { "English", "en" }, { "Čeština", "cs" }), // M63: what /usr/share/locale has
     OPTIONS("layout", "us", { N_("English (US)"), "us" }, { N_("Czech"), "cz" }),
@@ -606,6 +608,7 @@ static void on_animations(vui_widget *w, void *ctx) { (void)ctx; keep_int("anima
 static void row_animations(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("animations", 1) != 0, on_animations, NULL); }
 static void row_autohide(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("dock-autohide", 0) == 1, on_autohide, NULL); }
 
+static void row_accent(vui_widget *r) { option_row(r, "accent"); }
 static void row_lock(vui_widget *r) { option_row(r, "lock-idle"); }
 static void on_language_login(vui_widget *w, void *ctx) // /etc/locale is the greeter's, and of users who chose none
 {
@@ -933,6 +936,7 @@ static const struct row {
 } rows[] = {
     { DISPLAY, N_("Screen"), row_screen }, { DISPLAY, N_("Resolution"), row_resolution },
     { APPEARANCE, N_("Wallpaper"), row_wallpaper }, { APPEARANCE, N_("Dark mode"), row_dark }, { APPEARANCE, N_("High contrast"), row_contrast },
+    { APPEARANCE, N_("Accent color"), row_accent },
     { APPEARANCE, N_("Show the date in the panel"), row_date }, { APPEARANCE, N_("Hide the dock automatically"), row_autohide },
     { APPEARANCE, N_("Animations"), row_animations },
     { APPEARANCE, N_("Interface size"), row_scale }, { APPEARANCE, N_("Screen reader (Ctrl+Alt+S)"), row_reader },

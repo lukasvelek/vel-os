@@ -908,7 +908,7 @@ static long count_on_screen(uint32_t colour)
 }
 
 // a 32x24 window's pixels, less those its round corners blend (radius 8: 18 of each; a window's upper ones are its bar's)
-#define ALL_BUT_CORNERS(corners) (32 * 24 - 20 * (corners))
+#define ALL_BUT_CORNERS(corners) (32 * 24 - 20 * (corners)) // (a popup loses more: 25 of each at radius 10)
 
 // test --wm-client N, run by wm: a 32x24 window of colour WM_TEST_COLOUR + N, which must show up: whole when it is alone
 // (N = 0), else at least the part that a window 24 px right of it and lower, and its shadow (14 px), leave. Waits, to be
@@ -1656,7 +1656,7 @@ static int wm_desk_seen(void)
     for (int i = 0; i < 50 && line < 500; i++)
     {
         usleep(300000);
-        line = count_on_screen(0x8FA9C4);
+        line = count_on_screen(vel_theme_dark.accent);
     }
     wall = count_on_screen(0x654321);
     wm_resolution("1024x768"); // a smaller screen: it is as big as that, its line 8 px from each side
@@ -1664,7 +1664,7 @@ static int wm_desk_seen(void)
     for (int i = 0; i < 20 && line2 != 1024 - 16; i++)
     {
         usleep(300000);
-        line2 = count_on_screen(0x8FA9C4);
+        line2 = count_on_screen(vel_theme_dark.accent);
     }
     wall2 = count_on_screen(0x654321);
     bool ok = line >= 500 && wall > 100000 && line2 == 1024 - 16 && wall2 > 1024 * 768 * 9 / 10;
@@ -1842,7 +1842,7 @@ static int wm_dnd_client(void)
     dnd_button(1);
     dnd_abs(screen[0] - 1, 300);
     usleep(300000);
-    long outline = count_on_screen(0x8FA9C4) + count_on_screen(0x5F7D9C);
+    long outline = count_on_screen(vel_theme_dark.accent) + count_on_screen(vel_theme_light.accent);
     dnd_button(0);
     snaps = dnd_wait(&one, WM_RESIZE, 1000, &e) && e.a == wide[1] && snaps;
     if (!snaps)
@@ -1869,7 +1869,7 @@ static int wm_dnd_client(void)
     if (!docked || !left)
         printf("wm-dnd: the dock got no drop, or did not hear of the drag: over %d left %d\n", hovered, left);
 
-    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && shot && chrome;
+    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= 32 * 24 - 30 * 4 && closed && escaped && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -2153,7 +2153,7 @@ static int vui_client(void)
     k.text[0] = 0; // a key that types nothing
     vui_handle_event(win, &k);
     VCHECK(strcmp(vui_textbox_text(text), "velz") == 0);
-    int lx = list->x + 10, ly = list->y + 1 + 18 * 1 + 5; // row 1
+    int lx = list->x + 10, ly = list->y + 1 + 22 * 1 + 5; // row 1
     vui_send(win, WM_POINTER, lx, ly, 1);
     vui_send(win, WM_POINTER, lx, ly, 0);
     VCHECK(vui_activated == 0 && vui_list_selected(list) == 1);
@@ -2559,7 +2559,7 @@ static int vui_client(void)
         vui_widget *slider = vui_slider(lr, 0, 100, 50, NULL, NULL);
         vui_update(look);
         usleep(300000);
-        long on = count_on_screen(0x6F8BA8) + count_on_screen(0x5C7FA3); // dark, light
+        long on = count_on_screen(vel_theme_dark.accent_on); // the light one's too
         VCHECK(on > 400 && on < 4000);
         vui_focus(slider);
         vui_key(look, 106); // Right

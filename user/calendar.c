@@ -107,10 +107,10 @@ static void grid_draw(vui_widget *w)
             vui_fill_round(w->win, x + 4, y + 4, cw - 8, CELL_H - 8, 6, vui_theme.button_hot);
         if (today)
             vui_fill_round(w->win, x + cw / 2 - 14, y + 6, 28, CELL_H - 12, 6, vui_theme.accent_on);
-        vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (CELL_H - VUI_FONT_H) / 2, text, today ? vui_theme.strong : vui_theme.fg);
+        vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (CELL_H - VUI_FONT_H) / 2, text, today ? 0xFFFFFF : vui_theme.fg);
         int n = dots[d] < 3 ? dots[d] : 3;
         for (int i = 0; i < n; i++)
-            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + CELL_H - 11, 4, 4, 2, today ? vui_theme.strong : p->accent);
+            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + CELL_H - 11, 4, 4, 2, today ? 0xFFFFFF : p->accent);
         if (++col == 7)
             col = 0, row++;
     }
