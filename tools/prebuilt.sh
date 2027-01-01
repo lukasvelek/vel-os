@@ -46,8 +46,22 @@ field() { awk -v RS= -v FS='\n' -v n="name = $1" -v k="$2 = " '$1 == n { for (i 
 
 same() { [ "$(field "$1" build)" = "$(sh tools/port-id.sh "ports/$1")" ]; }
 
-# Builds $1 here. What a port reads from another one's build and not from what that installed is in no package, so then
-# that one is built here too: llvm's libc++, autoconf's m4, m4's sources
+# The sources of $1, a tarball, as tools/port.sh gets them. With none there it would empty build/ports/$1 first, and with it
+# the package that make has already packed, or is packing now
+sources()
+{
+	(
+		. "ports/$1/recipe"
+		mkdir -p "$ports/$1/tree"
+		curl -fL --retry 3 -o "$ports/$1/source.tar" "$url"
+		echo "$sha256  $ports/$1/source.tar" | sha256sum -c --quiet
+		tar -xf "$ports/$1/source.tar" -C "$ports/$1/tree" --strip-components=1
+		echo "$url  $sha256" > "$ports/$1/fetched" # no commit between them
+	)
+}
+
+# Builds $1 here and installs it into $2. What a port reads from another one's build and not from what that installed is in no
+# package, so then that one is built here too, beside its package: llvm's libc++, autoconf's m4, m4's sources
 build()
 {
 	case $1 in
@@ -56,19 +70,20 @@ build()
 	autoconf) needs=m4 ;;
 	*) needs= ;;
 	esac
-	set -- "$1" $needs # not a variable: the build() below sets those anew
-	if [ $# = 2 ]; then
+	set -- "$1" "$2" $needs # not a variable: the build() below sets those anew
+	if [ $# = 3 ]; then
 		(
 			flock 8
-			if [ "$(cat "$ports/$2/prebuilt" 2> /dev/null)" = package ]; then
-				echo "prebuilt: $1 needs $2's own build, not only its package"
-				build "$2"
-				echo both > "$ports/$2/prebuilt" # the same recipe: what is built on it can still be taken
+			if [ "$(cat "$ports/$3/prebuilt" 2> /dev/null)" = package ]; then
+				echo "prebuilt: $1 needs $3's own build, not only its package"
+				sources "$3"
+				build "$3" "$ports/$3/own"
+				rm -rf "$ports/$3/own" # the package has the same
+				echo both > "$ports/$3/prebuilt" # the same recipe: what is built on it can still be taken
 			fi
-		) 8> "$ports/$2.lock"
+		) 8> "$ports/$3.lock"
 	fi
-	rm -f "$ports/$1/prebuilt"
-	sh tools/port.sh "$1" "$ports/$1/root"
+	sh tools/port.sh "$1" "$2"
 }
 
 why=
@@ -83,7 +98,8 @@ else
 fi
 if [ -n "$why" ]; then
 	echo "prebuilt: building $name ($why)"
-	build "$name"
+	rm -f "$dir/prebuilt"
+	build "$name" "$root"
 	exit
 fi
 file=$name-$(field "$name" version).vpkg
