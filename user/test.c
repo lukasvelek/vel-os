@@ -1736,11 +1736,16 @@ static int wm_dnd_client(void)
         p1[i] = p2[i] = WM_TEST_COLOUR + 14;
     wm_window_present_rows(&one, 32, 24, 0, 0); // the first window is centred, the second 24 px right and down
     wm_window_present_rows(&two, 32, 24, 0, 0);
-    usleep(200000);
     // M37a: the focused window's 30 px bar is TITLE_FOCUSED, and only its close control is CLOSE (dark or light palette)
-    long bar = count_on_screen(0x363B44) + count_on_screen(0xE3E6EA);
-    long closes = count_on_screen(0xC9706A) + count_on_screen(0xD9746D);
-    bool chrome = bar > 30 * 20 && closes >= 80 && closes < 200;
+    long bar = 0, closes = 0;
+    bool chrome = false;
+    for (int i = 0; i < 25 && !chrome; i++) // a busy host may take a while to draw them
+    {
+        usleep(200000);
+        bar = count_on_screen(0x363B44) + count_on_screen(0xE3E6EA);
+        closes = count_on_screen(0xC9706A) + count_on_screen(0xD9746D);
+        chrome = bar > 30 * 20 && closes >= 80 && closes < 200;
+    }
     struct wm_event e;
     dnd_abs(screen[0] / 2, screen[1] / 2 + 15); // the centred window's picture: half the 31 px bar is above the middle
     usleep(100000);
@@ -2999,7 +3004,7 @@ static void test_graphics(void)
         sh("mkdir -p /tmp/thumbs/.config/vsvc /tmp/thumbs-backup/2027-01-15-080000 && echo back > /tmp/thumbs-backup/2027-01-15-080000/lost.txt");
         write_file("/tmp/thumbs/.config/vsvc/backup", "command=/bin/backup /tmp/thumbs-backup\nevery=1h\n");
         char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
-        sh("mkdir -p /tmp/dockhome");
+        sh("mkdir -p /tmp/dockhome; rm -f /var/cache/vupdate-check/result"); // the first run's update tests left it: the panel would tell of an update
         setenv("HOME", "/tmp/dockhome", 1);
         char *docktest[] = { "/bin/wm", "/bin/panel", "--selftest", NULL };
         status = run_capture(docktest, out, sizeof(out));
@@ -4631,6 +4636,21 @@ static void test_net(void)
     check(RAW6(SYS_SENDTO, u, 0xffff800000000000ULL, 10, 0, 0, 0) == -EFAULT, "sendto checks the buffer");
     check(RAW3(SYS_CONNECT, u, 16, 16) == -EFAULT, "connect checks the address");
     close(u);
+
+    // two processes that get each other's socket numbers: a socket's end must not make the next one with its number readable
+    pid_t churn = fork();
+    int readable = 0;
+    for (int i = 0; i < 20000; i++)
+    {
+        struct pollfd p = { .fd = socket(AF_INET, SOCK_DGRAM, 0), .events = POLLIN };
+        readable += poll(&p, 1, 0) != 0;
+        close(p.fd);
+    }
+    if (churn == 0)
+        _exit(readable != 0);
+    int churned = -1;
+    waitpid(churn, &churned, 0);
+    check(readable == 0 && exited_with(churned, 0), "a new socket has nothing to read, whatever had its number before");
 
     // TCP over the loopback interface
     struct sockaddr_in addr, peer;
