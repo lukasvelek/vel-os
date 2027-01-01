@@ -331,9 +331,9 @@ void vui_tint(vui_window *win, int x, int y, int width, int height, uint32_t col
 void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour); // blended corners
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
-// UI.md's text: 12 px, the same in medium weight, 11 px, a 15 px heading, and DejaVu Sans Mono 12 px (every character
-// VUI_MONO_W wide). y is the top of a line of VUI_FONT_H for all of them; n bytes at most
-enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO };
+// UI.md's text: 13 px, the same in medium weight, 11 px, a 20 px heading, DejaVu Sans Mono 13 px (every character VUI_MONO_W
+// wide) and the login screen's 44 px clock. y is the top of a line of VUI_FONT_H, the heading's of 26, the clock's of 54; n bytes at most
+enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO, VUI_CLOCK };
 #define VUI_MONO_W 7
 void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int n, uint32_t colour);
 int vui_text_width_as(int style, const char *text, int n);
@@ -384,6 +384,7 @@ void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM
 // the panel's or (bottom) the dock's background is the wallpaper behind it, blurred, in a tint of CHROME that keeps text
 // readable; in high contrast all CHROME. The boxes in it paint nothing
 void vui_window_glass(vui_window *win, bool bottom);
+void vui_window_card(vui_window *win); // before its first update: no bar, always in the middle of the screen (the login and the lock screen)
 void vui_window_banner(vui_window *win); // before its first update: the panel's notifications (wm.h WM_REQ_POPUP)
 void vui_window_desktop(vui_window *win);
 void vui_window_minimize(vui_window *win); // hides it; its tile in the dock shows it again

@@ -365,7 +365,8 @@ void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t co
 #define MAX_FACES 13
 static const struct { int em, baseline, h; bool strong; } styles[] = { // pixels at 100 %, in a line of h
     [VUI_NORMAL] = { THEME_FONT_UI, 12, VUI_FONT_H, false }, [VUI_STRONG] = { THEME_FONT_UI, 12, VUI_FONT_H, true }, [VUI_SMALL] = { THEME_FONT_SMALL, 12, VUI_FONT_H, false },
-    [VUI_HEADING] = { THEME_FONT_HEADING, 20, 26, true }, [VUI_MONO] = { THEME_FONT_UI, 12, VUI_FONT_H, false } };
+    [VUI_HEADING] = { THEME_FONT_HEADING, 20, 26, true }, [VUI_MONO] = { THEME_FONT_UI, 12, VUI_FONT_H, false },
+    [VUI_CLOCK] = { THEME_FONT_CLOCK, 43, 54, false } };
 #define SIZE(style, scale) ((style) << 4 | (scale)) // what the caches key on
 
 static FT_Library ft;
@@ -1314,7 +1315,7 @@ void vui_label_set_text(vui_widget *label, const char *text)
 static void fill_round(vui_window *win, int x, int y, int w, int h, int r, uint32_t colour)
 {
     int x0 = P(win, x), y0 = P(win, y), x1 = P(win, x + w), y1 = P(win, y + h), stride = PW(win);
-    r = imin(imin(P(win, r), 64), imin(x1 - x0, y1 - y0) / 2);
+    r = imin(imin(P(win, r), 128), imin(x1 - x0, y1 - y0) / 2);
     const unsigned char *m = r > 0 ? corner_mask(r) : NULL;
     int cx0 = imax(x0, P(win, win->cx0)), cx1 = imin(x1, P(win, win->cx1)), cy1 = imin(y1, P(win, win->cy1));
     for (int yy = imax(y0, P(win, win->cy0)); yy < cy1; yy++)
@@ -3364,6 +3365,11 @@ void vui_window_glass(vui_window *win, bool bottom)
         sscanf(size, "%dx%d", &screen_size[0], &screen_size[1]);
     wall_settings();
     win->glass = bottom ? GLASS_BOTTOM : GLASS_TOP;
+}
+
+void vui_window_card(vui_window *win)
+{
+    wm_window_send(&win->wm, WM_REQ_POPUP, 4, NULL);
 }
 
 void vui_window_banner(vui_window *win)

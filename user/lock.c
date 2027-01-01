@@ -6,6 +6,7 @@
 #include <velos/vui.h>
 #include <velos/wm.h>
 #include "auth.h"
+#include "logincard.h"
 
 static vui_window *win;
 static vui_widget *password_box, *message;
@@ -41,15 +42,14 @@ int main(void)
         return 1;
     }
     vui_widget *root = vui_root(win);
-    char who[80];
-    snprintf(who, sizeof(who), _("%s is locked"), user);
-    vui_label(root, who);
+    card_add(win);
+    card_who(user);
     password_box = vui_textbox(root, 24);
     vui_textbox_set_password(password_box, true);
+    vui_textbox_placeholder(password_box, _("Password"), false);
+    vui_name(password_box, _("Password"));
     vui_textbox_on_enter(password_box, try_password, NULL);
-    char ask[64];
-    snprintf(ask, sizeof(ask), "%-32s", _("Password:")); // room for the messages
-    message = vui_label(root, ask);
+    message = vui_label(root, " "); // room for the messages
     vui_focus(password_box);
     return vui_run(win) < 0;
 }

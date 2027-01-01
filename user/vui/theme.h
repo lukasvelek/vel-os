@@ -90,5 +90,6 @@ static inline int vel_theme_is_light(const struct vel_theme *t) { return t->wind
 #define THEME_FONT_UI       13  // the UI font's pixel size; small 11, heading 20
 #define THEME_FONT_SMALL    11
 #define THEME_FONT_HEADING  20
+#define THEME_FONT_CLOCK    44  // on the login and the lock screen
 #define THEME_MIN_W         200 // the smallest window
 #define THEME_MIN_H         120

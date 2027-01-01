@@ -71,6 +71,8 @@
 //   window, `y0` wide and `y1` high, not at the pointer. text[0] says where: 'b' under it from its left edge (above it
 //   when there is no room), 'B' the same from its right edge, 'r' or 'l' beside it (the other side when there is no
 //   room), 'a' over its middle, 'c' in the middle of the screen, a fifth down, whatever the rectangle. If this window is a popup itself, it stays open: the new one is its submenu.
+// WM_REQ_POPUP with `width` 4: before the first present: this window has no bar and is always in the middle of the screen: the
+//   greeter's, which also gets the wallpaper of new users under it (the lock screen is like this without asking).
 // WM_REQ_POPUP with `width` 3: (the panel's program only) this window has its notifications: no bar, under the panel's right
 //   end, over the windows and the dock, never given the keys; a click elsewhere leaves it.
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows

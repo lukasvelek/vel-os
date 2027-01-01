@@ -8,9 +8,11 @@
 #include <velos/vui.h>
 #include "auth.h"
 #include "keyring.h"
+#include "logincard.h"
 
 static vui_window *win;
 static vui_widget *user_box, *password_box, *message;
+static vui_widget *at_name[3], *at_password[2]; // what is there only while the name, or the password, is asked for
 static int result_fd = STDOUT_FILENO; // where the name of whoever logged in goes
 static int remote; // M55b: seen over the network: no restart or shut down before a login, and no root
 
@@ -49,11 +51,41 @@ static void log_in(vui_widget *w, void *ctx)
     vui_focus(password_box);
 }
 
-static void next_field(vui_widget *w, void *ctx)
+static void show(vui_widget *w, bool on)
+{
+    w->flags = on ? w->flags & ~VUI_HIDDEN : w->flags | VUI_HIDDEN;
+}
+
+static void ask_for(bool password) // one field at a time: the name, then its password
+{
+    show(user_box, !password);
+    show(password_box, password);
+    for (int i = 0; i < 3; i++)
+        if (at_name[i])
+            show(at_name[i], !password);
+    for (int i = 0; i < 2; i++)
+        show(at_password[i], password);
+    card_who(password ? vui_textbox_text(user_box) : "");
+    vui_label_set_text(message, " ");
+    vui_window_fit(win); // other widgets: laid out again
+    vui_focus(password ? password_box : user_box);
+}
+
+static void next_field(vui_widget *w, void *ctx) // whether there is such a user is not said
 {
     (void)w;
     (void)ctx;
-    vui_focus(password_box);
+    if (vui_textbox_text(user_box)[0])
+        ask_for(true);
+}
+
+static void back(vui_widget *w, void *ctx)
+{
+    (void)w;
+    (void)ctx;
+    vui_textbox_set_text(password_box, "");
+    vui_textbox_set_text(user_box, "");
+    ask_for(false);
 }
 
 static void end_all(void *how)
@@ -102,22 +134,28 @@ int main(int argc, char **argv)
         return 1;
     }
     vui_widget *root = vui_root(win);
-    vui_label(root, _("Welcome to VEL OS"));
-    vui_label(root, _("User name:"));
+    card_add(win);
     user_box = vui_textbox(root, 24);
+    vui_textbox_placeholder(user_box, _("User name"), false);
+    vui_name(user_box, _("User name"));
     vui_textbox_on_enter(user_box, next_field, NULL);
-    vui_label(root, _("Password:"));
     password_box = vui_textbox(root, 24);
+    vui_textbox_placeholder(password_box, _("Password"), false);
+    vui_name(password_box, _("Password"));
     vui_textbox_set_password(password_box, true);
     vui_textbox_on_enter(password_box, log_in, NULL);
-    message = vui_label(root, "                        "); // room for what goes here
+    message = vui_label(root, " "); // room for what goes here
     vui_widget *row = vui_hbox(root);
     vui_box_set(row, 0, 6);
-    vui_button(row, _("Log in"), log_in, NULL);
     if (!remote)
     {
-        vui_button(row, _("Restart"), restart, NULL);
-        vui_button(row, _("Shut down"), shut_down, NULL);
+        at_name[0] = vui_button(row, _("Restart"), restart, NULL);
+        at_name[1] = vui_button(row, _("Shut down"), shut_down, NULL);
     }
+    at_password[0] = vui_button(row, _("Back"), back, NULL);
+    vui_expand(vui_label(row, ""));
+    vui_button_set_default(at_name[2] = vui_button(row, _("Next"), next_field, NULL));
+    vui_button_set_default(at_password[1] = vui_button(row, _("Log in"), log_in, NULL));
+    ask_for(false);
     return vui_run(win) < 0;
 }

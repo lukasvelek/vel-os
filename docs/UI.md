@@ -394,6 +394,20 @@ What an app is doing now, such as a running timer, in the middle of the panel un
   wheel over the panel's, shows that one instead. An app can ask that a click opens its window at once.
 - None on the lock screen.
 
+## Login and lock screen
+
+Both are one card in the middle of the wallpaper: a window without a bar, which can't be moved (`vui_window_card`, `user/logincard.h`).
+
+| Part | Detail |
+| --- | --- |
+| Card | `WINDOW`, 1px `OUTLINE`, radius 12, a window's shadow, padding 20, 300px inside |
+| Clock | 44px, `TEXT_STRONG`, and under it the date in `TEXT_SECONDARY` |
+| Who | A 72px circle in `ACCENT_ON` with the first letter of the name, or a person while there is no name; the name as a heading |
+| Field | One at a time, the whole width: the name, then Enter or Next, then its password. Back asks for another name. Messages are under it |
+
+- **The login screen** has the new users' wallpaper, and Restart and Shut down while it asks for the name (not over the network). It never lists the users or says whether a name exists. After a wrong password it asks for the password again.
+- **The lock screen** has the user's own wallpaper, drawn by wm. No windows, no files on the desktop, no notifications: nothing private but the name and that picture.
+
 ## Menus
 
 The vel menu, the app menus, the dock menu and right-click menus inside apps are all one component.

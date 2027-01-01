@@ -930,12 +930,12 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   **The lock screen** is `lock` (`user/lock.c`), a setuid-root program like sudo (it reads `/etc/shadow`)
   that checks the password of whoever runs wm. wm starts it on Ctrl+Alt+L or after the seconds in
   `~/.config/lock-idle` (Settings: Never, 1, 5 or 15 min; no file means never, which is also what the
-  greeter's wm has). While wm is locked it draws a black screen and only that one window, centred,
+  greeter's wm has). While wm is locked it draws the wallpaper and only that one window, centred,
   and gives only it the keys and the pointer; Alt+Tab, raising and the panel do nothing. The right
   password makes `lock` send `WM_REQ_UNLOCK` and exit. wm decides which client is the lock screen (the
   program it started, not one that asks), so another program cannot take the part, and if `lock` is
   killed instead (a setuid program can still be signalled by the user who ran it) wm starts another, at
-  most one a second, and stays black meanwhile. Ctrl+Alt+Backspace still ends wm, and with it the
+  most one a second, and shows only the wallpaper meanwhile. Ctrl+Alt+Backspace still ends wm, and with it the
   session, which returns to the greeter and its password. To test it `/dev/input` now accepts writes
   (`input_inject`): events join the queue as if a device had sent them, for the device's owner. `make
   test` runs a wm with a client that types Ctrl+Alt+L, checks the window lost the keys and is not

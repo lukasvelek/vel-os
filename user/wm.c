@@ -91,6 +91,7 @@ struct client {
     bool keys, tip;     // a popup that gets the keys while it is open; one that is a tooltip (only shown)
     struct anchor anchor;
     int pinned, pin_x, pin_y; // being resized by its left (4) or top (8) edge: where its right and bottom edges stay
+    bool card;          // WM_REQ_POPUP 4, and the lock screen: no bar, in the middle of the screen
     bool lock;          // the lock screen (M32c): the only window shown and given input while wm is locked
     bool ime;           // M39b: the input method's candidates: no bar, under the caret, on top, never given the keys
     int caret_x, caret_y, caret_h; // M39b: its text caret (WM_REQ_CARET), in the window
@@ -638,7 +639,7 @@ static void draw_shadow(int x0, int y0, int x1, int y1, int r, int strength)
 // the dock, a popup, the candidates: a picture with rounded corners and a 1 px outline around it
 static void draw_framed(struct client *c, int r)
 {
-    if (c->dock || c->popup || c->banner)
+    if (c->dock || c->popup || c->banner || c->card)
         draw_shadow(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, c->popup ? 5 : 4); // a menu's is stronger
     fill_round(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, true, true, theme->outline);
     draw_picture(c, r - 1, true);
@@ -665,7 +666,7 @@ static int bar_mid(const struct client *c)
 // which control of c is at (x, y): 0 close, 1 minimize, 2 maximize, -1 none
 static int control_at(const struct client *c, int x, int y)
 {
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 3 && !c->card; i++)
         if (abs(x - control_x(c, i)) <= SC(THEME_CONTROL_HIT) / 2 && abs(y - bar_mid(c)) <= SC(THEME_CONTROL_HIT) / 2)
             return i;
     return -1;
@@ -675,6 +676,8 @@ static void draw_window(struct client *c, bool top)
 {
     int left = c->x - 1, right = c->x + (int)c->w + 1, ytop = c->y - BAR - 1, ybot = c->y + (int)c->h + 1;
     uint32_t bar = top ? theme->title_focused : theme->title_unfocused;
+    if (c->card)
+        return draw_framed(c, window_radius(c));
     // the outline, the bar inside it with the line under it, then the picture
     int r = window_radius(c);
     if (!c->maximized)
@@ -797,11 +800,11 @@ static void compose(void)
     struct client *desk = desk_shown() && !locked ? &clients[desk_idx] : NULL;
     if ((first >= 0 && !locked) || (desk && xhi <= (int)desk->w && hi <= (int)desk->h))
         ;
-    else if (wall_px && !locked)
+    else if (wall_px)
         for (int y = lo; y < hi; y++)
             memcpy(&back[y * screen.width + xlo], &wall_px[y * screen.width + xlo], (size_t)(xhi - xlo) * 4);
     else
-        fill(xlo, lo, xhi, hi, locked ? 0x000000 : wallpaper);
+        fill(xlo, lo, xhi, hi, wallpaper);
     if (desk && first < 0)
         draw_picture(desk, 0, false);
     for (int i = first < 0 ? 0 : first; !locked && i < norder; i++)
@@ -828,7 +831,7 @@ static void compose(void)
     if (ime_visible()) // M39b: the input method's candidates
         draw_framed(&clients[ime_idx], SC(THEME_RADIUS_MENU));
     if (locked && lock_idx >= 0 && clients[lock_idx].w > 0)
-        draw_picture(&clients[lock_idx], 0, false);
+        draw_framed(&clients[lock_idx], window_radius(&clients[lock_idx]));
     title_font_ready();
     if (snap != FREE && dragging >= 0 && !locked) // what the dragged window would fill
     {
@@ -1069,7 +1072,7 @@ static void forget(int idx)
         pressed_idx = -1;
     drop_popup(idx);
     c->w = 0;
-    c->popup = false;
+    c->popup = c->card = false;
     if (idx == drag_src)
         dirty_pointer(px, py), drag_src = -1;
     if (idx == lock_idx)
@@ -1109,7 +1112,7 @@ static void update_cursor(void);
 static void minimize_window(int idx)
 {
     struct client *c = &clients[idx];
-    if (c->minimized || c->panel || c->w == 0)
+    if (c->minimized || c->panel || c->card || c->w == 0)
         return;
     dirty_window(c);
     leave_ghost(c, MINIMIZING, true);
@@ -1136,7 +1139,7 @@ static void minimize_window(int idx)
 static void maximize(int idx, int how)
 {
     struct client *c = &clients[idx];
-    if (c->panel || c->w == 0 || c->maximized == how)
+    if (c->panel || c->card || c->w == 0 || c->maximized == how)
         return;
     dirty_window(c);
     if (c->maximized == FREE)
@@ -1378,9 +1381,9 @@ static bool start_lock(void)
     if (idx < 0)
         return false;
     lock_idx = idx;
-    clients[idx].lock = true;
+    clients[idx].lock = clients[idx].card = true;
     locked = true;
-    dirty(0, screen.height);
+    load_wall(wall_path); // the desktop's window, which draws it else, is not shown: the files on it are private
     return true;
 }
 
@@ -1429,6 +1432,12 @@ static void place(struct client *c)
         return;
     }
     static int step;
+    if (c->card)
+    {
+        c->x = (sw - w) / 2;
+        c->y = (sh - h) / 2;
+        return;
+    }
     int edge = top_edge() + BAR, x = (sw - w) / 2, y = edge + (bottom_edge() - edge - h) / 2;
     step = norder == 0 ? 0 : step + SC(24);
     if (x + step + w > sw || y + step + h > bottom_edge())
@@ -1536,7 +1545,7 @@ static void present(int idx, const struct wm_request *r)
         if (!same && c->w > 0)
             dirty_window(c); // where it was, if it shrinks
         bool first = c->w == 0;
-        bool grew = !first && !c->panel && !c->popup && !c->maximized && !c->pinned && sizing != idx;
+        bool grew = !first && !c->panel && !c->popup && !c->card && !c->maximized && !c->pinned && sizing != idx;
         bool over_x = grew && r->width > c->w && c->x + (int)c->w <= (int)screen.width && c->x + (int)r->width > (int)screen.width;
         bool over_y = grew && r->height > c->h && c->y + (int)c->h <= bottom_edge() && c->y + (int)r->height > bottom_edge();
         c->w = r->width;
@@ -1545,7 +1554,7 @@ static void present(int idx, const struct wm_request *r)
             c->x = c->w < screen.width ? (int)(screen.width - c->w) / 2 : 0;
         if (over_y)
             c->y = clamp(bottom_edge() - (int)c->h, top_edge() + BAR, (int)screen.height);
-        if ((first && !c->panel) || (!same && c->popup && c->anchor.set)) // a popup that changes stays at its place, also above it
+        if ((first && !c->panel) || (!same && (c->card || (c->popup && c->anchor.set)))) // a popup that changes stays at its place, also above it
             place(c);
         if (c->banner && !same)
             place_banner(c), dirty_window(c);
@@ -1706,6 +1715,14 @@ static void read_requests(int idx)
                         c->panel = c->banner = true;
                     }
                 }
+                else if (r.width == 4)
+                {
+                    if (c->w > 0 || c->panel || c->popup)
+                        break;
+                    c->card = true;
+                    if (!c->lock && panel_idx < 0 && wall_path[0] == '\0')
+                        load_wall("/usr/share/images/ridges.jpg"); // account.h's FIRST_PICTURE
+                }
                 else if (c->w == 0 && !c->panel && !c->lock && !c->popup)
                 {
                     c->popup = true;
@@ -1741,7 +1758,7 @@ static void read_requests(int idx)
                     locked = false;
                     lock_idx = -1;
                     c->lock = false;
-                    dirty(0, screen.height);
+                    load_wall(wall_path); // the desktop's again
                 }
                 break;
             case WM_REQ_SWITCH: // M55a
@@ -1904,7 +1921,7 @@ static int window_at(int x, int y)
 static int edge_at(struct client *c, int x, int y)
 {
     int left = x - (c->x - 1), right = c->x + (int)c->w - x, top = y - (c->y - BAR - 1), bottom = c->y + (int)c->h - y;
-    if (c->maximized || (left >= 3 && right >= 3 && top >= 3 && bottom >= 3))
+    if (c->maximized || c->card || (left >= 3 && right >= 3 && top >= 3 && bottom >= 3))
         return 0;
     int near_x = top < 3 || bottom < 3 ? CORNER : 3, near_y = left < 3 || right < 3 ? CORNER : 3;
     return (right < near_x ? 1 : left < near_x ? 4 : 0) | (bottom < near_y ? 2 : top < near_y ? 8 : 0);
@@ -2023,6 +2040,8 @@ static void screen_changed(void) // screen has a new size: everything finds its 
             place_dock(c);
         else if (c->banner)
             place_banner(c);
+        else if (c->card)
+            place(c);
         else if (c->desktop)
             tell(c, WM_RESIZE, screen.width, screen.height, 0);
         else if (c->panel)
@@ -2160,7 +2179,7 @@ static void click(bool left)
         grab = idx;
         return;
     }
-    if (!left)
+    if (!left || c->card)
         return;
     if (py < c->y && !edge) // the bar
     {
@@ -2340,7 +2359,7 @@ static void load_wall(const char *path)
     wall_px = NULL;
     if (path != wall_path)
         snprintf(wall_path, sizeof(wall_path), "%s", path);
-    if (path[0] && !desk_shown()) // the desktop's window draws its own
+    if (path[0] && (!desk_shown() || locked)) // the desktop's window draws its own
         wall_px = picture_cover(path, (int)screen.width, (int)screen.height);
     dirty(0, screen.height);
 }

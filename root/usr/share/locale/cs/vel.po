@@ -206,12 +206,6 @@ msgstr "Nesprávné přihlášení"
 msgid "Welcome to VEL OS"
 msgstr "Vítejte ve VEL OS"
 
-msgid "User name:"
-msgstr "Uživatelské jméno:"
-
-msgid "Password:"
-msgstr "Heslo:"
-
 msgid "Log in"
 msgstr "Přihlásit"
 
@@ -1641,9 +1635,6 @@ msgstr "Nalezeno %d, poslední: %s"
 
 msgid "Not found"
 msgstr "Nenalezeno"
-
-msgid "%s is locked"
-msgstr "Uživatel %s má zamčeno"
 
 msgid "%d entry"
 msgid_plural "%d entries"
