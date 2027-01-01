@@ -2337,9 +2337,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/drivers/xhci.c:573` | an unclaimed device keeps its slot and pages |
 | `kernel/drivers/xhci.c:577` | the slot stays enabled, with its rings and contexts |
 | `kernel/drivers/xhci.c:582` | the class driver isn't told (a disk stays in the block device list, failing every request; the structs it holds are kept); tell the drivers when one needs it |
-| `kernel/drivers/xhci.c:883` | our pages may be above 4 GiB |
-| `kernel/drivers/xhci.c:950` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
-| `kernel/drivers/xhci.c:979` | pages already allocated stay allocated |
+| `kernel/drivers/xhci.c:891` | our pages may be above 4 GiB |
+| `kernel/drivers/xhci.c:958` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
+| `kernel/drivers/xhci.c:987` | pages already allocated stay allocated |
 | `kernel/drivers/usb_net.c:15` | USB Ethernet is CDC-ECM only: no RNDIS (phone tethering), no NCM |
 
 ### PCI, timers, display, sound and network cards
