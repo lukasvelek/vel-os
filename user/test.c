@@ -1096,8 +1096,10 @@ static int wm_menu_client(void)
         return printf("wm-menu: the panel never got the menu\n"), 1;
     wm_menu_pick((uint32_t)id, 0);
     bool picked = dnd_wait(&second, WM_MENU, 3000, &e) && e.a == 0 && e.c == 1;
+    wm_send(WM_REQ_CLOSE, (uint32_t)id, NULL);
+    picked = picked && dnd_wait(&second, WM_CLOSE, 3000, &e) && e.a == 0; // one window: not a log out
     wm_quit(0);
-    bool asked = dnd_wait(&second, WM_CLOSE, 3000, &e);
+    bool asked = dnd_wait(&second, WM_CLOSE, 3000, &e) && e.a == 1;
     printf(picked && asked ? "wm-menu: ok\n" : "wm-menu: picked %d asked to close %d\n", picked, asked);
     fflush(stdout);
     wm_close_window(&second);
@@ -1147,6 +1149,49 @@ static int wm_browser_client(void)
         printf("wm-browser: ok\n");
     else
         printf("wm-browser: window %d, titled %d, background %ld, box %ld\n", id, titled, back, box);
+    return !ok;
+}
+
+// test --wm-zone, run by wm with New York's zone in the settings: it has that zone, Prague's once the settings say so, and so
+// does a program that wm starts after that (test --wm-zone-child). A window is told a log out from its close box
+static int zone_hour(void)
+{
+    time_t noon = 1719835200; // 1 July 2024 12:00 UTC
+    struct tm tm;
+    return localtime_r(&noon, &tm) ? tm.tm_hour : -1;
+}
+
+static void vui_send(vui_window *win, int type, int a, int b, int c);
+static int closes, log_outs;
+static void zone_closed(vui_window *w, void *ctx) { (void)w, (void)ctx; closes++, log_outs += vui_logging_out(); }
+
+static int wm_zone_client(void)
+{
+    struct wm_window me = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS };
+    struct wm_event e;
+    char given[64], out[16] = "";
+    snprintf(given, sizeof(given), "%s", getenv("TZ") ? getenv("TZ") : ""); // before libvui sets it
+    vui_window *win = vui_window_new("zone", 64, 32);
+    if (win == NULL || vui_update(win) < 0)
+        return printf("wm-zone: no window\n"), 1;
+    int before = zone_hour();
+    vel_setting_set("timezone", "CET-1CEST,M3.5.0,M10.5.0/3");
+    wm_reload();
+    if (dnd_wait(&me, WM_RELOAD, 3000, &e))
+        vui_handle_event(win, &e);
+    int after = zone_hour();
+    unlink("/tmp/zone-child");
+    wm_spawn("/bin/test --wm-zone-child");
+    for (int i = 0; i < 50 && read_file("/tmp/zone-child", out, sizeof(out)) <= 0; i++)
+        usleep(100000);
+    unlink("/tmp/zone-child");
+    vui_on_close(win, zone_closed, NULL);
+    vui_send(win, WM_CLOSE, 1, 0, 0);
+    bool told = closes == 1 && log_outs == 1;
+    vui_send(win, WM_CLOSE, 0, 0, 0);
+    told = told && closes == 2 && log_outs == 1;
+    bool ok = strncmp(given, "EST5EDT", 7) == 0 && before == 8 && after == 14 && atoi(out) == 14 && told;
+    printf(ok ? "wm-zone: ok\n" : "wm-zone: TZ '%s', %d and then %d o'clock, '%s' in a new program, closes %d, log outs %d\n", given, before, after, out, closes, log_outs);
     return !ok;
 }
 
@@ -1643,11 +1688,16 @@ static int wm_dnd_client(void)
         p1[i] = p2[i] = WM_TEST_COLOUR + 14;
     wm_window_present_rows(&one, 32, 24, 0, 0); // the first window is centred, the second 24 px right and down
     wm_window_present_rows(&two, 32, 24, 0, 0);
-    usleep(200000);
     // M37a: the focused window's 30 px bar is TITLE_FOCUSED, and only its close control is CLOSE (dark or light palette)
-    long bar = count_on_screen(0x363B44) + count_on_screen(0xE3E6EA);
-    long closes = count_on_screen(0xC9706A) + count_on_screen(0xD9746D);
-    bool chrome = bar > 30 * 20 && closes >= 80 && closes < 200;
+    long bar = 0, closes = 0;
+    bool chrome = false;
+    for (int i = 0; i < 25 && !chrome; i++) // a busy host may take a while to draw them
+    {
+        usleep(200000);
+        bar = count_on_screen(0x363B44) + count_on_screen(0xE3E6EA);
+        closes = count_on_screen(0xC9706A) + count_on_screen(0xD9746D);
+        chrome = bar > 30 * 20 && closes >= 80 && closes < 200;
+    }
     struct wm_event e;
     dnd_abs(screen[0] / 2, screen[1] / 2 + 15); // the centred window's picture: half the 31 px bar is above the middle
     usleep(100000);
@@ -2686,8 +2736,19 @@ static void test_graphics(void)
     printf("%s", out);
     char *menuwm[] = { "/bin/wm", "/bin/test", "--wm-menu", NULL };
     status = run_capture(menuwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-menu: ok\n") == 0, "wm: a window a program opened itself gets its menu picks from the panel, and is asked to close at log out");
+    check(exited_with(status, 0) && strcmp(out, "wm-menu: ok\n") == 0, "wm: a window a program opened itself gets its menu picks from the panel, and is told a log out from its close box");
     printf("%s", out);
+    char *old_home = strdup(getenv("HOME") ? getenv("HOME") : "/");
+    mkdir("/tmp/zonehome", 0700);
+    setenv("HOME", "/tmp/zonehome", 1);
+    vel_setting_set("timezone", "EST5EDT,M3.2.0,M11.1.0");
+    char *zonewm[] = { "/bin/wm", "/bin/test", "--wm-zone", NULL };
+    status = run_capture(zonewm, out, sizeof(out));
+    check(exited_with(status, 0) && strcmp(out, "wm-zone: ok\n") == 0, "the time zone in the settings: what wm starts has it, a window that is open gets a new one; a close callback knows a log out");
+    printf("%s", out);
+    unlink("/tmp/zonehome/.config/vel/settings"), rmdir("/tmp/zonehome/.config/vel"), rmdir("/tmp/zonehome/.config"), rmdir("/tmp/zonehome");
+    setenv("HOME", old_home, 1);
+    free(old_home);
     char *spawnwm[] = { "/bin/wm", "/bin/test", "--wm-spawn", NULL };
     status = run_capture(spawnwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-spawn: ok\n") == 0, "wm: starts a program with a long path with spaces, and a folder opens in Files");
@@ -4510,6 +4571,21 @@ static void test_net(void)
     check(RAW6(SYS_SENDTO, u, 0xffff800000000000ULL, 10, 0, 0, 0) == -EFAULT, "sendto checks the buffer");
     check(RAW3(SYS_CONNECT, u, 16, 16) == -EFAULT, "connect checks the address");
     close(u);
+
+    // two processes that get each other's socket numbers: a socket's end must not make the next one with its number readable
+    pid_t churn = fork();
+    int readable = 0;
+    for (int i = 0; i < 20000; i++)
+    {
+        struct pollfd p = { .fd = socket(AF_INET, SOCK_DGRAM, 0), .events = POLLIN };
+        readable += poll(&p, 1, 0) != 0;
+        close(p.fd);
+    }
+    if (churn == 0)
+        _exit(readable != 0);
+    int churned = -1;
+    waitpid(churn, &churned, 0);
+    check(readable == 0 && exited_with(churned, 0), "a new socket has nothing to read, whatever had its number before");
 
     // TCP over the loopback interface
     struct sockaddr_in addr, peer;
@@ -9825,6 +9901,14 @@ int main(int argc, char **argv)
         return wm_menu_client();
     if (argc == 2 && strcmp(argv[1], "--wm-kill") == 0)
         return wm_kill_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-zone") == 0)
+        return wm_zone_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-zone-child") == 0) // only TZ: no window
+    {
+        char hour[8];
+        snprintf(hour, sizeof(hour), "%d", zone_hour());
+        return write_file("/tmp/zone-child", hour) != 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--wm-spawn") == 0)
         return wm_spawn_client();
     if (argc == 3 && strcmp(argv[1], "--wm-touch") == 0)

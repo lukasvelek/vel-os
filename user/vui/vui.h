@@ -354,6 +354,7 @@ vui_window *vui_window_new(const char *title, int width, int height);
 void vui_window_set_title(vui_window *win, const char *title);
 void vui_window_screen_width(vui_window *win, int pixels); // as wide as so many pixels of the screen, whatever the scale (the panel)
 void vui_on_close(vui_window *win, vui_window_cb cb, void *ctx); // the close box; the default quits the loop
+bool vui_logging_out(void); // in that callback: a log out, restart or shut down asks, which a window that stays open cancels after 30 s
 // keys no widget used (Escape, for one; Ctrl+W and Ctrl+Q then close the window and the program), with the same fields as VUI_KEY
 typedef void (*vui_key_cb)(vui_window *win, const struct vui_event *e, void *ctx);
 void vui_on_key(vui_window *win, vui_key_cb cb, void *ctx);

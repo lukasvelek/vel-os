@@ -44,12 +44,9 @@ static void dock_tick(void);
 static int bundles_changed; // M54a: events from the Applications folders
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
 
-// every 5 s (M32c) and on WM_RELOAD: the sound and network icons, and the time zone (timezone in the settings, a POSIX TZ
-// string, e.g. CET-1CEST,M3.5.0,M10.5.0/3). shortcut: only the panel's own clock follows the zone; programs started
-// later by wm don't
+// every 5 s (M32c) and on WM_RELOAD: the sound and network icons
 static void refresh(void)
 {
-    static char zone[64];
     vui_menu_button_set(sound_button, "", sound_master() > 0 ? "sound" : "muted");
 
     FILE *f = fopen("/proc/net/status", "r");
@@ -64,19 +61,6 @@ static void refresh(void)
     if (f)
         fclose(f);
     vui_menu_button_set(net_button, "", net_shown[0] ? "network" : "offline");
-
-    char tz[64];
-    vel_setting("timezone", tz, sizeof(tz), "");
-    if (strcmp(tz, zone) != 0)
-    {
-        snprintf(zone, sizeof(zone), "%s", tz);
-        if (tz[0])
-            setenv("TZ", tz, 1);
-        else
-            unsetenv("TZ");
-        tzset();
-        clock_shown[0] = '\0'; // the clock redraws with the new zone
-    }
 }
 
 // ---- the status icons ----
@@ -378,6 +362,7 @@ static void on_wm_event(vui_window *w, const struct wm_event *e, void *ctx)
     }
     if (e->type == WM_RELOAD) // M37d: Settings changed something
     {
+        clock_shown[0] = '\0'; // the time zone, perhaps
         refresh();
         show_items();
         bool hide = vel_setting_int("dock-autohide", 0) == 1;

@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <velos/settings.h>
 
 #define LINE_MAX 256
 #define CMDS_MAX 8
@@ -398,6 +399,8 @@ int main(int argc, char **argv)
             greet();
             setenv("PATH", "/bin:/usr/bin", 0); // dash's own puts /usr/bin first, and programs are not told of it
             setenv("PS1", "$PWD $ ", 0);
+            if (getenv("TZ") == NULL)
+                vel_zone_apply(); // over ssh nobody else did
             setpgid(0, 0); // dash waits until the terminal is its own, and on the serial line nobody gives it that
             tcsetpgrp(STDIN_FILENO, getpid());
         }
