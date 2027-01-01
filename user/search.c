@@ -218,6 +218,8 @@ static void find_all(const char *what)
     for (int i = 0; i < napps; i++)
     {
         int m = name_match(_(apps[i].name), text), order = 0;
+        int file = apps[i].file[0] == '/' ? NO_MATCH : name_match(apps[i].file, text); // a bundle's is a path
+        m = file < m ? file : m;
         while (order < nrecent && recent[order] != i)
             order++;
         if (m != NO_MATCH)
@@ -226,6 +228,7 @@ static void find_all(const char *what)
     for (int i = 0; i < nsettings; i++)
     {
         int m = name_match(settings[i].name, text);
+        m = m == EXACT ? START : m; // "disk": Disk utility comes before the row Disk
         char name[256];
         snprintf(name, sizeof(name), settings[i].section[0] ? "%s \u2014 %s" : "%s", settings[i].name, settings[i].section);
         if (m != NO_MATCH)
@@ -344,6 +347,8 @@ static int selftest(void)
         { "calc", APP, "calc", "app:calc" },                             // a program before calcium.txt
         { "dark mode", SETTING, "Dark mode", NULL },
         { "Network", SETTING, "Network", NULL },                   // the section
+        { "disk", APP, "diskuse", "app:diskuse" },                 // programs before the row of that very name
+        { "disks", APP, "disks", "app:disks" },                    // by the name of its file
         { " my trip ", FILE_NAME, "/tmp/st/My trip", "/tmp/st/My trip" },        // the whole name before the start of another
         { "zebra", FILE_TEXT, "/tmp/st/plan.txt", "/tmp/st/plan.txt" },
     };
