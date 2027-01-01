@@ -1,0 +1,5 @@
+# the list of packages for the Store, signed (vpkg checks it). It only fetches the list: nothing is installed or updated
+command=/bin/vpkg index
+type=oneshot
+delay=35
+every=6h

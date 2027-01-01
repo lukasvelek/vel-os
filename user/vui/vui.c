@@ -2950,7 +2950,8 @@ static void list_layout(vui_widget *w) // as many rows as there is room for
 }
 
 #define COLUMN_GAP 12
-static void list_cells(const struct list *l, int x0, int x1, int y, const char *row, uint32_t colour) // row NULL: the headings
+// row NULL: the headings; icon: what the row's icon takes of the first column
+static void list_cells(const struct list *l, int x0, int x1, int y, const char *row, int icon, uint32_t colour)
 {
     int rest = x1 - x0, at = 0;
     for (int i = 0; i < l->ncolumns; i++)
@@ -2963,10 +2964,10 @@ static void list_cells(const struct list *l, int x0, int x1, int y, const char *
         snprintf(cell, sizeof(cell), "%.*s", n, row ? row : "");
         const char *text = row ? cell : _(c->title);
         row = row ? row + n + (row[n] == '\t') : NULL;
-        int room = width - (i < l->ncolumns - 1 ? COLUMN_GAP : 0), wide = imin(vui_text_width(text), room);
+        int off = i ? 0 : icon, room = width - off - (i < l->ncolumns - 1 ? COLUMN_GAP : 0), wide = imin(vui_text_width(text), room);
         int in = c->numbers ? room - wide : 0;
         if (room > 0)
-            vui_text_fit(l->base.win, VUI_NORMAL, vui_rtl() ? x1 - at - in - wide : x0 + at + in, y, text, room, colour);
+            vui_text_fit(l->base.win, VUI_NORMAL, vui_rtl() ? x1 - at - off - in - wide : x0 + at + off + in, y, text, room, colour);
         at += width;
     }
 }
@@ -2983,7 +2984,7 @@ static void list_draw(vui_widget *w)
     int in = l->sidebar ? 5 : 2, bar = l->n > l->rows ? BAR_W : 0, lead = l->sidebar ? 8 : FIELD_PAD - 2;
     if (l->head)
     {
-        list_cells(l, w->x + in + lead + (rtl ? bar : 0), w->x + w->w - in - lead - (rtl ? 0 : bar), w->y + 1 + (l->head - 1 - VUI_FONT_H) / 2, NULL, palette->text_secondary);
+        list_cells(l, w->x + in + lead + (rtl ? bar : 0), w->x + w->w - in - lead - (rtl ? 0 : bar), w->y + 1 + (l->head - 1 - VUI_FONT_H) / 2, NULL, 0, palette->text_secondary);
         vui_fill(win, w->x + 1, w->y + l->head, w->w - 2, 1, palette->outline);
     }
     for (int r = 0; r < l->rows && l->top + r < l->n; r++)
@@ -2998,10 +2999,11 @@ static void list_draw(vui_widget *w)
         if (l->icons[i])
         {
             vui_app_icon(win, l->icons[i], rtl ? x1 - 18 : x0, y + (l->row_h - 18) / 2, 18);
-            x0 += rtl ? 0 : 25, x1 -= rtl ? 25 : 0;
+            if (!l->columns)
+                x0 += rtl ? 0 : 25, x1 -= rtl ? 25 : 0;
         }
         if (l->columns)
-            list_cells(l, x0, x1, ty, l->items[i], sel ? vui_theme.strong : vui_theme.field_fg);
+            list_cells(l, x0, x1, ty, l->items[i], l->icons[i] ? 25 : 0, sel ? vui_theme.strong : vui_theme.field_fg);
         else
             vui_text_fit(win, VUI_NORMAL, rtl ? imax(x0, x1 - vui_text_width(l->items[i])) : x0, ty, l->items[i], x1 - x0, sel ? vui_theme.strong : vui_theme.field_fg);
     }

@@ -1453,9 +1453,6 @@ msgstr "Zastaveno: to smí jen správce"
 msgid "Swap"
 msgstr "Odkládací oddíl"
 
-msgid "System Update"
-msgstr "Aktualizace systému"
-
 msgid "Tab %d"
 msgstr "Karta %d"
 
@@ -1521,9 +1518,6 @@ msgstr "Odemyká se…"
 
 msgid "Unlock…"
 msgstr "Odemknout…"
-
-msgid "Update Index"
-msgstr "Aktualizovat seznam"
 
 msgid "VEL OS is installed. Take the installation disk out and restart."
 msgstr "VEL OS je nainstalovaný. Vyjměte instalační disk a restartujte."
@@ -1617,12 +1611,6 @@ msgstr "Systém: je k dispozici verze %d"
 
 msgid "System: up to date"
 msgstr "Systém: je aktuální"
-
-msgid "[x] installed"
-msgstr "[x] nainstalováno"
-
-msgid "No index yet: Update Index fetches it."
-msgstr "Seznam tu ještě není: stáhne ho Aktualizovat seznam."
 
 msgid ", swap %ld of %ld MiB"
 msgstr ", odloženo %ld z %ld MiB"
@@ -2376,3 +2364,33 @@ msgstr "Nezobrazovat skryté soubory"
 
 msgid "Places"
 msgstr "Místa"
+
+msgid "Previous month"
+msgstr "Předchozí měsíc"
+
+msgid "Next month"
+msgstr "Další měsíc"
+
+msgid "Installed"
+msgstr "Nainstalováno"
+
+msgid "Update"
+msgstr "Aktualizace"
+
+msgid "The list comes by itself a moment after the start, when there is a network. Reload fetches it now."
+msgstr "Seznam se načte sám chvíli po spuštění, pokud je síť. Hned ho stáhne Načíst znovu."
+
+msgid "Update the system and the packages"
+msgstr "Aktualizovat systém a balíčky"
+
+msgid "Description"
+msgstr "Popis"
+
+msgid "Version"
+msgstr "Verze"
+
+msgid "%d package"
+msgid_plural "%d packages"
+msgstr[0] "%d balíček"
+msgstr[1] "%d balíčky"
+msgstr[2] "%d balíčků"

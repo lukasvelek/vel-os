@@ -1170,14 +1170,15 @@ int main(int argc, char **argv)
     win = vui_window_new(_("Calendar"), 0, 0);
     if (win == NULL)
         return 1;
-    vui_widget *root = vui_root(win);
-    vui_widget *bar = vui_hbox(root);
-    vui_button(bar, "‹", on_prev, NULL);
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    vui_tool(bar, _("Previous month"), "left", on_prev, NULL);
     vui_button(bar, _("Today"), on_today, NULL);
-    vui_button(bar, "›", on_next, NULL);
+    vui_tool(bar, _("Next month"), "right", on_next, NULL);
     title = vui_label(bar, "");
+    vui_label_look(title, VUI_HEADING, VUI_COLOUR(text_strong));
     vui_expand(title);
-    vui_button(bar, _("Calendars…"), on_calendars, NULL);
+    vui_tool(bar, _("Calendars…"), "calendar", on_calendars, NULL);
+    vui_tool(bar, _("New event"), "plus", event_new, NULL);
     vui_widget *both = vui_hbox(root), *side;
     vui_box_set(both, 0, 12);
     vui_expand(both);
@@ -1188,10 +1189,9 @@ int main(int argc, char **argv)
     vui_widget_init(calloc(1, sizeof(vui_widget)), side, &width_ops);
     day_title = vui_label(side, "");
     vui_label_look(day_title, VUI_STRONG, VUI_COLOUR(text_strong));
-    day_list = vui_scroll(side, 7 * CELL_H - 60);
+    day_list = vui_scroll(side, 7 * CELL_H - 30);
     vui_expand(day_list->parent);
     vui_box_set(day_list, 0, 0);
-    vui_button(side, _("New event"), event_new, NULL);
     events_changed();
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
         return selftest();

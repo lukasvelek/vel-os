@@ -352,8 +352,8 @@ static void show(vui_window *w, void *ctx)
         t->bar = calloc(1, sizeof(vui_widget));
         vui_widget_init(t->bar, middle, &bar_ops);
         if (t->state != OVER)
-            vui_button(row, t->state == PAUSED ? _("Resume") : _("Pause"), on_pause, (void *)(long)i);
-        vui_button(row, t->state == OVER ? _("OK") : _("Stop"), on_stop, (void *)(long)i);
+            vui_tool(row, t->state == PAUSED ? _("Resume") : _("Pause"), t->state == PAUSED ? "play" : "pause", on_pause, (void *)(long)i);
+        vui_tool(row, t->state == OVER ? _("OK") : _("Stop"), t->state == OVER ? "check" : "stop", on_stop, (void *)(long)i);
     }
     vui_label_set_text(note, count(-1) == TIMERS ? _("Five timers at once are the most.") : "");
     if (count(RUNNING) + count(OVER) > 0 && ticking <= 0)

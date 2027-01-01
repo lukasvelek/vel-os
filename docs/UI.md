@@ -416,6 +416,12 @@ Programs that don't ask for one, and all ports, keep wm's title bar. How libvui 
 Files, Settings, Disks, Disk usage, Archives, Tasks, Logs, Virtual machines, Paint and the image viewer have all their buttons there, as icons with a
 tooltip, and none at the bottom. A button whose action can't work now (nothing is selected, nothing to undo) is disabled.
 
+- **Store:** Install, Remove, Update (the system first, then the packages), Reload and a search field; a list with the name, what it is, its version and
+  Installed or Update. The list comes by itself (the service `vpkg-index`).
+- **Calculator:** one button, which shows or hides the scientific keys. The number is a heading at the right of a `CHROME` panel; `=` is the default button.
+- **Calendar:** the month before, Today, the next month, the month as a heading, and at the end Calendars… and New event.
+- **Timer** keeps wm's title bar: a running timer's row has its name, the time as a heading, and Pause and Stop as icons.
+
 ## Open and save dialog
 
 660px wide, with a title bar. From the top:

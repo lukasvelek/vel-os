@@ -3090,6 +3090,10 @@ static void test_graphics(void)
         sh("rm -rf /tmp/calhome");
         check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months; events that repeat, their file, adding, changing and deleting one; mktime");
         printf("%s", out);
+        char *store[] = { "/bin/wm", "/bin/store", "--selftest", NULL };
+        status = run_capture(store, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "store-selftest: ok\n") != NULL, "store: what is installed, what has another version, the search, and only the buttons that can work");
+        printf("%s", out);
         char *logs[] = { "/bin/wm", "/bin/logs", "--selftest", NULL };
         status = run_capture(logs, out, sizeof(out));
         check(exited_with(status, 0) && strstr(out, "logs-selftest: ok\n") != NULL, "logs: the kernel log from /dev/kmsg, filtered");
@@ -5513,6 +5517,8 @@ static void test_vpkg(void)
     check(exited_with(vpkg("remove", "lua", out, sizeof(out)), 0) && stat("/bin/lua", &st) == -1
           && exited_with(vpkg("list", NULL, out, sizeof(out)), 0) && strstr(out, "lua ") == NULL,
           "vpkg remove lua deletes its files");
+    unlink("/var/cache/vpkg/index");
+    check(exited_with(vpkg("index", NULL, out, sizeof(out)), 0) && stat("/var/cache/vpkg/index", &st) == 0 && stat("/bin/lua", &st) == -1, "vpkg index fetches the list and installs nothing");
     char *lua[] = { "/bin/lua", "-e", "print(6 * 7)", NULL };
     check(exited_with(vpkg("install", "lua", out, sizeof(out)), 0) && strstr(out, "installed lua 5.4.7-1\n") != NULL
           && exited_with(run_capture(lua, out, sizeof(out)), 0) && strcmp(out, "42\n") == 0

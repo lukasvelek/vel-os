@@ -3,6 +3,7 @@
 //   vpkg install name...    fetch the index, install the packages and what they depend on
 //   vpkg remove name...     delete every file the packages installed
 //   vpkg update             fetch the index, upgrade every installed package it has another version of
+//   vpkg index              fetch the index and nothing else: the Store's list (the service vpkg-index)
 //   vpkg plan name...       fetch the index, say how much an install would download
 // @set stands for the packages that /usr/share/vpkg/set lists. --root DIR before the command: the system in DIR instead of
 // the running one, whose repository and keys count (vinstall fills a new disk with it; "--root /" plans for a copy of this one).
@@ -20,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -313,6 +315,11 @@ static void load_index(void)
     for (int i = 0; i < 4; i++)
         snprintf(at[i], sizeof(at[i]), "%s" CACHE "/%s", root, names[i]);
     mkdir_parents(at[0]);
+    char lock[256];
+    snprintf(lock, sizeof(lock), "%s" CACHE "/lock", root);
+    int alone = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0600); // the service and the user may fetch it at once
+    if (alone < 0 || flock(alone, LOCK_EX) < 0)
+        die("cannot lock the index: %s", strerror(errno));
     download("index", at[0]);
     download("index.sig", at[1]);
     long len, sig_len;
@@ -331,6 +338,7 @@ static void load_index(void)
     }
     if (rename(at[0], at[2]) < 0 || rename(at[1], at[3]) < 0)
         die("cannot keep the index: %s", strerror(errno));
+    close(alone);
     nidx = parse(index, idx, MAX_PKGS);
     free(index);
     free(sig);
@@ -717,10 +725,10 @@ int main(int argc, char **argv)
                 printf("%s %s\n", p.name, p.version);
         return 0;
     }
-    int update = strcmp(cmd, "update") == 0 && argc == 2;
-    if (!update && !((strcmp(cmd, "install") == 0 || strcmp(cmd, "remove") == 0 || strcmp(cmd, "plan") == 0) && argc >= 3))
+    int update = strcmp(cmd, "update") == 0 && argc == 2, index = strcmp(cmd, "index") == 0 && argc == 2;
+    if (!update && !index && !((strcmp(cmd, "install") == 0 || strcmp(cmd, "remove") == 0 || strcmp(cmd, "plan") == 0) && argc >= 3))
     {
-        fprintf(stderr, "usage: vpkg [--root DIR] list | install name... | remove name... | plan name... | update\n");
+        fprintf(stderr, "usage: vpkg [--root DIR] list | install name... | remove name... | plan name... | update | index\n");
         return 2;
     }
     if (geteuid() != 0)
@@ -734,6 +742,8 @@ int main(int argc, char **argv)
 
     read_conf();
     load_index();
+    if (index)
+        return 0;
     want_base();
     if (update)
     {

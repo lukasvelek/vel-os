@@ -1041,7 +1041,7 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   told that the second step waits, except by the notice.
 - **Sets and other roots.** `vpkg install @NAME` installs the packages that `/usr/share/vpkg/NAME` lists. `vpkg --root DIR` works on
   the system in DIR with the running one's repository and keys, and refuses a repository with a newer `base`, whose kernel it
-  could not bring. `vpkg plan` says how much an install would download.
+  could not bring. `vpkg plan` says how much an install would download. `vpkg index` fetches the index and nothing else.
 - **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
   Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
   installed apps appear there without extra steps.
@@ -1473,7 +1473,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   Shortcuts: no copy/move/delete, no zoom, and no
   volume yet (`/dev/dsp` has no mixer before M32a). The panel is wider than 1024 pixels with all the
   buttons, so a smaller mode clips its right end.
-- **M28g, package store.** `store` lists the packages of the last index (`/var/cache/vpkg/index`, which
+- **M28g, package store.** (v1.1.0: the service `vpkg-index` fetches the signed index with `vpkg index` 35 seconds after
+  the start and every 6 hours and installs nothing, so the Store has its list without a password; an updated system gets
+  no new services (`tools/base.sh`), so there Reload fetches it.) `store` lists the packages of the last index (`/var/cache/vpkg/index`, which
   `vpkg update` fetched) with `[x]` on the installed ones (`/var/lib/vpkg/<name>` exists), refreshed every
   2 seconds. Install, Remove and Update Index open a terminal running `store --run <verb> <name>`, which runs
   `sudo vpkg ...` (vpkg needs root, and sudo asks for the password there), says Done or Failed and waits for

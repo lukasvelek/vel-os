@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 
 // ---- the evaluator ----
@@ -192,7 +193,7 @@ static const char *last_operation(const char *text)
 
 // ---- the window ----
 
-static vui_widget *display, *science, *angle;
+static vui_widget *panel, *display, *science, *angle;
 static char text[128];
 static char again[128]; // what = does to the result on the display
 static bool result;     // the text is one, as = left it
@@ -202,7 +203,7 @@ static void show(void)
 {
     const char *s = text[0] ? text : "0";
     snprintf(shown, sizeof(shown), "%s", s);
-    while (display->w > 0 && *s && vui_text_width(shown) > display->w) // too long: its end, where it is typed
+    while (panel->w > 0 && *s && vui_text_width_as(VUI_HEADING, shown, 999) > panel->w - 2 * 12) // too long: its end, where it is typed
     {
         do
             s++;
@@ -291,10 +292,7 @@ static void on_key(vui_window *win, const struct vui_event *e, void *ctx)
 static void on_science(vui_widget *w, void *ctx)
 {
     (void)ctx;
-    if (vui_checkbox_checked(w))
-        science->flags &= ~VUI_HIDDEN;
-    else
-        science->flags |= VUI_HIDDEN;
+    science->flags ^= VUI_HIDDEN;
     vui_window_fit(w->win);
 }
 
@@ -328,7 +326,7 @@ static void add_keys(vui_widget *parent, const struct key *keys, int n) // four 
     }
 }
 
-static int selftest(vui_window *win, vui_widget *checkbox)
+static int selftest(vui_window *win)
 {
     static const char *const cases[][2] = {
         { "2+3*4", "14" }, { "(2+3)*4", "20" }, { "-3+10/4", "-0.5" }, { "1/0", "" }, { "2*(3", "" }, { "0.1+0.2", "0.3" }, { "--2", "2" },
@@ -355,8 +353,8 @@ static int selftest(vui_window *win, vui_widget *checkbox)
     int height = 0;
     for (int on = 0; on < 2; on++) // the simple keypad, then the scientific one
     {
-        vui_checkbox_set(checkbox, on);
-        on_science(checkbox, NULL);
+        if (on)
+            on_science(science, NULL);
         vui_update(win);
         if (vui_cut_off(vui_root(win)) || vui_root(win)->h <= height)
             printf("calc-selftest: the keypad %d is laid out wrong\n", on), failed++;
@@ -375,7 +373,7 @@ static int selftest(vui_window *win, vui_widget *checkbox)
     press("C");
     for (int i = 0; i < 100; i++) // more than fits: the end is seen
         press(i < 99 ? "1" : "2");
-    if (strlen(text) != 100 || strncmp(shown, "…1", strlen("…1")) != 0 || shown[strlen(shown) - 1] != '2' || vui_text_width(shown) > display->w)
+    if (strlen(text) != 100 || strncmp(shown, "…1", strlen("…1")) != 0 || shown[strlen(shown) - 1] != '2' || vui_text_width_as(VUI_HEADING, shown, 999) > panel->w - 2 * 12)
         printf("calc-selftest: a long line shows '%s'\n", shown), failed++;
     on_angle(angle, NULL);
     char out[64] = "";
@@ -390,15 +388,21 @@ int main(int argc, char **argv)
     vui_window *win = vui_window_new(_("Calculator"), 0, 0);
     if (win == NULL)
         return 1;
-    vui_widget *root = vui_root(win);
-    display = vui_label(root, "0");
-    vui_widget *checkbox = vui_checkbox(root, _("Scientific"), false, on_science, NULL);
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    vui_toolbar_title(bar);
+    vui_tool(bar, _("Scientific"), "calc", on_science, NULL)->flags &= ~VUI_FOCUSABLE; // Enter is =
+    panel = vui_hbox(root);
+    vui_box_set(panel, 12, 0);
+    vui_box_colour(panel, VUI_COLOUR(chrome));
+    vui_expand(vui_gap(panel, 0)); // the number is at the right
+    display = vui_label(panel, "0");
+    vui_label_look(display, VUI_HEADING, VUI_COLOUR(text_strong));
     static const struct key more[] = { { "sin", "sin(" }, { "cos", "cos(" }, { "tan", "tan(" }, { "deg", NULL },
                                        { "asin", "asin(" }, { "acos", "acos(" }, { "atan", "atan(" }, { "^", NULL },
                                        { "ln", "ln(" }, { "log", "log(" }, { "√", "√(" }, { "∛", "∛(" },
                                        { "π", NULL }, { "e", NULL }, { "!", NULL }, { "x²", "^2" } };
-    static const struct key keys[] = { { "C", NULL }, { "(", NULL }, { ")", NULL }, { "⌫", NULL }, { "7", NULL }, { "8", NULL }, { "9", NULL }, { "/", NULL },
-                                       { "4", NULL }, { "5", NULL }, { "6", NULL }, { "*", NULL }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { "-", NULL },
+    static const struct key keys[] = { { "C", NULL }, { "(", NULL }, { ")", NULL }, { "⌫", NULL }, { "7", NULL }, { "8", NULL }, { "9", NULL }, { "÷", "/" },
+                                       { "4", NULL }, { "5", NULL }, { "6", NULL }, { "×", "*" }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { "−", "-" },
                                        { "0", NULL }, { ".", NULL }, { "=", NULL }, { "+", NULL } };
     science = vui_vbox(root);
     vui_box_set(science, 0, 6);
@@ -407,6 +411,6 @@ int main(int argc, char **argv)
     add_keys(root, keys, sizeof(keys) / sizeof(keys[0]));
     vui_on_key(win, on_key, NULL);
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
-        return selftest(win, checkbox);
+        return selftest(win);
     return vui_run(win);
 }
