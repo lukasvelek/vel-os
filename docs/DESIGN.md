@@ -892,9 +892,8 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   tab is in brackets, 16 at most). `vui_scroll(parent, height)` returns a taller box to fill; the
   wheel scrolls it and a thumb shows where it is (the whole window is laid out and drawn again on each
   step). `vui_tooltip(widget, text)` shows a line by the pointer after 600 ms on the widget or
-  inside it, drawn over the window's widgets, in a fixed pale yellow. wm's `WM_REQ_NOTIFY` shows a
-  box in the top right corner for four seconds (a new one replaces it; not over the lock screen), and
-  Print Screen uses it to say it saved a PNG. The panel has `-` and `+` beside a "vol N%" label: they
+  inside it, drawn over the window's widgets, in a fixed pale yellow. Notifications are the
+  panel's (`user/notify.h`, below), and Print Screen says with one that it saved a PNG. The panel has `-` and `+` beside a "vol N%" label: they
   change soundd's master volume by 10 and notify. soundd answers `SOUND_GET_MASTER` with the volume;
   frames on different connections are handled in no fixed order, so the panel sets and reads on one
   connection (`sound_set_master`). `make test` checks the tabs' pages and the tab shown, a scroll
@@ -1673,6 +1672,21 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - The terminal says what programs write, without escape sequences and rulers (`spoken` in `user/term.c`), after what is
   being said. Qt's plug-in (`VelosAccessibility`) turns `QAccessible` events into the same lines.
 - `reader --print` writes the lines out: the test reads every built-in widget's name and role that way.
+
+### How notifications work
+
+- `vel_notify(title, text, urgency, open)` in `<velos/notify.h>` (`user/notify.h`, nothing to link) sends one message to
+  `$XDG_RUNTIME_DIR/notify/main`, where the panel listens. Any program of the person can, their background services too. A
+  desktop over the network has a panel of its own: wm puts its socket into `$NOTIFY_SOCKET`.
+- The program doesn't say who it is: the panel takes the sender's process from the kernel (`SO_PEERCRED`) and finds its file
+  among the apps. So an app can't send in another one's name. That is why `vel_notify` waits for the panel's answer: the
+  process has to be there when it is looked up.
+- `open` is a command that a click starts. That of an app without the files permission is not used, since it would run
+  without the app's limits: the click then shows the app. `velrun` lets such apps see the socket's folder.
+- `user/notices.h` is the panel's side. `notice_goes` alone decides what happens to a notification.
+- The banners are one window of the panel, which wm knows by `WM_REQ_POPUP` 3: under the panel's right end, over the windows
+  and under menus, and a click elsewhere leaves it. Only the panel's program gets one.
+- wm sends its own (a saved screenshot, a cancelled log out) the same way, without waiting; the panel translates them.
 
 ### How M65 works
 

@@ -7,6 +7,7 @@
 // WM_REQ_SPAWN starts), then the running ones (wm says each window's program, WM_APP), Settings last.
 // M37b part 2: the focused window's menus (wm passes them as WM_MENU events; a pick goes back with WM_REQ_MENU_PICK),
 // and Ctrl+Alt+Esc opens Force quit (WM_FORCE_QUIT).
+#define _GNU_SOURCE // struct ucred
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -15,6 +16,7 @@
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <velos/vui.h>
@@ -43,6 +45,7 @@ static bool autohide;
 static void dock_tick(void);
 static int bundles_changed; // M54a: events from the Applications folders
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
+#include "notices.h"
 
 // every 5 s (M32c) and on WM_RELOAD: the sound and network icons
 static void refresh(void)
@@ -437,7 +440,7 @@ static void check_app_updates(void)
     {
         char text[100];
         snprintf(text, sizeof(text), _("Close %s to update it"), name);
-        wm_notify(text);
+        notify_system(text, "", NOTIFY_NORMAL, "");
     }
     if (name[0] ? !updates_badge[0] : ours)
         snprintf(updates_badge, sizeof(updates_badge), "%s", name[0] ? _("App update") : "");
@@ -470,15 +473,15 @@ static void check_updates(void)
         time_t t = (time_t)signed_at;
         strftime(day, sizeof(day), "%d %b %Y", localtime(&t));
         snprintf(text, sizeof(text), _("No system update signed since %s"), day);
-        wm_notify(text);
+        notify_system(text, "", NOTIFY_NORMAL, "store");
     }
     char version[16];
     if (sscanf(line, "update available: %15s", version) == 1 && strcmp(version, noticed) != 0)
     {
         snprintf(noticed, sizeof(noticed), "%s", version);
-        char text[40];
+        char text[80];
         snprintf(text, sizeof(text), _("System update %s available"), version);
-        wm_notify(text);
+        notify_system(text, "", NOTIFY_NORMAL, "store");
         snprintf(updates_badge, sizeof(updates_badge), _("Update %s"), version);
     }
 }
@@ -790,10 +793,10 @@ static void raise_all(int *ids, int n) // the most recent one last, so on top
     }
 }
 
-// a click: starts the program, or raises its most recent window (all of them if all are minimized)
-static void tile_click(struct tile *t)
+// starts the program, or raises its most recent window (all of them if all are minimized)
+static void show_app(const char *prog, int app)
 {
-    int ids[MAX_WINDOWS], n = windows_of(t->prog, ids), best = -1;
+    int ids[MAX_WINDOWS], n = windows_of(prog, ids), best = -1;
     for (int i = 0; i < n; i++)
         if (!windows[ids[i]].minimized && (best < 0 || windows[ids[i]].used > windows[best].used))
             best = ids[i];
@@ -801,8 +804,8 @@ static void tile_click(struct tile *t)
         wm_raise(best);
     else if (n > 0)
         raise_all(ids, n);
-    else if (t->app >= 0)
-        launch(t->app);
+    else if (app >= 0)
+        launch(app);
 }
 
 // the right-click menu
@@ -983,7 +986,7 @@ static int tile_event(vui_widget *w, const struct vui_event *e)
         }
         t->dragged = false;
         if (t->pressed && in)
-            tile_click(t);
+            show_app(t->prog, t->app);
         t->pressed = false;
     }
     else
@@ -1078,9 +1081,9 @@ static void on_background(vui_window *w, int fd, void *ctx)
                 continue;
             if (background_item_is_new(e->name))
             {
-                char text[48];
+                char text[96];
                 snprintf(text, sizeof(text), _("Runs in background: %.24s"), e->name);
-                wm_notify(text);
+                notify_system(text, "", NOTIFY_NORMAL, "settings Login\\ items");
             }
         }
 }
@@ -1096,14 +1099,14 @@ static void on_crash(vui_window *w, int fd, void *ctx)
         {
             struct inotify_event *e = (struct inotify_event *)p;
             p += sizeof(*e) + e->len;
-            char path[300], text[48];
+            char path[300], text[96];
             struct stat st;
             snprintf(path, sizeof(path), "/var/crash/%s", e->len ? e->name : "");
             char *dash = e->len ? strrchr(e->name, '-') : NULL;
             if (dash == NULL || stat(path, &st) < 0 || st.st_uid != getuid())
                 continue;
             snprintf(text, sizeof(text), _("%.*s quit unexpectedly"), (int)(dash - e->name < 24 ? dash - e->name : 24), e->name);
-            wm_notify(text);
+            notify_system(text, "", NOTIFY_NORMAL, "logs");
         }
 }
 
@@ -1188,6 +1191,90 @@ static int mark_at(int x) // while a drag is over the dock at x
 
 static void end_test(vui_window *w, void *ctx) { (void)ctx, vui_quit(w); }
 
+static void run_for(int ms) // the loop, of a window of its own: one that quit can't run again
+{
+    vui_window *t = vui_window_new("wait", 200, 120);
+    vui_timer(t, ms, false, end_test, NULL);
+    vui_run(t);
+    vui_window_close(t);
+}
+
+static void cards_expire(void)
+{
+    for (vui_widget *w = banner ? vui_root(banner)->first : NULL; w; w = w->next)
+        if (w->ops == &card_ops)
+            ((struct card *)w)->until = 1;
+    banner_tick(win, NULL);
+}
+
+static struct card *card_at(int i)
+{
+    vui_widget *w = banner ? vui_root(banner)->first : NULL;
+    for (; w && (w->ops != &card_ops || i-- > 0);)
+        w = w->next;
+    return (struct card *)w;
+}
+
+static void click_card(struct card *c, int from_right)
+{
+    vui_update(banner);
+    struct wm_event e = { .type = WM_POINTER, .a = c->w.x + c->w.w - from_right, .b = c->w.y + 15, .c = 1 };
+    vui_handle_event(banner, &e);
+    e.c = 0;
+    vui_handle_event(banner, &e);
+    run_for(100);
+}
+
+static bool notices_work(void)
+{
+    static const char seen[] = "/tmp/panel-notified";
+    unlink(seen);
+    notices_listen();
+    pid_t pid = fork(); // another program sends one, as an app does
+    if (pid == 0)
+    {
+        execl("/bin/test", "test", "--notify", "Hello", "Some words that are too long for one line of the banner, so they go on in the next\nand end", "touch /tmp/panel-notified", (char *)NULL);
+        _exit(127);
+    }
+    int status = -1;
+    for (int i = 0; i < 50 && card_at(0) == NULL; i++)
+        run_for(100);
+    waitpid(pid, &status, 0);
+    struct card *c = card_at(0);
+    if (status != 0 || c == NULL)
+        return printf("panel-selftest: no banner, status %x\n", status), false;
+    int lines = notice_lines(c->n.text, CARD_W - CARD_X - 12, 99);
+    bool ok = strcmp(c->n.app, "test") == 0 && strcmp(c->n.title, "Hello") == 0 && c->n.file[0] == '\0' && lines >= 2 && lines <= CARD_LINES;
+    if (!ok)
+        printf("panel-selftest: the banner is '%s' '%s', %d lines\n", c->n.app, c->n.title, lines);
+    // three at most, the newest first, the one that stays among them; the same again is still one
+    notify_system("stays", "", NOTIFY_URGENT, "");
+    for (int i = 0; i < 4; i++)
+        notify_system(i < 2 ? "twice" : i == 2 ? "third" : "fourth", "", NOTIFY_NORMAL, "");
+    if (card_at(3) || !card_at(2) || strcmp(card_at(0)->n.title, "fourth") != 0 || strcmp(card_at(1)->n.title, "third") != 0 || strcmp(card_at(2)->n.title, "stays") != 0)
+        printf("panel-selftest: the wrong banners\n"), ok = false;
+    click_card(card_at(2), 15); // the close button
+    click_card(card_at(1), 15);
+    click_card(card_at(0), 15);
+    if (banner)
+        printf("panel-selftest: the banners don't close\n"), ok = false;
+    struct notice n = { .title = "open", .open = "touch /tmp/panel-notified" };
+    notice_add(&n);
+    cards_expire();
+    if (banner)
+        printf("panel-selftest: a banner stays\n"), ok = false;
+    notice_add(&n);
+    click_card(card_at(0), 100);
+    struct stat st;
+    for (int i = 0; i < 30 && stat(seen, &st) < 0; i++)
+        usleep(100000);
+    if (stat(seen, &st) < 0)
+        printf("panel-selftest: a click opened nothing\n"), ok = false;
+    unlink(seen);
+    unlink(notify_path());
+    return ok;
+}
+
 static int selftest(void)
 {
     static const char far[] = "/home/somebody/Applications/An app with a long name.app";
@@ -1223,8 +1310,7 @@ static int selftest(void)
     p.c = 0;
     vui_handle_event(dock, &p);
     drag_tile("terminal", 10, -2 * TILE, false);
-    vui_timer(dock, 200, false, end_test, NULL);
-    vui_run(dock);
+    run_for(200);
     ok = pins_are("calendar edit files calc ") && ok;
     for (int i = 0; i <= 4; i++) // a dot for each window, three at most
     {
@@ -1233,6 +1319,7 @@ static int selftest(void)
         windows[MAX_WINDOWS - 1 - i].open = true;
         strcpy(windows[MAX_WINDOWS - 1 - i].app, "dot-test");
     }
+    ok = notices_work() && ok;
     printf(ok ? "panel-selftest: ok\n" : "panel-selftest: FAILED\n");
     return !ok;
 }
@@ -1296,6 +1383,7 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
         return dock == NULL || selftest();
     vui_timer(win, 1000, true, tick, NULL);
+    notices_listen();
     watch_background(win);
     return vui_run(win) < 0;
 }

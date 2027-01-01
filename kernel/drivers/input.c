@@ -34,6 +34,7 @@ static uint16_t extended_code(uint8_t sc)
         case 0x1C: return 96;  // keypad enter
         case 0x1D: return 97;  // right ctrl
         case 0x35: return 98;  // keypad /
+        case 0x37: return 99;  // print screen
         case 0x38: return 100; // right alt
         case 0x47: return 102; // home
         case 0x48: return 103; // up

@@ -127,13 +127,16 @@ $(SYSROOT)/include/velos/settings.h: user/vui/settings.h | $(MLIBC)
 # M64: what the reader is told (user/vui/reader.h) as <velos/reader.h>, for Qt
 $(SYSROOT)/include/velos/reader.h: user/vui/reader.h | $(MLIBC)
 	cp -p $< $@
+# notifications (user/notify.h) for programs, as <velos/notify.h>
+$(SYSROOT)/include/velos/notify.h: user/notify.h | $(MLIBC)
+	cp -p $< $@
 $(addprefix $(B)/user/,vinstall.o passwd.o welcome.o): user/account.h
 $(B)/user/reader.o: user/vui/reader.h user/sound.h
 $(B)/user/edit.o $(B)/user/settings.o: user/vui/round.h
 $(B)/user/edit.o: user/vui/word.h
 $(addprefix $(B)/user/,init.o login.o sh.o vncd.o): $(SYSROOT)/include/velos/settings.h
 $(B)/user/wm.o: user/vui/theme.h user/vui/round.h user/vui/settings.h user/vui/reader.h
-$(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h
+$(VUI_LIB): $(SYSROOT)/include/velos/theme.h $(SYSROOT)/include/velos/settings.h $(SYSROOT)/include/velos/notify.h
 $(VUI_BINS:%=$(B)/root/bin/%): LINK_EXTRA += $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=$(B)/root/bin/%): $(VUI_LIB) $(TEXT_LIBS)
 $(VUI_BINS:%=$(B)/user/%.o): $(SYSROOT)/include/velos/vui.h $(SYSROOT)/include/velos/settings.h $(SYSROOT)/include/velos/theme.h

@@ -1887,3 +1887,18 @@ msgstr "Nový soubor.txt"
 
 msgid "Path"
 msgstr "Cesta"
+
+msgid "Screenshot saved"
+msgstr "Snímek obrazovky uložen"
+
+msgid "Screenshot failed"
+msgstr "Snímek obrazovky se nepovedl"
+
+msgid "Log out cancelled"
+msgstr "Odhlášení zrušeno"
+
+msgid "Restart cancelled"
+msgstr "Restart zrušen"
+
+msgid "Shut down cancelled"
+msgstr "Vypnutí zrušeno"

@@ -43,14 +43,15 @@ static const uint8_t usage_set1[] = {
 };
 
 _Static_assert(sizeof(usage_set1) == 0x38 - 0x04 + 1, "usage table");
-static const uint8_t arrows_set1[] = { 0xCD, 0xCB, 0xD0, 0xC8 }; // usages 0x4F-0x52: right, left, down, up
-static const uint8_t mods_set1[] = { 0x1D, 0x2A, 0x38, 0, 0x9D, 0x36, 0xB8, 0 }; // modifier bits 0-7
+// usages 0x46-0x52: print screen, scroll lock and pause (not sent), insert, home, page up, delete, end, page down, right, left, down, up
+static const uint8_t middle_set1[] = { 0xB7, 0, 0, 0xD2, 0xC7, 0xC9, 0xD3, 0xCF, 0xD1, 0xCD, 0xCB, 0xD0, 0xC8 };
+static const uint8_t mods_set1[] = { 0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC }; // modifier bits 0-7
 
 static uint8_t usage_sc(uint8_t k)
 {
     if (k >= 0x3A && k <= 0x45) // F1-F12
         return k <= 0x43 ? k + 1 : k + 0x13;
-    return k >= 0x04 && k <= 0x38 ? usage_set1[k - 0x04] : k >= 0x4F && k <= 0x52 ? arrows_set1[k - 0x4F] : 0;
+    return k >= 0x04 && k <= 0x38 ? usage_set1[k - 0x04] : k >= 0x46 && k <= 0x52 ? middle_set1[k - 0x46] : 0;
 }
 
 static void raw_send(uint8_t v, bool released)

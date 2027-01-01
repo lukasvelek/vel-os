@@ -71,13 +71,14 @@
 //   window, `y0` wide and `y1` high, not at the pointer. text[0] says where: 'b' under it from its left edge (above it
 //   when there is no room), 'B' the same from its right edge, 'r' or 'l' beside it (the other side when there is no
 //   room), 'a' over its middle, 'c' in the middle of the screen, a fifth down, whatever the rectangle. If this window is a popup itself, it stays open: the new one is its submenu.
+// WM_REQ_POPUP with `width` 3: (the panel's program only) this window has its notifications: no bar, under the panel's right
+//   end, over the windows and the dock, never given the keys; a click elsewhere leaves it.
 // WM_REQ_DRAG: (M32b) while the left button is down in this window: a drag starts, `text` (a short label) follows
 //   the pointer. The payload is the program's to leave where the target can read it (libvui: a file in /tmp).
 //   When the button goes up over a window, this one too, that window gets WM_DROP (a, b = position in it); over
 //   nothing, nothing happens. The dock gets it too, and while a drag moves over it as well, with c = 1 (-1, -1: it left);
 //   c = 2: its own drag ended on the desktop (told before the button's release).
-// WM_REQ_NOTIFY: (M32b) `text` (up to 40 characters) shows in a box at the top right of the screen for four seconds, over
-//   everything but the lock screen; a new one replaces it.
+// WM_REQ_NOTIFY: gone, does nothing: notifications go to the panel (notify.h).
 // WM_REQ_LAYOUT: (M28a) the keyboard layout wm types with: `text` is its name ("us", "cz"); an
 //   unknown name changes nothing.
 // WM_REQ_KILL: (M37b, panel only) Force quit: the program of window `width` (a WM_WINDOW id) is killed (SIGKILL); its
@@ -312,7 +313,6 @@ static inline int wm_minimize(uint32_t id)        { return wm_send(WM_REQ_MINIMI
 static inline int wm_resolution(const char *mode) { return wm_send(WM_REQ_RESOLUTION, 0, mode); }
 static inline int wm_unlock(void)                 { return wm_send(WM_REQ_UNLOCK, 0, NULL); }
 static inline int wm_popup(void)                  { return wm_send(WM_REQ_POPUP, 0, NULL); }
-static inline int wm_notify(const char *text)     { return wm_send(WM_REQ_NOTIFY, 0, text); }
 static inline int wm_drag(const char *label)      { return wm_send(WM_REQ_DRAG, 0, label); }
 static inline int wm_kill(uint32_t id)            { return wm_send(WM_REQ_KILL, id, NULL); }
 static inline int wm_switch_user(void)            { return wm_send(WM_REQ_SWITCH, 0, NULL); }

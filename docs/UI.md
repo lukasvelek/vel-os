@@ -338,6 +338,22 @@ For an app that isn't running, show only Open, a separator, Keep in dock, Open a
 
 Apps that support only one window hide New window. Before M28's several windows per program, the Windows section has one item.
 
+## Notifications
+
+Banners come up under the panel's right end, 10px from the screen's edge and 8px below the panel: `MENU` background, 1px
+`OUTLINE`, radius 8, the dock's shadow. The newest is on top, three at most, with a `SEPARATOR` line between them.
+
+| Part | Detail |
+| --- | --- |
+| Banner | 320 wide, 10px above and below the text, 12px at the sides. While the pointer is over it: a `HOVER` rectangle, radius 5 |
+| Icon | The app's, 20px, `ICON` |
+| Text | From 42px: the app's name (small, `TEXT_SECONDARY`), the title (strong, `TEXT_STRONG`), then up to three lines of text (`TEXT`), cut with … |
+| Close | × in the top right corner, shown while the pointer is over the banner |
+
+- A banner goes away after 6 seconds, not while the pointer is over it. An urgent one stays until it is clicked or closed.
+- A click opens what the notification is about, or the app that sent it.
+- Banners never take the keyboard, and they are not shown on the lock screen. The screen reader reads them.
+
 ## Menus
 
 The vel menu, the app menus, the dock menu and right-click menus inside apps are all one component.

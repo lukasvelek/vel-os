@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
+#include "notify.h"
 #include "raw_syscall.h"
 #include "session.h"
 #include "vui/files.h"
@@ -191,7 +192,11 @@ static int close_files(const struct vui_bundle *a, const char *home, char **args
     int uid = (int)getuid();
     for (size_t i = 0; i < sizeof(closed) / sizeof(closed[0]); i++)
         p.path[p.nclosed++] = closed[i];
-    const char *look[] = { a->path, kept("%s/.config/vel", home), getenv("WM_SOCKET") ? getenv("WM_SOCKET") : "/tmp/sound", "/tmp/sound" };
+    char *notices = (char *)kept("%s", notify_path()), *name = strrchr(notices, '/'); // its folder: a panel that starts again makes another socket
+    if (name)
+        *name = '\0';
+    mkdir(notices, 0700); // before any panel
+    const char *look[] = { a->path, kept("%s/.config/vel", home), getenv("WM_SOCKET") ? getenv("WM_SOCKET") : "/tmp/sound", "/tmp/sound", notices };
     for (size_t i = 0; i < sizeof(look) / sizeof(look[0]); i++)
         p.path[p.nclosed + p.nread++] = look[i];
     const char *use[] = { kept("%s/.config/%s", home, a->id), kept("%s/.cache/%s", home, a->id), kept("/tmp/clipboard-%d", uid),
