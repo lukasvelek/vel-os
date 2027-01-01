@@ -10,6 +10,11 @@ struct limine_framebuffer *console_framebuffer(void); // the screen it draws on
 // Starts (true) or ends one pause: while any is on, a program owns the screen (/dev/fb0 is open)
 // and the console doesn't draw.
 void console_pause(bool pause);
+// The boot shows a logo in place of the console's text, unless the kernel command line has "text" or a test.
+// console_details takes it away and shows the text (Esc, or somebody reads what is typed at the console: a
+// question was printed); false if it was gone already. console_drawn: a program has drawn over it.
+bool console_details(void);
+void console_drawn(void);
 // A panic draws the console over what a program had of the screen (a pause that never ends), and
 // screen_panic_flush then gets it to the host's display (virtio-gpu) at once: the flush thread has
 // been stopped with the other cpus. Both only from panic().
