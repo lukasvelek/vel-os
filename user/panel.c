@@ -46,6 +46,7 @@ static void dock_tick(void);
 static int bundles_changed; // M54a: events from the Applications folders
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
 #include "notices.h"
+#include "activities.h"
 
 // every 5 s (M32c) and on WM_RELOAD: the sound and network icons
 static void refresh(void)
@@ -1228,6 +1229,46 @@ static void click_card(struct card *c, int from_right)
     run_for(100);
 }
 
+static bool activities_work(void) // another program has one with two lines, then ends
+{
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execl("/bin/test", "test", "--activity", (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 50 && !(nactivities == 1 && activities[0].m.nlines == 2); i++)
+        run_for(100);
+    if (nactivities != 1 || activities[0].m.nlines != 2)
+        return printf("panel-selftest: %d activities\n", nactivities), waitpid(pid, NULL, 0), false;
+    bool ok = true;
+    vui_update(win);
+    char value[64];
+    activity_value(&activities[0].m.line[0], value, sizeof(value));
+    int middle = 2 * chip->x + chip->w - vui_root(win)->w;
+    if (chip->w <= CHIP_ICON || middle < -1 || middle > 1 || strncmp(value, "1:29:", 5) != 0)
+        printf("panel-selftest: the activity is %d wide, %d off the middle, says %s\n", chip->w, middle, value), ok = false;
+    struct activity_line own = { .value = "soon" }, over = { .until = 5 };
+    activity_value(&own, value, sizeof(value));
+    ok = strcmp(value, "soon") == 0 && ok;
+    activity_value(&over, value, sizeof(value));
+    ok = strcmp(value, "0:00") == 0 && ok;
+    activity_popup();
+    vui_update(activity_win);
+    int rows = 0;
+    for (vui_widget *w = activity_win ? vui_root(activity_win)->first : NULL; w; w = w->next)
+        rows += w->ops == &row_ops;
+    if (rows != 2)
+        printf("panel-selftest: the activity's popup has %d lines\n", rows), ok = false;
+    waitpid(pid, NULL, 0);
+    for (int i = 0; i < 20 && (nactivities || activity_win); i++)
+        run_for(100);
+    vui_update(win);
+    if (nactivities || activity_win || chip->w)
+        printf("panel-selftest: the activity stays after its program\n"), ok = false;
+    return ok;
+}
+
 static bool notices_work(void)
 {
     static const char seen[] = "/tmp/panel-notified";
@@ -1322,6 +1363,7 @@ static bool notices_work(void)
     if (stat(seen, &st) < 0)
         printf("panel-selftest: a click opened nothing\n"), ok = false;
     unlink(seen);
+    ok = activities_work() && ok;
     unlink(notify_path());
     return ok;
 }
@@ -1398,10 +1440,10 @@ int main(int argc, char **argv)
     app_label = vui_label(bar, _("Desktop"));
     vui_label_look(app_label, VUI_STRONG, VUI_COLOUR(text_strong));
     vui_gap(bar, 8);
-    menus_box = vui_hbox(bar);
+    menus_box = vui_hbox(activity_area(bar));
     vui_box_colour(menus_box, VUI_COLOUR(chrome));
     vui_box_set(menus_box, 0, 0);
-    vui_expand(menus_box);
+    activity_chip();
     ime_button = vui_menu_button(bar, VUI_NORMAL, "EN", NULL, open_ime, NULL); // M39b: the input method (Ctrl+Space too)
     sound_button = vui_menu_button(bar, VUI_NORMAL, "", "sound", open_sound, NULL);
     net_button = vui_menu_button(bar, VUI_NORMAL, "", "network", open_net, NULL);

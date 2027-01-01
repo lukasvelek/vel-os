@@ -1689,6 +1689,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - The last 100 are in `~/.local/state/vel/notifications` (mode 0600), a line each, written half a second after a change.
 - The banners are one window of the panel, which wm knows by `WM_REQ_POPUP` 3: under the panel's right end, over the windows
   and under menus, and a click elsewhere leaves it. Only the panel's program gets one.
+- A live activity (`vel_activity`, `user/activities.h`) is a connection to the same socket that stays open: the app sends what
+  to show, with the times to count down to, and the panel draws and counts by itself, so the app needn't wake up each second.
+  The end of the connection ends it, also when the app crashes. An app whose notifications are turned off has none.
 - wm sends its own (a saved screenshot, a cancelled log out) the same way, without waiting; the panel translates them.
 
 ### How M65 works

@@ -360,6 +360,18 @@ Banners come up under the panel's right end, 10px from the screen's edge and 8px
 - Settings, Notifications has a switch for each app that has sent one. The system's own always reach the center.
 - Banners never take the keyboard, and they are not shown on the lock screen. The screen reader reads them.
 
+## Live activities
+
+What an app is doing now, such as a running timer, in the middle of the panel until it is over.
+
+- In the panel: 20px high, radius 10, `TILE`: the app's icon (14px), a few words (`TEXT`) and the time left (strong,
+  `TEXT_STRONG`), 260px wide at most. The newest shows; "+1" (small, `TEXT_SECONDARY`) says how many others there are.
+- It stays clear of the app's menus: it moves to the right of them, then loses its text, then goes away until there is room.
+- A click opens a popup, 280 wide: the app's name and an Open button, a line for each thing with its time left and a 4px
+  progress bar (`ACCENT` on `CONTROL_OFF`), and under a separator the other apps' activities. A click on one of those, or the
+  wheel over the panel's, shows that one instead. An app can ask that a click opens its window at once.
+- None on the lock screen.
+
 ## Menus
 
 The vel menu, the app menus, the dock menu and right-click menus inside apps are all one component.

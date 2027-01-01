@@ -589,6 +589,8 @@ static void notice_clean(char *s) // one line, and no character cut in half at i
     }
 }
 
+static bool activity_begin(int fd, const struct notice *from, const struct activity_msg *m);
+
 static void on_notice(vui_window *w, int fd, void *ctx)
 {
     (void)w, (void)ctx;
@@ -597,10 +599,20 @@ static void on_notice(vui_window *w, int fd, void *ctx)
         i++;
     if (i == nsenders)
         return;
-    static struct notify_msg m;
-    ssize_t len = recv(fd, &m, sizeof(m), MSG_DONTWAIT);
+    static union { struct notify_msg m; struct activity_msg a; } u;
+    ssize_t len = recv(fd, &u, sizeof(u), MSG_DONTWAIT);
     if (len < 0 && (errno == EAGAIN || errno == EINTR))
         return;
+    if (len == (ssize_t)sizeof(u.a) && u.a.op == NOTIFY_ACTIVITY)
+    {
+        struct notice from = senders[i].from;
+        vui_unwatch_fd(win, fd); // from here on it is activities.h's
+        memmove(&senders[i], &senders[i + 1], (size_t)(--nsenders - i) * sizeof(senders[0]));
+        if (!activity_begin(fd, &from, &u.a))
+            close(fd);
+        return;
+    }
+    struct notify_msg m = u.m;
     m.title[sizeof(m.title) - 1] = m.text[sizeof(m.text) - 1] = m.open[sizeof(m.open) - 1] = '\0';
     notice_clean(m.title);
     notice_clean(m.text);
