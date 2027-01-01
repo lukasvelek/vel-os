@@ -530,10 +530,18 @@ static void picture_chosen(const char *path, void *ctx)
     vui_timer(settings_win, 1, false, reshow, NULL);
 }
 
+static const char *pictures_dir(void) // where the dialogs for a picture start
+{
+    static char dir[PATH_MAX];
+    const char *home = getenv("HOME") ? getenv("HOME") : "/";
+    snprintf(dir, sizeof(dir), "%s/Pictures", home);
+    return access(dir, R_OK | X_OK) == 0 ? dir : home;
+}
+
 static void pick_wallpaper(vui_widget *w, int i)
 {
     if (i == thumbs() - 1)
-        vui_file_dialog(_("Desktop picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
+        vui_file_dialog(_("Desktop picture"), false, pictures_dir(), ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
     else if (i < OWN)
     {
         if (i < COUNT(wallpapers))
@@ -719,7 +727,7 @@ static void face_chosen(const char *path, void *ctx)
 static void on_face(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
-    vui_file_dialog(_("Your picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", face_chosen, NULL);
+    vui_file_dialog(_("Your picture"), false, pictures_dir(), ".png .jpg .jpeg .bmp .gif", face_chosen, NULL);
 }
 
 static void on_no_face(vui_widget *w, void *ctx) { (void)w; face_chosen("", ctx); }

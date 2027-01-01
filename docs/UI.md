@@ -411,6 +411,25 @@ A program can have its buttons in the title bar's place (`vui_toolbar`): the win
 
 Programs that don't ask for one, and all ports, keep wm's title bar. How libvui and wm agree on it is in `user/vui/toolbar.h`.
 
+### The apps' toolbars
+
+Files, Settings, Disks, Disk usage, Archives, Tasks, Logs, Virtual machines, Paint and the image viewer have all their buttons there, as icons with a
+tooltip, and none at the bottom. A button whose action can't work now (nothing is selected, nothing to undo) is disabled.
+
+## Open and save dialog
+
+660px wide, with a title bar. From the top:
+
+| Part | Detail |
+| --- | --- |
+| Path | Up, the path bar, and an eye button that shows the files whose names start with a dot. They are hidden at first |
+| Places | The sidebar list with Files' favorites, without the trash and the applications |
+| Files | A list with icons, folders first. Only files that the program can open |
+| Preview | 168px: the selected picture, else a 64px icon; its size under it |
+| Name | A text field, Cancel, and Open or Save as the default button, which is off while nothing is named or selected |
+
+Dialogs for a picture (the desktop's, the user's) start in Pictures.
+
 ## Windows on a small screen
 
 A window that opens larger than the room between the panel and the dock (at 200 %, say) is asked by wm to be as large as that. In libvui what can grow (`vui_expand`: lists, scroll areas) then gets smaller, down to 48px, so that buttons stay in the window.
@@ -482,7 +501,8 @@ Settings and Editor are the two apps designed so far. Both use only the widgets 
 Settings has a section list on the left and rows of options on the right. The window title is the name of the selected section.
 
 - **Window:** default 720 × 480, minimum 560 × 380. Content background `WINDOW`.
-- **Sidebar** (150px): a search field at the top, then the sections, each with an 18px color icon: Display, Appearance, Keyboard, Mouse, Sound, Network, Users, About.
+- **Toolbar:** the section's name, and at its end the search field.
+- **Sidebar** (150px): the sections, each with an 18px color icon: Display, Appearance, Keyboard, Mouse, Sound, Network, Users, About.
 - **Search** filters both sections and row labels as you type. A matching row's section is shown and the row gets a brief `HOVER` flash.
 - **Content:** 12px top and 18px side padding. A label in `TEXT_SECONDARY` above a group, then settings rows.
 - Changes apply at once. There is no Apply or OK button.

@@ -144,6 +144,7 @@ $(VUI_BINS:%=$(B)/user/%.o): $(SYSROOT)/include/velos/vui.h $(SYSROOT)/include/v
 # stb_image, built without warnings, only into programs that run it in a sandbox (user/vui/picture.h)
 $(B)/user/thumb.o $(B)/user/wm.o $(B)/user/vui/vui.o: user/vui/picture.h
 $(B)/user/wm.o $(B)/user/vui/vui.o: user/areas.h
+$(B)/user/files.o $(B)/user/vui/vui.o: user/places.h
 $(B)/user/vui/stbi.o: user/vui/stbi.c user/vui/stb_image.h $(MLIBC)
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -w -Iuser/vui -c $< -o $@

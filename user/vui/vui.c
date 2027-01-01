@@ -32,6 +32,7 @@
 #include "font8x16.h"
 #include <velos/wm.h>
 #include "../areas.h"
+#include "../places.h"
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "files.h"
@@ -4719,13 +4720,19 @@ vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx)
     return win;
 }
 
+#define DIALOG_PICTURE 168
 struct dialog
 {
     vui_window *win;
-    vui_widget *list, *path, *name;
+    vui_widget *list, *path, *name, *up, *eye, *ok, *places, *picture, *about;
     char dir[PATH_MAX];
-    bool save;
+    bool save, hidden; // hidden: names that start with a dot too
     char filter[64];   // suffixes, space separated (".png .jpg"), or empty: all files; folders always show
+    int ndirs;         // the list's first rows are folders
+    struct paths shown; // the places' rows
+    uint32_t *px;      // the selected file's picture, px_w x px_h pixels of the screen, or NULL
+    int px_w, px_h, later; // later: the timer that makes it
+    const char *icon;  // shown when there is no picture, or NULL
     vui_path_cb cb;
     void *ctx;
 };
@@ -4751,35 +4758,127 @@ bool vui_filter_match(const char *filter, const char *name)
     return false;
 }
 
+static void dialog_full(const struct dialog *d, const char *name, char *out, size_t size)
+{
+    snprintf(out, size, "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
+}
+
+static void dialog_ready(vui_widget *w, void *ctx) // can the button do anything?
+{
+    (void)w;
+    struct dialog *d = ctx;
+    vui_enable(d->ok, vui_textbox_text(d->name)[0] != '\0' || vui_list_selected(d->list) >= 0);
+}
+
+static void dialog_set_name(struct dialog *d, const char *name)
+{
+    vui_textbox_set_text(d->name, name);
+    dialog_ready(NULL, d);
+}
+
+static const char *dialog_icon(const char *name)
+{
+    const char *with = vui_association(name);
+    return strcmp(with, "view") == 0 ? "image" : strcmp(with, "archive") == 0 ? "archive" : "logs";
+}
+
+// ---- its preview: the picture, or a big icon, and the name and size of the selected file ----
+struct preview { vui_widget base; struct dialog *d; };
+static void preview_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = *ph = DIALOG_PICTURE; }
+
+static void preview_draw(vui_widget *w)
+{
+    struct dialog *d = ((struct preview *)w)->d;
+    fill_round(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field);
+    if (d->px)
+        blend(w->win, P(w->win, w->x) + (P(w->win, w->w) - d->px_w) / 2, P(w->win, w->y) + (P(w->win, w->h) - d->px_h) / 2, d->px, d->px_w, d->px_h);
+    else if (d->icon)
+        vui_app_icon(w->win, d->icon, w->x + (w->w - 64) / 2, w->y + (w->h - 64) / 2, 64);
+}
+
+static void preview_destroy(vui_widget *w)
+{
+    struct dialog *d = ((struct preview *)w)->d;
+    free(d->px), d->px = NULL;
+    paths_free(&d->shown);
+}
+
+static const struct vui_ops preview_ops = { .measure = preview_measure, .draw = preview_draw, .destroy = preview_destroy };
+
+static void dialog_preview(vui_window *win, void *ctx) // a moment after the selection moved: a picture takes a while to decode
+{
+    (void)win;
+    struct dialog *d = ctx;
+    int i = vui_list_selected(d->list);
+    d->later = 0;
+    free(d->px), d->px = NULL;
+    d->icon = i < 0 ? NULL : i < d->ndirs ? "folder" : dialog_icon(vui_list_item(d->list, i));
+    char text[400] = " ", path[PATH_MAX + 260], size[32];
+    struct stat st;
+    if (i >= 0)
+    {
+        dialog_full(d, vui_list_item(d->list, i), path, sizeof(path));
+        if (i >= d->ndirs && strcmp(d->icon, "image") == 0)
+            d->px = vui_thumbnail(path, P(d->win, DIALOG_PICTURE), &d->px_w, &d->px_h);
+        if (i >= d->ndirs && stat(path, &st) == 0)
+        {
+            double n = (double)st.st_size;
+            int unit = 0;
+            for (; n >= 1024 && unit < 3; unit++)
+                n /= 1024;
+            snprintf(size, sizeof(size), unit ? "%.1f %s" : "%.0f %s", n, (const char *[]){ "B", "KB", "MB", "GB" }[unit]);
+            snprintf(text, sizeof(text), "%s", size);
+        }
+    }
+    vui_label_set_text(d->about, text);
+    vui_invalidate(d->picture);
+}
+
+static void dialog_preview_soon(struct dialog *d)
+{
+    if (d->later)
+        vui_timer_cancel(d->win, d->later);
+    d->later = vui_timer(d->win, 120, false, dialog_preview, d);
+}
+
 static void dialog_show(struct dialog *d)
 {
     vui_pathbar_set(d->path, d->dir);
+    vui_enable(d->up, strcmp(d->dir, "/") != 0);
     vui_list_clear(d->list);
-    vui_list_add(d->list, "../");
-    char *names[512]; // shortcut: the first 512 entries
-    int n = 0;
+    int at = -1;
+    for (int i = 0; i < d->shown.n; i++)
+        if (strcmp(d->shown.path[i], d->dir) == 0)
+            at = i;
+    vui_list_select(d->places, at);
+    char *names[1024], **dirs = names + 512; // shortcut: the first 512 folders and files
+    int n = 0, ndirs = 0;
     DIR *dir = opendir(d->dir);
-    for (struct dirent *e; dir && (e = readdir(dir)) && n < 512;)
+    for (struct dirent *e; dir && (e = readdir(dir)) && n < 512 && ndirs < 512;)
     {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0 || (e->d_name[0] == '.' && !d->hidden))
             continue;
         char full[PATH_MAX + 260];
         struct stat st;
-        snprintf(full, sizeof(full), "%s/%s", d->dir, e->d_name);
-        bool is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
-        if (!is_dir && !vui_filter_match(d->filter, e->d_name))
-            continue;
-        names[n] = xcalloc(strlen(e->d_name) + 2);
-        sprintf(names[n++], "%s%s", e->d_name, is_dir ? "/" : "");
+        dialog_full(d, e->d_name, full, sizeof(full));
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+            dirs[ndirs++] = xstrdup(e->d_name);
+        else if (vui_filter_match(d->filter, e->d_name))
+            names[n++] = xstrdup(e->d_name);
     }
     if (dir)
         closedir(dir);
+    qsort(dirs, ndirs, sizeof(dirs[0]), dialog_cmp);
     qsort(names, n, sizeof(names[0]), dialog_cmp);
-    for (int i = 0; i < n; i++)
+    d->ndirs = ndirs;
+    for (int i = 0; i < ndirs + n; i++)
     {
-        vui_list_add(d->list, names[i]);
-        free(names[i]);
+        char *name = i < ndirs ? dirs[i] : names[i - ndirs];
+        vui_list_icon(d->list, vui_list_add(d->list, name), i < ndirs ? "folder" : dialog_icon(name));
+        free(name);
     }
+    dialog_ready(NULL, d);
+    dialog_preview_soon(d);
 }
 
 static void dialog_pick(struct dialog *d, const char *path)
@@ -4809,23 +4908,27 @@ static bool dialog_go(const char *dir, const char *name, void *ctx) // a path ty
     snprintf(d->dir, sizeof(d->dir), "%s", dir);
     dialog_show(d);
     if (name)
-        vui_textbox_set_text(d->name, name);
+        dialog_set_name(d, name);
     vui_focus(d->name);
     return true;
 }
+
+static void dialog_activate(vui_widget *w, void *ctx);
 
 static void dialog_choose(vui_widget *w, void *ctx)
 {
     (void)w;
     struct dialog *d = ctx;
     const char *name = vui_textbox_text(d->name);
+    if (name[0] == '\0' && vui_list_selected(d->list) >= 0)
+        dialog_activate(d->list, d);
     if (name[0] == '\0')
         return;
     char path[PATH_MAX + 260];
     if (name[0] == '/')
         snprintf(path, sizeof(path), "%s", name);
     else
-        snprintf(path, sizeof(path), "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
+        dialog_full(d, name, path, sizeof(path));
     struct stat st;
     char dir[PATH_MAX];
     if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) // a folder is gone into, not opened or replaced
@@ -4857,9 +4960,36 @@ static void dialog_select(vui_widget *w, void *ctx)
 {
     struct dialog *d = ctx;
     int i = vui_list_selected(w);
-    const char *item = i >= 0 ? vui_list_item(w, i) : "/";
-    if (item[strlen(item) - 1] != '/')
-        vui_textbox_set_text(d->name, item);
+    if (i >= d->ndirs)
+        vui_textbox_set_text(d->name, vui_list_item(w, i));
+    dialog_ready(NULL, d);
+    dialog_preview_soon(d);
+}
+
+static void dialog_up(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct dialog *d = ctx;
+    char up[PATH_MAX];
+    snprintf(up, sizeof(up), "%s", d->dir);
+    *strrchr(up, '/') = '\0';
+    dialog_go(up[0] ? up : "/", NULL, d);
+}
+
+static void dialog_place(vui_widget *w, void *ctx)
+{
+    struct dialog *d = ctx;
+    int i = vui_list_selected(w);
+    if (i >= 0 && !dialog_go(d->shown.path[i], NULL, d))
+        dialog_show(d); // the row of the folder that is open
+}
+
+static void dialog_hidden(vui_widget *w, void *ctx)
+{
+    struct dialog *d = ctx;
+    d->hidden = !d->hidden;
+    vui_button_set_text(w, d->hidden ? _("Don't show hidden files") : _("Show hidden files"));
+    dialog_show(d);
 }
 
 static void dialog_activate(vui_widget *w, void *ctx)
@@ -4869,14 +4999,14 @@ static void dialog_activate(vui_widget *w, void *ctx)
     if (i < 0)
         return;
     const char *item = vui_list_item(w, i);
-    if (item[strlen(item) - 1] != '/')
+    if (i >= d->ndirs)
     {
         vui_textbox_set_text(d->name, item);
         dialog_choose(w, d);
         return;
     }
     char next[PATH_MAX + 260], resolved[PATH_MAX];
-    snprintf(next, sizeof(next), "%s/%s", d->dir, item);
+    dialog_full(d, item, next, sizeof(next));
     if (realpath(next, resolved))
     {
         snprintf(d->dir, sizeof(d->dir), "%s", resolved);
@@ -4950,7 +5080,7 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     if (files != NULL && nwindows > 0)
         return outside_dialog(files, title, save, dir, filter, cb, ctx);
     struct dialog *d = xcalloc(sizeof(*d));
-    d->win = vui_window_new(title, 0, 0);
+    d->win = vui_window_new(title, 660, 0);
     if (d->win == NULL)
     {
         free(d);
@@ -4963,16 +5093,46 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     if (!dir || !realpath(dir, d->dir))
         strcpy(d->dir, "/");
     vui_widget *root = vui_root(d->win);
-    d->path = vui_pathbar(root, save, dialog_go, d);
-    d->path->flags &= ~VUI_EXPAND; // in height it is one line
-    d->list = vui_list(root, 10, dialog_select, d);
-    vui_list_on_activate(d->list, dialog_activate, d);
     vui_widget *row = vui_hbox(root);
+    vui_box_set(row, 0, 6);
+    d->up = vui_tool(row, _("Up"), "up", dialog_up, d);
+    d->path = vui_pathbar(row, save, dialog_go, d);
+    d->eye = vui_tool(row, _("Show hidden files"), "eye", dialog_hidden, d);
+    vui_widget *body = vui_hbox(root);
+    vui_box_set(body, 0, 8);
+    vui_expand(body);
+    d->places = vui_list(body, 11, dialog_place, d);
+    vui_list_sidebar(d->places);
+    vui_name(d->places, _("Places"));
+    bool own;
+    d->shown = favorites_read(&own);
+    for (int i = 0; i < d->shown.n; i++)
+    {
+        const char *at = d->shown.path[i], *label = place_label(at), *icon = place_icon(label);
+        if (!is_folder(at) || strcmp(at, APPS) == 0 || strcmp(icon, "trash") == 0) // nothing to open or save there
+            paths_drop(&d->shown, i--);
+        else
+            vui_list_icon(d->places, vui_list_add(d->places, label), icon);
+    }
+    d->list = vui_list(body, 11, dialog_select, d);
+    vui_expand(d->list);
+    vui_name(d->list, _("Files"));
+    vui_list_on_activate(d->list, dialog_activate, d);
+    vui_widget *side = vui_vbox(body);
+    vui_box_set(side, 0, 6);
+    d->picture = new_widget(sizeof(struct preview), side, &preview_ops);
+    ((struct preview *)d->picture)->d = d;
+    d->about = vui_label(side, " ");
+    row = vui_hbox(root);
+    vui_box_set(row, 0, 6);
     d->name = vui_textbox(row, 24);
+    vui_name(d->name, _("Name"));
     vui_expand(d->name);
     vui_textbox_on_enter(d->name, dialog_choose, d);
-    vui_button_set_default(vui_button(row, save ? _("Save") : _("Open"), dialog_choose, d));
+    vui_textbox_on_change(d->name, dialog_ready, d);
     vui_button(row, _("Cancel"), dialog_cancel, d);
+    d->ok = vui_button(row, save ? _("Save") : _("Open"), dialog_choose, d);
+    vui_button_set_default(d->ok);
     dialog_show(d);
     vui_focus(d->name);
     modal_win = d->win;
@@ -4991,6 +5151,9 @@ void vui_file_dialog_name(vui_window *dialog, const char *name)
         return;
     }
     vui_textbox_set_text(dialog->focus, name); // the name's box has the focus when the dialog opens
+    struct button *ok = find_button(dialog->root, NULL);
+    if (ok && name[0])
+        vui_enable(&ok->base, true);
 }
 
 // ---- themes (M32c) ----

@@ -2380,11 +2380,23 @@ static int vui_client(void)
         VCHECK(dlg != NULL && vui_update(dlg) == 0);
         if (dlg == NULL)
             break;
-        vui_widget *name = vui_root(dlg)->first->next->next->first;
+        vui_widget *name = vui_root(dlg)->first->next->next->first, *listed = vui_root(dlg)->first->next->first->next;
+        close(creat("/tmp/dlg/.secret", 0600)), close(creat("/tmp/dlg/b.txt", 0600));
+        vui_widget *eye = vui_root(dlg)->first->last;
+        vui_focus(eye);
+        vui_key(dlg, VUI_KEY_ENTER); // folders first, and the hidden files only when asked for
+        VCHECK(vui_list_count(listed) == 3 && strcmp(vui_list_item(listed, 0), "in") == 0 && strcmp(vui_list_item(listed, 1), ".secret") == 0);
+        vui_key(dlg, VUI_KEY_ENTER);
+        VCHECK(vui_list_count(listed) == 2 && strcmp(vui_list_item(listed, 1), "b.txt") == 0);
+        vui_list_select(listed, -1), vui_focus(listed);
+        vui_key(dlg, VUI_KEY_DOWN), vui_key(dlg, VUI_KEY_DOWN); // a file gives its name, a folder does not
+        VCHECK(strcmp(vui_textbox_text(name), "b.txt") == 0);
+        unlink("/tmp/dlg/.secret"), unlink("/tmp/dlg/b.txt");
+        vui_focus(name);
         vui_textbox_set_text(name, "in");
         vui_key(dlg, VUI_KEY_ENTER);
         VCHECK(dialog_path[0] == 0 && vui_modal_window() == dlg && vui_textbox_text(name)[0] == 0);
-        vui_widget *bar = vui_root(dlg)->first; // a click on a name suggested for the path, which the dialog does not block
+        vui_widget *bar = vui_root(dlg)->first->first->next; // a click on a name suggested for the path, which the dialog does not block
         vui_send(dlg, WM_KEY, 29, 1, 0), vui_key(dlg, 38), vui_send(dlg, WM_KEY, 29, 0, 0);
         struct wm_event letter = { .type = WM_KEY, .b = 1, .c = 1, .text = "o" };
         vui_handle_event(dlg, &letter);

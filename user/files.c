@@ -31,6 +31,7 @@
 #include <velos/vui.h>
 #include "apps.h"
 #include "trash.h"
+#include "places.h"
 
 #define THUMB 64
 struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; int cell; }; // app: a program, in APPS, or what a link starts; cell: on the desktop, -1 without one
@@ -49,7 +50,6 @@ static void places_mark(void);
 static void places_load(void);
 static void favorite_renamed(const char *from, const char *to);
 
-#define APPS "/usr/share/apps"
 static bool in_apps(void) { return strcmp(cwd, APPS) == 0; }
 
 // ---- the folder's entries ----
@@ -1362,75 +1362,7 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
 // ---- places (M37f): the favorite folders ----
 // ~/.config/favorites, a path on each line; without that file they are the usual ones. One that is deleted leaves the file too,
 // unless the disk it was on is only away.
-struct paths { char **path; int n; };
 static struct paths shown; // the rows
-
-static const char *const usual[] = { N_("Desktop"), N_("Documents"), N_("Downloads"), N_("Pictures"), N_("Music") };
-
-static void paths_add(struct paths *p, const char *path)
-{
-    for (int i = 0; i < p->n; i++)
-        if (strcmp(p->path[i], path) == 0)
-            return;
-    if ((p->path = realloc(p->path, (p->n + 1) * sizeof(*p->path))) == NULL || (p->path[p->n] = strdup(path)) == NULL)
-        abort();
-    p->n++;
-}
-
-static void paths_drop(struct paths *p, int i)
-{
-    free(p->path[i]);
-    memmove(&p->path[i], &p->path[i + 1], (--p->n - i) * sizeof(*p->path));
-}
-
-static void paths_free(struct paths *p)
-{
-    while (p->n)
-        free(p->path[--p->n]);
-    free(p->path);
-    p->path = NULL;
-}
-
-static bool favorites_path(char *out, size_t size, const char *end)
-{
-    const char *home = getenv("HOME");
-    if (home == NULL || snprintf(out, size, "%s/.config", home) >= (int)size)
-        return false;
-    mkdir(out, 0700);
-    return snprintf(out, size, "%s/.config/favorites%s", home, end) < (int)size;
-}
-
-static struct paths favorites_read(bool *own) // own: the user has changed them
-{
-    struct paths p = { 0 };
-    char path[PATH_MAX], line[PATH_MAX + 2];
-    const char *home = getenv("HOME");
-    FILE *f = favorites_path(path, sizeof(path), "") ? fopen(path, "r") : NULL;
-    *own = f != NULL;
-    while (f && fgets(line, sizeof(line), f))
-    {
-        line[strcspn(line, "\n")] = '\0';
-        if (line[0] == '/')
-            paths_add(&p, line);
-    }
-    if (f)
-    {
-        fclose(f);
-        return p;
-    }
-    if (home)
-    {
-        paths_add(&p, home);
-        for (size_t i = 0; i < sizeof(usual) / sizeof(usual[0]); i++)
-            if (snprintf(path, sizeof(path), "%s/%s", home, usual[i]) < (int)sizeof(path))
-                paths_add(&p, path);
-    }
-    paths_add(&p, APPS);
-    if (trash_dir(path, sizeof(path)) == 0)
-        paths_add(&p, path);
-    paths_add(&p, "/");
-    return p;
-}
 
 static void favorites_write(const struct paths *p)
 {
@@ -1440,12 +1372,6 @@ static void favorites_write(const struct paths *p)
         fprintf(f, "%s\n", p->path[i]);
     if (f == NULL || fclose(f) != 0 || rename(tmp, path) < 0) // a full disk leaves the old ones
         vui_message_box(_("Files"), strerror(errno));
-}
-
-static bool is_folder(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 static bool deleted(const char *path) // not only away, as a disk that is not plugged in
@@ -1458,24 +1384,6 @@ static bool deleted(const char *path) // not only away, as a disk that is not pl
     char *slash = strrchr(parent, '/');
     slash[slash == parent] = '\0';
     return strcmp(parent, "/media") != 0 && strcmp(parent, "/mnt") != 0 && is_folder(parent);
-}
-
-static const char *place_label(const char *path)
-{
-    char known[PATH_MAX];
-    const char *home = getenv("HOME") ? getenv("HOME") : "";
-    if (strcmp(path, home) == 0)
-        return _("Home");
-    if (strcmp(path, "/") == 0)
-        return _("Computer");
-    if (strcmp(path, APPS) == 0)
-        return _("Applications");
-    if (snprintf(known, sizeof(known), "%s/.trash", home) < (int)sizeof(known) && strcmp(path, known) == 0)
-        return _("Trash");
-    for (size_t i = 0; i < sizeof(usual) / sizeof(usual[0]); i++)
-        if (snprintf(known, sizeof(known), "%s/%s", home, usual[i]) < (int)sizeof(known) && strcmp(path, known) == 0)
-            return _(usual[i]);
-    return strrchr(path, '/') + 1;
 }
 
 static void places_mark(void) // the open folder's row; another one can be clicked again
@@ -1515,7 +1423,7 @@ static void places_load(void)
     {
         const char *label = place_label(shown.path[i]);
         vui_list_add(places, label);
-        vui_list_icon(places, i, label == _("Home") ? "home" : label == _("Computer") ? "disks" : label == _("Trash") ? "trash" : label == _("Applications") ? "store" : "folder");
+        vui_list_icon(places, i, place_icon(label));
     }
     places_mark();
 }
