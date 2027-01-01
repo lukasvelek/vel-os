@@ -27,7 +27,7 @@ The screen has three layers, drawn bottom to top: the desktop, the windows, then
 - **New windows** open at the centre of the work area. Each next one is offset 24px right and down. It wraps back to the start when it would go past the work area.
 - **Window placement:** a title bar can't go above the panel's bottom line (y ≥ 26). At least 40px of every title bar stays on screen horizontally, so a window can always be dragged back.
 - **Hidden dock** (setting): the dock slides out of view and the work area grows to the bottom edge. Moving the pointer to the bottom 2px shows it again.
-- **Smallest supported screen:** 1024 × 768. At 800 × 600 the panel drops the app's menus and shows only the vel menu, the app name and the clock.
+- **Smallest supported screen:** 1024 × 768. At 800 × 600 the panel drops the app's menus and shows only the vel menu, the app name, the sound icon (the control center) and the clock.
 
 ## Color palette
 
@@ -277,12 +277,13 @@ The panel is a solid 26px strip across the top. The left side holds the vel menu
 | vel menu | The word "vel", UI strong, `TEXT_STRONG` |
 | App name | Name of the focused window's app, UI strong, `TEXT_STRONG`. "Desktop" when the desktop or nothing has focus |
 | App menus | File, Edit, View, Window and the app's own menus, UI 13px, `TEXT` |
-| Status icons | Sound and network, 15px icons, `TEXT`, 16px apart. More later (battery in M29) |
+| Status icons | Sound and network, 15px icons, `TEXT`, 16px apart. Both open the control center. More later (battery in M29) |
 | Date | "Sat 5 Dec", `TEXT`. Hidden when "Show date in panel" is off |
 | Clock | "21:08", 24-hour, `TEXT_STRONG`. Updates once a minute, on the minute. The date and the clock are one item: a click on either opens the calendar |
 
 - **Hover and press:** a pressed or open item gets a `HOVER` rounded rectangle (radius 5) behind it, 8px wider than the text on each side and 2px taller. There's no hover color without a press.
 - **Opening menus:** a click opens the item's menu under it, top edge 4px below the panel. While one menu is open, moving the pointer over another panel item switches to its menu. A click outside or Esc closes it.
+- **Control center:** the network's name and address with a button for its settings, the volume, Silent mode and Dark mode, a row each. On a screen narrower than 1024px the sound icon stays for it.
 - Clicking the clock opens a small calendar for the month. A day with events has a 4px dot.
 
 ### vel menu

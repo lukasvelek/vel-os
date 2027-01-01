@@ -1,7 +1,7 @@
 // panel (M27): the desktop's bar, a wm client docked at the top of the screen (WM_REQ_PANEL), as docs/UI.md draws it.
 // From left to right: the vel menu (M37b: About, Settings, Packages, Recent apps, Force quit, Lock screen, and Log out,
 // Restart and Shut down, which ask first and end wm with the status init acts on: wm.h, WM_REQ_QUIT), the focused
-// window's program and its menus, the input method, sound and network icons, the date and the clock, which opens a month
+// window's program and its menus, the input method, sound and network icons (the control center), the date and the clock, which opens a month
 // calendar. M37c: the program also draws the dock, a second surface (WM_REQ_DOCK) with a tile for each pinned program of
 // /usr/share/apps (a file per program with Name= and Exec= lines, whose name is also its icon's; Exec is what
 // WM_REQ_SPAWN starts), then the running ones (wm says each window's program, WM_APP), Settings last.
@@ -76,27 +76,44 @@ static void on_volume(vui_widget *w, void *ctx)
     refresh();
 }
 
-static vui_window *open_sound(vui_widget *w, void *ctx)
+static void on_dark(vui_widget *w, void *ctx) { (void)ctx; vui_theme_set(vui_checkbox_checked(w) ? "dark" : "light"); }
+
+static vui_widget *control_row(vui_window *pop, const char *text)
+{
+    vui_widget *row = vui_hbox(vui_root(pop));
+    vui_box_set(row, 0, 8);
+    vui_box_colour(row, VUI_COLOUR(menu));
+    vui_expand(vui_label(row, text));
+    return row;
+}
+
+static void on_net(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    wm_spawn("settings Network");
+    vui_quit(w->win);
+}
+
+// the control center: one popup for the network, the volume, silent mode and dark mode, under either icon
+static vui_window *open_controls(vui_widget *w, void *ctx)
 {
     (void)ctx;
     int v = sound_master();
+    char theme[16];
+    vel_setting("theme", theme, sizeof(theme), "dark");
     vui_window *pop = vui_popup_under(w);
     if (pop == NULL)
         return NULL;
-    vui_label_look(vui_label(vui_root(pop), v < 0 ? _("no sound server") : _("Volume")), VUI_SMALL, VUI_COLOUR(text_muted));
+    vui_box_set(vui_root(pop), 12, 10);
+    vui_tool(control_row(pop, net_shown[0] ? net_shown : _("no network")), _("Network settings\u2026"), "settings", on_net, NULL);
+    vui_line(vui_root(pop), VUI_COLOUR(separator));
+    vui_widget *row = control_row(pop, v < 0 ? _("no sound server") : _("Volume"));
     if (v >= 0)
-        vui_slider(vui_root(pop), 0, 100, v, on_volume, NULL);
+        vui_name(vui_slider(row, 0, 100, v, on_volume, NULL), _("Volume"));
+    vui_line(vui_root(pop), VUI_COLOUR(separator));
+    vui_name(vui_checkbox(control_row(pop, _("Silent mode")), "", silent_now(), on_silent, NULL), _("Silent mode"));
+    vui_name(vui_checkbox(control_row(pop, _("Dark mode")), "", strcmp(theme, "light") != 0, on_dark, NULL), _("Dark mode"));
     return pop;
-}
-
-static void on_net(int id, void *ctx) { (void)id, (void)ctx; wm_spawn("settings Network"); }
-
-static vui_window *open_net(vui_widget *w, void *ctx)
-{
-    (void)ctx;
-    const struct vui_menu_item items[] = { { .text = net_shown[0] ? net_shown : _("no network"), .flags = VUI_MENU_SECTION },
-                                           { .text = _("Network settings\u2026"), .icon = "settings" } };
-    return vui_menu_under(w, items, COUNT(items), on_net, NULL);
 }
 
 static bool ime_on;
@@ -304,11 +321,11 @@ static void menus_changed(void) // the items come one by one: the buttons are ma
         menus_timer = vui_timer(win, 1, false, show_menus, NULL);
 }
 
-// UI.md: below 1024 px only the vel menu, the program and the clock; the date is a setting
+// UI.md: below 1024 px only the vel menu, the program, the sound icon (the control center) and the clock; the date is a setting
 static void show_items(void)
 {
     bool narrow = vui_root(win)->w && vui_root(win)->w < 1024;
-    struct { vui_widget *w; bool hidden; } items[] = { { menus_box, false }, { ime_button, narrow }, { sound_button, narrow }, { net_button, narrow }, { bell_button, narrow } };
+    struct { vui_widget *w; bool hidden; } items[] = { { menus_box, false }, { ime_button, narrow }, { sound_button, false }, { net_button, narrow }, { bell_button, narrow } };
     vui_menu_button_lead(clock_button, narrow || vel_setting_int("panel-date", 1) == 0 ? "" : date_shown);
     static bool was_narrow;
     if (narrow != was_narrow)
@@ -1423,6 +1440,23 @@ static int selftest(void)
         windows[MAX_WINDOWS - 1 - i].open = true;
         strcpy(windows[MAX_WINDOWS - 1 - i].app, "dot-test");
     }
+    vui_window *controls = open_controls(sound_button, NULL);
+    vui_widget *dark = controls ? vui_root(controls)->last->last : NULL;
+    if (dark)
+    {
+        vui_update(controls);
+        bool was = vui_checkbox_checked(dark);
+        int cut = vui_cut_off(vui_root(controls));
+        char now[16] = "";
+        vui_checkbox_set(dark, false), on_dark(dark, NULL);
+        vel_setting("theme", now, sizeof(now), "dark");
+        vui_checkbox_set(dark, was), on_dark(dark, NULL);
+        if (cut || strcmp(now, "light") != 0)
+            printf("panel-selftest: the control center: %d cut off, the theme is %s\n", cut, now), ok = false;
+        vui_window_close(controls);
+    }
+    else
+        printf("panel-selftest: no control center\n"), ok = false;
     ok = notices_work() && ok;
     printf(ok ? "panel-selftest: ok\n" : "panel-selftest: FAILED\n");
     return !ok;
@@ -1455,8 +1489,8 @@ int main(int argc, char **argv)
     vui_box_set(menus_box, 0, 0);
     activity_chip();
     ime_button = vui_menu_button(bar, VUI_NORMAL, "EN", NULL, open_ime, NULL); // M39b: the input method (Ctrl+Space too)
-    sound_button = vui_menu_button(bar, VUI_NORMAL, "", "sound", open_sound, NULL);
-    net_button = vui_menu_button(bar, VUI_NORMAL, "", "network", open_net, NULL);
+    sound_button = vui_menu_button(bar, VUI_NORMAL, "", "sound", open_controls, NULL);
+    net_button = vui_menu_button(bar, VUI_NORMAL, "", "network", open_controls, NULL);
     clock_button = vui_menu_button(bar, VUI_STRONG, "00:00", NULL, open_calendar, NULL);
     bell_button = vui_menu_button(bar, VUI_NORMAL, "", "bell", open_center, NULL);
     vui_gap(bar, 4);

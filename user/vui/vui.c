@@ -1582,6 +1582,8 @@ static void button_measure(vui_widget *w, int *pw, int *ph)
     *ph = THEME_FIELD_H;
 }
 
+static uint32_t edge_of(uint32_t face) { return palette == &vel_theme_contrast ? vui_theme.border : face; } // in high contrast faces are as black as the window
+
 static void button_draw(vui_widget *w)
 {
     struct button *b = (struct button *)w;
@@ -1589,7 +1591,7 @@ static void button_draw(vui_widget *w)
     uint32_t face = b->down && !off ? vui_theme.button_down : b->is_default && !off ? vui_theme.accent_on : b->hot && !off ? vui_theme.button_hot
                     : flat ? w->win->active ? palette->title_focused : palette->title_unfocused : vui_theme.button;
     uint32_t fg = off ? vui_theme.disabled : flat && !w->win->active ? palette->text_muted : vui_theme.fg;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, face, vui_has_focus(w) ? vui_theme.accent : face);
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, face, vui_has_focus(w) ? vui_theme.accent : flat ? face : edge_of(face));
     int ty = w->y + (w->h - VUI_FONT_H) / 2;
     if (b->icon)
     {
@@ -1752,7 +1754,7 @@ static void checkbox_draw(vui_widget *w)
     struct checkbox *c = (struct checkbox *)w;
     int tx = vui_rtl() ? w->x : w->x + w->w - TOGGLE_W, ty = w->y + (w->h - TOGGLE_H) / 2;
     uint32_t track = c->checked ? vui_theme.accent_on : vui_theme.border;
-    fill_round_ring(w->win, tx, ty, TOGGLE_W, TOGGLE_H, TOGGLE_H / 2, track, vui_has_focus(w) ? vui_theme.accent : track);
+    fill_round_ring(w->win, tx, ty, TOGGLE_W, TOGGLE_H, TOGGLE_H / 2, track, vui_has_focus(w) ? vui_theme.accent : edge_of(track));
     int kx = c->checked ? tx + TOGGLE_W - 14 : tx + 2;
     if (c->checked)
         fill_round_ring(w->win, kx, ty + 2, 12, 12, 6, vui_theme.knob, vui_theme.knob_ring);
