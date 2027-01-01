@@ -1556,6 +1556,9 @@ static void present(int idx, const struct wm_request *r)
             c->y = clamp(bottom_edge() - (int)c->h, top_edge() + BAR, (int)screen.height);
         if ((first && !c->panel) || (!same && (c->card || (c->popup && c->anchor.set)))) // a popup that changes stays at its place, also above it
             place(c);
+        int tallest = bottom_edge() - top_edge() - BAR;
+        if ((first || over_x || over_y) && !c->panel && !c->popup && !c->card && !c->lock && !c->ime && (c->w > screen.width || (int)c->h > tallest))
+            tell(c, WM_RESIZE, c->w > screen.width ? (int)screen.width : (int)c->w, (int)c->h > tallest ? tallest : (int)c->h, 0); // at 200 %, say
         if (c->banner && !same)
             place_banner(c), dirty_window(c);
         if (first && (!c->panel || c->banner) && !c->lock && !c->ime)

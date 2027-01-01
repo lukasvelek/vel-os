@@ -143,6 +143,7 @@ int main(void)
     static const struct vui_column columns[] = { { N_("Name"), 0, false }, { N_("PID"), 60, true }, { N_("State"), 90, false },
                                                 { N_("Memory"), 90, true }, { N_("CPU"), 50, true } };
     list = vui_list(root, 14, NULL, NULL);
+    vui_expand(list);
     vui_list_columns(list, columns, 5);
     memory = vui_label(root, "");
     vui_widget *bar = vui_hbox(root);

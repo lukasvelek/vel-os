@@ -140,6 +140,7 @@ int main(int argc, char **argv)
     vui_button(bar, _("Up"), on_up, NULL);
     path_label = vui_label(bar, "");
     list = vui_list(vui_root(win), 18, NULL, NULL);
+    vui_expand(list);
     vui_list_on_activate(list, on_open, NULL);
     show();
     return vui_run(win);

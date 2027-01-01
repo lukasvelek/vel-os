@@ -85,12 +85,14 @@ static void refresh(void)
 
 static void grid_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 7 * CELL_W; *ph = 7 * CELL_H; }
 
+static int row_h(const vui_widget *w) { return w->h < 7 * CELL_H ? w->h / 7 : CELL_H; } // lower on a small screen
+
 static void grid_draw(vui_widget *w)
 {
     static const char *const names[] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
     const struct vel_theme *p = vui_palette();
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
-    int cw = w->w / 7;
+    int cw = w->w / 7, rh = row_h(w);
     for (int d = 0; d < 7; d++)
     {
         const char *name = _(names[(d + 7 - vui_week_sunday()) % 7]);
@@ -99,18 +101,18 @@ static void grid_draw(vui_widget *w)
     int col = column(year, month, 1);
     for (int d = 1, row = 1; d <= days_in(year, month); d++)
     {
-        int x = w->x + col * cw, y = w->y + row * CELL_H;
+        int x = w->x + col * cw, y = w->y + row * rh;
         char text[4];
         snprintf(text, sizeof(text), "%d", d);
         bool today = year == today_y && month == today_m && d == today_d;
         if (d == day)
-            vui_fill_round(w->win, x + 4, y + 4, cw - 8, CELL_H - 8, 6, vui_theme.button_hot);
+            vui_fill_round(w->win, x + 4, y + 4, cw - 8, rh - 8, 6, vui_theme.button_hot);
         if (today)
-            vui_fill_round(w->win, x + cw / 2 - 14, y + 6, 28, CELL_H - 12, 6, vui_theme.accent_on);
-        vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (CELL_H - VUI_FONT_H) / 2, text, today ? 0xFFFFFF : vui_theme.fg);
+            vui_fill_round(w->win, x + cw / 2 - 14, y + 6, 28, rh - 12, 6, vui_theme.accent_on);
+        vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (rh - VUI_FONT_H) / 2, text, today ? 0xFFFFFF : vui_theme.fg);
         int n = dots[d] < 3 ? dots[d] : 3;
         for (int i = 0; i < n; i++)
-            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + CELL_H - 11, 4, 4, 2, today ? 0xFFFFFF : p->accent);
+            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + rh - 11, 4, 4, 2, today ? 0xFFFFFF : p->accent);
         if (++col == 7)
             col = 0, row++;
     }
@@ -121,7 +123,7 @@ static int grid_event(vui_widget *w, const struct vui_event *e)
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         vui_focus(w);
-        int cw = w->w / 7, col = (e->x - w->x) / cw, row = (e->y - w->y) / CELL_H;
+        int cw = w->w / 7, rh = row_h(w), col = (e->x - w->x) / cw, row = (e->y - w->y) / rh;
         int d = (row - 1) * 7 + col - column(year, month, 1) + 1;
         if (row >= 1 && d >= 1 && d <= days_in(year, month))
         {
@@ -1187,6 +1189,7 @@ int main(int argc, char **argv)
     day_title = vui_label(side, "");
     vui_label_look(day_title, VUI_STRONG, VUI_COLOUR(text_strong));
     day_list = vui_scroll(side, 7 * CELL_H - 60);
+    vui_expand(day_list->parent);
     vui_box_set(day_list, 0, 0);
     vui_button(side, _("New event"), event_new, NULL);
     events_changed();

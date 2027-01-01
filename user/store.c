@@ -122,6 +122,7 @@ int main(void)
         return 1;
     vui_widget *root = vui_root(win);
     list = vui_list(root, 14, NULL, NULL);
+    vui_expand(list);
     vui_widget *bar = vui_hbox(root);
     vui_button(bar, _("Install"), on_install, NULL);
     vui_button(bar, _("Remove"), on_install, (void *)1);

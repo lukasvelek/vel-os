@@ -1082,6 +1082,8 @@ static void box_layout(vui_widget *w)
         int size = b->horizontal ? c->pw : c->ph;
         if ((c->flags & VUI_EXPAND) && extra > 0)
             size += extra / expanders + (seen++ < extra % expanders);
+        else if (c->flags & VUI_EXPAND) // less room than they asked for: what can grow gets smaller, and the rest stays in the window
+            size = imax(size + extra / expanders, imin(size, 48));
         if (b->horizontal)
             vui_place(c, pos, w->y + b->padding, size, inner_h);
         else
