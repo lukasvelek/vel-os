@@ -2300,7 +2300,16 @@ static int vui_client(void)
         vui_window *q = vui_modal_window();
         VCHECK(q && vui_update(q) == 0);
         if (q)
+        {
+            vui_key(q, VUI_KEY_ENTER); // Cancel: nothing is chosen
+            vui_window_close(q);
+            VCHECK(dialog_path[0] == 0 && vui_modal_window() == dlg);
+            vui_key(dlg, VUI_KEY_ENTER);
+            q = vui_modal_window();
+            VCHECK(q && q != dlg && vui_update(q) == 0);
+            vui_key(q, VUI_KEY_TAB); // to Replace
             vui_key(q, VUI_KEY_ENTER);
+        }
         VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
         vui_window_close(q);
         unlink("/tmp/q");
