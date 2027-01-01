@@ -4,7 +4,8 @@
 // or to drag to the dock; a bundle dropped there is installed for the user, in ~/Applications.
 // Click, Ctrl or Shift and click, or Shift and the arrows select; what is selected can be cut, copied, pasted, renamed,
 // moved to the trash, or dragged into a folder, a place or another window. Copies are made by a child process (cp and mv),
-// so the window goes on; a name that is taken gets a number, so nothing is ever replaced.
+// so the window goes on; a name that is taken gets a number, so nothing is ever replaced. Compress makes a ZIP archive of what is
+// selected (libarchive's bsdtar), Extract unpacks archives into folders beside them (/bin/archive), in such a child too.
 // A drag that begins beside the names selects what its net touches.
 // M37f: places on the left, the user's favorite folders (home, its usual folders, the trash and the whole disk, until they are
 // changed). Thumbnails come from /bin/thumb, a
@@ -40,7 +41,8 @@ static vui_widget *view, *path_bar, *status, *places;
 static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid, hidden_too;
-static int jobs; // copies going on
+static int jobs; // copies and archives going on
+static bool archiving; // the last one that began is an archive
 static bool desk; // this is the desktop
 static void desk_arrange(void);
 static void places_mark(void);
@@ -102,7 +104,7 @@ static void show_status(void)
     if (desk)
         return;
     if (jobs > 0)
-        snprintf(text, sizeof(text), "%s", _("Copying…"));
+        snprintf(text, sizeof(text), "%s", archiving ? _("Working…") : _("Copying…"));
     else
         snprintf(text, sizeof(text), n ? vui_trn("%d item selected", "%d items selected", n) : vui_trn("%d item", "%d items", nents), n ? n : nents);
     vui_label_set_text(status, text);
@@ -337,6 +339,54 @@ static int transfer(bool move, const char *paths, const char *dest)
     return failed;
 }
 
+// the paths, a line each and all in the folder dest, into one new ZIP archive there. How many failed
+static int compress(const char *paths, const char *dest)
+{
+    char name[NAME_MAX + 8], to[PATH_MAX];
+    int st = 1;
+    const char *end = strchrnul(paths, '\n');
+    size_t at = strcmp(dest, "/") == 0 ? 1 : strlen(dest) + 1; // where the names begin
+    if (*end && end[1])
+        snprintf(name, sizeof(name), "%s.zip", _("Archive"));
+    else
+        snprintf(name, sizeof(name), "%.*s.zip", (int)(end - paths - at), paths + at);
+    FILE *names = tmpfile(); // not arguments: there bsdtar takes "@name" for an archive, and too many would not fit
+    if (names == NULL || !free_name(to, sizeof(to), dest, name, false))
+        return report(_("Archive"), strerror(names ? ENAMETOOLONG : errno)), 1;
+    for (const char *p = paths; *p; p = *end ? end + 1 : end)
+    {
+        end = strchrnul(p, '\n');
+        fwrite(p + at, 1, end - p - at, names), fputc('\0', names);
+    }
+    rewind(names);
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        dup2(fileno(names), 0);
+        setenv("LC_ALL", "C.UTF-8", 1); // or the names would not be marked as UTF-8
+        execl("/usr/bin/bsdtar", "bsdtar", "--format", "zip", "-cf", to, "-C", dest, "--null", "-T", "-", (char *)NULL);
+        report("bsdtar", strerror(errno));
+        _exit(127);
+    }
+    if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0)
+        return 0;
+    unlink(to); // no half archives
+    return 1;
+}
+
+static int unpack(const char *paths) // each into a folder beside it. How many failed
+{
+    int failed = 0;
+    for (const char *p = paths, *end; *p; p = *end ? end + 1 : end)
+    {
+        char path[PATH_MAX];
+        end = strchrnul(p, '\n');
+        snprintf(path, sizeof(path), "%.*s", (int)(end - p), p);
+        failed += run_tool("/bin/archive", "--extract", path, NULL) != 0;
+    }
+    return failed;
+}
+
 struct job { int fd; pid_t pid; size_t len; char said[600]; };
 
 static void job_said(vui_window *win, int fd, void *ctx) // its errors, then its end
@@ -363,7 +413,8 @@ static void job_said(vui_window *win, int fd, void *ctx) // its errors, then its
     again();
 }
 
-static void start_transfer(bool move, const char *paths, const char *dest)
+enum work { COPY, MOVE, COMPRESS, UNPACK };
+static void start_work(enum work what, const char *paths, const char *dest)
 {
     int p[2];
     struct job *j = calloc(1, sizeof(*j));
@@ -388,10 +439,11 @@ static void start_transfer(bool move, const char *paths, const char *dest)
         for (int fd = 3; fd < 256; fd++) // the window's too: it can close while this goes on
             close(fd);
         signal(SIGPIPE, SIG_IGN);
-        _exit(transfer(move, paths, dest) != 0);
+        _exit((what == COMPRESS ? compress(paths, dest) : what == UNPACK ? unpack(paths) : transfer(what == MOVE, paths, dest)) != 0);
     }
     close(p[1]);
     jobs++;
+    archiving = what >= COMPRESS;
     show_status();
 }
 
@@ -430,11 +482,25 @@ static void paste(void)
     if (paths && paths[1])
     {
         bool cut = strncmp(data, "cut\n", 4) == 0;
-        start_transfer(cut, paths + 1, cwd);
+        start_work(cut ? MOVE : COPY, paths + 1, cwd);
         if (cut)
             vui_clipboard_set_data(FILES_MIME, "", 0); // they are there once
     }
     free(data);
+}
+
+static void archive_selected(enum work what)
+{
+    for (int i = 0; what == UNPACK && i < nents; i++)
+        if (ents[i].sel && (ents[i].dir || strcmp(vui_association(ents[i].name), "archive") != 0))
+        {
+            vui_message_box(_("Files"), _("Only archives can be extracted."));
+            return;
+        }
+    char *paths = selected_paths();
+    if (paths[0])
+        start_work(what, paths, cwd);
+    free(paths);
 }
 
 // ---- names: Rename and New folder ----
@@ -1139,7 +1205,7 @@ static void drag_selected(void) // the paths are the payload (the editor opens a
 
 static void on_actions(vui_widget *w, void *ctx);
 static void on_action(int item, void *ctx);
-enum { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_RENAME, ACT_NEW, ACT_NEW_FILE, ACT_TRASH, ACT_EMPTY, ACT_SHOW_TRASH, ACT_RESTORE, ACT_BACKUPS, ACT_PUT_BACK, ACT_HIDDEN, ACT_FAVORITE };
+enum { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_RENAME, ACT_NEW, ACT_NEW_FILE, ACT_COMPRESS, ACT_UNPACK, ACT_TRASH, ACT_EMPTY, ACT_SHOW_TRASH, ACT_RESTORE, ACT_BACKUPS, ACT_PUT_BACK, ACT_HIDDEN, ACT_FAVORITE };
 
 static int view_key(const struct vui_event *e)
 {
@@ -1591,7 +1657,7 @@ static void install_apps(const char *paths)
             return;
         }
     }
-    start_transfer(from.st_dev == to.st_dev, paths, dir);
+    start_work(from.st_dev == to.st_dev ? MOVE : COPY, paths, dir);
 }
 
 // the apps among what was dropped on the desktop ("app:" and a program's file, or an installed bundle's path) become links in
@@ -1689,7 +1755,7 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
     {
         if (desk && strcmp(dest, cwd) == 0)
             desk_put(paths, x, y, false);
-        start_transfer(from.st_dev == to.st_dev, paths, dest);
+        start_work(from.st_dev == to.st_dev ? MOVE : COPY, paths, dest);
     }
     free(paths);
 }
@@ -1820,6 +1886,7 @@ static void on_action(int item, void *ctx)
             ask_name(_("Rename"), ents[i].name, ents[i].name);
         break;
     case ACT_NEW: case ACT_NEW_FILE: new_entry(item == ACT_NEW_FILE); break;
+    case ACT_COMPRESS: case ACT_UNPACK: archive_selected(item == ACT_COMPRESS ? COMPRESS : UNPACK); break;
     case ACT_TRASH: to_trash(); break;
     case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), empty_trash, NULL); break;
     case ACT_SHOW_TRASH:
@@ -1853,18 +1920,19 @@ static void on_actions(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
     static const char *const icon[] = { N_("Open") "\tEnter", ("-" N_("Cut") "\tCtrl X"), N_("Copy") "\tCtrl C",
-                                        ("-" N_("Rename…") "\tF2"), ("-" N_("Move to the trash") "\tDelete") };
-    static const int icon_acts[] = { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_RENAME, ACT_TRASH };
+                                        ("-" N_("Rename…") "\tF2"), ("-" N_("Compress")), N_("Extract"), ("-" N_("Move to the trash") "\tDelete") };
+    static const int icon_acts[] = { ACT_OPEN, ACT_CUT, ACT_COPY, ACT_RENAME, ACT_COMPRESS, ACT_UNPACK, ACT_TRASH };
     static const char *const ground[] = { N_("New folder…") "\tCtrl Shift N", N_("New file…"), N_("Paste") "\tCtrl V", ("-" N_("Show the trash")) };
     static const int ground_acts[] = { ACT_NEW, ACT_NEW_FILE, ACT_PASTE, ACT_SHOW_TRASH };
     if (desk) // on an icon, or beside them
     {
         bool any = selected() > 0;
-        vui_menu(_("Actions"), any ? icon : ground, any ? 5 : 4, desk_action, (void *)(any ? icon_acts : ground_acts));
+        vui_menu(_("Actions"), any ? icon : ground, any ? 7 : 4, desk_action, (void *)(any ? icon_acts : ground_acts));
         return;
     }
     static const char *const items[] = { N_("Open") "\tEnter", ("-" N_("Cut") "\tCtrl X"), N_("Copy") "\tCtrl C", N_("Paste") "\tCtrl V",
                                          ("-" N_("Rename…") "\tF2"), N_("New folder…") "\tCtrl Shift N", N_("New file…"),
+                                         ("-" N_("Compress")), N_("Extract"),
                                          ("-" N_("Move to the trash") "\tDelete"), N_("Empty the trash"), N_("Show the trash"), N_("Restore from the trash"),
                                          ("-" N_("Show the backups")), N_("Restore from the backup"), ("-" N_("Show or hide hidden files") "\tCtrl H"), N_("Add to the favorites") };
     vui_menu(_("Actions"), items, sizeof(items) / sizeof(items[0]), on_action, NULL);
@@ -2104,6 +2172,69 @@ static int test_net(void) // in rows, in tiles, and a folder longer than the win
     point(VUI_POINTER_UP, view->x, y0);
     as_grid = false;
     FCHECK(chdir("..") == 0 && trash_remove_tree("net") == 0);
+    show();
+    return bad;
+}
+
+static void archive_ends(void) // vui_run runs only once in a window, and test_copying has had it
+{
+    while (wait(NULL) > 0)
+        ;
+    jobs = 0;
+    again();
+}
+
+static int test_archives(const char *home) // Compress and Extract, with names that bsdtar or a shell could take for something else
+{
+    int bad = 0;
+    static const char *const names[] = { "@at.txt", "-C", "P\u0159\u00edli\u0161 \u65e5\u672c.txt" };
+    char out[80], text[8] = "";
+    FCHECK(mkdir("zips", 0755) == 0 && chdir("zips") == 0);
+    mkdir("in", 0755);
+    for (int i = 0; i < 3; i++)
+    {
+        char path[80];
+        snprintf(path, sizeof(path), "%s%s", i == 1 ? "in/" : "", names[i]);
+        FILE *f = fopen(path, "w");
+        if (f)
+            fputs("zipped", f), fclose(f);
+    }
+    show();
+    press(files_win, 30, 'a', true);
+    on_action(ACT_UNPACK, NULL);
+    FCHECK(jobs == 0 && vui_modal_window() != NULL); // no archives
+    if (vui_modal_window())
+        vui_window_close(vui_modal_window());
+    on_action(ACT_COMPRESS, NULL);
+    FCHECK(jobs == 1);
+    archive_ends();
+    select_name("Archive.zip");
+    FCHECK(only() >= 0);
+    for (int i = 0; i < 2; i++) // the second one gets a number
+    {
+        on_action(ACT_UNPACK, NULL);
+        archive_ends();
+    }
+    FCHECK(access("Archive/@at.txt", F_OK) == 0 && access("Archive/in/-C", F_OK) == 0 && access("Archive (2)/in/-C", F_OK) == 0);
+    snprintf(out, sizeof(out), "Archive/%s", names[2]);
+    FILE *f = fopen(out, "r");
+    FCHECK(f && fgets(text, sizeof(text), f) && strcmp(text, "zipped") == 0);
+    if (f)
+        fclose(f);
+    select_name("in");
+    on_action(ACT_COMPRESS, NULL);
+    archive_ends();
+    FCHECK(access("in.zip", F_OK) == 0);
+    f = fopen("broken.zip", "w");
+    if (f)
+        fputs("no archive", f), fclose(f);
+    again();
+    select_name("broken.zip");
+    on_action(ACT_UNPACK, NULL);
+    archive_ends();
+    FCHECK(access("broken.zip", F_OK) == 0 && access("broken", F_OK) != 0); // no folder is left
+    FCHECK(chdir(home) == 0);
+    trash_remove_tree("zips");
     show();
     return bad;
 }
@@ -2485,6 +2616,7 @@ int main(int argc, char **argv)
         ok = test_favorites(getenv("HOME")) == 0 && ok;
         ok = test_net() == 0 && ok;
         ok = test_copying(getenv("HOME")) == 0 && ok; // not cwd, which changes
+        ok = test_archives(getenv("HOME")) == 0 && ok;
         printf(ok ? "files-selftest: ok\n" : "files-selftest: good %d bad %d places %d\n", good, bad, shown.n);
         return !ok;
     }

@@ -286,7 +286,7 @@ $(B)/ports/nano/installed $(B)/ports/less/installed $(B)/ports/htop/installed: $
 $(B)/ports/tmux/installed: $(B)/ports/ncurses/installed $(B)/ports/libevent/installed
 $(B)/ports/vim/installed: $(B)/ports/ncurses/installed
 $(B)/ports/python/installed: $(B)/ports/openssl/installed
-$(B)/ports/mandoc/installed $(B)/ports/python/installed $(B)/ports/libpng/installed: $(B)/ports/zlib/installed
+$(B)/ports/mandoc/installed $(B)/ports/python/installed $(B)/ports/libpng/installed $(B)/ports/libarchive/installed: $(B)/ports/zlib/installed
 $(B)/ports/sdl_mixer/installed: $(B)/ports/sdl2/installed # SDL_mixer is built against the sdl2 port's headers
 $(B)/ports/curl/installed: $(B)/ports/mbedtls/installed $(B)/ports/zlib/installed
 $(B)/ports/sdl2_image/installed $(B)/ports/sdl2_net/installed: $(B)/ports/sdl2/installed

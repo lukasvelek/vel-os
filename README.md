@@ -35,7 +35,7 @@ the C library.
 
 ### Software
 
-- 57 ports, including clang/LLVM, Python, Perl, PHP, Lua, git, vim, tmux, curl, SQLite, CMake, Qt 6, SDL2, the NetSurf
+- 58 ports, including clang/LLVM, Python, Perl, PHP, Lua, git, vim, tmux, curl, SQLite, CMake, Qt 6, SDL2, the NetSurf
   browser and DOOM
 - `vpkg`, a package manager with signed repositories
 - App bundles (`Name.app`) and signed, installable app images (`.velimg`)

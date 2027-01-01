@@ -2984,6 +2984,7 @@ static void test_graphics(void)
         check(exited_with(status, 0) && strstr(out, "diskuse-selftest: ok\n") != NULL, "diskuse: folders summed, largest first");
         mkdir("/tmp/arcsrc", 0755);
         write_file("/tmp/arcsrc/inside.txt", "packed\n");
+        sh("rm -rf /tmp/pack"); // from the first pass
         char *pack[] = { "/usr/bin/tar", "--zstd", "-cf", "/tmp/pack.tar.zst", "-C", "/tmp", "arcsrc", NULL };
         char *arc[] = { "/bin/wm", "/bin/archive", "--selftest", "/tmp/pack.tar.zst", NULL };
         bool packed = exited_with(run_capture(pack, out, sizeof(out)), 0);
@@ -2995,6 +2996,25 @@ static void test_graphics(void)
         check(packed && exited_with(status, 0) && strstr(out, "archive-selftest: 2 entries, extract 0, into /tmp/pack\n") != NULL
               && strcmp(unpacked, "packed\n") == 0 && strcmp(vui_association("/x/a.tar.zst"), "archive") == 0,
               "archive: a .tar.zst listed and extracted, and the file manager opens it there");
+        printf("%s", out);
+        // ZIP archives as others make them: a name in UTF-8, a path that leads out of the folder, and a password
+        sh("rm -rf /tmp/zip && mkdir /tmp/zip && cd /tmp/zip && python3 -c '"
+           "import zipfile, io\n"
+           "z = zipfile.ZipFile(\"good.zip\", \"w\", zipfile.ZIP_DEFLATED); z.writestr(\"sub/P\u0159\u00edli\u0161.txt\", \"packed\"); z.close()\n"
+           "z = zipfile.ZipFile(\"evil.zip\", \"w\"); z.writestr(\"../out.txt\", \"x\"); z.close()\n"
+           "b = io.BytesIO(); z = zipfile.ZipFile(b, \"w\"); z.writestr(\"secret.txt\", \"0123456789abcdef\"); z.close(); b = bytearray(b.getvalue())\n"
+           "b[6] |= 1; b[b.index(b\"PK\\x01\\x02\") + 8] |= 1; open(\"locked.zip\", \"wb\").write(b)'");
+        char *zip[] = { "/bin/wm", "/bin/archive", "--selftest", "/tmp/zip/good.zip", NULL };
+        status = run_capture(zip, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "archive-selftest: 1 entries, extract 0, into /tmp/zip/good\n") != NULL
+              && access("/tmp/zip/good/sub/P\u0159\u00edli\u0161.txt", F_OK) == 0, "archive: a ZIP archive listed and extracted, its names in UTF-8");
+        printf("%s", out);
+        char *evil[] = { "/bin/archive", "--extract", "/tmp/zip/evil.zip", NULL }, *secret[] = { "/bin/dash", "-c", "/bin/archive --extract /tmp/zip/locked.zip 2>&1", NULL };
+        status = run_capture(evil, out, sizeof(out));
+        check(exited_with(status, 1) && access("/tmp/zip/out.txt", F_OK) != 0 && access("/tmp/zip/evil", F_OK) != 0, "archive: a ZIP archive can't write outside its folder");
+        printf("%s", out);
+        status = run_capture(secret, out, sizeof(out));
+        check(exited_with(status, 1) && strstr(out, "has a password") != NULL && access("/tmp/zip/locked", F_OK) != 0, "archive: one with a password says so");
         printf("%s", out);
         mkdir("/tmp/thumbs", 0755);
         char *cpimg[] = { "/usr/bin/cp", "/usr/share/images/gradient.png", "/tmp/thumbs/good.png", NULL };

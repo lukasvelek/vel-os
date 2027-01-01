@@ -6,7 +6,7 @@ QEMU_AARCH64 ?= qemu-system-aarch64
 AARCH64_EFI ?= /usr/share/qemu-efi-aarch64/QEMU_EFI.fd
 
 # shortcut: not all of them: no compiler, perl, databases or media programs yet; when somebody misses one there
-PORTS_aarch64 := dash toybox zlib freetype fribidi harfbuzz mbedtls libjpeg-turbo ncurses less fonts-noto \
+PORTS_aarch64 := dash toybox zlib libarchive freetype fribidi harfbuzz mbedtls libjpeg-turbo ncurses less fonts-noto \
                  dosfstools e2fsprogs dropbear make lua gzip xz zstd tar sqlite expat libpng tree espeak-ng nano vim tmux libevent \
                  rsync wget curl file m4 pkgconf libiconv libwebp giflib sdl2 sdl2_image sdl2_net sdl_mixer sdl2_ttf git redis \
                  llvm openssl python ninja netsurf qt htop mandoc openssh-sftp
