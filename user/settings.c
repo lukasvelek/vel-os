@@ -6,6 +6,7 @@
 // shortcut: the content is rebuilt on every change of section
 #define _DEFAULT_SOURCE
 #include "session.h"
+#include "face.h"
 #include "notify_rules.h"
 #include "sound.h"
 #ifdef __x86_64__
@@ -696,6 +697,46 @@ static void row_full_name(vui_widget *r)
     vui_button(r, _("Save"), on_full_name, NULL);
 }
 
+static uint32_t *face; // the user's picture, or NULL
+static int face_size;  // on the screen
+
+static void face_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = *ph = 32; }
+static void face_draw(vui_widget *w)
+{
+    if (face)
+        vui_blit_alpha(w->win, w->x, w->y + (w->h - 32) / 2, face, face_size, face_size);
+    else
+        vui_icon(w->win, "users", w->x + 6, w->y + (w->h - 20) / 2, 20, vui_palette()->icon);
+}
+
+static void face_chosen(const char *path, void *ctx)
+{
+    (void)ctx;
+    vel_setting_set("picture", path);
+    vui_timer(settings_win, 1, false, reshow, NULL);
+}
+
+static void on_face(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    vui_file_dialog(_("Your picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", face_chosen, NULL);
+}
+
+static void on_no_face(vui_widget *w, void *ctx) { (void)w; face_chosen("", ctx); }
+
+static void row_face(vui_widget *r)
+{
+    static const struct vui_ops ops = { .measure = face_measure, .draw = face_draw };
+    char file[PATH_MAX];
+    free(face);
+    face = vel_setting("picture", file, sizeof(file), "") && file[0] ? face_read(file, face_size = face_px(32)) : NULL;
+    vui_widget *w = calloc(1, sizeof(*w));
+    vui_widget_init(w, r, &ops);
+    vui_button(r, _("Choose…"), on_face, NULL);
+    if (face)
+        vui_button(r, _("Remove"), on_no_face, NULL);
+}
+
 static void row_password(vui_widget *r) { vui_button(r, _("Change password…"), on_password, NULL); }
 
 static void row_system(vui_widget *r)
@@ -953,7 +994,7 @@ static const struct row {
     { SHARING, N_("Host key"), row_fingerprint },
     { SHARING, N_("Remote desktop (Windows, RDP)"), row_rdp }, { SHARING, N_("Certificate of remote desktop"), row_certificate },
     { SHARING, N_("Firewall"), row_firewall }, { SHARING, N_("Ports open to others"), row_ports },
-    { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
+    { USERS, N_("Picture on the login screen"), row_face }, { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
     { LOGIN, N_("Open at login"), row_login_items }, { LOGIN, N_("Add a program"), row_login_add },
     { LOGIN, N_("Allow in background"), row_background }, { LOGIN, N_("Apps that may use the network"), row_app_network },
     { LOGIN, N_("Apps that may use your files"), row_app_files },
@@ -1123,6 +1164,10 @@ static int selftest(vui_window *win)
     }
     vel_setting_set("wallpaper-image", "");
     load_thumb();
+    uint32_t *round = face_read("/usr/share/images/gradient.png", 32);
+    if (round == NULL || round[0] >> 24 != 0 || round[16 * 32 + 16] >> 24 != 255 || face_read("/tmp", 32) || face_read("/etc/passwd", 32))
+        printf("settings-selftest: the user's picture is not a circle\n"), cut++;
+    free(round);
     setenv("HOME", home, 1);
     free(home);
     vui_textbox_set_text(search, _("Wallpaper"));

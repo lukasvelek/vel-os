@@ -1,5 +1,5 @@
-// The top of the login and the lock screen (greeter.c, lock.c): the time, the date and who it is about, in a circle the first
-// letter of the name. wm shows their window without a bar, in the middle of the wallpaper (vui_window_card).
+// The top of the login and the lock screen (greeter.c, lock.c): the time, the date and who it is about, in a circle their
+// picture or the first letter of the name. wm shows their window without a bar, in the middle of the wallpaper (vui_window_card).
 #pragma once
 #include <ctype.h>
 #include <stdio.h>
@@ -8,11 +8,14 @@
 #include <time.h>
 #include <velos/theme.h>
 #include <velos/vui.h>
+#include "face.h"
 
 #define CARD_W 300
 #define CARD_CIRCLE 72
 
 static char card_name[64]; // "": nobody yet
+static uint32_t *card_face; // the user's picture, or NULL
+static int card_face_px;
 static vui_widget *card_top;
 static int card_minute = -1; // the one it shows
 
@@ -46,8 +49,11 @@ static void card_draw(vui_widget *w)
     card_line(w, VUI_NORMAL, 54, text, c->text_secondary);
 
     int x = w->x + (w->w - CARD_CIRCLE) / 2, y = 54 + VUI_FONT_H + 16;
-    vui_fill_round(w->win, x, w->y + y, CARD_CIRCLE, CARD_CIRCLE, CARD_CIRCLE / 2, c->accent_on ? c->accent_on : c->hover); // high contrast has none
-    if (card_name[0] == '\0')
+    if (card_face == NULL)
+        vui_fill_round(w->win, x, w->y + y, CARD_CIRCLE, CARD_CIRCLE, CARD_CIRCLE / 2, c->accent_on ? c->accent_on : c->hover); // high contrast has none
+    if (card_face)
+        vui_blit_alpha(w->win, x, w->y + y, card_face, card_face_px, card_face_px);
+    else if (card_name[0] == '\0')
         vui_icon(w->win, "users", x + 18, w->y + y + 18, CARD_CIRCLE - 36, 0xFFFFFF);
     else
     {
@@ -81,8 +87,10 @@ static void card_add(vui_window *win) // above all else in win
     vui_timer(win, 1000, true, card_tick, NULL);
 }
 
-static void card_who(const char *name)
+static void card_who(const char *name, const struct passwd *face) // face: whose picture to show, or NULL
 {
+    free(card_face);
+    card_face = face_of(face, card_face_px = face_px(CARD_CIRCLE));
     snprintf(card_name, sizeof(card_name), "%s", name);
     vui_invalidate(card_top);
 }

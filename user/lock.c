@@ -43,7 +43,7 @@ int main(void)
     }
     vui_widget *root = vui_root(win);
     card_add(win);
-    card_who(user);
+    card_who(user, pw);
     password_box = vui_textbox(root, 24);
     vui_textbox_set_password(password_box, true);
     vui_textbox_placeholder(password_box, _("Password"), false);

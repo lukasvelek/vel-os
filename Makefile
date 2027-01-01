@@ -133,6 +133,7 @@ $(SYSROOT)/include/velos/notify.h: user/notify.h | $(MLIBC)
 $(addprefix $(B)/user/,vinstall.o passwd.o welcome.o): user/account.h
 $(B)/user/reader.o: user/vui/reader.h user/sound.h
 $(B)/user/edit.o $(B)/user/settings.o: user/vui/round.h
+$(addprefix $(B)/user/,settings.o greeter.o lock.o): user/face.h user/vui/picture.h user/vui/round.h
 $(B)/user/edit.o: user/vui/word.h
 $(addprefix $(B)/user/,init.o login.o sh.o vncd.o): $(SYSROOT)/include/velos/settings.h
 $(B)/user/wm.o: user/vui/theme.h user/vui/round.h user/vui/settings.h user/vui/reader.h

@@ -343,6 +343,8 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
 // an icon of that name it is "app". In high contrast a plain icon
 void vui_app_icon(vui_window *win, const char *name, int x, int y, int size);
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
+// the same with transparency (0xAARRGGBB), and each a pixel of the screen whatever the scale: width is vui_scale() % of its room
+void vui_blit_alpha(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height);
 int vui_text_width(const char *text);
 // M39a: where the character at byte starts on the screen (logical pixels; a right-to-left one's right edge, where a caret
 // before it goes), and whether every character of text has a glyph in one of the fonts (Noto Sans, DejaVu Sans, then the other Noto ones)

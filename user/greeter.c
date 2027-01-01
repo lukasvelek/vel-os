@@ -65,7 +65,8 @@ static void ask_for(bool password) // one field at a time: the name, then its pa
             show(at_name[i], !password);
     for (int i = 0; i < 2; i++)
         show(at_password[i], password);
-    card_who(password ? vui_textbox_text(user_box) : "");
+    // who has chosen a picture shows that there is such a user: to those at the machine only
+    card_who(password ? vui_textbox_text(user_box) : "", password && !remote ? getpwnam(vui_textbox_text(user_box)) : NULL);
     vui_label_set_text(message, " ");
     vui_window_fit(win); // other widgets: laid out again
     vui_focus(password ? password_box : user_box);

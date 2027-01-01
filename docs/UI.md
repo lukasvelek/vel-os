@@ -394,6 +394,14 @@ What an app is doing now, such as a running timer, in the middle of the panel un
   wheel over the panel's, shows that one instead. An app can ask that a click opens its window at once.
 - None on the lock screen.
 
+## Welcome
+
+One page for each subject: its icon on a 40px tile, its name as a heading and a line in `TEXT_SECONDARY`, all in the middle; under them rows as in Settings, whose fields show what is chosen now. At the bottom a dot for each page (`ACCENT`: this one), Back (not on the first page) and Next.
+
+## Windows on a small screen
+
+A window that opens larger than the room between the panel and the dock (at 200 %, say) is asked by wm to be as large as that. In libvui what can grow (`vui_expand`: lists, scroll areas) then gets smaller, down to 48px, so that buttons stay in the window.
+
 ## Login and lock screen
 
 Both are one card in the middle of the wallpaper: a window without a bar, which can't be moved (`vui_window_card`, `user/logincard.h`).
@@ -402,10 +410,10 @@ Both are one card in the middle of the wallpaper: a window without a bar, which 
 | --- | --- |
 | Card | `WINDOW`, 1px `OUTLINE`, radius 12, a window's shadow, padding 20, 300px inside |
 | Clock | 44px, `TEXT_STRONG`, and under it the date in `TEXT_SECONDARY` |
-| Who | A 72px circle in `ACCENT_ON` with the first letter of the name, or a person while there is no name; the name as a heading |
+| Who | The user's picture in a 72px circle (Settings → Users), without one a circle in `ACCENT_ON` with the first letter of the name, or a person while there is no name; the name as a heading |
 | Field | One at a time, the whole width: the name, then Enter or Next, then its password. Back asks for another name. Messages are under it |
 
-- **The login screen** has the new users' wallpaper, and Restart and Shut down while it asks for the name (not over the network). It never lists the users or says whether a name exists. After a wrong password it asks for the password again.
+- **The login screen** has the new users' wallpaper, and Restart and Shut down while it asks for the name (not over the network). It never lists the users or says whether a name exists, but for who chose a picture: it is shown once their name is typed (not over the network). The picture is read as that user, in a sandbox (`user/face.h`). After a wrong password it asks for the password again.
 - **The lock screen** has the user's own wallpaper, drawn by wm. No windows, no files on the desktop, no notifications: nothing private but the name and that picture.
 
 ## Menus

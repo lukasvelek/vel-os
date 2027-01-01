@@ -1403,6 +1403,21 @@ uint32_t *vui_thumbnail(const char *file, int size, int *w, int *h) // size 0: t
     return picture_read(file, size, w, h);
 }
 
+static void blend(vui_window *win, int x, int y, const uint32_t *pixels, int w, int h) // at (x, y) of the screen's pixels
+{
+    for (int yy = imax(0, P(win, win->cy0) - y); yy < imin(h, P(win, imin(win->cy1, win->h)) - y); yy++)
+        for (int xx = imax(0, P(win, win->cx0) - x); xx < imin(w, P(win, imin(win->cx1, win->w)) - x); xx++)
+        {
+            uint32_t s = pixels[yy * w + xx], *d = &win->px[(y + yy) * PW(win) + x + xx];
+            *d = mix(*d, s, s >> 24);
+        }
+}
+
+void vui_blit_alpha(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height)
+{
+    blend(win, P(win, x), P(win, y), pixels, width, height);
+}
+
 // a bundle's icon (M54a): the image its Info names (icon=, a path in the bundle), kept until the bundle changes
 static bool bundle_icon(vui_window *win, const char *bundle, int x, int y, int px)
 {
@@ -1433,15 +1448,7 @@ static bool bundle_icon(vui_window *win, const char *bundle, int x, int y, int p
     }
     if (kept[i].pixels == NULL)
         return false;
-    x = P(win, x) + (px - kept[i].w) / 2, y = P(win, y) + (px - kept[i].h) / 2;
-    for (int yy = imax(0, P(win, win->cy0) - y); yy < imin(kept[i].h, P(win, imin(win->cy1, win->h)) - y); yy++)
-        for (int xx = imax(0, P(win, win->cx0) - x); xx < imin(kept[i].w, P(win, imin(win->cx1, win->w)) - x); xx++)
-        {
-            uint32_t s = kept[i].pixels[yy * kept[i].w + xx], *d = &win->px[(y + yy) * PW(win) + x + xx], a = s >> 24, out = 0;
-            for (int k = 0; k < 24; k += 8)
-                out |= (((s >> k & 255) * a + (*d >> k & 255) * (255 - a) + 127) / 255) << k;
-            *d = out;
-        }
+    blend(win, P(win, x) + (px - kept[i].w) / 2, P(win, y) + (px - kept[i].h) / 2, kept[i].pixels, kept[i].w, kept[i].h);
     return true;
 }
 
@@ -4455,7 +4462,7 @@ int vui_cut_off(vui_widget *w)
     if (w->ops == &label_ops || w->ops == &button_ops || w->ops == &checkbox_ops)
         n = w->w < w->pw;
     for (vui_widget *k = w->first; k; k = k->next)
-        n += vui_cut_off(k) + (w->win && w->w && !(w->flags & VUI_CLIP) && (k->x < w->x || k->x + k->w > w->x + w->w));
+        n += vui_cut_off(k) + (w->win && w->w && !(k->flags & VUI_HIDDEN) && !(w->flags & VUI_CLIP) && (k->x < w->x || k->x + k->w > w->x + w->w));
     return n;
 }
 

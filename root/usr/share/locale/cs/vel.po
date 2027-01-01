@@ -2334,3 +2334,18 @@ msgstr "Den nezávislosti"
 
 msgid "Reformation Day"
 msgstr "Den reformace"
+
+msgid "Choose your language, and what makes the screen easy to read."
+msgstr "Vyberte si jazyk a to, co vám usnadní čtení obrazovky."
+
+msgid "So that the keys and the clock are right."
+msgstr "Aby klávesy psaly správně a hodiny šly přesně."
+
+msgid "You log in with this name and password."
+msgstr "Tímto jménem a heslem se budete přihlašovat."
+
+msgid "Picture on the login screen"
+msgstr "Obrázek na přihlašovací obrazovce"
+
+msgid "Your picture"
+msgstr "Váš obrázek"
