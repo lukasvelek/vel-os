@@ -35,7 +35,7 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     container: ubuntu:26.04
-    timeout-minutes: 150
+    timeout-minutes: 240 # 150 is not enough when a changed header makes this build Qt and LLVM (64 to 111 minutes)
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends $PACKAGES
       - uses: actions/checkout@v4
