@@ -1758,7 +1758,7 @@ static int wm_toolbar_client(void)
     toolbar_sw = (int)screen[0], toolbar_sh = (int)screen[1];
     vui_widget *bar = vui_toolbar(w);
     vui_toolbar_title(bar);
-    vui_button_icon(vui_button(bar, "Save", toolbar_click, NULL), "check");
+    vui_tool(bar, "Save", "check", toolbar_click, NULL);
     vui_label(vui_root(w), "under it");
     vui_on_close(w, toolbar_close, NULL);
     vui_timer(w, 150, true, toolbar_tick, NULL);
@@ -2561,6 +2561,16 @@ static int vui_client(void)
         vui_button_icon(tipped, "up");
         vui_describe(tipped, said, sizeof(said));
         VCHECK(vui_update(tw) == 0 && tipped->pw == 31 && strcmp(tipped->tip, "Tip") == 0 && strncmp(said, "Tip", 3) == 0);
+        int before = vui_clicks; // turned off: no click, and Tab passes it
+        vui_focus(troot->first);
+        vui_enable(tipped, false);
+        vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 1), vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 0);
+        vui_focus(tipped);
+        vui_describe(tipped, said, sizeof(said));
+        VCHECK(vui_clicks == before && !vui_has_focus(tipped) && strstr(said, "unavailable") != NULL);
+        vui_enable(tipped, true);
+        vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 1), vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 0);
+        VCHECK(vui_clicks == before + 1);
         vui_window_close(tw);
     }
     // M32c: the scale: at 2 a 10x10 canvas shows as 20x20 pixels on the screen, and the pointer is halved

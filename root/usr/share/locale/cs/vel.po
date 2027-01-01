@@ -736,6 +736,9 @@ msgstr "posuvník"
 msgid "password field"
 msgstr "pole hesla"
 
+msgid "unavailable"
+msgstr "nedostupné"
+
 msgid "text field"
 msgstr "textové pole"
 

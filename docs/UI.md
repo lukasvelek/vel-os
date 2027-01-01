@@ -460,6 +460,9 @@ Apps need nine widgets for everything in these mockups. Build them in libvui (M2
 | Toggle | 30 × 16, knob 12px, 2px inset | Off: track `CONTROL_OFF`, knob `ICON` on the left. On: track `ACCENT_ON`, knob `TEXT_STRONG` on the right. Click anywhere on the row to flip it |
 | Slider | Track 4px high, radius 2. Thumb 14px circle | Track `CONTROL_OFF`, filled part `ACCENT`, thumb `TEXT_STRONG`. Can have a small and a large "A" at each end for size settings |
 | Button | Height 32, 12px side padding, radius 8. One with an icon (15px, `TEXT`) has 8px, and its text as the tooltip | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
+| Icon button in a toolbar (`vui_tool`) | 31 × 32, icon 17px | No face: the bar's color. Under the pointer and pressed it is a button. `TEXT_MUTED` in a window behind. Its text is the tooltip and what the screen reader says |
+| A button turned off (`vui_enable`) | As when it is on | `TEXT_FAINT`, no hover. Tab passes it, and the screen reader says it is unavailable. What can't work now is turned off, not hidden |
+| List | Row height 22 | Radius 8, 1px outline, which stays grey. The selected row: `HOVER` rounded rectangle (radius 6). With the keys: 1px `ACCENT` around that row, or the first one when none is selected |
 | Text field | Height 32, 8px side padding, radius 8 | `CHROME` background, `TEXT`. Placeholder `TEXT_MUTED`. Focused: 1px `ACCENT` outline. Search fields start with a 12px search icon |
 | Path bar | Height 32, radius 8, 5px each side of a name, an 11px chevron between two | A text field's background. Names `TEXT`, the open folder `TEXT_STRONG`, under the pointer a `HOVER` rounded rectangle (radius 6), chevrons `TEXT_MUTED`. What there is no room for is one "…" at the start. A click beside the names or on the open folder, Enter, or Ctrl+L makes it a text field with everything selected; Esc gives up. While a path is typed, a popup under it (a menu's look, as wide as the bar) has up to 8 names that begin like its last piece, folders first: Up and Down choose, Tab completes, Enter or a click opens, Esc closes it |
 | Sidebar list | Item height 28, 8px side padding, 8px between icon and label | Background `TITLE_UNFOCUSED`, width 150. Selected item: `HOVER` rounded rectangle (radius 6). In Files it has the favorite folders (`~/.config/favorites`, a path on each line; without it Home, Desktop, Documents, Downloads, Pictures, Music, Applications, Trash and Computer). "Add to the favorites" in Actions or a folder dropped under them adds one; a right click removes one or brings the usual ones back; a deleted folder leaves them |
@@ -468,7 +471,7 @@ Apps need nine widgets for everything in these mockups. Build them in libvui (M2
 | Status bar | Height 22 | `TITLE_UNFOCUSED`, 1px `OUTLINE` line on top, Small 11px `TEXT_MUTED`, 16px between items, 12px side padding |
 | Thumbnail picker | 64 × 40 tiles, radius 5, 8px apart | Selected: 2px `ACCENT` outline 1px outside the tile. Last tile is a dashed `CONTROL_OFF` box with a + to add one |
 
-Focus for keyboard users is the same 1px `ACCENT` outline on any widget. Tab and Shift+Tab move it.
+Focus for keyboard users is the same 1px `ACCENT` outline on any widget; a list has it on a row. Tab and Shift+Tab move it.
 
 ## Apps: Settings and Editor
 

@@ -137,7 +137,7 @@ int main(int argc, char **argv)
     if (win == NULL)
         return 1;
     vui_widget *bar = vui_toolbar(win);
-    vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
+    vui_tool(bar, _("Up"), "up", on_up, NULL);
     vui_toolbar_title(bar);
     path_label = vui_label(vui_root(win), "");
     list = vui_list(vui_root(win), 18, NULL, NULL);

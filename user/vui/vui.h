@@ -94,7 +94,8 @@ enum { VUI_FOCUSABLE = 1, // Tab stops here and a click gives it the keys
        VUI_EXPAND = 2,    // takes the space left over in its box (shared with other expanding widgets)
        VUI_WANTS_TAB = 4, // Tab and Shift+Tab are keys for it while it has the focus, not a move of the focus
        VUI_HIDDEN = 8,    // (M32b) not measured, placed, drawn, hit or given the focus, with everything under it
-       VUI_CLIP = 16 };   // (M32b) what is under it is drawn only inside its box (a scroll area)
+       VUI_CLIP = 16,   // (M32b) what is under it is drawn only inside its box (a scroll area)
+       VUI_DISABLED = 32 }; // vui_enable: Tab passes it
 
 struct vui_widget {
     const struct vui_ops *ops;
@@ -122,6 +123,11 @@ bool vui_has_focus(vui_widget *w);                // it has the keys, and the wi
 
 // ---- built in ----
 vui_widget *vui_root(vui_window *win);            // the window's vertical box
+// Turns a button off (drawn faint, no clicks, no keys) or on again: for what can't work now.
+void vui_enable(vui_widget *button, bool on);
+// A button that shows an icon (vui_icon's names); `text` is its tooltip and its name for the screen reader. In a toolbar it
+// has no face until the pointer is on it.
+vui_widget *vui_tool(vui_widget *parent, const char *text, const char *icon, vui_callback on_click, void *ctx);
 // A toolbar in the place of the title bar: call it before the window has any widget. It returns a horizontal box for buttons,
 // beside the window controls; vui_root is then what is under it. A press where there is no button moves the window.
 vui_widget *vui_toolbar(vui_window *win);
