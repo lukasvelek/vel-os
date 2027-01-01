@@ -740,19 +740,25 @@ fail:
     pmm_free(phys);
 }
 
+// clears the port's change bits (one already set makes no event); its state after that: a change that comes between reading it
+// and clearing is in no event, and a device plugged in there would never be seen
+static uint32_t port_ack(struct xhci *x, uint8_t port)
+{
+    uint32_t sc = rd32(x->op, OP_PORTSC(port));
+    wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
+    return rd32(x->op, OP_PORTSC(port));
+}
+
 // resets a connected port; its speed once enabled, or 0
 static uint8_t port_reset(struct xhci *x, uint8_t port)
 {
-    uint32_t sc = rd32(x->op, OP_PORTSC(port));
-    // the change bits are written back to clear them: a change bit already set makes no event
-    wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
+    uint32_t sc = port_ack(x, port);
     if (!(sc & PORT_CCS))
         return 0;
     wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | PORT_PR);
     for (int t = 0; t < 50 && !(rd32(x->op, OP_PORTSC(port)) & PORT_PRC); t++)
         timer_sleep_ms(10);
-    sc = rd32(x->op, OP_PORTSC(port));
-    wr32(x->op, OP_PORTSC(port), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
+    sc = port_ack(x, port);
     if (!(sc & PORT_PED))
         return 0;
     timer_sleep_ms(10); // reset recovery
@@ -764,10 +770,9 @@ static void hotplug_root(struct xhci *x)
 {
     for (uint8_t p = 1; p <= x->max_ports; p++)
     {
-        uint32_t sc = rd32(x->op, OP_PORTSC(p));
-        if (!(sc & PORT_CSC))
+        if (!(rd32(x->op, OP_PORTSC(p)) & PORT_CSC))
             continue;
-        wr32(x->op, OP_PORTSC(p), (sc & ~(PORT_PED | PORT_CHANGES)) | (sc & PORT_CHANGES));
+        uint32_t sc = port_ack(x, p);
         if (x->root[p] != NULL) // gone, or unplugged and plugged in again since we looked
         {
             detach(x->root[p]);
@@ -802,6 +807,9 @@ static void hotplug_hub(struct usb_dev *h)
         for (uint16_t f = F_C_PORT_CONNECTION; f <= F_C_PORT_RESET; f++)
             if (st & 1u << (f - F_C_PORT_CONNECTION + 16))
                 usb_control(h, HUB_TO_PORT, REQ_CLEAR_FEATURE, f, p, 0, 0);
+        uint32_t now = hub_port_status(h, p, phys); // as port_ack: the state after the clearing
+        if (now != 0)
+            st = now | (st & PC_CONNECTION << 16);
         if (h->child[p] != NULL && (!(st & PS_CONNECTION) || (st & PC_CONNECTION << 16)))
         {
             detach(h->child[p]);
