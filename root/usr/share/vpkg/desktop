@@ -6,6 +6,7 @@ fonts-noto
 git
 htop
 less
+libarchive
 mandoc
 mupdf
 nano

@@ -1597,14 +1597,17 @@ msgstr "obraz je poškozený"
 msgid "the image is empty"
 msgstr "obraz je prázdný"
 
-msgid "Not an archive tar can read"
-msgstr "Tenhle archiv tar nepřečte"
+msgid "Not an archive that can be read"
+msgstr "Tenhle archiv nejde přečíst"
 
 msgid "Extracted into %s"
 msgstr "Rozbaleno do %s"
 
 msgid "Could not extract into %s"
 msgstr "Do %s se nepodařilo rozbalit"
+
+msgid "%s has a password. Such archives can't be extracted yet."
+msgstr "%s má heslo. Takové archivy zatím nejde rozbalit."
 
 msgid "System: not checked yet"
 msgstr "Systém: zatím nezkontrolováno"
@@ -1746,6 +1749,15 @@ msgstr "Nespustil se"
 
 msgid "Copying…"
 msgstr "Kopíruje se…"
+
+msgid "Working…"
+msgstr "Pracuje se…"
+
+msgid "Compress"
+msgstr "Komprimovat"
+
+msgid "Only archives can be extracted."
+msgstr "Rozbalit jde jen archiv."
 
 msgid "a folder can't go into itself"
 msgstr "složku nelze vložit do ní samé"
