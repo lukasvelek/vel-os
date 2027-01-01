@@ -68,8 +68,24 @@ __attribute__((unused)) static uint32_t *picture_cover(const char *file, int sw,
         long cw = (long)w * sh > (long)h * sw ? (long)h * sw / sh : w, ch = (long)w * sh > (long)h * sw ? h : (long)w * sh / sw; // the part used
         long ox = (w - cw) / 2, oy = (h - ch) / 2;
         for (long y = 0; y < sh; y++)
+        {
+            long sy = (2 * y + 1) * ch * 128 / sh - 128; // in 256ths of the picture's pixels, from the middle of the first
+            sy = sy < 0 ? 0 : sy;
+            const uint32_t *a = img + (oy + sy / 256) * w + ox, *b = sy / 256 + 1 < ch ? a + w : a;
             for (long x = 0; x < sw; x++)
-                out[y * sw + x] = img[(oy + y * ch / sh) * w + ox + x * cw / sw] & 0xFFFFFF;
+            {
+                long sx = (2 * x + 1) * cw * 128 / sw - 128;
+                sx = sx < 0 ? 0 : sx;
+                long i = sx / 256, j = i + 1 < cw ? i + 1 : i;
+                uint32_t fx = sx % 256, fy = sy % 256, px = 0;
+                for (int s = 0; s < 24; s += 8) // between the four around it, so that edges stay smooth
+                {
+                    uint32_t up = (a[i] >> s & 255) * (256 - fx) + (a[j] >> s & 255) * fx, down = (b[i] >> s & 255) * (256 - fx) + (b[j] >> s & 255) * fx;
+                    px |= ((up * (256 - fy) + down * fy + 32768) >> 16) << s;
+                }
+                out[y * sw + x] = px;
+            }
+        }
     }
     free(img);
     return out;

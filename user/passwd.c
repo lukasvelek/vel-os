@@ -90,7 +90,7 @@ int main(int argc, char **argv)
         int uid = account_add("", name, "", new1, false);
         if (uid < 0)
             return fprintf(stderr, "passwd: cannot add %s: the name is taken or not allowed, or /etc can't be written\n", name), 1;
-        return account_settings(name, uid, "welcome=1\n") ? 0 : 1; // M61b: the personal steps at the first login
+        return account_settings("", name, uid, "welcome=1\nwallpaper-image=" FIRST_PICTURE "\n") ? 0 : 1; // M61b: the personal steps at the first login
     }
     char hash[SHA512_CRYPT_MAX];
     if (!account_hash(new1, hash))

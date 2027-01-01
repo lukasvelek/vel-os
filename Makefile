@@ -390,7 +390,9 @@ IMG_DEPS := $(B)/kernel.elf kernel.mk $(USER_BINS) $(VEL_BINS) $(DYN_BINS) $(BUN
 # directories 0755, programs and libraries 0755, other files 0644, then these exceptions.
 SETUID := /bin/sudo /bin/passwd /bin/lock /bin/vauth /bin/ping /bin/netconf
 PERMS := 'sif /tmp mode 041777' 'sif /var/tmp mode 041777' 'sif /root mode 040700' 'sif /etc/shadow mode 0100600' 'sif /etc/sudoers mode 0100440' $(SETUID:%='sif % mode 0104755') \
-	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700'
+	'sif /home/user uid 1000' 'sif /home/user gid 1000' 'sif /home/user mode 040700' \
+	$(foreach f,.config .config/vel .config/vel/settings,'sif /home/user/$(f) uid 1000' 'sif /home/user/$(f) gid 1000') \
+	'sif /home/user/.config mode 040700' 'sif /home/user/.config/vel mode 040700' 'sif /home/user/.config/vel/settings mode 0100600'
 # $(1): the ext2 image made from build/root
 define set_perms
 	cd $(B)/root && { find . -type d -printf 'sif /%P mode 040755\n'; \

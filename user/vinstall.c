@@ -736,8 +736,13 @@ static void make_account(void)
     write_text(TARGET "/etc/shadow", 0600, "root:*:20000:0:99999:7:::\n");
     if (user[0] == '\0') // M61b: the Welcome assistant asks on the first start
         write_text(TARGET "/etc/welcome", 0644, "");
-    else if (account_add(TARGET, user, fullname, password, true) < 0)
-        die("the account", "it can't be made");
+    else
+    {
+        int uid = account_add(TARGET, user, fullname, password, true);
+        if (uid < 0)
+            die("the account", "it can't be made");
+        account_settings(TARGET, user, uid, "wallpaper-image=" FIRST_PICTURE "\n"); // without it the desktop is plain
+    }
     memset(password, 0, sizeof(password));
     char text[40];
     if (locale[0])

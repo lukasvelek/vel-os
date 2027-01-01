@@ -598,9 +598,6 @@ msgstr "Obrazovka"
 msgid "Resolution"
 msgstr "Rozlišení"
 
-msgid "Desktop colour"
-msgstr "Barva plochy"
-
 msgid "Theme"
 msgstr "Motiv"
 
