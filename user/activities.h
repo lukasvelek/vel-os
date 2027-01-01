@@ -353,8 +353,8 @@ static void activities_changed(void)
 static void activity_end(struct activity *a)
 {
     int i = (int)(a - activities);
-    vui_unwatch_fd(win, a->fd);
-    close(a->fd);
+    if (a->fd >= 0)
+        vui_unwatch_fd(win, a->fd), close(a->fd);
     memmove(a, a + 1, (size_t)(--nactivities - i) * sizeof(*a));
     activities_changed();
 }
@@ -392,7 +392,7 @@ static void on_activity(vui_window *w, int fd, void *ctx) // it says something n
 // a connection whose first message is one: fd is kept (true), unless its app is turned off or there are too many
 static bool activity_begin(int fd, const struct notice *from, const struct activity_msg *m)
 {
-    if (nactivities == ACTIVITIES || !app_allowed("notifications", notice_id(from), -1) || vui_watch_fd(win, fd, on_activity, NULL) < 0)
+    if (nactivities == ACTIVITIES || !app_allowed("notifications", notice_id(from), -1) || (fd >= 0 && vui_watch_fd(win, fd, on_activity, NULL) < 0))
         return false;
     notifier_seen(notice_id(from), from->app);
     memmove(&activities[1], &activities[0], (size_t)nactivities++ * sizeof(activities[0]));
@@ -401,4 +401,48 @@ static bool activity_begin(int fd, const struct notice *from, const struct activ
     activity_shown = fd; // the newest shows
     activity_take(&activities[0], m);
     return true;
+}
+
+// ---- the calendar's (events.h): the panel knows what is on now by itself, so the Calendar needn't run ----
+
+#define CALENDAR_FD -2 // in the place of a connection
+
+static void calendar_line(const struct occurrence *o, void *ctx) // the first to end is the first line
+{
+    struct activity_msg *m = ctx;
+    if (o->event->all_day || o->end <= o->start)
+        return;
+    struct activity_line l = { .from = wall_epoch(o->start), .until = wall_epoch(o->end) };
+    snprintf(l.label, sizeof(l.label), "%s", o->event->title);
+    int at = (int)(m->nlines < ACTIVITY_LINES ? m->nlines++ : ACTIVITY_LINES);
+    for (; at > 0 && m->line[at - 1].until > l.until; at--)
+        if (at < ACTIVITY_LINES)
+            m->line[at] = m->line[at - 1];
+    if (at < ACTIVITY_LINES)
+        m->line[at] = l;
+}
+
+static void calendar_tick(void) // once a second
+{
+    static long shown = -1;
+    long now = wall_time(time(NULL));
+    bool changed = events_changed();
+    if (changed)
+        events_load();
+    if (!changed && now == shown)
+        return;
+    shown = now;
+    struct activity_msg m = { .op = NOTIFY_ACTIVITY };
+    events_between(now, now + 1, calendar_line, &m);
+    struct activity *a = activity_of(CALENDAR_FD);
+    if (a && m.nlines == 0)
+        activity_end(a);
+    else if (a && memcmp(&a->m, &m, sizeof(m)) != 0)
+        activity_take(a, &m);
+    else if (a == NULL && m.nlines)
+    {
+        struct notice from = { .file = "calendar", .prog = "calendar" };
+        snprintf(from.app, sizeof(from.app), "%s", _("Calendar"));
+        activity_begin(CALENDAR_FD, &from, &m);
+    }
 }

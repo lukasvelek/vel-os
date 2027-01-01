@@ -1965,3 +1965,105 @@ msgstr "Napište minuty, nebo třeba 1:30 pro minutu a půl."
 
 msgid "Timers are running. Stop them?"
 msgstr "Běží časovače. Zastavit je?"
+
+msgid "YYYY-MM-DD"
+msgstr "D. M. RRRR"
+
+msgid "All day"
+msgstr "Celý den"
+
+msgid "Event"
+msgstr "Událost"
+
+msgid "New event"
+msgstr "Nová událost"
+
+msgid "Starts"
+msgstr "Začíná"
+
+msgid "Ends"
+msgstr "Končí"
+
+msgid "Time"
+msgstr "Čas"
+
+msgid "Repeats"
+msgstr "Opakuje se"
+
+msgid "Every day"
+msgstr "Každý den"
+
+msgid "Every week"
+msgstr "Každý týden"
+
+msgid "Every two weeks"
+msgstr "Každé dva týdny"
+
+msgid "Every month"
+msgstr "Každý měsíc"
+
+msgid "Every year"
+msgstr "Každý rok"
+
+msgid "Until"
+msgstr "Až do"
+
+msgid "for ever"
+msgstr "napořád"
+
+msgid "Place"
+msgstr "Místo"
+
+msgid "Note"
+msgstr "Poznámka"
+
+msgid "No events"
+msgstr "Žádné události"
+
+msgid "Give it a name."
+msgstr "Zadejte název."
+
+msgid "The date isn't right."
+msgstr "Datum není správně."
+
+msgid "The date or the time isn't right."
+msgstr "Datum nebo čas není správně."
+
+msgid "It ends before it starts."
+msgstr "Končí dřív, než začíná."
+
+msgid "The events can't be saved."
+msgstr "Události se nedají uložit."
+
+msgid "Delete this event?"
+msgstr "Smazat tuto událost?"
+
+msgid "This event repeats. Delete only this one, or all of them?"
+msgstr "Událost se opakuje. Smazat jen tuto, nebo všechny?"
+
+msgid "Only this one"
+msgstr "Jen tuto"
+
+msgid "All of them"
+msgstr "Všechny"
+
+msgid "Monday"
+msgstr "Pondělí"
+
+msgid "Tuesday"
+msgstr "Úterý"
+
+msgid "Wednesday"
+msgstr "Středa"
+
+msgid "Thursday"
+msgstr "Čtvrtek"
+
+msgid "Friday"
+msgstr "Pátek"
+
+msgid "Saturday"
+msgstr "Sobota"
+
+msgid "Sunday"
+msgstr "Neděle"

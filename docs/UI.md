@@ -265,7 +265,7 @@ The panel is a solid 26px strip across the top. The left side holds the vel menu
 
 - **Hover and press:** a pressed or open item gets a `HOVER` rounded rectangle (radius 5) behind it, 8px wider than the text on each side and 2px taller. There's no hover color without a press.
 - **Opening menus:** a click opens the item's menu under it, top edge 4px below the panel. While one menu is open, moving the pointer over another panel item switches to its menu. A click outside or Esc closes it.
-- Clicking the clock opens a small calendar for the month. This can come later.
+- Clicking the clock opens a small calendar for the month. A day with events has a 4px dot.
 
 ### vel menu
 
