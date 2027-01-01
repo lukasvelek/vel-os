@@ -37,7 +37,7 @@ struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; u
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
-static vui_widget *view, *path_bar, *status, *places;
+static vui_widget *view, *path_bar, *status, *places, *up_button;
 static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid, hidden_too;
@@ -130,7 +130,7 @@ static void read_folder(bool same) // same: this folder again, what was selected
     if (getcwd(cwd, sizeof(cwd)) == NULL)
         strcpy(cwd, "/");
     if (!desk)
-        vui_pathbar_set(path_bar, cwd), places_mark();
+        vui_pathbar_set(path_bar, cwd), places_mark(), vui_enable(up_button, strcmp(cwd, "/") != 0);
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
     if (labs((long)(time(NULL) - cwd_changed.tv_sec)) <= 1) // times are in seconds: what changes after this may get the same one
@@ -1135,16 +1135,17 @@ static void view_draw(vui_widget *w)
         return;
     }
     int bar = rows_all() > rows_shown() ? 6 : 0, n = cols(), ch = cell_h();
-    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
-    vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    vui_fill_round(w->win, w->x, w->y, w->w, w->h, 8, vui_has_focus(w) && nents == 0 ? vui_theme.accent : vui_theme.border); // as vui_list's
+    vui_fill_round(w->win, w->x + 1, w->y + 1, w->w - 2, w->h - 2, 7, vui_theme.field);
     for (int i = top_row * n; i < nents && i < (top_row + rows_shown()) * n; i++)
     {
         int cw = as_grid ? TILE_W : w->w - 2 - bar;
         int x = w->x + 1 + i % n * cw, y = w->y + 1 + (i / n - top_row) * ch;
-        if (ents[i].sel)
-            vui_fill_round(w->win, x + 1, y, cw - 2, ch, 6, vui_theme.button_hot);
-        if (i == cur && vui_has_focus(w) && !ents[i].sel)
-            vui_frame(w->win, x + 1, y, cw - 2, ch, vui_theme.border);
+        bool keys = i == cur && vui_has_focus(w);
+        if (keys)
+            vui_fill_round(w->win, x + 1, y, cw - 2, ch, 6, vui_theme.accent);
+        if (keys || ents[i].sel)
+            vui_fill_round(w->win, x + 1 + keys, y + keys, cw - 2 - 2 * keys, ch - 2 * keys, 6 - keys, ents[i].sel ? vui_theme.button_hot : vui_theme.field);
         if (as_grid)
             draw_tile(w->win, &ents[i], x, y);
         else
@@ -1153,9 +1154,9 @@ static void view_draw(vui_widget *w)
     net_draw();
     if (bar)
     {
-        int track = w->h - 2, thumb = track * rows_shown() / rows_all();
+        int track = w->h - 8, thumb = track * rows_shown() / rows_all();
         thumb = thumb < 12 ? 12 : thumb;
-        vui_fill(w->win, w->x + w->w - 1 - bar, w->y + 1 + (track - thumb) * top_row / (rows_all() - rows_shown()), bar, thumb, vui_theme.border);
+        vui_fill_round(w->win, w->x + w->w - 2 - bar, w->y + 4 + (track - thumb) * top_row / (rows_all() - rows_shown()), bar, thumb, bar / 2, vui_theme.border);
     }
 }
 
@@ -2558,12 +2559,12 @@ int main(int argc, char **argv)
         setenv("HOME", home = argv[2], 1);
     if ((test || argc < 2 || chdir(argv[1]) != 0) && home && chdir(home) != 0)
         chdir("/");
-    vui_widget *root = vui_root(win);
-    vui_widget *bar = vui_hbox(root);
-    vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
-    vui_button_icon(vui_button(bar, _("Actions"), on_actions, NULL), "more");
-    vui_button_icon(vui_button(bar, _("Grid"), on_view, NULL), "grid");
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    up_button = vui_tool(bar, _("Up"), "up", on_up, NULL);
     path_bar = vui_pathbar(bar, false, on_path, NULL);
+    vui_tool(bar, _("Grid"), "grid", on_view, NULL);
+    vui_tool(bar, _("Actions"), "more", on_actions, NULL);
+    vui_gap(bar, 20); // where the window can be taken to drag it
     vui_widget *body = vui_hbox(root);
     vui_box_set(body, 0, 6);
     vui_expand(body);

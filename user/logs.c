@@ -93,24 +93,26 @@ int main(int argc, char **argv)
     vui_window *win = vui_window_new(_("Logs"), 720, 440);
     if (win == NULL)
         return 1;
+    vui_widget *bar = vui_toolbar(win);
+    vui_toolbar_title(bar);
+    filter = vui_textbox(bar, 24);
+    vui_textbox_placeholder(filter, _("Filter"), true);
+    vui_name(filter, _("Filter"));
+    vui_textbox_on_change(filter, on_filter, NULL);
+    vui_tool(bar, _("Reload"), "reload", on_reload, NULL);
     vui_widget *row = vui_hbox(vui_root(win));
+    vui_box_set(row, 0, 8);
     vui_expand(row);
     sources = vui_list(row, 16, on_source, NULL);
-    vui_widget *right = vui_vbox(row);
-    vui_box_set(right, 0, 6);
-    vui_expand(right);
-    vui_widget *bar = vui_hbox(right);
-    vui_box_set(bar, 0, 6);
-    vui_label(bar, _("Filter:"));
-    filter = vui_textbox(bar, 24);
-    vui_textbox_on_change(filter, on_filter, NULL);
-    vui_button(bar, _("Reload"), on_reload, NULL);
-    view = vui_list(right, 18, NULL, NULL);
+    vui_list_sidebar(sources);
+    vui_name(sources, _("Logs"));
+    view = vui_list(row, 18, NULL, NULL);
     vui_expand(view);
     find_logs();
     for (int i = 0; i < nlogs; i++)
         vui_list_add(sources, i == 0 ? "Kernel" : logs[i] + 9);
     vui_list_select(sources, 0);
+    vui_focus(sources);
     pick(0);
     if (test)
     {

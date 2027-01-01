@@ -1224,6 +1224,12 @@ int main(int argc, char **argv)
     vui_window *win = settings_win = vui_window_new(_("Settings"), 720, 480);
     if (win == NULL)
         return 1;
+    vui_widget *bar = vui_toolbar(win);
+    vui_toolbar_title(bar);
+    search = vui_textbox(bar, 22);
+    vui_textbox_placeholder(search, _("Search"), true);
+    vui_textbox_on_change(search, on_search, NULL);
+    vui_name(search, _("Search"));
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *main_row = vui_hbox(vui_root(win));
     vui_box_set(main_row, 0, 0);
@@ -1231,14 +1237,7 @@ int main(int argc, char **argv)
     vui_widget *side = vui_vbox(main_row);
     vui_box_set(side, 0, 0);
     vui_box_colour(side, VUI_COLOUR(title_unfocused));
-    vui_widget *field = vui_hbox(side);
-    vui_box_set(field, 8, 0);
-    vui_box_colour(field, VUI_COLOUR(title_unfocused));
-    search = vui_textbox(field, 8);
-    vui_expand(search);
-    vui_textbox_placeholder(search, _("Search"), true);
-    vui_textbox_on_change(search, on_search, NULL);
-    vui_name(search, _("Search"));
+    vui_gap(side, 4);
     sidebar = vui_list(side, NSECTIONS, on_section, NULL);
     vui_list_sidebar(sidebar);
     vui_expand(sidebar);

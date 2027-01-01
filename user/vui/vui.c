@@ -1692,6 +1692,8 @@ void vui_button_set_text(vui_widget *button, const char *text)
     struct button *b = (struct button *)button;
     free(b->text);
     b->text = xstrdup(text);
+    if (b->icon)
+        vui_tooltip(button, text);
     vui_changed(button);
 }
 

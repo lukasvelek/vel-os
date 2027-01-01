@@ -16,7 +16,7 @@
 #include "trash.h"
 
 static char path[PATH_MAX], folder[PATH_MAX], dest[PATH_MAX]; // folder: the name for dest, which has a number if that is taken
-static vui_widget *list, *status;
+static vui_widget *list, *status, *out;
 
 static bool is_zip(void)
 {
@@ -68,6 +68,7 @@ static void list_entries(void)
     char text[64];
     snprintf(text, sizeof(text), rc == 0 ? vui_trn("%d entry", "%d entries", entries) : _("Not an archive that can be read"), entries);
     vui_label_set_text(status, text);
+    vui_enable(out, rc == 0);
 }
 
 static bool locked;
@@ -138,9 +139,11 @@ int main(int argc, char **argv)
     char title[PATH_MAX + 16];
     snprintf(title, sizeof(title), "%s - %s", base, _("Archive"));
     vui_window_set_title(win, title);
-    vui_widget *bar = vui_hbox(vui_root(win));
-    vui_button_set_default(vui_button(bar, _("Extract"), on_extract, NULL));
-    status = vui_label(bar, "");
+    vui_widget *bar = vui_toolbar(win);
+    vui_toolbar_title(bar);
+    out = vui_tool(bar, _("Extract"), "installer", on_extract, NULL);
+    vui_button_set_default(out);
+    status = vui_label(vui_root(win), "");
     list = vui_list(vui_root(win), 16, NULL, NULL);
     vui_expand(list);
     list_entries();

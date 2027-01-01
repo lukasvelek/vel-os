@@ -1204,8 +1204,8 @@ msgstr "Rozbalit"
 msgid "FAT32: for every computer"
 msgstr "FAT32: pro každý počítač"
 
-msgid "Filter:"
-msgstr "Filtr:"
+msgid "Filter"
+msgstr "Filtr"
 
 msgid "First start"
 msgstr "První spuštění"
@@ -2352,3 +2352,18 @@ msgstr "Obrázek na přihlašovací obrazovce"
 
 msgid "Your picture"
 msgstr "Váš obrázek"
+
+msgid "More"
+msgstr "Další"
+
+msgid "Share"
+msgstr "Podíl"
+
+msgid "Zoom out"
+msgstr "Zmenšit"
+
+msgid "Zoom in"
+msgstr "Zvětšit"
+
+msgid "Actual size"
+msgstr "Skutečná velikost"

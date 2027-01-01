@@ -24,7 +24,7 @@ struct vm { char name[40], disc[PATH_MAX]; int memory, cpus, uefi; }; // memory 
 
 static char base[PATH_MAX]; // ~/VMs
 static vui_window *win, *form;
-static vui_widget *list, *details, *status, *start_button, *name_box, *memory_choice, *cpu_choice, *size_choice, *uefi_box, *disc_label;
+static vui_widget *list, *details, *status, *start_button, *shut_button, *off_button, *disc_button, *delete_button, *name_box, *memory_choice, *cpu_choice, *size_choice, *uefi_box, *disc_label;
 static char new_disc[PATH_MAX];
 static char starting[40]; // the machine that Start was pressed for, until it runs or QEMU says why not
 static int start_ticks;
@@ -175,7 +175,13 @@ static void show(void)
     struct vm v;
     char text[PATH_MAX + 200];
     const char *name = selected();
-    if (name == NULL || !load(name, &v))
+    bool there = name != NULL && load(name, &v), on = there && running(name);
+    vui_enable(start_button, there && !on);
+    vui_enable(shut_button, on);
+    vui_enable(off_button, on);
+    vui_enable(disc_button, there);
+    vui_enable(delete_button, name != NULL && !on);
+    if (!there)
     {
         vui_label_set_text(details, name == NULL ? _("New makes a virtual machine: a computer in a window, with a disk of its own.") : _("Its configuration is gone."));
         vui_label_set_text(status, " ");
@@ -184,7 +190,7 @@ static void show(void)
     const char *slash = strrchr(v.disc, '/');
     snprintf(text, sizeof(text), _("%d MB of memory, processors: %d, %s"), v.memory, v.cpus, v.uefi ? "UEFI" : "BIOS");
     vui_label_set_text(details, text);
-    snprintf(text, sizeof(text), "%s  %s%s", running(name) ? _("Running") : _("Turned off"), v.disc[0] ? _("Disc: ") : "", slash ? slash + 1 : v.disc);
+    snprintf(text, sizeof(text), "%s  %s%s", on ? _("Running") : _("Turned off"), v.disc[0] ? _("Disc: ") : "", slash ? slash + 1 : v.disc);
     vui_label_set_text(status, text);
 }
 
@@ -459,22 +465,21 @@ static void on_new(vui_widget *w, void *ctx)
 
 static void build(void)
 {
-    vui_widget *root = vui_root(win);
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    vui_toolbar_title(bar);
+    start_button = vui_tool(bar, _("Start"), "play", on_start, NULL);
+    shut_button = vui_tool(bar, _("Shut down"), "power", on_shutdown, NULL);
+    off_button = vui_tool(bar, _("Turn off…"), "stop", on_off, NULL);
+    disc_button = vui_tool(bar, _("Disc…"), "disc", on_disc, NULL);
+    vui_tooltip(disc_button, _("Puts a disc image in, or takes it out; it counts from the next start"));
+    delete_button = vui_tool(bar, _("Delete…"), "trash", on_delete, NULL);
+    vui_tool(bar, _("New…"), "plus", on_new, NULL);
     list = vui_list(root, 8, on_list, NULL);
     vui_name(list, _("Virtual machines"));
     vui_expand(list);
     vui_list_on_activate(list, on_start, NULL);
     details = vui_label(root, " ");
     status = vui_label(root, " ");
-    vui_widget *r = vui_hbox(root);
-    vui_box_set(r, 0, 6);
-    vui_button(r, _("New…"), on_new, NULL);
-    start_button = vui_button(r, _("Start"), on_start, NULL);
-    vui_button_set_default(start_button);
-    vui_button(r, _("Shut down"), on_shutdown, NULL);
-    vui_button(r, _("Turn off…"), on_off, NULL);
-    vui_tooltip(vui_button(r, _("Disc…"), on_disc, NULL), _("Puts a disc image in, or takes it out; it counts from the next start"));
-    vui_button(r, _("Delete…"), on_delete, NULL);
 }
 
 static int selftest(void)
