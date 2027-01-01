@@ -6909,8 +6909,10 @@ static void test_firewall(void)
     inet_pton(AF_INET, "10.0.2.3", &dns.sin_addr);
     int q = socket(AF_INET, SOCK_DGRAM, 0);
     struct pollfd p = { .fd = q, .events = POLLIN };
-    check(sendto(q, question, sizeof(question), 0, (struct sockaddr *)&dns, sizeof(dns)) == (ssize_t)sizeof(question) && poll(&p, 1, 10000) == 1
-          && recv(q, out, sizeof(out), 0) > 12 && out[0] == 0x12 && out[1] == 0x34, "the answer to our own question comes in");
+    bool answered = false;
+    for (int i = 0; i < 5 && !answered; i++) // QEMU asks the host's name server, and either datagram may be lost on the way
+        answered = sendto(q, question, sizeof(question), 0, (struct sockaddr *)&dns, sizeof(dns)) == (ssize_t)sizeof(question) && poll(&p, 1, 5000) == 1;
+    check(answered && recv(q, out, sizeof(out), 0) > 12 && out[0] == 0x12 && out[1] == 0x34, "the answer to our own question comes in");
     check(fw_rule("deny-out uid 1000") == 0 && exited_with(in_child(connect_out), 0), "a user with a rule against them can't connect out, bind port 80 or change the rules");
     check(fw_rule("allow-out uid 1000") == 0 && !exited_with(in_child(connect_out), 0), "and can once it is gone");
     check(fw_rule("deny-out exe /bin/test") == 0 && connect(q, (struct sockaddr *)&dns, sizeof(dns)) == -1 && errno == EACCES
