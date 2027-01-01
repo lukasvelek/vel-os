@@ -16,7 +16,7 @@
 // vui_widget and has four operations (struct vui_ops): measure (preferred size), layout (place
 // the children), draw and event. Changing a widget invalidates the part of the window it covers;
 // vui_run (or vui_update) draws only that and presents only the rows it touches.
-// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (Noto Sans, 12 pixels, lines of
+// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (Noto Sans, 13 pixels, lines of
 // VUI_FONT_H = 16) when /usr/share/fonts has it (or DejaVu Sans), else in Flanterm's 8x16 bitmap font (ASCII).
 #include <stdbool.h>
 #include <stddef.h>
@@ -339,6 +339,9 @@ void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int
 int vui_text_width_as(int style, const char *text, int n);
 void vui_text_fit(vui_window *win, int style, int x, int y, const char *text, int width, uint32_t colour); // cut with … to fit
 bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_t colour); // icons.h; false: no such icon
+// the same in white on a tile of its own colour; "folder": a folder in the accent colour; a bundle's path: its picture. Without
+// an icon of that name it is "app". In high contrast a plain icon
+void vui_app_icon(vui_window *win, const char *name, int x, int y, int size);
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
 int vui_text_width(const char *text);
 // M39a: where the character at byte starts on the screen (logical pixels; a right-to-left one's right edge, where a caret

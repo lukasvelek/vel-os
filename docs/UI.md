@@ -50,7 +50,7 @@ The whole palette has 30 colors: mostly slate grays, three soft control colors a
 | `HOVER` | `#3B414B` | Menu item hover, selected sidebar item, pressed panel item |
 | `SEPARATOR` | `#353A42` | Menu separators |
 | `ROW_LINE` | `#383D46` | Lines between Settings rows |
-| `TILE` | `#353A43` | Dock icon tiles |
+| `TILE` | `#353A43` | Buttons |
 | `TILE_PRESSED` | `#454B55` | Dock tile while pressed or while its menu is open |
 | `CONTROL_OFF` | `#4A505A` | Unfocused window controls, toggle and slider track when off |
 
@@ -63,7 +63,7 @@ The whole palette has 30 colors: mostly slate grays, three soft control colors a
 | `TEXT_SECONDARY` | `#A3A8B0` | Panel menus, status icons, date, labels |
 | `TEXT_MUTED` | `#7E848D` | Unfocused titles, shortcuts in menus, status bar, placeholders |
 | `TEXT_FAINT` | `#5C626B` | Editor line numbers |
-| `ICON` | `#C4C8CF` | Default dock and sidebar icons, toggle knob when off |
+| `ICON` | `#C4C8CF` | App icons in high contrast, toggle knob when off |
 | `DOT` | `#AEB3BB` | Running-app dot under the dock, unsaved-tab dot |
 
 ### Window controls (focused window only)
@@ -82,7 +82,7 @@ Accents mark small things only: states, icons and syntax. They never fill a larg
 | --- | --- | --- |
 | `ACCENT` | `#62A8FF` | Focus and selection outline, slider fill, links, terminal prompt, editor types and keywords |
 | `ACCENT_ON` | `#1467D2` | What is on or the default: a toggle's track, a dialog's default button, today. Text on it is white |
-| `SAND` | `#B9A27A` | Folder icons, editor preprocessor and control keywords |
+| `SAND` | `#B9A27A` | Editor preprocessor and control keywords |
 | `SAGE` | `#9DB89A` | Editor strings |
 
 The user chooses the accent in Settings → Appearance (`accent` in the settings; `vel_accents` in `theme.h`). White text on
@@ -312,6 +312,10 @@ Log out, Restart and Shut down ask for confirmation in a small centred dialog. A
 
 ## Dock
 
+### Color icons
+
+An app's icon is a white glyph (three fifths of the size) on a rounded tile of the app's own color, or the picture of an installed bundle. A folder is two rounded shapes in the accent color. They are in the dock, the desktop (56px), lists and sidebars (18px), search results and notifications. The colors are in `vui/icons.h`; an app without one has a gray tile. In high contrast they are plain `ICON` glyphs. Icons in buttons, menus and the panel stay plain.
+
 The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running: one for each open window, three at most.
 
 ### Dock layout
@@ -320,7 +324,7 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 | --- | --- |
 | Bar | Glass, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
 | Tile | 38 × 38, `TILE`, radius 10, 9px apart |
-| Icon | 20px, centred on the tile. `ICON` by default, or the app's own muted tint (folders `SAND`, editor `ACCENT`) |
+| Icon | The app's color icon, which is the tile. Pressed: 2px smaller on each side |
 | Running dot | 4px circle, `DOT`, centred 6px below the tile; two or three are 3px apart |
 | Order | Pinned apps in the order the user set, then running apps that aren't pinned. Settings is last |
 
@@ -364,7 +368,7 @@ Banners come up under the panel's right end, 10px from the screen's edge and 8px
 | Part | Detail |
 | --- | --- |
 | Banner | 320 wide, 10px above and below the text, 12px at the sides. While the pointer is over it: a `HOVER` rectangle, radius 6 |
-| Icon | The app's, 20px, `ICON` |
+| Icon | The app's color icon, 24px |
 | Text | From 42px: the app's name (small, `TEXT_SECONDARY`), the title (strong, `TEXT_STRONG`), then up to three lines of text (`TEXT`), cut with … |
 | Close | × in the top right corner, shown while the pointer is over the banner |
 
@@ -440,7 +444,7 @@ Settings and Editor are the two apps designed so far. Both use only the widgets 
 Settings has a section list on the left and rows of options on the right. The window title is the name of the selected section.
 
 - **Window:** default 720 × 480, minimum 560 × 380. Content background `WINDOW`.
-- **Sidebar** (150px): a search field at the top, then the sections, each with a 14px icon: Display, Appearance, Keyboard, Mouse, Sound, Network, Users, About.
+- **Sidebar** (150px): a search field at the top, then the sections, each with an 18px color icon: Display, Appearance, Keyboard, Mouse, Sound, Network, Users, About.
 - **Search** filters both sections and row labels as you type. A matching row's section is shown and the row gets a brief `HOVER` flash.
 - **Content:** 12px top and 18px side padding. A label in `TEXT_SECONDARY` above a group, then settings rows.
 - Changes apply at once. There is no Apply or OK button.

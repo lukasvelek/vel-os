@@ -1377,10 +1377,11 @@ static float icon_dist(const char *path, float x, float y)
             d = fabsf(hypotf(x - a[0], y - a[1]) - a[2]);
         else if (what == 'D')
             d = hypotf(x - a[0], y - a[1]) - a[2] + 1;
-        else if (what == 'R')
+        else if (what == 'R' || what == 'B')
         {
             float qx = fabsf(x - (a[0] + a[2]) / 2) - (a[2] - a[0]) / 2 + a[4], qy = fabsf(y - (a[1] + a[3]) / 2) - (a[3] - a[1]) / 2 + a[4];
-            d = fabsf(hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - a[4]);
+            d = hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - a[4];
+            d = what == 'B' ? d + 1 : fabsf(d);
         }
         else if (what == 'A')
         {
@@ -1445,7 +1446,7 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
 {
     if (name[0] == '/')
         return bundle_icon(win, name, x, y, P(win, size));
-    static struct glyph drawn[48]; // id: the icon + 1, size: in pixels
+    static struct glyph drawn[96]; // id: the icon + 1, size: in pixels
     static unsigned next;
     int id = 0, px = P(win, size);
     for (int i = 0; i < (int)(sizeof(vui_icons) / sizeof(vui_icons[0])) && id == 0; i++)
@@ -1453,12 +1454,12 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
     if (id == 0 || px <= 0)
         return false;
     struct glyph *g = NULL;
-    for (int i = 0; i < 48 && g == NULL; i++)
+    for (int i = 0; i < 96 && g == NULL; i++)
         if (drawn[i].id == id && drawn[i].size == px)
             g = &drawn[i];
     if (g == NULL)
     {
-        g = &drawn[next++ % 48];
+        g = &drawn[next++ % 96];
         free(g->alpha);
         *g = (struct glyph){ .id = id, .size = px, .w = px, .h = px, .alpha = xcalloc((size_t)px * px) };
         float unit = 24.0f / px;
@@ -1471,6 +1472,31 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
     }
     blend_glyph(win, P(win, x), P(win, y), g, colour);
     return true;
+}
+
+void vui_app_icon(vui_window *win, const char *name, int x, int y, int size)
+{
+    bool folder = strcmp(name, "folder") == 0;
+    if (palette == &vel_theme_contrast)
+    {
+        if (!vui_icon(win, folder ? "files" : name, x, y, size, palette->icon))
+            vui_icon(win, "app", x, y, size, palette->icon);
+        return;
+    }
+    if (folder)
+    {
+        vui_icon(win, "folder-back", x, y, size, palette->accent_on);
+        vui_icon(win, "folder-front", x, y, size, mix(palette->accent_on, 0xFFFFFF, 80));
+        return;
+    }
+    if (name[0] == '/' && vui_icon(win, name, x, y, size, 0)) // a bundle's own picture
+        return;
+    int i = (int)(sizeof(vui_icons) / sizeof(vui_icons[0])) - 1, glyph = size * 3 / 5;
+    while (i > 0 && strcmp(vui_icons[i].name, name) != 0)
+        i--; // the first is "app"
+    glyph += (size - glyph) % 2; // in the middle
+    vui_icon(win, "tile", x, y, size, vui_icons[i].tile ? vui_icons[i].tile : 0x5F6B7C);
+    vui_icon(win, vui_icons[i].name, x + (size - glyph) / 2, y + (size - glyph) / 2, glyph, 0xFFFFFF);
 }
 
 // ---- button ----
@@ -2582,7 +2608,7 @@ static void suggest_draw(vui_widget *w)
         if (i == p->at || i == s->hover)
             fill_round(w->win, x, y, wide, SUGGEST_H, THEME_RADIUS_ITEM, palette->hover);
         if (p->found[i].folder)
-            vui_icon(w->win, "files", rtl ? x + wide - 24 : x + 10, y + 5, 14, vui_theme.icon);
+            vui_app_icon(w->win, "folder", rtl ? x + wide - 26 : x + 8, y + (SUGGEST_H - 18) / 2, 18);
         int tw = imin(vui_text_width(p->found[i].name), room);
         vui_text_fit(w->win, VUI_NORMAL, rtl ? x + wide - 32 - tw : x + 32, y + (SUGGEST_H - VUI_FONT_H) / 2, p->found[i].name, room, palette->text);
     }
@@ -2887,8 +2913,8 @@ static void list_draw(vui_widget *w)
         x0 += lead, x1 -= lead;
         if (l->icons[i])
         {
-            vui_icon(win, l->icons[i], rtl ? x1 - 14 : x0, y + (l->row_h - 14) / 2, 14, vui_theme.icon);
-            x0 += rtl ? 0 : 22, x1 -= rtl ? 22 : 0;
+            vui_app_icon(win, l->icons[i], rtl ? x1 - 18 : x0, y + (l->row_h - 18) / 2, 18);
+            x0 += rtl ? 0 : 25, x1 -= rtl ? 25 : 0;
         }
         if (l->columns)
             list_cells(l, x0, x1, ty, l->items[i], sel ? vui_theme.strong : vui_theme.field_fg);

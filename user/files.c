@@ -1063,8 +1063,8 @@ static void draw_row(vui_window *win, struct entry *t, int x, int y, int w)
         }
         right += 76;
     }
-    if ((t->dir || t->app) && !vui_icon(win, t->app ? t->app->file : "files", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon))
-        vui_icon(win, "app", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon);
+    if (t->dir || t->app)
+        vui_app_icon(win, t->app ? t->app->file : "folder", rtl ? x + w - 23 : x + 5, y + 2, 18);
     int room = w - right - 34, wide = vui_text_width(t->name);
     vui_text_fit(win, VUI_NORMAL, rtl ? x + w - 28 - (wide < room ? wide : room) : x + 28, y + 2, t->name, room, colour);
 }
@@ -1086,18 +1086,15 @@ static void draw_tile(vui_window *win, struct entry *t, int x, int y)
     }
     if (t->px)
         vui_blit(win, x + (TILE_W - t->w) / 2, y + 6 + (THUMB - t->h) / 2, t->px, t->w, t->h);
+    else if (t->dir || t->app)
+        vui_app_icon(win, t->app ? t->app->file : "folder", x + (TILE_W - 56) / 2, y + 10, 56);
     else
     {
-        vui_fill_round(win, x + (TILE_W - 48) / 2, y + 14, 48, 48, 8, t->dir ? vui_theme.accent : vui_theme.button);
+        vui_fill_round(win, x + (TILE_W - 48) / 2, y + 14, 48, 48, 8, vui_theme.button);
         char ext[8] = "";
         const char *dot = strrchr(t->name, '.');
         snprintf(ext, sizeof(ext), "%.4s", dot && dot[1] ? dot + 1 : "file");
-        if (t->dir)
-            vui_icon(win, "files", x + (TILE_W - 28) / 2, y + 24, 28, 0xFFFFFF);
-        if (t->app && !vui_icon(win, t->app->file, x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon))
-            vui_icon(win, "app", x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon);
-        if (!t->dir && !t->app)
-            vui_text(win, x + (TILE_W - vui_text_width(ext)) / 2, y + 30, ext, vui_theme.fg);
+        vui_text(win, x + (TILE_W - vui_text_width(ext)) / 2, y + 30, ext, vui_theme.fg);
     }
     int wide = vui_text_width(t->name);
     wide = wide < TILE_W - 8 ? wide : TILE_W - 8;
@@ -1515,8 +1512,9 @@ static void places_load(void)
     vui_list_clear(places);
     for (int i = 0; i < shown.n; i++)
     {
-        vui_list_add(places, place_label(shown.path[i]));
-        vui_list_icon(places, i, "files");
+        const char *label = place_label(shown.path[i]);
+        vui_list_add(places, label);
+        vui_list_icon(places, i, label == _("Home") ? "home" : label == _("Computer") ? "disks" : label == _("Trash") ? "trash" : label == _("Applications") ? "store" : "folder");
     }
     places_mark();
 }

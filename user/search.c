@@ -264,7 +264,7 @@ static void show(vui_window *w, void *ctx)
         if (h->kind == FILE_NAME || h->kind == FILE_TEXT)
         {
             file_row(row, sizeof(row), h);
-            h->icon = stat(h->what, &st) == 0 && S_ISDIR(st.st_mode) ? "files" : "edit";
+            h->icon = stat(h->what, &st) == 0 && S_ISDIR(st.st_mode) ? "folder" : "edit";
         }
         vui_list_icon(list, vui_list_add(list, h->kind == FILE_NAME || h->kind == FILE_TEXT ? row : h->name), h->icon);
     }

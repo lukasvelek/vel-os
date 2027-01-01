@@ -761,11 +761,8 @@ static void tile_draw(vui_widget *w)
     struct tile *t = (struct tile *)w;
     const struct vel_theme *c = vui_palette();
     bool held = t->pressed || (tile_menu_win && strcmp(tile_menu_prog, t->prog) == 0);
-    vui_fill_round(w->win, w->x, w->y, TILE, TILE, 10, held ? c->tile_pressed : c->tile);
-    const char *icon = t->app >= 0 ? apps[t->app].file : t->prog;
-    uint32_t tint = strcmp(icon, "files") == 0 ? c->sand : strcmp(icon, "edit") == 0 ? c->accent : c->icon;
-    if (!vui_icon(w->win, icon, w->x + 9, w->y + 9, 20, tint))
-        vui_icon(w->win, "app", w->x + 9, w->y + 9, 20, tint);
+    int in = held ? 2 : 0; // pressed it is a little smaller
+    vui_app_icon(w->win, t->app >= 0 ? apps[t->app].file : t->prog, w->x + in, w->y + in, TILE - 2 * in);
     int n = launching(t->app) ? now_ms() / 400 % 2 == 0 : dots(t->prog);
     for (int i = 0; i < n; i++) // 3 px apart, in the middle
         vui_fill_round(w->win, w->x + TILE / 2 - (7 * n - 3) / 2 + 7 * i, w->y + TILE + 3, 4, 4, 2, c->dot);

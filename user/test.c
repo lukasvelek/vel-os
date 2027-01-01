@@ -2079,6 +2079,13 @@ static int reader_client(void)
     return bad != 0;
 }
 
+static void app_icons_measure(vui_widget *w, int *pw, int *ph) { (void)w, *pw = 80, *ph = 40; }
+static void app_icons_draw(vui_widget *w)
+{
+    vui_app_icon(w->win, "terminal", w->x, w->y, 40);
+    vui_app_icon(w->win, "no such icon", w->x + 40, w->y, 40);
+}
+
 static int vui_client(void)
 {
     int bad = 0;
@@ -2405,6 +2412,22 @@ static int vui_client(void)
     }
     VCHECK(vui_text_width_as(VUI_MONO, "iiii", 4) == vui_text_width_as(VUI_MONO, "WWWW", 4) && vui_icon(win, "files", 0, 0, 14, 0)
            && !vui_icon(win, "no such icon", 0, 0, 14, 0));
+    vui_window *shown = vui_window_new("icons", 0, 0);
+    VCHECK(shown != NULL);
+    if (shown)
+    {
+        static const struct vui_ops ops = { .measure = app_icons_measure, .draw = app_icons_draw };
+        vui_widget_init(calloc(1, sizeof(vui_widget)), vui_root(shown), &ops);
+        bool coloured = false;
+        for (int i = 0; i < 25 && !coloured; i++) // the terminal's own colour, and the grey of what has none
+        {
+            vui_update(shown);
+            usleep(200000);
+            coloured = count_on_screen(0x2F3742) > 400 && count_on_screen(0x5F6B7C) > 400;
+        }
+        VCHECK(coloured);
+        vui_window_close(shown);
+    }
     // M32b: a menu bar: a click on its button opens the menu; Down twice, Enter picks the second item
     vui_window *bw = vui_window_new("bar", 0, 0);
     VCHECK(bw != NULL);
