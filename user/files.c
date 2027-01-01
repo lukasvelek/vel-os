@@ -2085,13 +2085,13 @@ static int test_favorites(const char *home)
     vui_update(files_win);
     snprintf(path, sizeof(path), "%s/fav/in\n%s/fav.txt", home, home); // dropped under the places
     vui_drag_start(files_win, "", path);
-    on_drop(files_win, places->x + 20, places->y + 1 + 26 * shown.n + 10, NULL);
+    on_drop(files_win, places->x + 20, places->y + 1 + 28 * shown.n + 10, NULL);
     FCHECK(place_is(usual_ones + 1, "in") && shown.n == usual_ones + 2 && access("fav/in", F_OK) == 0 && jobs == 0);
     // a right click does not open the place; what the menu says goes away
     char was[PATH_MAX];
     strcpy(was, cwd);
     vui_update(files_win);
-    struct vui_event right = { .type = VUI_POINTER_DOWN, .button = 1, .x = places->x + 20, .y = places->y + 1 + 26 * (usual_ones - 1) + 10, .clicks = 1 };
+    struct vui_event right = { .type = VUI_POINTER_DOWN, .button = 1, .x = places->x + 20, .y = places->y + 1 + 28 * (usual_ones - 1) + 10, .clicks = 1 };
     places->ops->event(places, &right);
     FCHECK(strcmp(cwd, was) == 0 && strcmp(picked, "/") == 0);
     on_place_menu(0, NULL);

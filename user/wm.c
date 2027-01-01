@@ -220,10 +220,9 @@ static void dirty(int y0, int y1) // whole rows
     dirty_rect(0, y0, screen.width, y1);
 }
 
-// UI.md's cheap shadow, under windows, menus and the dock: three rounded rectangles of black at growing size and falling
-// strength, 4 px down. `shadow` 0 in the settings turns it off
+// UI.md's shadow, under windows, menus and the dock: black that fades out over 14 px around them, 4 px down. `shadow` 0 in
+// the settings turns it off
 static bool shadows = true;
-static const int shadow_grows[] = { 3, 8, 14 }, shadow_parts[] = { 4, 2, 1 }; // of 7: 20, 10 and 5 % of the dark theme's 35 %
 #define SHADOW_DOWN SC(4)
 
 static int shadow_reach(void) // how far from a window's outline there may be some
@@ -584,31 +583,54 @@ static void draw_picture(struct client *c, int r, bool top)
     }
 }
 
+// (r + g) x (r + g) strengths (0-255) of the shadow at a corner of radius r, from its outer pixel: all of it at the frame's
+// edge, less and less over the g pixels around
+static const unsigned char *shadow_mask(int r, int g)
+{
+    static struct { int r, g; unsigned char *m; } made[4]; // a window's, a menu's, the dock's
+    static int next;
+    for (int i = 0; i < 4; i++)
+        if (made[i].m && made[i].r == r && made[i].g == g)
+            return made[i].m;
+    int R = r + g, i = next++ % 4;
+    made[i].m = realloc(made[i].m, (size_t)R * R);
+    if (made[i].m == NULL)
+        abort();
+    made[i].r = r, made[i].g = g;
+    for (int k = 0; k < R * R; k++)
+    {
+        int x = 2 * (R - k % R) - 1, y = 2 * (R - k / R) - 1, d = 0; // in half pixels from the circle's centre
+        while ((d + 1) * (d + 1) <= 4 * (x * x + y * y)) // d: the distance in quarters of a pixel
+            d++;
+        int left = 4 * R - d; // of 4 * g
+        left = left < 0 ? 0 : left > 4 * g ? 4 * g : left;
+        made[i].m[k] = (unsigned char)(255 * left * left / (16 * g * g));
+    }
+    return made[i].m;
+}
+
 // the shadow of a frame with corners of radius r, but not under its opaque part; strength is in quarters
 static void draw_shadow(int x0, int y0, int x1, int y1, int r, int strength)
 {
     if (shadow_reach() == 0)
         return;
-    for (int k = 0; k < 3; k++)
+    int g = SC(14), left = x0 - g, right = x1 + g, top = y0 - g + SHADOW_DOWN, bottom = y1 + g + SHADOW_DOWN, R = r + g;
+    unsigned a = theme->shadow_alpha * strength / 4;
+    const unsigned char *m = shadow_mask(r, g);
+    for (int y = top < lo ? lo : top; y < bottom && y < hi; y++)
     {
-        int g = SC(shadow_grows[k]), left = x0 - g, right = x1 + g, top = y0 - g + SHADOW_DOWN, bottom = y1 + g + SHADOW_DOWN;
-        int R = r + g > 64 ? 64 : r + g;
-        unsigned a = theme->shadow_alpha * shadow_parts[k] * strength / 28;
-        const unsigned char *m = corner_mask(R);
-        for (int y = top < lo ? lo : top; y < bottom && y < hi; y++)
+        int row = y - top < bottom - 1 - y ? y - top : bottom - 1 - y;
+        int inset = y < y0 + r || y >= y1 - r ? r : 0;
+        int in = y < y0 || y >= y1 ? right : x0 + inset, out = in == right ? right : x1 - inset; // the frame covers these
+        const unsigned char *line = &m[(row < R ? row : R - 1) * R]; // beside a corner it is as at the corner's end
+        for (int x = left < xlo ? xlo : left; x < right && x < xhi; x++)
         {
-            int row = y - top < R ? y - top : bottom - 1 - y < R ? bottom - 1 - y : R;
-            int inset = y < y0 + r || y >= y1 - r ? r : 0;
-            int in = y < y0 || y >= y1 ? right : x0 + inset, out = in == right ? right : x1 - inset; // the frame covers these
-            for (int x = left < xlo ? xlo : left; x < right && x < xhi; x++)
-            {
-                if (x >= in && x < out && (x = out) >= xhi)
-                    break;
-                int col = x - left < right - 1 - x ? x - left : right - 1 - x;
-                unsigned keep = 256 - (row < R && col < R ? a * m[row * R + col] / 255 : a);
-                uint32_t p = back[y * screen.width + x];
-                back[y * screen.width + x] = ((p & 0xFF00FF) * keep >> 8 & 0xFF00FF) | ((p & 0x00FF00) * keep >> 8 & 0x00FF00);
-            }
+            if (x >= in && x < out && (x = out) >= xhi)
+                break;
+            int col = x - left < right - 1 - x ? x - left : right - 1 - x;
+            unsigned keep = 256 - a * line[col < R ? col : R - 1] / 255;
+            uint32_t p = back[y * screen.width + x];
+            back[y * screen.width + x] = ((p & 0xFF00FF) * keep >> 8 & 0xFF00FF) | ((p & 0x00FF00) * keep >> 8 & 0x00FF00);
         }
     }
 }
@@ -1547,7 +1569,7 @@ static void present(int idx, const struct wm_request *r)
         if (c->ime)
             ime_place();
         if (first && idx == panel_idx && c->w != screen.width) // the size changed while it started
-            send_event(c, WM_RESIZE, (int)screen.width, (int)c->h, 0, NULL);
+            send_event(c, WM_RESIZE, (int)screen.width, (int)c->h, (int)screen.height, NULL);
         if (first && c->desktop)
         {
             if (c->w != screen.width || c->h != screen.height) // the size changed while it started
@@ -2004,7 +2026,7 @@ static void screen_changed(void) // screen has a new size: everything finds its 
         else if (c->desktop)
             tell(c, WM_RESIZE, screen.width, screen.height, 0);
         else if (c->panel)
-            tell(c, WM_RESIZE, screen.width, c->h, 0);
+            tell(c, WM_RESIZE, screen.width, c->h, screen.height);
         else if (c->maximized)
         {
             c->x = fill_x(c->maximized);

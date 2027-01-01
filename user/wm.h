@@ -140,7 +140,8 @@ struct wm_event {
                      // WM_DROP: a drag ended over the window: a, b = position in it (c = 1 or 2, to the dock: see WM_REQ_DRAG)
                      // WM_SCROLL: the wheel turned over the window: a = notches (positive up), b, c = position in the window
                      // WM_RESIZE: wm wants the window to be a x b pixels (the user dragged an edge, or maximized
-                     //   it): redraw at that size and present it (a program that ignores this keeps its size)
+                     //   it): redraw at that size and present it (a program that ignores this keeps its size). To the panel c is
+                     //   the screen's height
                      // WM_WINDOW (to the panel): window a opened or changed (b = 1; 2 if it is minimized) or is gone (b = 0);
                      //   c = 1 if it has the keys; text is its title
                      // WM_MENU (M37b): to a window (c = 1): item a of its menus was picked. To the panel (c = 0): item a of window b's

@@ -378,6 +378,9 @@ void vui_window_panel(vui_window *win);
 void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM_REQ_DOCK); again to change auto-hide
 // this window is the desktop (wm.h WM_REQ_DESKTOP): call it before the first vui_update. It is as big as the screen, and its
 // root draws the wallpaper of the settings (what is in it must not paint its own background: no boxes)
+// the panel's or (bottom) the dock's background is the wallpaper behind it, blurred, in a tint of CHROME that keeps text
+// readable; in high contrast all CHROME. The boxes in it paint nothing
+void vui_window_glass(vui_window *win, bool bottom);
 void vui_window_banner(vui_window *win); // before its first update: the panel's notifications (wm.h WM_REQ_POPUP)
 void vui_window_desktop(vui_window *win);
 void vui_window_minimize(vui_window *win); // hides it; its tile in the dock shows it again

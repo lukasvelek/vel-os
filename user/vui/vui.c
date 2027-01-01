@@ -219,6 +219,9 @@ struct vui_window {
     int w, h, req_w, req_h;
     int screen_w;               // vui_window_screen_width, or 0
     int desk_h;                 // the desktop's (vui_window_desktop) height on the screen, or 0
+    enum { NO_GLASS, GLASS_TOP, GLASS_BOTTOM } glass; // vui_window_glass
+    uint32_t *glass_px;         // its background, glass_w x glass_h physical pixels
+    int glass_w, glass_h;       // 0: it is to be made
     char title[32];
     char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
@@ -1119,8 +1122,51 @@ static void wall_draw(vui_window *win)
         memcpy(&win->px[y * w + x0], &wall[y * w + x0], (size_t)(x1 - x0) * 4);
 }
 
+// ---- glass: what the panel and the dock have behind them ----
+#define GLASS_TINT 192 // of 255: on any wallpaper TEXT keeps a contrast of 4.5 to 1
+static int screen_size[2]; // in physical pixels
+
+static void glass_make(vui_window *win, int w, int h)
+{
+    static char path[sizeof(wall_path)]; // what small was read from
+    static uint32_t *small; // the wallpaper in a few pixels: scaled up it is a blur for next to nothing
+    static int small_w, small_h;
+    if (strcmp(path, wall_path) != 0)
+    {
+        free(small);
+        small = picture_read(wall_path, 48, &small_w, &small_h);
+        strcpy(path, wall_path);
+    }
+    int y = win->glass == GLASS_TOP ? 0 : screen_size[1] - h - P(win, 11); // as wm's place_dock has it
+    free(win->glass_px);
+    win->glass_px = small && path[0] ? picture_part(small, small_w, small_h, screen_size[0], screen_size[1], (screen_size[0] - w) / 2, y, w, h) : NULL;
+    for (size_t i = 0; win->glass_px && i < (size_t)w * h; i++)
+        win->glass_px[i] = mix(win->glass_px[i], palette->chrome, GLASS_TINT);
+    win->glass_w = w, win->glass_h = h;
+}
+
+static void glass_draw(vui_window *win)
+{
+    int w = PW(win), h = P(win, win->h);
+    if (palette == &vel_theme_contrast)
+        return vui_fill(win, 0, 0, win->w, win->h, palette->chrome);
+    if (w != win->glass_w || h != win->glass_h)
+        glass_make(win, w, h);
+    if (win->glass_px == NULL)
+        vui_fill(win, 0, 0, win->w, win->h, mix(wall_colour >= 0 ? (uint32_t)wall_colour : palette->desktop, palette->chrome, GLASS_TINT));
+    int x0 = P(win, win->cx0), x1 = P(win, imin(win->cx1, win->w));
+    for (int y = P(win, win->cy0); win->glass_px && x0 < x1 && y < P(win, imin(win->cy1, win->h)); y++)
+        memcpy(&win->px[y * w + x0], &win->glass_px[y * w + x0], (size_t)(x1 - x0) * 4);
+}
+
 static void box_draw(vui_widget *w)
 {
+    if (w->win->glass)
+    {
+        if (w == w->win->root)
+            glass_draw(w->win);
+        return;
+    }
     if (w->win->desk_h && w == w->win->root)
         return wall_draw(w->win);
     int c = ((struct box *)w)->colour;
@@ -3277,6 +3323,23 @@ void vui_window_dock(vui_window *win, bool autohide)
     wm_window_send(&win->wm, WM_REQ_DOCK, autohide, NULL);
 }
 
+static void glass_again(void) // the wallpaper, the theme or the screen's size is another
+{
+    for (int i = 0; i < nwindows; i++)
+        if (windows[i]->glass)
+            windows[i]->glass_w = 0, vui_invalidate(windows[i]->root);
+}
+
+void vui_window_glass(vui_window *win, bool bottom)
+{
+    const char *size = getenv("WM_SCREEN");
+    screen_size[0] = 1024, screen_size[1] = 768;
+    if (size)
+        sscanf(size, "%dx%d", &screen_size[0], &screen_size[1]);
+    wall_settings();
+    win->glass = bottom ? GLASS_BOTTOM : GLASS_TOP;
+}
+
 void vui_window_banner(vui_window *win)
 {
     wm_window_send(&win->wm, WM_REQ_POPUP, 3, NULL);
@@ -3897,6 +3960,8 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->cy1 = win->h;
             win->need_layout = true;
         }
+        if (win->glass && wm_e->c > 0) // wm says the screen's size with the panel's: the dock's place follows too
+            screen_size[0] = wm_e->a, screen_size[1] = wm_e->c, glass_again();
         break;
     case WM_PREEDIT: // M39b: drawn by the focused textbox; a program with its own text widget gets it too
         // shortcut: Edit's text area does not draw it (only the commit shows there); draw it when someone misses it
@@ -3929,8 +3994,9 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         break;
     case WM_RELOAD:
         theme_tick(NULL, NULL);
-        if (win->desk_h)
+        if (win->desk_h || win->glass)
             wall_settings(), vui_invalidate(win->root); // the wallpaper may be another
+        glass_again();
         if (win->on_event) // the panel reads its own settings too
             win->on_event(win, e, win->event_ctx);
         break;
@@ -4037,6 +4103,7 @@ void vui_window_close(vui_window *win)
     if (win->px != win->shm)
         free(win->px);
     free(win->glide.old);
+    free(win->glass_px);
     munmap(win->shm, win->size);
     wm_close_window(&win->wm);
     struct vui_widget *root = win->root;
@@ -5583,12 +5650,13 @@ static void menu_button_draw(vui_widget *w)
 {
     struct menu_button *b = (struct menu_button *)w;
     int h = VUI_FONT_H + 4, y = w->y + (w->h - h) / 2;
-    uint32_t colour = b->style == VUI_STRONG ? palette->text_strong : palette->text_secondary;
+    uint32_t secondary = w->win->glass ? palette->text : palette->text_secondary; // glass is not as dark (or light) as a window
+    uint32_t colour = b->style == VUI_STRONG ? palette->text_strong : secondary;
     if (b->menu)
         fill_round(w->win, w->x, y, w->w, h, THEME_RADIUS_ITEM, palette->hover);
     int x = w->x + 8 + (vui_rtl() ? 0 : lead_width(b));
     if (b->lead)
-        vui_text(w->win, vui_rtl() ? w->x + w->w - 8 - vui_text_width(b->lead) : w->x + 8, y + 2, b->lead, palette->text_secondary);
+        vui_text(w->win, vui_rtl() ? w->x + w->w - 8 - vui_text_width(b->lead) : w->x + 8, y + 2, b->lead, secondary);
     if (b->icon)
         vui_icon(w->win, b->icon, x, w->y + (w->h - 15) / 2, 15, colour);
     else

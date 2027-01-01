@@ -1441,12 +1441,12 @@ int main(int argc, char **argv)
         return 1;
     }
     vui_window_panel(win);
+    vui_window_glass(win, false);
     vui_window_screen_width(win, screen_w > 0 ? screen_w : 1024);
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *bar = vui_hbox(vui_root(win)); // 12 px at each end, 16 between items: a menu button has 8 on each side
     vui_line(vui_root(win), VUI_COLOUR(outline));
     vui_expand(bar);
-    vui_box_colour(bar, VUI_COLOUR(chrome));
     vui_box_set(bar, 0, 0);
     vui_gap(bar, 4);
     vel_button = vui_menu_button(bar, VUI_STRONG, "vel", NULL, open_vel, NULL);
@@ -1455,7 +1455,6 @@ int main(int argc, char **argv)
     vui_label_look(app_label, VUI_STRONG, VUI_COLOUR(text_strong));
     vui_gap(bar, 8);
     menus_box = vui_hbox(activity_area(bar));
-    vui_box_colour(menus_box, VUI_COLOUR(chrome));
     vui_box_set(menus_box, 0, 0);
     activity_chip();
     ime_button = vui_menu_button(bar, VUI_NORMAL, "EN", NULL, open_ime, NULL); // M39b: the input method (Ctrl+Space too)
@@ -1473,19 +1472,17 @@ int main(int argc, char **argv)
     if (dock)
     {
         vui_window_dock(dock, autohide);
+        vui_window_glass(dock, true);
         vui_on_drop(dock, on_dock_drop, NULL);
         vui_on_event(dock, on_dock_event, NULL);
         vui_widget *root = vui_root(dock), *middle;
         vui_box_set(root, 0, 0);
-        vui_box_colour(root, VUI_COLOUR(chrome));
         vui_gap(root, 6); // UI.md's padding, 7 and 9, less the outline wm draws
         middle = vui_hbox(root);
         vui_box_set(middle, 0, 0);
-        vui_box_colour(middle, VUI_COLOUR(chrome));
         vui_gap(middle, 8);
         dock_row = vui_hbox(middle);
         vui_box_set(dock_row, 0, 9);
-        vui_box_colour(dock_row, VUI_COLOUR(chrome));
         vui_gap(middle, 8);
     }
     tick(win, NULL);

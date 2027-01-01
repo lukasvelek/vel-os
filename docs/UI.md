@@ -7,8 +7,8 @@ Dec 13, 2026 · @Lukas Velek
 The vel-os desktop puts things where macOS does, with a look of its own: slate grays, round corners, one accent color, and color only where it helps you find something.
 
 - **Layout like macOS.** A panel across the top has the vel menu, the focused app's menus and a clock. A floating dock sits at the bottom. Window controls are on the left of the title bar.
-- **Look of its own.** Cool slate grays instead of light vibrancy. Soft, desaturated control colors that show only on the focused window. Opaque surfaces with no blur.
-- **Easy on a software compositor.** `user/wm.c` draws every pixel on the CPU and copies only changed rows to `/dev/fb0`. Everything here is solid fills, 1px lines, rounded corners and one optional cheap shadow. There is no blur, no gradient and no translucency except the shadow.
+- **Look of its own.** Cool slate grays. Soft, desaturated control colors that show only on the focused window. Windows and menus are opaque; the wallpaper shows, blurred, only through the panel and the dock.
+- **Easy on a software compositor.** `user/wm.c` draws every pixel on the CPU and copies only changed rows to `/dev/fb0`. Everything here is solid fills, 1px lines, rounded corners and one optional shadow. The blur is not computed: it is the wallpaper in 48 pixels, scaled up once for the panel and the dock.
 - **Dark and light.** The Dark mode toggle in Settings switches to the light palette. Dark is the default.
 
 All sizes are in pixels at 1× scale. The Interface size setting multiplies them (see Settings).
@@ -38,7 +38,7 @@ The whole palette has 30 colors: mostly slate grays, three soft control colors a
 | Token | Hex | Used for |
 | --- | --- | --- |
 | `DESKTOP` | `#2B3038` | Desktop background when there's no wallpaper |
-| `CHROME` | `#1F2329` | Panel, dock background, search fields |
+| `CHROME` | `#1F2329` | The tint of the panel and the dock, search fields |
 | `OUTLINE` | `#15181C` | 1px outline of windows, dock and menus, panel bottom line, tab dividers |
 | `WINDOW` | `#2F343C` | Window content background (default) |
 | `TITLE_FOCUSED` | `#363B44` | Title bar of the focused window |
@@ -100,7 +100,11 @@ The user chooses the accent in Settings → Appearance (`accent` in the settings
 
 ### Shadow
 
-`SHADOW` = black at 35% alpha. It's the only blended color (see Shapes and depth).
+`SHADOW` = black at 35% alpha (see Shapes and depth).
+
+### Glass
+
+The panel's and the dock's background is the wallpaper behind them, blurred, under `CHROME` at 75%. On any wallpaper `TEXT` has a contrast of 4.5 to 1 or more there; `TEXT_SECONDARY` does not, so it is not used on them. In high contrast they are solid `CHROME` (`vui_window_glass`).
 
 ### Light palette
 
@@ -206,7 +210,7 @@ The base unit is 4px. Common gaps are 4, 8, 12 and 16. Padding inside windows is
 ### Depth
 
 - Every floating surface (window, dock, menu) has a 1px `OUTLINE` border. That border alone already separates it from what's behind.
-- **Shadow** (optional, behind a setting or a compile flag): a 35% black shadow offset 6px down, spread about 18px. A cheap version: three stacked rounded rectangles at growing size and falling alpha (20%, 10%, 5%), offset 4px down. Menus use a slightly stronger one.
+- **Shadow** (the setting `shadow`, on by default): black at 35%, offset 4px down, which fades out over 14px around the window in one pass over its pixels. Menus use a slightly stronger one.
 - Mark the shadow area as dirty when a window moves, or trails stay on screen.
 - Stacking is shown by the title bar's color and the controls: the focused window has a lighter bar and colored controls. There is no glow. The widget with the keys has a 1px `ACCENT` ring.
 
@@ -268,13 +272,13 @@ The panel is a solid 26px strip across the top. The left side holds the vel menu
 
 | Part | Detail |
 | --- | --- |
-| Background | `CHROME`, 1px `OUTLINE` line at the bottom |
+| Background | Glass, 1px `OUTLINE` line at the bottom |
 | Padding | 12px left and right. 16px between items |
 | vel menu | The word "vel", UI strong, `TEXT_STRONG` |
 | App name | Name of the focused window's app, UI strong, `TEXT_STRONG`. "Desktop" when the desktop or nothing has focus |
-| App menus | File, Edit, View, Window and the app's own menus, UI 13px, `TEXT_SECONDARY` |
-| Status icons | Sound and network, 15px icons, `TEXT_SECONDARY`, 16px apart. More later (battery in M29) |
-| Date | "Sat 5 Dec", `TEXT_SECONDARY`. Hidden when "Show date in panel" is off |
+| App menus | File, Edit, View, Window and the app's own menus, UI 13px, `TEXT` |
+| Status icons | Sound and network, 15px icons, `TEXT`, 16px apart. More later (battery in M29) |
+| Date | "Sat 5 Dec", `TEXT`. Hidden when "Show date in panel" is off |
 | Clock | "21:08", 24-hour, `TEXT_STRONG`. Updates once a minute, on the minute. The date and the clock are one item: a click on either opens the calendar |
 
 - **Hover and press:** a pressed or open item gets a `HOVER` rounded rectangle (radius 5) behind it, 8px wider than the text on each side and 2px taller. There's no hover color without a press.
@@ -314,7 +318,7 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 
 | Part | Detail |
 | --- | --- |
-| Bar | `CHROME`, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
+| Bar | Glass, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
 | Tile | 38 × 38, `TILE`, radius 10, 9px apart |
 | Icon | 20px, centred on the tile. `ICON` by default, or the app's own muted tint (folders `SAND`, editor `ACCENT`) |
 | Running dot | 4px circle, `DOT`, centred 6px below the tile; two or three are 3px apart |
@@ -488,7 +492,7 @@ The design is scheduled as M37a to M37f in `docs/DESIGN.md` §5. Those rows are 
 3. Move the close box from the right end of the bar to the left. Draw three 12px circles at x = 18, 37, 56. Change the click test (now `px >= c->x + c->w - CLOSE - 3`) to a 20 × 20 box around the first circle. Minimize and maximize are drawn but do nothing yet.
 4. Add rounded corners with a coverage mask, and the hover glyphs.
 5. Set the background to `DESKTOP` (now `0x204060`).
-6. Optional: the stacked-rectangle shadow. Measure dragging speed in QEMU without KVM before keeping it.
+6. Optional: the shadow. Measure dragging speed in QEMU without KVM before keeping it.
 
 ### Step 2: panel and dock (M27)
 
