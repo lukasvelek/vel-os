@@ -5,10 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <velos/vui.h>
 #include <velos/theme.h>
 #include "events.h"
+#include "calendar_links.h"
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 #define CELL_W 56
@@ -18,6 +22,8 @@ static int year, month, day;       // the day selected (month 0 to 11)
 static int today_y, today_m, today_d;
 static vui_widget *grid, *title, *day_title, *day_list;
 static vui_window *win;
+static pid_t refreshing;      // calendar --refresh, while it runs
+static bool refresh_again;    // something changed meanwhile
 static int dots[32];          // how many events each day of the month has
 
 static void day_show(void);
@@ -265,7 +271,7 @@ static struct event *own_event(const char *uid)
 
 static void save(void)
 {
-    if (!events_save())
+    if (!events_save(EVENTS_OWN))
         vui_message_box(_("Calendar"), _("The events can't be saved."));
     events_changed(); // it is ours
     refresh();
@@ -492,6 +498,66 @@ static vui_widget *ed_text(const char *name, const char *text)
     return box;
 }
 
+static void wrap(char *out, size_t size, const char *s, int width) // new lines between its words, so none is wider
+{
+    size_t n = 0, line = 0, space = 0; // where the line begins, and its last space
+    for (; *s && n + 1 < size; s++)
+    {
+        out[n++] = *s;
+        if (*s == '\n')
+            line = n, space = 0;
+        else if (*s == ' ')
+            space = n;
+        else if (vui_text_width_as(VUI_NORMAL, out + line, (int)(n - line)) > width && ((unsigned char)s[1] & 0xC0) != 0x80)
+        {
+            if (space)
+                out[space - 1] = '\n', line = space, space = 0;
+            else if (n + 1 < size)
+                out[n++] = '\n', line = n; // one long word: an address
+        }
+    }
+    out[n] = '\0';
+}
+
+static void on_close_event(vui_widget *w, void *ctx) { (void)w, (void)ctx; close_event(); }
+
+static void event_shown(const struct occurrence *o) // one from elsewhere can only be read
+{
+    static char text[6000];
+    if (ed.win)
+        vui_window_close(ed.win);
+    memset(&ed, 0, sizeof(ed));
+    if ((ed.win = vui_window_new(_("Event"), 0, 0)) == NULL)
+        return;
+    vui_on_close(ed.win, ed_closed, NULL);
+    vui_widget *root = vui_root(ed.win), *l;
+    vui_box_set(root, 12, 8);
+    wrap(text, 300, event_title(o->event), 340);
+    vui_label_look(vui_label(root, text), VUI_STRONG, VUI_COLOUR(text_strong));
+    char day[32], when[96];
+    short_date(day, sizeof(day), floor_div(o->start, DAY_MIN));
+    when_text(when, sizeof(when), o);
+    if (strncmp(when, day, strlen(day)) != 0)
+        snprintf(text, sizeof(text), "%s, %s", day, when);
+    else
+        snprintf(text, sizeof(text), "%s", when);
+    vui_label(root, text);
+    if (o->event->place && o->event->place[0])
+        wrap(text, 600, o->event->place, 340), vui_label_look(vui_label(root, text), VUI_NORMAL, VUI_COLOUR(text_secondary));
+    if (o->event->note && o->event->note[0])
+    {
+        wrap(text, sizeof(text), o->event->note, 340);
+        int lines = 1;
+        for (const char *s = text; (s = strchr(s, '\n')); s++)
+            lines++;
+        l = lines > 12 ? vui_scroll(root, 12 * (VUI_FONT_H + 2)) : root;
+        if (l != root)
+            vui_box_set(l, 0, 0);
+        vui_label(l, text);
+    }
+    vui_button_set_default(vui_button(root, _("Close"), on_close_event, NULL));
+}
+
 // e: NULL makes a new one that starts at `at`
 static void event_window(const struct event *e, long at)
 {
@@ -588,8 +654,9 @@ static void row_draw(vui_widget *w)
     char text[160];
     if (r->hover || vui_has_focus(w))
         vui_fill_round(w->win, w->x, w->y + 1, w->w, w->h - 2, THEME_RADIUS_ITEM, p->hover);
-    vui_fill_round(w->win, w->x + 5, w->y + 7, 3, w->h - 14, 1, p->accent);
-    vui_text_fit(w->win, VUI_STRONG, w->x + 15, w->y + 5, o->event->title, w->w - 20, p->text_strong);
+    const char *source = o->event->source;
+    vui_fill_round(w->win, w->x + 5, w->y + 7, 3, w->h - 14, 1, strcmp(source, EVENTS_OWN) == 0 ? p->accent : holiday_source(source) ? p->sage : p->sand);
+    vui_text_fit(w->win, VUI_STRONG, w->x + 15, w->y + 5, event_title(o->event), w->w - 20, p->text_strong);
     when_text(text, sizeof(text), o);
     if (o->event->place && o->event->place[0])
         snprintf(text + strlen(text), sizeof(text) - strlen(text), ", %s", o->event->place);
@@ -607,7 +674,10 @@ static int row_event(vui_widget *w, const struct vui_event *e)
     }
     if ((e->type == VUI_POINTER_DOWN && e->button == 0) || (e->type == VUI_KEY && (e->key == VUI_KEY_ENTER || e->key == VUI_KEY_SPACE)))
     {
-        event_window(of_day[r->i].event, of_day[r->i].start);
+        if (strcmp(of_day[r->i].event->source, EVENTS_OWN) == 0)
+            event_window(of_day[r->i].event, of_day[r->i].start);
+        else
+            event_shown(&of_day[r->i]);
         return 1;
     }
     return 0;
@@ -647,11 +717,191 @@ static void day_show(void)
         vui_widget_init(&r->w, day_list, &day_row_ops);
         r->w.flags |= VUI_FOCUSABLE;
         when_text(date, sizeof(date), &of_day[i]);
-        snprintf(text, sizeof(text), "%.50s, %s", of_day[i].event->title, date);
+        snprintf(text, sizeof(text), "%.50s, %s", event_title(of_day[i].event), date);
         vui_name(&r->w, text);
     }
     if (nof_day == 0)
         vui_label_look(vui_label(day_list, _("No events")), VUI_NORMAL, VUI_COLOUR(text_muted));
+}
+
+// ---- the other calendars' window ----
+
+static struct { vui_window *win; vui_widget *rows, *url, *name, *countries, *status; } cals;
+static int country_order[COUNT(countries)]; // by their names here
+
+static void cals_closed(vui_window *w, void *ctx) { (void)ctx; cals.win = NULL; vui_window_close(w); }
+
+static void refresh_start(void)
+{
+    if (refreshing > 0)
+    {
+        refresh_again = true;
+        return;
+    }
+    refreshing = fork();
+    if (refreshing == 0)
+    {
+        execl("/bin/calendar", "calendar", "--refresh", (char *)NULL);
+        _exit(127);
+    }
+    if (cals.win)
+        vui_label_set_text(cals.status, _("Loading…"));
+}
+
+static void refresh_done(void)
+{
+    int status;
+    if (refreshing <= 0 || waitpid(refreshing, &status, WNOHANG) != refreshing)
+        return;
+    refreshing = 0;
+    if (refresh_again)
+    {
+        refresh_again = false;
+        refresh_start();
+    }
+    else if (cals.win)
+        vui_label_set_text(cals.status, status ? _("Some calendars can't be read now.") : "");
+}
+
+static void cals_show(vui_window *w, void *ctx);
+
+static void on_link_remove(vui_widget *w, void *ctx)
+{
+    (void)w;
+    char path[512];
+    struct link gone = links[(long)ctx];
+    memmove(&links[(long)ctx], &links[(long)ctx + 1], (size_t)(--nlinks - (long)ctx) * sizeof(links[0]));
+    if (links_save() && link_file(&gone, path, sizeof(path)))
+        unlink(path);
+    vui_timer(cals.win, 1, false, cals_show, NULL); // not from here: it destroys this button
+}
+
+static void cals_show(vui_window *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    while (cals.rows->first)
+        vui_destroy(cals.rows->first);
+    for (int i = 0; i < nlinks; i++)
+    {
+        vui_widget *row = vui_hbox(cals.rows), *name = vui_label(row, links[i].name);
+        vui_box_set(row, 0, 8);
+        vui_expand(name);
+        vui_button(row, _("Remove"), on_link_remove, (void *)(long)i);
+    }
+    vui_window_fit(cals.win);
+}
+
+static const char *link_add(const char *typed, const char *name) // what is wrong, or NULL
+{
+    struct link l = { 0 };
+    if (!link_url(typed, l.url, sizeof(l.url)))
+        return _("That isn't a link.");
+    if (nlinks == LINKS)
+        return _("There are too many links.");
+    const char *host = strstr(l.url, "://") + 3;
+    snprintf(l.name, sizeof(l.name), "%.*s", name[0] ? 63 : (int)strcspn(host, ":/"), name[0] ? name : host);
+    snprintf(l.id, sizeof(l.id), "%llx", (unsigned long long)time(NULL) * 32 + (unsigned)nlinks);
+    links[nlinks++] = l;
+    return links_save() ? NULL : _("The link can't be saved.");
+}
+
+static void on_link_add(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    const char *wrong = link_add(vui_textbox_text(cals.url), vui_textbox_text(cals.name));
+    if (wrong)
+    {
+        vui_label_set_text(cals.status, wrong);
+        return;
+    }
+    vui_textbox_set_text(cals.url, "");
+    vui_textbox_set_text(cals.name, "");
+    cals_show(NULL, NULL);
+    refresh_start();
+}
+
+static void on_country(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    int i = vui_list_selected(w);
+    if (i < 0)
+        return;
+    vel_setting_set("holidays", i ? countries[country_order[i - 1]].code : "");
+    refresh_start();
+}
+
+static void sort_key(char *out, size_t size, const char *s) // letters with an accent at their place in the Czech alphabet, near enough
+{
+    static const struct { const char *from, *to; } same[] = { { "Č", "C~" }, { "Š", "S~" }, { "Ř", "R~" }, { "Ž", "Z~" }, { "č", "c~" }, { "š", "s~" }, { "ř", "r~" }, { "ž", "z~" },
+        { "á", "a" }, { "é", "e" }, { "ě", "e" }, { "í", "i" }, { "ó", "o" }, { "ú", "u" }, { "ů", "u" }, { "ý", "y" }, { "ü", "u" } };
+    size_t n = 0;
+    while (*s && n + 2 < size)
+    {
+        size_t i = 0;
+        while (i < sizeof(same) / sizeof(same[0]) && strncmp(s, same[i].from, 2) != 0)
+            i++;
+        if (i < sizeof(same) / sizeof(same[0]))
+            n += (size_t)snprintf(out + n, size - n, "%s", same[i].to), s += 2;
+        else
+            out[n++] = *s++;
+    }
+    out[n] = '\0';
+}
+
+static int by_name(const void *a, const void *b)
+{
+    char x[64], y[64];
+    sort_key(x, sizeof(x), _(countries[*(const int *)a].name));
+    sort_key(y, sizeof(y), _(countries[*(const int *)b].name));
+    return strcmp(x, y);
+}
+
+static void on_calendars(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    if (cals.win || (cals.win = vui_window_new(_("Calendars"), 0, 0)) == NULL)
+        return;
+    vui_on_close(cals.win, cals_closed, NULL);
+    links_load();
+    vui_widget *root = vui_root(cals.win), *row;
+    vui_box_set(root, 12, 8);
+    vui_label_look(vui_label(root, _("Calendars from the internet")), VUI_STRONG, VUI_COLOUR(text_strong));
+    cals.rows = vui_vbox(root);
+    vui_box_set(cals.rows, 0, 4);
+    cals.url = vui_textbox(root, 46);
+    vui_textbox_placeholder(cals.url, "https://… .ics", false);
+    vui_name(cals.url, _("Link"));
+    row = vui_hbox(root);
+    vui_box_set(row, 0, 8);
+    cals.name = vui_textbox(row, 20);
+    vui_textbox_placeholder(cals.name, _("Name"), false);
+    vui_name(cals.name, _("Name"));
+    vui_expand(cals.name);
+    vui_button(row, _("Add"), on_link_add, NULL);
+    vui_textbox_on_enter(cals.url, on_link_add, NULL);
+    vui_textbox_on_enter(cals.name, on_link_add, NULL);
+    vui_line(root, VUI_COLOUR(separator));
+    vui_label_look(vui_label(root, _("Public holidays")), VUI_STRONG, VUI_COLOUR(text_strong));
+    char now_code[8];
+    vel_setting("holidays", now_code, sizeof(now_code), "");
+    cals.countries = vui_list(root, 7, on_country, NULL);
+    vui_name(cals.countries, _("Public holidays"));
+    vui_list_add(cals.countries, _("None"));
+    for (int i = 0; i < COUNT(countries); i++)
+        country_order[i] = i;
+    qsort(country_order, COUNT(countries), sizeof(country_order[0]), by_name);
+    int selected_row = 0;
+    for (int i = 0; i < COUNT(countries); i++)
+    {
+        vui_list_add(cals.countries, _(countries[country_order[i]].name));
+        if (strcmp(countries[country_order[i]].code, now_code) == 0)
+            selected_row = i + 1;
+    }
+    vui_list_select(cals.countries, selected_row);
+    vui_label_look(vui_label(root, _("Their dates come from nagerholidays.com.")), VUI_NORMAL, VUI_COLOUR(text_secondary));
+    cals.status = vui_label(root, refreshing > 0 ? _("Loading…") : "");
+    cals_show(NULL, NULL);
+    vui_focus(cals.url);
 }
 
 static void now(void) // what day it is
@@ -664,6 +914,7 @@ static void now(void) // what day it is
 static void tick(vui_window *w, void *ctx) // midnight, and changes from elsewhere
 {
     (void)w, (void)ctx;
+    refresh_done();
     int was = today_d;
     bool was_selected = year == today_y && month == today_m && day == today_d;
     now();
@@ -743,11 +994,12 @@ static int files_work(void) // folded lines, escapes, UTC, one of a series that 
     events[0].rule = (struct rule){ .freq = 'W', .every = 2, .until = at(2026, 9, 1, DAY_MIN - 1) };
     event_skip(&events[0], events[0].start + 14 * DAY_MIN);
     long start = events[0].start;
-    FCHECK(events_save());
+    FCHECK(events_save(EVENTS_OWN));
     events_load();
     FCHECK(nevents == 1 && strcmp(events[0].title, "One, two\nthree") == 0 && events[0].start == start && events[0].length == 90 && events[0].rule.freq == 'W'
            && events[0].rule.every == 2 && events[0].rule.until == at(2026, 9, 1, DAY_MIN - 1) && events[0].nskip == 1);
     events_clear();
+    events_save(EVENTS_OWN); // none for what comes next
     long d, t;
     FCHECK(date_parse("31. 12. 2026", &d) && d == day_number(2026, 12, 31) && date_parse("2026-12-31", &t) && t == d);
     FCHECK(!date_parse("31.2.2026", &d) && !date_parse("2026-12", &d) && !date_parse("", &d) && !date_parse("1.1.2026x", &d));
@@ -766,8 +1018,76 @@ static int files_work(void) // folded lines, escapes, UTC, one of a series that 
     return failed;
 }
 
+static int links_work(void) // zones, holidays, addresses, and a download from a server of its own
+{
+    int failed = 0;
+    char zone[] = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART;TZID=\"New York\":20260701T080000\nDTEND;TZID=\"New York\":20260701T090000\nEND:VEVENT\n"
+                  "BEGIN:VEVENT\nUID:b\nDTSTART;TZID=New York:20260301T080000\nRRULE:FREQ=MONTHLY;COUNT=12\nEXDATE;TZID=New York:20260401T080000\nEND:VEVENT\n"
+                  "BEGIN:VTIMEZONE\nTZID:New York\nBEGIN:DAYLIGHT\nDTSTART:20070311T020000\nTZOFFSETFROM:-0500\nTZOFFSETTO:-0400\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\nEND:DAYLIGHT\n"
+                  "BEGIN:STANDARD\nDTSTART:20071104T020000\nTZOFFSETFROM:-0400\nTZOFFSETTO:-0500\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\nEND:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR\n";
+    char again[sizeof(zone)];
+    strcpy(again, zone);
+    events_clear();
+    ics_parse(zone, "x.ics");
+    FCHECK(nevents == 2 && events[0].start == wall_time(1782907200) && events[0].length == 60); // 12:00 UTC
+    found = 0;
+    event_between(&events[1], at(2026, 1, 1, 0), at(2028, 1, 1, 0), find, NULL);
+    FCHECK(found == 11 && found_first == wall_time(1772370000) && found_last == wall_time(1801486800)); // 13:00 UTC: winter in both
+    events_clear();
+    FCHECK(holidays_take("[{\"date\":\"2027-01-01\",\"name\":\"New Year's Day\",\"nationalHoliday\":true,\"subdivisionCodes\":null,\"holidayTypes\":[\"Public\"]},"
+                         "{\"date\":\"2027-01-02\",\"name\":\"2 January\",\"subdivisionCodes\":[\"GB-SCT\",\"GB-WLS\"],\"holidayTypes\":[\"Bank\",\"Public\"]},"
+                         "{\"date\":\"2027-02-30\",\"name\":\"No day\",\"holidayTypes\":[\"Public\"]},{\"date\":\"2027-02-03\",\"name\":\"School\",\"holidayTypes\":[\"School\"]}]", "holidays-GB.ics") == 2);
+    FCHECK(nevents == 2 && events[1].all_day && strcmp(events[1].place, "SCT, WLS") == 0 && events[0].start == at(2027, 1, 1, 0));
+    FCHECK(holidays_take("{}", "holidays-GB.ics") == -1 && holidays_take("no", "holidays-GB.ics") == -1);
+    events_clear();
+    char url[64];
+    FCHECK(link_url(" webcal://a.b/c.ics ", url, sizeof(url)) && strcmp(url, "https://a.b/c.ics") == 0);
+    FCHECK(!link_url("file:///etc/passwd", url, sizeof(url)) && !link_url("https://", url, sizeof(url)) && !link_url("https://a b", url, sizeof(url)) && !link_url("", url, sizeof(url)));
+
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t len = sizeof(a);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    FCHECK(bind(s, (struct sockaddr *)&a, len) == 0 && listen(s, 2) == 0 && getsockname(s, (struct sockaddr *)&a, &len) == 0);
+    pid_t server = fork();
+    if (server == 0)
+    {
+        alarm(20);
+        for (int i = 0; i < 2; i++) // the second time it is no calendar
+        {
+            char request[1024];
+            int c = accept(s, NULL, NULL);
+            read(c, request, sizeof(request));
+            dprintf(c, "HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n%s", i ? 5 : (int)strlen(again), i ? "hello" : again);
+            shutdown(c, SHUT_WR);
+            while (read(c, request, sizeof(request)) > 0)
+                ;
+            close(c);
+        }
+        _exit(0);
+    }
+    close(s);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/a.ics", ntohs(a.sin_port));
+    links_load();
+    FCHECK(link_add(url, "") == NULL && link_add("nothing", "") != NULL);
+    links_load();
+    FCHECK(nlinks == 1 && strcmp(links[0].name, "127.0.0.1") == 0 && strcmp(links[0].url, url) == 0);
+    FCHECK(refresh_all() == 0);
+    events_load();
+    FCHECK(nevents == 2);
+    FCHECK(refresh_all() == 1); // what was read before stays
+    events_load();
+    FCHECK(nevents == 2);
+    waitpid(server, NULL, 0);
+    nlinks = 0, links_save();
+    FCHECK(refresh_all() == 0);
+    events_load();
+    FCHECK(nevents == 0);
+    return failed;
+}
+
 static int window_works(void)
 {
+
     int failed = 0;
     year = 2026, month = 11, day = 30;
     refresh();
@@ -804,6 +1124,12 @@ static int window_works(void)
     FCHECK(nevents == 0 && nof_day == 0);
     vui_update(win);
     FCHECK(vui_cut_off(vui_root(win)) == 0);
+    on_calendars(NULL, NULL);
+    vui_update(cals.win);
+    FCHECK(vui_cut_off(vui_root(cals.win)) == 0);
+    char text[64];
+    wrap(text, sizeof(text), "some words and more", vui_text_width("some words") + 2);
+    FCHECK(strcmp(text, "some words\nand more") == 0);
     return failed;
 }
 
@@ -828,13 +1154,15 @@ static int selftest(void)
     CCHECK(month == 1 && day == 28);
     move_months(-2);
     CCHECK(year == 2025 && month == 11);
-    failed += rules_work() + files_work() + window_works();
+    failed += rules_work() + files_work() + links_work() + window_works();
     printf(failed ? "calendar-selftest: %d failed\n" : "calendar-selftest: ok\n", failed);
     return failed != 0;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--refresh") == 0)
+        return refresh_all();
     now();
     year = today_y, month = today_m, day = today_d;
     win = vui_window_new(_("Calendar"), 0, 0);
@@ -846,6 +1174,8 @@ int main(int argc, char **argv)
     vui_button(bar, _("Today"), on_today, NULL);
     vui_button(bar, "›", on_next, NULL);
     title = vui_label(bar, "");
+    vui_expand(title);
+    vui_button(bar, _("Calendars…"), on_calendars, NULL);
     vui_widget *both = vui_hbox(root), *side;
     vui_box_set(both, 0, 12);
     vui_expand(both);
@@ -866,6 +1196,7 @@ int main(int argc, char **argv)
     grid->flags |= VUI_FOCUSABLE | VUI_EXPAND;
     refresh();
     vui_focus(grid);
-    vui_timer(win, 2000, true, tick, NULL);
+    vui_timer(win, 1000, true, tick, NULL);
+    refresh_start();
     return vui_run(win);
 }

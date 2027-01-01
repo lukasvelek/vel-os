@@ -2067,3 +2067,267 @@ msgstr "Sobota"
 
 msgid "Sunday"
 msgstr "Neděle"
+
+msgid "Calendars"
+msgstr "Kalendáře"
+
+msgid "Calendars…"
+msgstr "Kalendáře…"
+
+msgid "Calendars from the internet"
+msgstr "Kalendáře z internetu"
+
+msgid "Link"
+msgstr "Odkaz"
+
+msgid "Loading…"
+msgstr "Načítá se…"
+
+msgid "Some calendars can't be read now."
+msgstr "Některé kalendáře se teď nedají načíst."
+
+msgid "That isn't a link."
+msgstr "To není odkaz."
+
+msgid "There are too many links."
+msgstr "Odkazů je příliš mnoho."
+
+msgid "The link can't be saved."
+msgstr "Odkaz se nedá uložit."
+
+msgid "Public holidays"
+msgstr "Státní svátky"
+
+msgid "Their dates come from nagerholidays.com."
+msgstr "Data svátků jsou z nagerholidays.com."
+
+msgid "Albania"
+msgstr "Albánie"
+
+msgid "Andorra"
+msgstr "Andorra"
+
+msgid "Austria"
+msgstr "Rakousko"
+
+msgid "Belarus"
+msgstr "Bělorusko"
+
+msgid "Belgium"
+msgstr "Belgie"
+
+msgid "Bosnia and Herzegovina"
+msgstr "Bosna a Hercegovina"
+
+msgid "Bulgaria"
+msgstr "Bulharsko"
+
+msgid "Croatia"
+msgstr "Chorvatsko"
+
+msgid "Cyprus"
+msgstr "Kypr"
+
+msgid "Czechia"
+msgstr "Česko"
+
+msgid "Denmark"
+msgstr "Dánsko"
+
+msgid "Estonia"
+msgstr "Estonsko"
+
+msgid "Faroe Islands"
+msgstr "Faerské ostrovy"
+
+msgid "Finland"
+msgstr "Finsko"
+
+msgid "France"
+msgstr "Francie"
+
+msgid "Germany"
+msgstr "Německo"
+
+msgid "Gibraltar"
+msgstr "Gibraltar"
+
+msgid "Greece"
+msgstr "Řecko"
+
+msgid "Guernsey"
+msgstr "Guernsey"
+
+msgid "Hungary"
+msgstr "Maďarsko"
+
+msgid "Iceland"
+msgstr "Island"
+
+msgid "Ireland"
+msgstr "Irsko"
+
+msgid "Isle of Man"
+msgstr "Ostrov Man"
+
+msgid "Italy"
+msgstr "Itálie"
+
+msgid "Jersey"
+msgstr "Jersey"
+
+msgid "Latvia"
+msgstr "Lotyšsko"
+
+msgid "Liechtenstein"
+msgstr "Lichtenštejnsko"
+
+msgid "Lithuania"
+msgstr "Litva"
+
+msgid "Luxembourg"
+msgstr "Lucembursko"
+
+msgid "Malta"
+msgstr "Malta"
+
+msgid "Moldova"
+msgstr "Moldavsko"
+
+msgid "Monaco"
+msgstr "Monako"
+
+msgid "Montenegro"
+msgstr "Černá Hora"
+
+msgid "Netherlands"
+msgstr "Nizozemsko"
+
+msgid "North Macedonia"
+msgstr "Severní Makedonie"
+
+msgid "Norway"
+msgstr "Norsko"
+
+msgid "Poland"
+msgstr "Polsko"
+
+msgid "Portugal"
+msgstr "Portugalsko"
+
+msgid "Romania"
+msgstr "Rumunsko"
+
+msgid "Russia"
+msgstr "Rusko"
+
+msgid "San Marino"
+msgstr "San Marino"
+
+msgid "Serbia"
+msgstr "Srbsko"
+
+msgid "Slovakia"
+msgstr "Slovensko"
+
+msgid "Slovenia"
+msgstr "Slovinsko"
+
+msgid "Spain"
+msgstr "Španělsko"
+
+msgid "Sweden"
+msgstr "Švédsko"
+
+msgid "Switzerland"
+msgstr "Švýcarsko"
+
+msgid "Türkiye"
+msgstr "Turecko"
+
+msgid "Ukraine"
+msgstr "Ukrajina"
+
+msgid "United Kingdom"
+msgstr "Spojené království"
+
+msgid "United States"
+msgstr "Spojené státy"
+
+msgid "Vatican City"
+msgstr "Vatikán"
+
+msgid "New Year's Day"
+msgstr "Nový rok"
+
+msgid "Epiphany"
+msgstr "Tři králové"
+
+msgid "Good Friday"
+msgstr "Velký pátek"
+
+msgid "Easter Sunday"
+msgstr "Velikonoční neděle"
+
+msgid "Easter Monday"
+msgstr "Velikonoční pondělí"
+
+msgid "Labour Day"
+msgstr "Svátek práce"
+
+msgid "Liberation Day"
+msgstr "Den vítězství"
+
+msgid "Saints Cyril and Methodius Day"
+msgstr "Den slovanských věrozvěstů Cyrila a Metoděje"
+
+msgid "St. Cyril and Methodius Day"
+msgstr "Den slovanských věrozvěstů Cyrila a Metoděje"
+
+msgid "Jan Hus Day"
+msgstr "Den upálení mistra Jana Husa"
+
+msgid "St. Wenceslas Day"
+msgstr "Den české státnosti"
+
+msgid "Independent Czechoslovak State Day"
+msgstr "Den vzniku samostatného československého státu"
+
+msgid "Struggle for Freedom and Democracy Day"
+msgstr "Den boje za svobodu a demokracii"
+
+msgid "Christmas Eve"
+msgstr "Štědrý den"
+
+msgid "Christmas Day"
+msgstr "1. svátek vánoční"
+
+msgid "St. Stephen's Day"
+msgstr "2. svátek vánoční"
+
+msgid "Ascension Day"
+msgstr "Nanebevstoupení Páně"
+
+msgid "Whit Monday"
+msgstr "Svatodušní pondělí"
+
+msgid "Pentecost"
+msgstr "Letnice"
+
+msgid "Corpus Christi"
+msgstr "Boží tělo"
+
+msgid "Assumption Day"
+msgstr "Nanebevzetí Panny Marie"
+
+msgid "All Saints' Day"
+msgstr "Svátek Všech svatých"
+
+msgid "Constitution Day"
+msgstr "Den ústavy"
+
+msgid "Independence Day"
+msgstr "Den nezávislosti"
+
+msgid "Reformation Day"
+msgstr "Den reformace"

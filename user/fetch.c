@@ -5,6 +5,7 @@
 //   fetch https://host[:port]/path   TLS (Mbed TLS, M31a): the certificate must chain to a root in
 //                                    /etc/ssl/certs/ca-certificates.crt (or the file $FETCH_CA names), be valid now and
 //                                    name the host (a DNS name or an IP address), or nothing is fetched
+//   fetch -                          the address in $FETCH_URL: other people see a program's arguments
 #include <errno.h>
 #include <netdb.h>
 #include <poll.h>
@@ -171,7 +172,9 @@ static int redirect(const char *to, const char *url, size_t origin)
     {
         close(sock);
         setenv("FETCH_REDIRECTS", fewer, 1);
-        execl("/bin/fetch", "fetch", next, (char *)NULL);
+        if (getenv("FETCH_URL"))
+            setenv("FETCH_URL", next, 1);
+        execl("/bin/fetch", "fetch", getenv("FETCH_URL") ? "-" : next, (char *)NULL);
         perror("fetch: /bin/fetch");
     }
     return 1;
@@ -180,6 +183,8 @@ static int redirect(const char *to, const char *url, size_t origin)
 int main(int argc, char **argv)
 {
     const char *url = argc == 2 ? argv[1] : "";
+    if (strcmp(url, "-") == 0)
+        url = getenv("FETCH_URL") ? strdup(getenv("FETCH_URL")) : "";
     char port[8] = "80";
     if (strncmp(url, "https://", 8) == 0)
         tls = 1, strcpy(port, "443");

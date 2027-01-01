@@ -14,6 +14,7 @@
 
 #define DAY_MIN 1440L
 #define EVENTS_OWN "local.ics"
+#define EVENTS_STAMP ".refreshed" // when the ones from elsewhere were asked for last (calendar_links.h)
 #define ICS_MOST (8 << 20) // a file's bytes
 
 struct rule { // how it repeats (RRULE)
@@ -25,7 +26,13 @@ struct rule { // how it repeats (RRULE)
     signed char day[31], month[12];
 };
 
-enum { ZONE_LOCAL, ZONE_UTC };
+enum { ZONE_LOCAL, ZONE_UTC, ZONE_OTHERS }; // then the index in zones[]
+
+struct zone { // a VTIMEZONE of a file
+    char *id;
+    int n;
+    struct { long start; int offset; struct rule rule; } *part; // from when on the clock is `offset` minutes ahead of UTC, and each year again
+};
 
 struct event {
     char *uid, *title, *place, *note, *source; // source: its file
@@ -42,6 +49,8 @@ struct occurrence { const struct event *event; long start, end; }; // end: the f
 
 static struct event *events;
 static int nevents;
+static struct zone *zones; // of the files that are loaded
+static int nzones;
 
 // ---- days ----
 
@@ -80,11 +89,6 @@ static inline time_t wall_epoch(long at)
     day_date(floor_div(at, DAY_MIN), &y, &m, &d);
     struct tm tm = { .tm_year = y - 1900, .tm_mon = m - 1, .tm_mday = d, .tm_min = (int)(at - floor_div(at, DAY_MIN) * DAY_MIN), .tm_isdst = -1 };
     return mktime(&tm);
-}
-
-static inline long zone_local(int zone, long at) // a time in that zone, here
-{
-    return zone == ZONE_UTC ? wall_time((time_t)at * 60) : at;
 }
 
 // ---- repeating ----
@@ -167,6 +171,42 @@ static inline int rule_days(const struct rule *r, long start, long k, long *firs
     if (r->pos)
         n = at >= 0 && at < n ? (out[0] = out[at], 1) : 0;
     return n;
+}
+
+static inline int zone_offset(const struct zone *z, long at) // the part that began last
+{
+    long last = -1, days[366], first;
+    int offset = z->part[0].offset;
+    for (int i = 0; i < z->n; i++)
+    {
+        long start = z->part[i].start, day = floor_div(start, DAY_MIN), from = start <= at ? start : -1;
+        const struct rule *r = &z->part[i].rule;
+        if (r->freq == 'Y' && start <= at)
+        {
+            int y, y0, m, d;
+            day_date(day, &y0, &m, &d);
+            day_date(floor_div(at, DAY_MIN), &y, &m, &d);
+            for (long k = y - y0; k >= 0 && k >= y - y0 - 1; k--)
+                for (int n = rule_days(r, day, k, &first, days), j = 0; j < n; j++)
+                {
+                    long on = days[j] * DAY_MIN + start - day * DAY_MIN;
+                    if (on <= at && on > from && (r->until == 0 || on <= r->until))
+                        from = on;
+                }
+        }
+        if (from > last)
+            last = from, offset = z->part[i].offset;
+    }
+    return offset;
+}
+
+static inline long zone_local(int zone, long at) // a time in that zone, here
+{
+    if (zone >= ZONE_OTHERS && zones[zone - ZONE_OTHERS].n)
+        at -= zone_offset(&zones[zone - ZONE_OTHERS], at);
+    else if (zone != ZONE_UTC)
+        return at; // shortcut: a zone the file doesn't describe is taken for the one here
+    return wall_time((time_t)at * 60);
 }
 
 typedef void (*occurrence_cb)(const struct occurrence *o, void *ctx);
@@ -297,6 +337,31 @@ static inline long ics_length(const char *s) // "P1DT2H30M", in minutes
     return all;
 }
 
+static inline int ics_offset(const char *s) // "+0530", in minutes
+{
+    int n = atoi(s + (*s == '+' || *s == '-'));
+    n = strlen(s) > 5 ? n / 100 : n; // with seconds
+    return (n / 100 * 60 + n % 100) * (*s == '-' ? -1 : 1);
+}
+
+static inline int zone_named(const char *id, size_t n)
+{
+    for (int i = 0; i < nzones; i++)
+        if (strncmp(zones[i].id, id, n) == 0 && zones[i].id[n] == '\0')
+            return ZONE_OTHERS + i;
+    return ZONE_LOCAL;
+}
+
+static inline int ics_zone(const char *params, bool all_day, bool utc) // a time's
+{
+    const char *id = strncmp(params, "TZID=", 5) == 0 ? params : strstr(params, ";TZID=");
+    if (all_day || utc || id == NULL)
+        return utc && !all_day ? ZONE_UTC : ZONE_LOCAL;
+    id = strchr(id, '=') + 1;
+    id += *id == '"';
+    return zone_named(id, strcspn(id, "\";"));
+}
+
 static inline void ics_rule(char *s, struct rule *r)
 {
     static const char days[] = "MOTUWETHFRSASU";
@@ -341,13 +406,12 @@ static inline void ics_rule(char *s, struct rule *r)
 }
 
 // one VEVENT line; its value is changed
-static inline void ics_line(struct event *e, const char *name, const char *params, char *value, long *end)
+static inline void ics_line(struct event *e, const char *name, const char *params, char *value, long *end, int *end_zone)
 {
     char **text = strcmp(name, "UID") == 0 ? &e->uid : strcmp(name, "SUMMARY") == 0 ? &e->title : strcmp(name, "LOCATION") == 0 ? &e->place
                 : strcmp(name, "DESCRIPTION") == 0 ? &e->note : NULL;
     long at;
     bool all_day, utc;
-    (void)params;
     if (text)
         free(*text), *text = ics_text(value);
     else if (strcmp(name, "RRULE") == 0)
@@ -360,22 +424,24 @@ static inline void ics_line(struct event *e, const char *name, const char *param
     {
         for (char *save, *one = strtok_r(value, ",", &save); one; one = strtok_r(NULL, ",", &save))
             if (ics_when(one, &at, &all_day, &utc))
-                event_skip(e, utc ? zone_local(ZONE_UTC, at) : at);
+                event_skip(e, zone_local(ics_zone(params, all_day, utc), at));
     }
     else if ((strcmp(name, "DTSTART") == 0 || strcmp(name, "DTEND") == 0 || strcmp(name, "RECURRENCE-ID") == 0) && ics_when(value, &at, &all_day, &utc))
     {
         if (name[2] == 'S')
-            e->start = at, e->all_day = all_day, e->zone = utc ? ZONE_UTC : ZONE_LOCAL;
+            e->start = at, e->all_day = all_day, e->zone = ics_zone(params, all_day, utc);
         else if (name[2] == 'E')
-            *end = at;
+            *end = at, *end_zone = ics_zone(params, all_day, utc);
         else
-            e->instead = utc ? zone_local(ZONE_UTC, at) : at;
+            e->instead = zone_local(ics_zone(params, all_day, utc), at);
     }
 }
 
-static inline void ics_event_done(struct event *e, long end, const char *source)
+static inline void ics_event_done(struct event *e, long end, int end_zone, const char *source)
 {
     e->source = strdup(source);
+    if (end && end_zone != e->zone)
+        end = e->start + zone_local(end_zone, end) - zone_local(e->zone, e->start);
     if (end > e->start)
         e->length = end - e->start;
     else if (e->length == 0 && e->all_day)
@@ -390,6 +456,70 @@ static inline void ics_event_done(struct event *e, long end, const char *source)
         event_free(e), nevents--;
 }
 
+static inline bool ics_next(char **next, char **name, char **params, char **value) // the next line, in its parts; it is changed
+{
+    while (**next)
+    {
+        char *line = *next, *v = line;
+        *next += strcspn(line, "\n");
+        if (**next)
+            *(*next)++ = '\0';
+        for (bool quoted = false; *v && (quoted || *v != ':'); v++)
+            quoted ^= *v == '"';
+        if (*v == '\0')
+            continue;
+        *v++ = '\0';
+        *name = line, *value = v, *params = strchr(line, ';');
+        if (*params)
+            *(*params)++ = '\0';
+        else
+            *params = v - 1; // empty
+        return true;
+    }
+    return false;
+}
+
+static inline void ics_zones(const char *text) // the file's VTIMEZONEs, which may come after the events
+{
+    for (const char *at = text, *to; (at = strstr(at, "BEGIN:VTIMEZONE")) && (to = strstr(at, "END:VTIMEZONE")); at = to)
+    {
+        char *copy = strndup(at, (size_t)(to - at));
+        struct zone *more = realloc(zones, (size_t)(nzones + 1) * sizeof(*more)), *z;
+        if (more)
+            zones = more;
+        if (copy == NULL || more == NULL)
+        {
+            free(copy);
+            return;
+        }
+        z = &zones[nzones];
+        memset(z, 0, sizeof(*z));
+        for (char *next = copy, *line, *params, *v; ics_next(&next, &line, &params, &v);)
+        {
+            bool all_day, utc;
+            if (strcmp(line, "TZID") == 0 && z->id == NULL)
+                z->id = strdup(v);
+            else if (strcmp(line, "BEGIN") == 0 && (strcmp(v, "STANDARD") == 0 || strcmp(v, "DAYLIGHT") == 0))
+            {
+                void *part = realloc(z->part, (size_t)(z->n + 1) * sizeof(*z->part));
+                if (part)
+                    z->part = part, memset(&z->part[z->n++], 0, sizeof(*z->part));
+            }
+            else if (z->n && strcmp(line, "DTSTART") == 0)
+                ics_when(v, &z->part[z->n - 1].start, &all_day, &utc);
+            else if (z->n && strcmp(line, "TZOFFSETTO") == 0)
+                z->part[z->n - 1].offset = ics_offset(v);
+            else if (z->n && strcmp(line, "RRULE") == 0)
+                ics_rule(v, &z->part[z->n - 1].rule);
+        }
+        free(copy);
+        if (z->id && zone_named(z->id, strlen(z->id)) == ZONE_LOCAL)
+            nzones++;
+        else
+            free(z->id), free(z->part);
+    }
+}
+
 static inline void ics_parse(char *text, const char *source) // text is changed
 {
     char *to = text;
@@ -401,20 +531,11 @@ static inline void ics_parse(char *text, const char *source) // text is changed
         else
             *to++ = *s;
     *to = '\0';
+    ics_zones(text);
     struct event *e = NULL;
     long end = 0;
-    int inner = 0; // in an alarm of the event
-    for (char *save, *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
-    {
-        char *v = line;
-        for (bool quoted = false; *v && (quoted || *v != ':'); v++)
-            quoted ^= *v == '"';
-        if (*v == '\0')
-            continue;
-        *v++ = '\0';
-        char *params = strchr(line, ';');
-        if (params)
-            *params++ = '\0';
+    int inner = 0, end_zone = 0; // inner: in an alarm of the event
+    for (char *next = text, *line, *params, *v; ics_next(&next, &line, &params, &v);)
         if (strcmp(line, "BEGIN") == 0 && strcmp(v, "VEVENT") == 0 && e == NULL)
             e = event_add(), end = 0, inner = 0;
         else if (e && strcmp(line, "BEGIN") == 0)
@@ -422,10 +543,9 @@ static inline void ics_parse(char *text, const char *source) // text is changed
         else if (e && strcmp(line, "END") == 0 && inner > 0)
             inner--;
         else if (e && strcmp(line, "END") == 0)
-            ics_event_done(e, end, source), e = NULL;
+            ics_event_done(e, end, end_zone, source), e = NULL;
         else if (e && inner == 0)
-            ics_line(e, line, params ? params : "", v, &end);
-    }
+            ics_line(e, line, params, v, &end, &end_zone);
     if (e) // the file was cut off
         event_free(e), nevents--;
 }
@@ -446,6 +566,8 @@ static inline void events_clear(void)
 {
     while (nevents > 0)
         event_free(&events[--nevents]);
+    while (nzones > 0)
+        nzones--, free(zones[nzones].id), free(zones[nzones].part);
 }
 
 static inline void events_settle(void) // those that take the place of one of a series
@@ -513,13 +635,20 @@ static inline void ics_put_when(FILE *f, const char *name, long at, bool all_day
         fprintf(f, "%s:%04d%02d%02dT%02ld%02ld00\r\n", name, y, m, d, min / 60, min % 60);
 }
 
-static inline bool events_save(void) // the person's own; their rules are only FREQ, INTERVAL and UNTIL
+static inline void events_folder_make(void)
 {
-    char path[512], tmp[520], *slash;
-    if (events_folder(path, sizeof(path), EVENTS_OWN) == NULL)
+    char path[512];
+    if (events_folder(path, sizeof(path), "x")) // ~/.local, share, calendar
+        for (char *slash = path + strlen(getenv("HOME")); (slash = strchr(slash + 1, '/'));)
+            *slash = '\0', mkdir(path, 0700), *slash = '/';
+}
+
+static inline bool events_save(const char *source) // the ones of that file; their rules are only FREQ, INTERVAL and UNTIL
+{
+    char path[512], tmp[520];
+    if (events_folder(path, sizeof(path), source) == NULL)
         return false;
-    for (slash = strstr(path, "/.local"); slash && (slash = strchr(slash + 1, '/'));) // ~/.local, share, calendar
-        *slash = '\0', mkdir(path, 0700), *slash = '/';
+    events_folder_make();
     snprintf(tmp, sizeof(tmp), "%s.new", path);
     FILE *f = fopen(tmp, "w");
     if (f == NULL)
@@ -531,7 +660,7 @@ static inline bool events_save(void) // the person's own; their rules are only F
     for (int i = 0; i < nevents; i++)
     {
         const struct event *e = &events[i];
-        if (strcmp(e->source, EVENTS_OWN) != 0)
+        if (strcmp(e->source, source) != 0)
             continue;
         fputs("BEGIN:VEVENT\r\n", f);
         ics_put_text(f, "UID", e->uid);
