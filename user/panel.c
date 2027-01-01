@@ -168,7 +168,7 @@ static void on_vel(int index, void *ctx)
             {
                 char text[96];
                 snprintf(text, sizeof(text), _("Force quit %s? Its unsaved work is lost."), windows[i].title);
-                vui_confirm(_("Force quit"), text, kill_window, (void *)(long)i);
+                vui_confirm(_("Force quit"), text, _("Force quit"), kill_window, (void *)(long)i);
                 return;
             }
         vui_message_box(_("Force quit"), _("No window has the keys: click the one to quit first."));
@@ -178,7 +178,7 @@ static void on_vel(int index, void *ctx)
     case VEL_LOG_OUT:
     case VEL_RESTART:
     case VEL_SHUT_DOWN:
-        vui_confirm(_(title[index]), ask[index], quit_with, (void *)status[index]);
+        vui_confirm(_(title[index]), _(ask[index]), _(title[index]), quit_with, (void *)status[index]);
         break;
     }
 }

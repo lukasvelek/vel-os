@@ -3770,8 +3770,7 @@ static void dialog_key(vui_window *win, int code)
     struct button *b = NULL;
     if (code == VUI_KEY_ENTER)
         b = find_button(win->root, NULL);
-    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, _("Cancel"))) && !(b = find_button(win->root, _("No")))
-             && win == modal_win)
+    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, _("Cancel"))) && win == modal_win)
     {
         vui_quit(win);
         return;
@@ -4394,7 +4393,7 @@ static void confirm_no(vui_widget *w, void *ctx)
     vui_quit(((struct confirm *)ctx)->win);
 }
 
-vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx)
+vui_window *vui_confirm(const char *title, const char *text, const char *action, void (*yes)(void *ctx), void *ctx)
 {
     vui_window *win = vui_window_new(title, 0, 0);
     if (win == NULL)
@@ -4403,8 +4402,8 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
     c->win = win, c->yes = yes, c->ctx = ctx;
     vui_label(vui_root(win), text);
     vui_widget *row = vui_hbox(vui_root(win));
-    vui_button_set_default(vui_button(row, _("Yes"), confirm_yes, c));
-    vui_button(row, _("No"), confirm_no, c);
+    vui_button_set_default(vui_button(row, _("Cancel"), confirm_no, c)); // first, so it has the focus too: Enter alone never loses anything
+    vui_button(row, action, confirm_yes, c);
     win->over = vui_modal_window();
     modal_win = win;
     return win;
@@ -4645,7 +4644,7 @@ static void dialog_choose(vui_widget *w, void *ctx)
         struct overwrite *o = xcalloc(sizeof(*o));
         o->d = d;
         snprintf(o->path, sizeof(o->path), "%s", path);
-        if (vui_confirm(_("Save As"), _("That file exists. Replace it?"), dialog_overwrite, o))
+        if (vui_confirm(_("Save As"), _("That file exists. Replace it?"), _("Replace"), dialog_overwrite, o))
             return;
         free(o);
     }

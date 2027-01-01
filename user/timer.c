@@ -424,7 +424,7 @@ static void on_close(vui_window *w, void *ctx) // not while one runs: it would n
     else if (!vui_logging_out())
         vui_window_minimize(w);
     else if (vui_modal_window() == NULL || vui_modal_window() != asked)
-        asked = vui_confirm(_("Timer"), _("Timers are running. Stop them?"), leave, NULL);
+        asked = vui_confirm(_("Timer"), _("Timers are running. Stop them?"), _("Stop"), leave, NULL);
 }
 
 // ---- timer --selftest ----

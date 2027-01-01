@@ -911,10 +911,10 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   manager, the panel applet and a double click in the file manager were not tried by hand; the drag
   payload file round trip is not in `make test`.
   Trash restore: `trash_move` records `name<TAB>original path` in `~/.trash/.index` (hidden in the file manager); Actions, Restore from the trash, puts the selected entry of the open trash back, and fails rather than overwrite what is now at the old place.
-  Modal dialogs: while a message box, `vui_confirm` (Yes/No) or file dialog is open, the program's other windows
+  Modal dialogs: while a message box, `vui_confirm` (the action's name and Cancel, the default) or file dialog is open, the program's other windows
   get no pointer, key, wheel or drop events (`vui_modal_window`; they are not raised over it). Save As asks before
   it chooses a file that exists, and the file manager asks before it empties the trash. `make test` covers the
-  blocking, Yes and No, and the overwrite question.
+  blocking, the action and Cancel, and the overwrite question.
 Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup at the pointer, so under the click) under its button of a static item array (one that starts with "-" has a separator above it, a tab starts its shortcut); the left and right arrows walk along the bar.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or

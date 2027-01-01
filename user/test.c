@@ -2259,7 +2259,7 @@ static int vui_client(void)
     free(got);
     VCHECK(strcmp(vui_association("/tmp/a.PNG"), "view") == 0 && strcmp(vui_association("/x/b.txt"), "edit") == 0
            && strcmp(vui_association("/x/noext"), "edit") == 0 && strcmp(vui_association("/a.d/noext"), "edit") == 0);
-    // M32b: a message box blocks the other windows until it is closed; a confirm calls yes only on Yes
+    // M32b: a message box blocks the other windows until it is closed; a confirm calls yes only on its action
     vui_textbox_set_text(text, "");
     vui_window *note = vui_message_box("note", "hello");
     VCHECK(note != NULL && vui_modal_window() == note);
@@ -2272,14 +2272,20 @@ static int vui_client(void)
     VCHECK(strcmp(vui_textbox_text(text), "q") == 0);
     vui_key(win, VUI_KEY_BACKSPACE);
     confirmed = 0;
-    vui_window *ask = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
+    vui_window *ask = vui_confirm("ask", "sure?", "Delete", confirm_yes_cb, NULL);
     VCHECK(ask != NULL && vui_update(ask) == 0);
-    vui_quit(ask); // closed with No: no call
+    vui_quit(ask); // closed: no call
     VCHECK(confirmed == 0 && vui_modal_window() == NULL);
     vui_window_close(ask);
-    vui_window *ask2 = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
+    vui_window *ask2 = vui_confirm("ask", "sure?", "Delete", confirm_yes_cb, NULL);
     VCHECK(ask2 && vui_update(ask2) == 0);
-    vui_key(ask2, VUI_KEY_ENTER); // Yes has the focus
+    vui_key(ask2, VUI_KEY_ENTER); // Cancel has the focus
+    VCHECK(confirmed == 0 && vui_modal_window() == NULL);
+    vui_window_close(ask2);
+    ask2 = vui_confirm("ask", "sure?", "Delete", confirm_yes_cb, NULL);
+    VCHECK(ask2 && vui_update(ask2) == 0);
+    vui_key(ask2, VUI_KEY_TAB); // to Delete
+    vui_key(ask2, VUI_KEY_ENTER);
     VCHECK(confirmed == 1 && vui_modal_window() == NULL);
     vui_window_close(ask2);
     dialog_path[0] = '\0';
@@ -2336,6 +2342,8 @@ static int vui_client(void)
         if (save && vui_modal_window() && vui_modal_window() != dlg) // replace it?
         {
             vui_window *q = vui_modal_window();
+            vui_update(q);
+            vui_key(q, VUI_KEY_TAB); // to Replace
             vui_key(q, VUI_KEY_ENTER);
             vui_window_close(q);
         }
@@ -2558,17 +2566,23 @@ static int vui_client(void)
         VCHECK(look_pick == 1);
         vui_window_close(look);
     }
-    // M37e: dialogs by keys. Enter presses the default button, Esc presses No, Tab goes from control to control in order
+    // M37e: dialogs by keys. Enter presses the default button, Esc presses Cancel, Tab goes from control to control in order
     {
         vui_window *mb = vui_message_box("keys", "first line\nsecond line");
         VCHECK(mb != NULL && vui_update(mb) == 0 && vui_root(mb)->first->ph > 2 * VUI_FONT_H);
         vui_key(mb, 28); // Enter: OK closes it
         look_pick = 0;
-        vui_window *cf = vui_confirm("keys", "Sure?", look_yes, NULL);
-        vui_key(cf, 1); // Esc: No
-        VCHECK(look_pick == 0);
-        cf = vui_confirm("keys", "Sure?", look_yes, NULL);
-        vui_key(cf, 28); // Enter: Yes, the default
+        vui_window *cf = vui_confirm("keys", "Sure?", "Erase", look_yes, NULL);
+        vui_key(cf, 1); // Esc: Cancel
+        VCHECK(look_pick == 0 && vui_modal_window() == NULL);
+        cf = vui_confirm("keys", "Sure?", "Erase", look_yes, NULL);
+        vui_update(cf);
+        vui_key(cf, 28); // Enter: Cancel, the default
+        VCHECK(look_pick == 0 && vui_modal_window() == NULL);
+        cf = vui_confirm("keys", "Sure?", "Erase", look_yes, NULL);
+        vui_update(cf);
+        vui_key(cf, 15); // Tab and Enter: the action
+        vui_key(cf, 28);
         VCHECK(look_pick == 7);
         vui_window *tw = vui_window_new("tab order", 0, 0);
         vui_widget *t1 = vui_textbox(vui_root(tw), 8), *t2 = vui_button(vui_root(tw), "Two", NULL, NULL),

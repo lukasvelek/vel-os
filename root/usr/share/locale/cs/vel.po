@@ -682,14 +682,8 @@ msgstr "Časové pásmo"
 msgid "Settings"
 msgstr "Nastavení"
 
-msgid "No"
-msgstr "Ne"
-
 msgid "OK"
 msgstr "OK"
-
-msgid "Yes"
-msgstr "Ano"
 
 msgid "Printer (ipp://host/path):"
 msgstr "Tiskárna (ipp://počítač/cesta):"
@@ -1180,6 +1174,9 @@ msgstr "Ukončit úlohu"
 msgid "Erase and format"
 msgstr "Vymazat a naformátovat"
 
+msgid "Erase"
+msgstr "Vymazat"
+
 msgid "Erase the disk"
 msgstr "Vymazat disk"
 
@@ -1410,6 +1407,9 @@ msgstr "Opravit VEL OS na %s (%s): uživatelé a jejich soubory zůstanou"
 
 msgid "Replace the file that is there now by the one from the backup?"
 msgstr "Nahradit nynější soubor tím ze zálohy?"
+
+msgid "Restore"
+msgstr "Obnovit"
 
 msgid "Restore an image"
 msgstr "Obnovit z obrazu"

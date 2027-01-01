@@ -71,7 +71,7 @@ static void ask_then(int how)
     if (d)
         closedir(d);
     if (others > 0)
-        vui_confirm(_("Others are logged in"), _("Their unsaved work is lost."), end_all, (void *)(long)how);
+        vui_confirm(_("Others are logged in"), _("Their unsaved work is lost."), how == RB_AUTOBOOT ? _("Restart") : _("Shut down"), end_all, (void *)(long)how);
     else
         reboot(how);
 }

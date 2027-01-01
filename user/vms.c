@@ -284,7 +284,7 @@ static void on_off(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
     if (selected() != NULL && running(selected()))
-        vui_confirm(_("Turn off"), _("Turn it off as if the plug was pulled? What it has not saved is lost."), yes_off, NULL);
+        vui_confirm(_("Turn off"), _("Turn it off as if the plug was pulled? What it has not saved is lost."), _("Turn off"), yes_off, NULL);
 }
 
 static void yes_delete(void *ctx)
@@ -313,7 +313,7 @@ static void on_delete(vui_widget *w, void *ctx)
         return;
     }
     snprintf(text, sizeof(text), _("Delete %s and everything on its disk?"), selected());
-    vui_confirm(_("Delete"), text, yes_delete, NULL);
+    vui_confirm(_("Delete"), text, _("Delete"), yes_delete, NULL);
 }
 
 static void disc_chosen(const char *path, void *ctx)

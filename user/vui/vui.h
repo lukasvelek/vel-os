@@ -258,9 +258,10 @@ typedef void (*vui_path_cb)(const char *path, void *ctx);
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx);
 void vui_file_dialog_name(vui_window *dialog, const char *name); // right after vui_file_dialog: the name it suggests
 // Modal dialogs (M32b): while a message box, confirm or file dialog of this program is open, its other windows get no
-// pointer, key, wheel or drop events. vui_confirm asks Yes or No and calls yes(ctx) on Yes; the file dialog asks before
-// it chooses a file that exists (Save As). shortcut: the blocked windows are not raised over the dialog.
-vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx);
+// pointer, key, wheel or drop events. vui_confirm has the buttons Cancel and action (what happens: "Delete"); Enter
+// and Esc press Cancel, and action calls yes(ctx); the file dialog asks before it chooses a file that
+// exists (Save As). shortcut: the blocked windows are not raised over the dialog.
+vui_window *vui_confirm(const char *title, const char *text, const char *action, void (*yes)(void *ctx), void *ctx);
 // M43: asks which printer (an ipp:// URI, $PRINTER or /etc/printer filled in); Print calls cb with it. Modal too
 vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx);
 vui_window *vui_modal_window(void); // the dialog that blocks the others, or NULL

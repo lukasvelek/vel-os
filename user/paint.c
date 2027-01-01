@@ -499,7 +499,7 @@ static void name_chosen(const char *file, void *jpg)
     bool named = chosen_jpg ? ends_in(file, ".jpg") || ends_in(file, ".jpeg") : ends_in(file, ".png");
     snprintf(chosen_file, sizeof(chosen_file), "%s%s", file, named ? "" : chosen_jpg ? ".jpg" : ".png");
     if (!named && access(chosen_file, F_OK) == 0) // the dialog asked about the name without its end
-        vui_confirm(_("Save As"), _("That file exists. Replace it?"), replace_it, NULL);
+        vui_confirm(_("Save As"), _("That file exists. Replace it?"), _("Replace"), replace_it, NULL);
     else
         write_to(chosen_file, chosen_jpg);
 }

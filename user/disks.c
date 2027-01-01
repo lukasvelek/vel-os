@@ -444,7 +444,7 @@ static void on_restore_path(const char *path, void *ctx)
     char text[400];
     snprintf(image, sizeof(image), "%s", path);
     snprintf(text, sizeof(text), _("Everything on %s will be replaced by the image."), target_part.dev);
-    vui_confirm(_("Restore an image"), text, yes_restore, NULL);
+    vui_confirm(_("Restore an image"), text, _("Restore"), yes_restore, NULL);
 }
 
 static void health_shown(int code, const char *out, void *ctx)
@@ -474,7 +474,7 @@ static void on_button(vui_widget *w, void *which)
             if (!take_target(false, true))
                 break;
             snprintf(text, sizeof(text), _("Everything on %s (%s) will be lost."), p->dev, p->name[0] ? p->name : kind(p));
-            vui_confirm(_("Delete"), text, yes_delete, NULL);
+            vui_confirm(_("Delete"), text, _("Delete"), yes_delete, NULL);
             break;
         case GROW:
             if (take_target(false, true))
@@ -538,7 +538,7 @@ static void on_button(vui_widget *w, void *which)
                 break;
             snprintf(target, sizeof(target), "%s", disks[disk].dev);
             snprintf(text, sizeof(text), _("Every partition on %s and everything on them will be lost."), target);
-            vui_confirm(_("Erase the disk"), text, yes_erase, NULL);
+            vui_confirm(_("Erase the disk"), text, _("Erase"), yes_erase, NULL);
             break;
         case HEALTH:
             if (ready() && ndisks > 0)

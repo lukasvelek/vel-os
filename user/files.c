@@ -604,7 +604,7 @@ static void to_trash(void)
             ents[i].sel = false;
     again();
     if (in_trash || bad) // what is on another disk can't go there
-        vui_confirm(_("Files"), in_trash ? _("Delete the selected items for good?") : _("The items still selected can't go to the trash. Delete them for good?"), delete_selected, NULL);
+        vui_confirm(_("Files"), in_trash ? _("Delete the selected items for good?") : _("The items still selected can't go to the trash. Delete them for good?"), _("Delete"), delete_selected, NULL);
 }
 
 // ---- the view: rows, or tiles of the thumbnail or the first letters with the name under it (M37f) ----
@@ -1592,7 +1592,7 @@ static void on_place_menu(int item, void *ctx)
     if (item == 0 && picked[0])
         favorite_remove(picked);
     else
-        vui_confirm(_("Files"), _("Replace the favorites by the usual folders?"), favorites_reset, NULL);
+        vui_confirm(_("Files"), _("Replace the favorites by the usual folders?"), _("Replace"), favorites_reset, NULL);
 }
 
 static const struct vui_ops *list_ops;
@@ -1859,7 +1859,7 @@ static void restore_selected(void)
     else if (S_ISDIR(st.st_mode))
         vui_message_box(_("Backups"), _("That folder is there; move it away first."));
     else
-        vui_confirm(_("Backups"), _("Replace the file that is there now by the one from the backup?"), put_back, NULL);
+        vui_confirm(_("Backups"), _("Replace the file that is there now by the one from the backup?"), _("Replace"), put_back, NULL);
 }
 
 // the Actions menu (M32b), also on a right click, and the keys
@@ -1888,7 +1888,7 @@ static void on_action(int item, void *ctx)
     case ACT_NEW: case ACT_NEW_FILE: new_entry(item == ACT_NEW_FILE); break;
     case ACT_COMPRESS: case ACT_UNPACK: archive_selected(item == ACT_COMPRESS ? COMPRESS : UNPACK); break;
     case ACT_TRASH: to_trash(); break;
-    case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), empty_trash, NULL); break;
+    case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), _("Delete"), empty_trash, NULL); break;
     case ACT_SHOW_TRASH:
         if (desk && trash_dir(dir, sizeof(dir)) == 0)
             vui_open_file(dir);

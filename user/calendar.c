@@ -449,7 +449,7 @@ static void on_delete(vui_widget *w, void *ctx)
         return;
     if (e->rule.freq == 0)
     {
-        vui_confirm(_("Calendar"), _("Delete this event?"), delete_all, NULL);
+        vui_confirm(_("Calendar"), _("Delete this event?"), _("Delete"), delete_all, NULL);
         return;
     }
     if ((ask_win = vui_window_new(_("Calendar"), 0, 0)) == NULL)
