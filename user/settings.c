@@ -6,6 +6,7 @@
 // shortcut: the content is rebuilt on every change of section
 #define _DEFAULT_SOURCE
 #include "session.h"
+#include "notify_rules.h"
 #include "sound.h"
 #ifdef __x86_64__
 #include <cpuid.h>
@@ -321,9 +322,9 @@ static void on_firewall(vui_widget *w, void *ctx)
 
 // ---- rows and sections ----
 
-enum { DISPLAY, APPEARANCE, LANGUAGE, KEYBOARD, MOUSE, SOUND, NETWORK, SHARING, USERS, LOGIN, ABOUT, NSECTIONS };
+enum { DISPLAY, APPEARANCE, LANGUAGE, KEYBOARD, MOUSE, SOUND, NOTIFICATIONS, NETWORK, SHARING, USERS, LOGIN, ABOUT, NSECTIONS };
 static const char *const section_names[NSECTIONS] = { N_("Display"), N_("Appearance"), N_("Language"), N_("Keyboard"),
-                                                      N_("Mouse"), N_("Sound"), N_("Network"), N_("Sharing"), N_("Users"),
+                                                      N_("Mouse"), N_("Sound"), N_("Notifications"), N_("Network"), N_("Sharing"), N_("Users"),
                                                       N_("Login items"), N_("About") };
 
 static unsigned screen_w, screen_h, boot_w, boot_h;
@@ -830,6 +831,71 @@ static void app_permission(vui_widget *r, long what)
 static void row_app_network(vui_widget *r) { app_permission(r, 0); }
 static void row_app_files(vui_widget *r)   { app_permission(r, 1); }
 
+// ---- notifications (notify_rules.h) ----
+
+static void on_silent(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    silent_set(vui_checkbox_checked(w));
+    wm_reload();
+}
+
+static vui_widget *silent_box; // NULL: that row is not shown
+static void row_silent(vui_widget *r) { silent_box = vui_checkbox(r, "", silent_now(), on_silent, NULL); }
+
+static void on_event(vui_window *win, const struct wm_event *e, void *ctx)
+{
+    (void)win, (void)ctx;
+    if (e->type == WM_RELOAD && silent_box && vui_checkbox_checked(silent_box) != silent_now()) // the hours, or the panel's center
+        vui_checkbox_set(silent_box, silent_now());
+}
+
+static vui_widget *silent_on, *silent_from, *silent_to;
+
+static void on_silent_hours(vui_widget *w, void *ctx) // kept once both are times
+{
+    (void)w, (void)ctx;
+    const char *from = vui_textbox_text(silent_from), *to = vui_textbox_text(silent_to);
+    char v[32];
+    if (silent_minutes(from) < 0 || silent_minutes(to) < 0)
+        return;
+    snprintf(v, sizeof(v), "%d %s %s", vui_checkbox_checked(silent_on), from, to);
+    keep("silent-hours", v);
+}
+
+static void row_silent_hours(vui_widget *r)
+{
+    struct silent_hours s = silent_hours();
+    silent_from = vui_textbox(r, 5);
+    vui_textbox_set_text(silent_from, s.from);
+    vui_name(silent_from, _("From"));
+    vui_label(r, "\u2013");
+    silent_to = vui_textbox(r, 5);
+    vui_textbox_set_text(silent_to, s.to);
+    vui_name(silent_to, _("To"));
+    silent_on = vui_checkbox(r, "", s.on, on_silent_hours, NULL);
+    vui_textbox_on_change(silent_from, on_silent_hours, NULL);
+    vui_textbox_on_change(silent_to, on_silent_hours, NULL);
+}
+
+static struct notifier senders[NOTIFIERS];
+static void on_notifier(vui_widget *w, void *ctx) { app_allowed("notifications", senders[(long)ctx].id, vui_checkbox_checked(w)); }
+
+static void row_notifiers(vui_widget *r)
+{
+    vui_widget *list = vui_vbox(r);
+    long n = notifiers(senders, NOTIFIERS);
+    for (long i = 0; i < n; i++)
+    {
+        const char *name = strcmp(senders[i].id, NOTIFY_SYSTEM) == 0 ? _("System") : _(senders[i].name);
+        vui_widget *item = vui_hbox(list);
+        vui_expand(vui_label(item, name));
+        vui_name(vui_checkbox(item, "", app_allowed("notifications", senders[i].id, -1), on_notifier, (void *)i), name);
+    }
+    if (n == 0)
+        vui_label(list, _("No app has sent any yet"));
+}
+
 static const struct row {
     int section;
     const char *label;
@@ -845,6 +911,8 @@ static const struct row {
     { KEYBOARD, N_("Layout"), row_layout }, { KEYBOARD, N_("Key repeat delay"), row_delay }, { KEYBOARD, N_("Key repeat interval"), row_rate },
     { MOUSE, N_("Pointer speed"), row_speed }, { MOUSE, N_("Double-click speed"), row_double }, { MOUSE, N_("Natural scrolling"), row_natural },
     { SOUND, N_("Volume"), row_volume }, { SOUND, N_("Output device"), row_device },
+    { NOTIFICATIONS, N_("Silent mode"), row_silent }, { NOTIFICATIONS, N_("Silent every day"), row_silent_hours },
+    { NOTIFICATIONS, N_("Notifications from"), row_notifiers },
     { NETWORK, N_("Status"), row_net_status }, { NETWORK, N_("Card and address/prefix"), row_net_address },
     { NETWORK, N_("Gateway and DNS"), row_net_gateway }, { NETWORK, N_("Apply"), row_net_buttons },
     { SHARING, N_("Remote login (SSH, keys only)"), row_remote_login }, { SHARING, N_("Remote desktop (VNC, through SSH)"), row_remote_desktop },
@@ -905,7 +973,7 @@ static void show(void)
     const char *filter = vui_textbox_text(search);
     while (content->first)
         vui_destroy(content->first);
-    sharing_login = sharing_desktop = sharing_key = sharing_firewall = sharing_ports = sharing_rdp = sharing_cert = NULL;
+    sharing_login = sharing_desktop = sharing_key = sharing_firewall = sharing_ports = sharing_rdp = sharing_cert = silent_box = NULL;
     int section = -1;
     bool flash = false;
     for (int i = 0; i < NROWS; i++)
@@ -940,7 +1008,7 @@ static void show(void)
 // the sidebar: every section, or those with a row the search finds
 static void list_sections(void)
 {
-    static const char *const icons[NSECTIONS] = { "display", "appearance", "browser", "keyboard", "mouse", "sound", "network", "sharing", "users", "login", "about" };
+    static const char *const icons[NSECTIONS] = { "display", "appearance", "browser", "keyboard", "mouse", "sound", "bell", "network", "sharing", "users", "login", "about" };
     const char *filter = vui_textbox_text(search);
     vui_list_clear(sidebar);
     nlisted = 0;
@@ -1109,5 +1177,6 @@ int main(int argc, char **argv)
     if (test)
         return selftest(win);
     vui_timer(win, 1000, true, sharing_refresh, NULL);
+    vui_on_event(win, on_event, NULL);
     return vui_run(win);
 }

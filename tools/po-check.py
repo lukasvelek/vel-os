@@ -18,7 +18,7 @@ def directives(s):
 
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 texts = {}
-for path in sorted(glob.glob('user/*.c') + glob.glob('user/vui/*.c')):
+for path in sorted(glob.glob('user/*.c') + glob.glob('user/*.h') + glob.glob('user/vui/*.c')):
     src = open(path, encoding='utf-8').read()
     for m in re.finditer(r'\b(?:_|N_|vui_trn)\(\s*(%s(?:\s*%s)*)' % (STR, STR), src):
         texts.setdefault(text(m[1]), path)

@@ -1902,3 +1902,33 @@ msgstr "Restart zrušen"
 
 msgid "Shut down cancelled"
 msgstr "Vypnutí zrušeno"
+
+msgid "Notifications"
+msgstr "Oznámení"
+
+msgid "No notifications"
+msgstr "Žádná oznámení"
+
+msgid "Clear all"
+msgstr "Smazat vše"
+
+msgid "Silent mode"
+msgstr "Tichý režim"
+
+msgid "Silent every day"
+msgstr "Ticho každý den"
+
+msgid "Notifications from"
+msgstr "Oznámení z aplikací"
+
+msgid "No app has sent any yet"
+msgstr "Zatím je žádná aplikace neposlala"
+
+msgid "%d %s"
+msgstr "%d. %s"
+
+msgid "From"
+msgstr "Od"
+
+msgid "To"
+msgstr "Do"
