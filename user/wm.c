@@ -246,7 +246,7 @@ static int anim_fall(const struct client *c) // how far below its place it start
 
 static void dirty_window(struct client *c)
 {
-    int e = c->panel && !c->dock ? 0 : BORDER + shadow_reach(); // the outline
+    int e = c->panel && !c->dock && !c->banner ? 0 : BORDER + shadow_reach(); // the outline
     dirty_rect(c->x - e, c->y - (c->panel || c->popup ? e : BAR + e), c->x + (int)c->w + e, c->y + (int)c->h + e + anim_fall(c));
 }
 
@@ -1291,7 +1291,7 @@ static void accept_window(void)
 // M54c: what a confined app may ask for: nothing that reaches beyond its own windows
 static bool for_confined(uint32_t type)
 {
-    return type == WM_REQ_PRESENT || type == WM_REQ_TITLE || type == WM_REQ_CURSOR || type == WM_REQ_MAXIMIZE || type == WM_REQ_POPUP || type == WM_REQ_POPUP_AT
+    return type == WM_REQ_PRESENT || type == WM_REQ_TITLE || type == WM_REQ_CURSOR || type == WM_REQ_MAXIMIZE || type == WM_REQ_MINIMIZE || type == WM_REQ_POPUP || type == WM_REQ_POPUP_AT
         || type == WM_REQ_DRAG || type == WM_REQ_MENU || type == WM_REQ_APP || type == WM_REQ_CARET || type == WM_REQ_CONFINE;
 }
 
@@ -1655,6 +1655,8 @@ static void read_requests(int idx)
             case WM_REQ_MINIMIZE:
                 if (is_shell(idx) && r.width < MAX_CLIENTS && clients[r.width].pid != 0)
                     minimize_window(r.width);
+                else if (c->w > 0 && !c->panel && !c->popup && !c->lock)
+                    minimize_window(idx);
                 break;
             case WM_REQ_KILL: // M37b: Force quit; wm notices the death as for any program that exits
                 if (is_shell(idx) && r.width < MAX_CLIENTS)

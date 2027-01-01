@@ -30,7 +30,7 @@ the C library.
 - Dark, light and high-contrast themes, display scaling, and a screen reader
 - Text in many scripts, including right to left, and input methods; the interface is partly translated into Czech
 - Apps: terminal, file manager, tabbed editor, image viewer, settings, task manager, package store, archive manager,
-  calculator, calendar, logs, disk usage, file search and paint
+  calculator, timer, calendar, logs, disk usage, file search and paint
 - Printing to IPP printers
 
 ### Software

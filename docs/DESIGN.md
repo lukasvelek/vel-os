@@ -1692,6 +1692,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - A live activity (`vel_activity`, `user/activities.h`) is a connection to the same socket that stays open: the app sends what
   to show, with the times to count down to, and the panel draws and counts by itself, so the app needn't wake up each second.
   The end of the connection ends it, also when the app crashes. An app whose notifications are turned off has none.
+- The Timer (`user/timer.c`) uses both: its countdowns are one activity, and one that is over sends an urgent notification,
+  which also shows in silent mode. A close while one runs minimizes the window (`WM_REQ_MINIMIZE`, which a program may ask for
+  its own); at a log out it asks.
 - wm sends its own (a saved screenshot, a cancelled log out) the same way, without waiting; the panel translates them.
 
 ### How M65 works
@@ -2320,9 +2323,9 @@ source of truth: when a shortcut is fixed or added, update this list in the same
 | `kernel/drivers/xhci.c:573` | an unclaimed device keeps its slot and pages |
 | `kernel/drivers/xhci.c:577` | the slot stays enabled, with its rings and contexts |
 | `kernel/drivers/xhci.c:582` | the class driver isn't told (a disk stays in the block device list, failing every request; the structs it holds are kept); tell the drivers when one needs it |
-| `kernel/drivers/xhci.c:883` | our pages may be above 4 GiB |
-| `kernel/drivers/xhci.c:950` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
-| `kernel/drivers/xhci.c:979` | pages already allocated stay allocated |
+| `kernel/drivers/xhci.c:891` | our pages may be above 4 GiB |
+| `kernel/drivers/xhci.c:958` | stays in ctrls[] (the irq handler may still look at it), halted, with its pages |
+| `kernel/drivers/xhci.c:987` | pages already allocated stay allocated |
 | `kernel/drivers/usb_net.c:15` | USB Ethernet is CDC-ECM only: no RNDIS (phone tethering), no NCM |
 
 ### PCI, timers, display, sound and network cards
