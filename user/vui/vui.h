@@ -122,6 +122,10 @@ bool vui_has_focus(vui_widget *w);                // it has the keys, and the wi
 
 // ---- built in ----
 vui_widget *vui_root(vui_window *win);            // the window's vertical box
+// A toolbar in the place of the title bar: call it before the window has any widget. It returns a horizontal box for buttons,
+// beside the window controls; vui_root is then what is under it. A press where there is no button moves the window.
+vui_widget *vui_toolbar(vui_window *win);
+void vui_toolbar_title(vui_widget *toolbar);      // the window's title, where the bar stretches: what comes after it is at the right
 vui_widget *vui_vbox(vui_widget *parent);         // children top to bottom, each as wide as the box
 vui_widget *vui_hbox(vui_widget *parent);         // children left to right, each as tall as the box
 void vui_box_set(vui_widget *box, int padding, int spacing); // default 8 and 6

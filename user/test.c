@@ -1719,6 +1719,55 @@ static int wm_banner_client(void)
     return !ok;
 }
 
+// test --wm-toolbar, run by wm: a window whose toolbar is its title bar. An empty place of it drags the window, its button
+// does not; a second press in a row maximizes it; wm's close control is on it
+static int toolbar_step, toolbar_clicks, toolbar_sw, toolbar_sh, toolbar_wide;
+static bool toolbar_closed;
+static void toolbar_click(vui_widget *w, void *ctx) { (void)w, (void)ctx; toolbar_clicks++; }
+static void toolbar_close(vui_window *w, void *ctx) { (void)ctx; toolbar_closed = true; vui_quit(w); }
+static void toolbar_tick(vui_window *w, void *ctx)
+{
+    (void)ctx;
+    int x = (toolbar_sw - 400) / 2, y = (toolbar_sh - 200) / 2;
+    switch (toolbar_step++)
+    {
+    case 0: dnd_abs(x + 250, y + 22); break;
+    case 1: dnd_button(1); break;
+    case 2: dnd_abs(x + 280, y + 42); break; // on the way
+    case 3: dnd_abs(x + 310, y + 62); break; // 60 right and 40 down
+    case 4: dnd_button(0); break;
+    case 5: dnd_abs(x + 60 + 400 - 22, y + 40 + 22); break; // its button, where it is now
+    case 6: dnd_button(1), dnd_button(0); break;
+    case 7: dnd_abs(x + 310, y + 62); break;
+    case 8: dnd_button(1), dnd_button(0); break;
+    case 9: dnd_button(1), dnd_button(0); break;
+    case 12: toolbar_wide = vui_root(w)->w; dnd_abs(18, 22); break; // it is at the screen's corner
+    case 13: dnd_button(1), dnd_button(0); break;
+    case 20: vui_quit(w); break;
+    }
+}
+
+static int wm_toolbar_client(void)
+{
+    uint32_t screen[4] = { 0 };
+    int info = open("/dev/fbinfo", O_RDONLY);
+    lock_input = open("/dev/input", O_WRONLY);
+    vui_window *w = vui_window_new("bar", 400, 200);
+    if (w == NULL || lock_input < 0 || read(info, screen, sizeof(screen)) <= 0)
+        return printf("wm-toolbar: no window or input\n"), 1;
+    toolbar_sw = (int)screen[0], toolbar_sh = (int)screen[1];
+    vui_widget *bar = vui_toolbar(w);
+    vui_toolbar_title(bar);
+    vui_button_icon(vui_button(bar, "Save", toolbar_click, NULL), "check");
+    vui_label(vui_root(w), "under it");
+    vui_on_close(w, toolbar_close, NULL);
+    vui_timer(w, 150, true, toolbar_tick, NULL);
+    vui_run(w);
+    bool ok = toolbar_clicks == 1 && toolbar_wide == toolbar_sw && toolbar_closed;
+    printf(ok ? "wm-toolbar: ok\n" : "wm-toolbar: clicks %d width %d of %d closed %d\n", toolbar_clicks, toolbar_wide, toolbar_sw, toolbar_closed);
+    return !ok;
+}
+
 static int wm_dnd_client(void)
 {
     struct wm_window one = { WM_FD_PIXELS, WM_FD_EVENTS, WM_FD_REQUESTS, WM_FD_ACKS }, two, pop;
@@ -2906,6 +2955,10 @@ static void test_graphics(void)
     status = run_capture(desktop, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-desktop: ok\n") == 0, "wm: the desktop's window is under the others, gets the clicks and drops beside them, and the keys until Alt+Tab; Alt+F4 leaves it");
     printf("%s", out);
+    char *barwm[] = { "/bin/wm", "/bin/test", "--wm-toolbar", NULL };
+    status = run_capture(barwm, out, sizeof(out));
+    printf("%s", out);
+    check(exited_with(status, 0) && strcmp(out, "wm-toolbar: ok\n") == 0, "wm: a toolbar in the place of the title bar drags and maximizes the window, and has the close control and its own button");
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
@@ -10047,6 +10100,8 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "--wm-banner") == 0)
         return wm_banner_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-toolbar") == 0)
+        return wm_toolbar_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
     if (argc == 2 && strcmp(argv[1], "--qt-panel") == 0)

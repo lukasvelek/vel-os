@@ -20,6 +20,7 @@
 #include "vui.h"
 #include "theme.h"
 #include "round.h"
+#include "toolbar.h"
 #include "word.h"
 #include "icons.h"
 #include <ft2build.h>
@@ -226,6 +227,7 @@ struct vui_window {
     char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
     vui_widget *root, *focus, *hover, *grab;
+    vui_widget *toolbar, *content; // vui_toolbar, and what is under it; or NULL
     vui_widget *pathbar;        // its vui_pathbar, which Ctrl+L goes to, or NULL
     vui_window *over;           // the dialog that was modal when this one opened, or NULL
     bool active, need_layout, sized, opened, quit;
@@ -1214,7 +1216,53 @@ void vui_expand(vui_widget *w)
 
 vui_widget *vui_root(vui_window *win)
 {
-    return win->root;
+    return win->content ? win->content : win->root;
+}
+
+// ---- the toolbar: a window's title bar with the program's own buttons (toolbar.h) ----
+static void toolbar_draw(vui_widget *w)
+{
+    vui_fill(w->win, w->x, w->y, w->w, w->h - 1, w->win->active ? palette->title_focused : palette->title_unfocused);
+    vui_fill(w->win, w->x, w->y + w->h - 1, w->w, 1, palette->title_line);
+}
+
+static void toolbar_lead_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = TOOLBAR_LEAD - 2 * 6; *ph = 0; } // wm's controls
+
+static void toolbar_title_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = imin(vui_text_width_as(VUI_STRONG, w->win->title, 99), 240);
+    *ph = VUI_FONT_H;
+}
+
+static void toolbar_title_draw(vui_widget *w)
+{
+    vui_text_fit(w->win, VUI_STRONG, w->x, w->y + (w->h - VUI_FONT_H) / 2, w->win->title, w->w, w->win->active ? palette->text_strong : palette->text_muted);
+}
+
+vui_widget *vui_toolbar(vui_window *win)
+{
+    static const struct vui_ops ops = { box_measure, box_layout, toolbar_draw, NULL, NULL }, lead_ops = { .measure = toolbar_lead_measure };
+    wm_window_send(&win->wm, WM_REQ_POPUP, TOOLBAR_WINDOW, NULL);
+    vui_box_set(win->root, 0, 0);
+    win->toolbar = vui_hbox(win->root);
+    win->toolbar->ops = &ops;
+    vui_box_set(win->toolbar, 6, 6);
+    vui_box_least(win->toolbar, TOOLBAR_H);
+    new_widget(sizeof(vui_widget), win->toolbar, &lead_ops);
+    win->content = vui_vbox(win->root);
+    vui_expand(win->content);
+    return win->toolbar;
+}
+
+void vui_toolbar_title(vui_widget *toolbar)
+{
+    static const struct vui_ops ops = { toolbar_title_measure, NULL, toolbar_title_draw, NULL, NULL };
+    vui_expand(new_widget(sizeof(vui_widget), toolbar, &ops));
+}
+
+static bool toolbar_empty_at(vui_window *win, const vui_widget *under, int y) // nothing of the program's takes a press there
+{
+    return win->toolbar && y >= 0 && y < win->toolbar->h && under && !under->ops->event;
 }
 
 // ---- label ----
@@ -3326,6 +3374,8 @@ void vui_window_screen_width(vui_window *win, int pixels)
 void vui_window_set_title(vui_window *win, const char *title)
 {
     snprintf(win->title, sizeof(win->title), "%s", title);
+    if (win->toolbar)
+        vui_invalidate(win->toolbar);
     if (win->opened)
         wm_window_send(&win->wm, WM_REQ_TITLE, 0, win->title);
 }
@@ -3666,7 +3716,9 @@ static void on_pointer(vui_window *win, int x, int y, int buttons)
         if (!((buttons ^ win->buttons) & bit))
             continue;
         e.button = b;
-        if (buttons & bit)
+        if (b == 0 && (buttons & bit) && !win->grab && toolbar_empty_at(win, under, y)) // wm takes the pointer from here
+            wm_window_send(&win->wm, WM_REQ_POPUP, TOOLBAR_PRESSED, NULL);
+        else if (buttons & bit)
         {
             if (!win->grab)
             {
@@ -3964,7 +4016,14 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
     }
     bool input = e->type == WM_KEY || e->type == WM_POINTER || e->type == WM_SCROLL || e->type == WM_DROP;
     if (input && modal_win && modal_win != win && win->over != modal_win && !modal_win->quit && alive(modal_win))
-        return; // shortcut: the blocked window is not raised over the dialog; it just does nothing
+    {
+        // shortcut: the blocked window is not raised over the dialog; it does nothing but move
+        if (e->type == WM_POINTER && e->c == 1 && win->buttons == 0 && toolbar_empty_at(win, hit(win->root, e->a, e->b), e->b))
+            wm_window_send(&win->wm, WM_REQ_POPUP, TOOLBAR_PRESSED, NULL);
+        if (e->type == WM_POINTER && !win->grab)
+            win->buttons = e->c & 7;
+        return;
+    }
     switch (e->type)
     {
     case WM_KEY:
@@ -4021,6 +4080,8 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             suggest_end((struct pathbar *)win->pathbar);
         if (win->focus)
             vui_invalidate(win->focus);
+        if (win->toolbar)
+            vui_invalidate(win->toolbar);
         if (win->active)
             say_window(win);
         break;

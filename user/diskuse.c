@@ -136,9 +136,10 @@ int main(int argc, char **argv)
     vui_window *win = vui_window_new(_("Disk usage"), 520, 0);
     if (win == NULL)
         return 1;
-    vui_widget *bar = vui_hbox(vui_root(win));
-    vui_button(bar, _("Up"), on_up, NULL);
-    path_label = vui_label(bar, "");
+    vui_widget *bar = vui_toolbar(win);
+    vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
+    vui_toolbar_title(bar);
+    path_label = vui_label(vui_root(win), "");
     list = vui_list(vui_root(win), 18, NULL, NULL);
     vui_expand(list);
     vui_list_on_activate(list, on_open, NULL);

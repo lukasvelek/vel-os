@@ -398,6 +398,19 @@ What an app is doing now, such as a running timer, in the middle of the panel un
 
 One page for each subject: its icon on a 40px tile, its name as a heading and a line in `TEXT_SECONDARY`, all in the middle; under them rows as in Settings, whose fields show what is chosen now. At the bottom a dot for each page (`ACCENT`: this one), Back (not on the first page) and Next.
 
+## Toolbars
+
+A program can have its buttons in the title bar's place (`vui_toolbar`): the window then has one bar, not two.
+
+| Part | Detail |
+| --- | --- |
+| Bar | 44px, `TITLE_FOCUSED` or `TITLE_UNFOCUSED`, 1px `TITLE_LINE` under it, 6px around the buttons and between them |
+| Controls | The same three circles at the same distance from the left edge, in the middle of the bar. wm draws them and takes their clicks |
+| Title | Medium weight, `TEXT_STRONG` (`TEXT_MUTED` in a window behind), after the buttons that go somewhere (Up, Back). Buttons that do something are at the right end |
+| Empty places | Do what a title bar does: drag the window, and a double click maximizes it. Also while a dialog of the program is open |
+
+Programs that don't ask for one, and all ports, keep wm's title bar. How libvui and wm agree on it is in `user/vui/toolbar.h`.
+
 ## Windows on a small screen
 
 A window that opens larger than the room between the panel and the dock (at 200 %, say) is asked by wm to be as large as that. In libvui what can grow (`vui_expand`: lists, scroll areas) then gets smaller, down to 48px, so that buttons stay in the window.
