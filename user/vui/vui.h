@@ -402,6 +402,9 @@ void vui_window_desktop(vui_window *win);
 void vui_window_minimize(vui_window *win); // hides it; its tile in the dock shows it again
 void vui_window_fit(vui_window *win);   // its size follows its content again at the next update
 void vui_window_overlay(vui_window *win); // the same, but in the middle of the screen, a fifth down, and with the keys: the search
+// before its first update: all of the screen, under the panel and the dock, over the windows, with the keys and the wallpaper blurred
+// as the panel's: the apps. Its own content keeps clear of the panel and the dock. It is gone for as long as a drag from it lasts
+void vui_window_full(vui_window *win);
 void vui_window_popup(vui_window *win); // before its first update: no bar, at the pointer, closed by a click elsewhere (M37b)
 
 // call before a scroll changes what is in this rectangle of w: what moves up by dy (down: negative) then glides there. Nothing

@@ -1918,7 +1918,37 @@ static int wm_dnd_client(void)
     if (!docked || !left)
         printf("wm-dnd: the dock got no drop, or did not hear of the drag: over %d left %d\n", hovered, left);
 
-    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= 32 * 24 - 30 * 4 && closed && escaped && shot && chrome;
+    // a popup that fills the screen (vui_window_full) is under the dock: a drag from it drops there and it stays, a click there closes it
+    struct wm_window all;
+    size_t size6;
+    if (wm_open_window(&all) != 0 || wm_window_pixels(&all, &size6) == NULL)
+        return printf("wm-dnd: no full popup\n"), 1;
+    struct wm_request by = { .type = WM_REQ_POPUP_AT, .text = "f" };
+    write(all.requests, &by, sizeof(by));
+    wm_window_send(&all, WM_REQ_POPUP, 1, NULL);
+    wm_window_present_rows(&all, (int)screen[0], (int)screen[1], 0, 0);
+    while (dnd_wait(&dock, WM_DROP, 100, &e))
+        ;
+    dnd_abs(300, 300);
+    usleep(100000);
+    dnd_button(1);
+    bool full = dnd_wait(&all, WM_POINTER, 1000, &e) && e.a == 300 && e.b == 300;
+    wm_window_send(&all, WM_REQ_DRAG, 0, "label");
+    usleep(100000);
+    dnd_abs(((int)screen[0] - 100) / 2 + 7, (int)screen[1] - 51 + 9);
+    usleep(100000);
+    dnd_button(0);
+    bool pinned;
+    while ((pinned = dnd_wait(&dock, WM_DROP, 1000, &e)) && e.c == 1)
+        ;
+    full = full && pinned && e.a == 7 && e.b == 9 && !dnd_wait(&all, WM_CLOSE, 200, &e);
+    dnd_button(1);
+    full = dnd_wait(&all, WM_CLOSE, 1000, &e) && full;
+    dnd_button(0);
+    if (!full)
+        printf("wm-dnd: the full popup: the drop %d at %d,%d\n", pinned, e.a, e.b);
+
+    bool ok = full && snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= 32 * 24 - 30 * 4 && closed && escaped && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -2983,7 +3013,7 @@ static void test_graphics(void)
     check(exited_with(status, 0) && strcmp(out, "wm-toolbar: ok\n") == 0, "wm: a toolbar in the place of the title bar drags and maximizes the window, and has the close control and its own button");
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
-    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
+    check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape, one that fills the screen is under the dock; the focused window has UI.md's title bar");
     printf("%s", out);
     char *bannerwm[] = { "/bin/wm", "/bin/test", "--wm-banner", NULL };
     status = run_capture(bannerwm, out, sizeof(out));
@@ -6492,7 +6522,7 @@ static void test_search_backup(void)
     write_file("/tmp/st/.cache/index-text", "/tmp/st/plan.txt\nmeeting zebra crossing \n");
     setenv("HOME", "/tmp/st", 1);
     int ranked = run_capture(rank, found, sizeof(found));
-    check(exited_with(ranked, 0) && strcmp(found, "search-selftest: ok\n") == 0, "search: programs, settings, folders and texts, the best match first, and the web's address");
+    check(exited_with(ranked, 0) && strcmp(found, "search-selftest: ok\n") == 0, "search: programs, settings, folders and texts, the best match first, and the web's address; all apps by the alphabet");
     if (!exited_with(ranked, 0))
         printf("%s", found);
     setenv("HOME", "/tmp/sb-home", 1);

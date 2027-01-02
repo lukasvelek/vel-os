@@ -293,7 +293,7 @@ The vel menu opens from the top-left corner (x = 6, y = 30), about 220px wide. I
 1. About vel-os
 2. Keyboard shortcuts
 3. *separator*
-4. Search (search icon) with the shortcut Alt Space
+4. Search (search icon) with the shortcut Alt Space, then All apps (grid icon) with Super A
 5. Settings… (settings icon)
 6. Packages… (package icon), with a badge such as "2 updates" on the right when updates are waiting
 7. *separator*
@@ -328,6 +328,7 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 | Icon | The app's color icon, which is the tile. Pressed: 2px smaller on each side |
 | Running dot | 4px circle, `DOT`, centred 6px below the tile; two or three are 3px apart |
 | Order | Pinned apps in the order the user set, then running apps that aren't pinned. Settings is last |
+| All apps | After Settings and a 1px `TEXT_MUTED` line: a `TILE` with nine 4px squares in `TEXT_STRONG`. It isn't an app: it can't be moved, unpinned or right-clicked |
 
 ### Dock behavior
 
@@ -340,6 +341,17 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 - **Install:** an `.app` bundle dropped on Applications in Files goes to the user's `~/Applications`; one that is there already is not replaced.
 - No magnification and no bouncing.
 - The pinned list lives in a plain text file, one app id per line, for example `~/.config/dock`. The app list comes from `/usr/share/apps`, as the M27 plan says.
+
+### All apps
+
+The dock's last tile, Super+A or All apps in the vel menu fills the screen with every app. The windows go out of sight; the panel and the dock stay on top and work as always.
+
+- **Background:** the wallpaper, blurred as the panel's, under `CHROME` at 67%; `TEXT_STRONG` keeps a contrast of 4.5 to 1 on it. In high contrast all `CHROME`.
+- **Grid:** six columns at most of 160 × 144 with icons of 76px, or of 112 × 104 with icons of 52px where three rows of the large ones have no room (at 200%, say). By the alphabet of the names shown. More rows than fit scroll, a row at a time.
+- **Search:** the field on top has the keys. Typing leaves the apps whose name has the text, accents or not, the best match first and selected; Enter opens it.
+- **Keys:** Down goes to the grid, where the arrows, Home, End and Enter work; any other key goes back to the field. Esc closes the view.
+- **Mouse:** a click opens an app. A click beside the apps, on the panel or on the dock closes the view.
+- **Drag:** the view goes out of sight while an app is dragged, so it can be dropped on the desktop (a link) or on the dock (pinned; the view is then back).
 
 ### Dock icon menu (right-click)
 

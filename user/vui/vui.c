@@ -221,7 +221,7 @@ struct vui_window {
     int w, h, req_w, req_h;
     int screen_w;               // vui_window_screen_width, or 0
     int desk_h;                 // the desktop's (vui_window_desktop) height on the screen, or 0
-    enum { NO_GLASS, GLASS_TOP, GLASS_BOTTOM } glass; // vui_window_glass
+    enum { NO_GLASS, GLASS_TOP, GLASS_BOTTOM, GLASS_FULL } glass; // vui_window_glass, vui_window_full
     uint32_t *glass_px;         // its background, glass_w x glass_h physical pixels
     int glass_w, glass_h;       // 0: it is to be made
     char title[32];
@@ -1129,8 +1129,26 @@ static void wall_draw(vui_window *win)
 }
 
 // ---- glass: what the panel and the dock have behind them ----
-#define GLASS_TINT 192 // of 255: on any wallpaper TEXT keeps a contrast of 4.5 to 1
+#define GLASS_TINT(win) ((win)->glass == GLASS_FULL ? 170 : 192) // of 255: on any wallpaper TEXT (in a full window TEXT_STRONG) keeps a contrast of 4.5 to 1
 static int screen_size[2]; // in physical pixels
+
+static void soften(uint32_t *px, int w, int h) // each pixel takes half of its two neighbours', along the rows and then the columns
+{
+    for (int pass = 0; pass < 6; pass++)
+    {
+        int step = pass % 2 ? w : 1, lines = pass % 2 ? w : h, n = pass % 2 ? h : w;
+        for (int l = 0; l < lines; l++)
+        {
+            uint32_t *p = px + (size_t)l * (pass % 2 ? 1 : w), before = p[0];
+            for (int i = 0; i < n; i++, p += step)
+            {
+                uint32_t here = p[0];
+                p[0] = mix(here, mix(before, i + 1 < n ? p[step] : here, 128), 128);
+                before = here;
+            }
+        }
+    }
+}
 
 static void glass_make(vui_window *win, int w, int h)
 {
@@ -1141,13 +1159,15 @@ static void glass_make(vui_window *win, int w, int h)
     {
         free(small);
         small = picture_read(wall_path, 48, &small_w, &small_h);
+        if (small)
+            soften(small, small_w, small_h); // else its pixels show as blocks on a whole screen
         strcpy(path, wall_path);
     }
-    int y = win->glass == GLASS_TOP ? 0 : screen_size[1] - h - P(win, 11); // as wm's place_dock has it
+    int y = win->glass != GLASS_BOTTOM ? 0 : screen_size[1] - h - P(win, 11); // as wm's place_dock has it
     free(win->glass_px);
     win->glass_px = small && path[0] ? picture_part(small, small_w, small_h, screen_size[0], screen_size[1], (screen_size[0] - w) / 2, y, w, h) : NULL;
     for (size_t i = 0; win->glass_px && i < (size_t)w * h; i++)
-        win->glass_px[i] = mix(win->glass_px[i], palette->chrome, GLASS_TINT);
+        win->glass_px[i] = mix(win->glass_px[i], palette->chrome, GLASS_TINT(win));
     win->glass_w = w, win->glass_h = h;
 }
 
@@ -1159,7 +1179,7 @@ static void glass_draw(vui_window *win)
     if (w != win->glass_w || h != win->glass_h)
         glass_make(win, w, h);
     if (win->glass_px == NULL)
-        vui_fill(win, 0, 0, win->w, win->h, mix(wall_colour >= 0 ? (uint32_t)wall_colour : palette->desktop, palette->chrome, GLASS_TINT));
+        vui_fill(win, 0, 0, win->w, win->h, mix(wall_colour >= 0 ? (uint32_t)wall_colour : palette->desktop, palette->chrome, GLASS_TINT(win)));
     int x0 = P(win, win->cx0), x1 = P(win, imin(win->cx1, win->w));
     for (int y = P(win, win->cy0); win->glass_px && x0 < x1 && y < P(win, imin(win->cy1, win->h)); y++)
         memcpy(&win->px[y * w + x0], &win->glass_px[y * w + x0], (size_t)(x1 - x0) * 4);
@@ -3509,6 +3529,15 @@ void vui_window_overlay(vui_window *win)
     vui_box_colour(win->root, VUI_COLOUR(menu));
 }
 
+void vui_window_full(vui_window *win)
+{
+    vui_window_glass(win, false);
+    win->glass = GLASS_FULL;
+    win->screen_w = screen_size[0], win->desk_h = screen_size[1];
+    popup_anchor(win, 0, 0, 0, 0, 'f');
+    wm_window_send(&win->wm, WM_REQ_POPUP, 1, NULL);
+}
+
 void vui_quit(vui_window *win)
 {
     win->quit = true;
@@ -4138,7 +4167,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         logging_out = e->a == 1;
         if (win->on_close)
             win->on_close(win, win->close_ctx);
-        else if (!win->desk_h) // Ctrl+W and Ctrl+Q leave the desktop
+        else if (!win->desk_h || win->glass) // Ctrl+W and Ctrl+Q leave the desktop
             win->quit = true;
         break;
     default:
