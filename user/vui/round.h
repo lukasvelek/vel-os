@@ -3,10 +3,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-// r x r coverages (0-255) of a corner of radius r (1 to 64), from its outer pixel: [row * r + column]
+// r x r coverages (0-255) of a corner of radius r (1 to 128), from its outer pixel: [row * r + column]
 static inline const unsigned char *corner_mask(int r)
 {
-    static unsigned char *masks[65];
+    static unsigned char *masks[129];
     if (masks[r])
         return masks[r];
     unsigned char *m = malloc((size_t)r * r);

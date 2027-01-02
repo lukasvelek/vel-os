@@ -6,6 +6,7 @@
 // shortcut: the content is rebuilt on every change of section
 #define _DEFAULT_SOURCE
 #include "session.h"
+#include "face.h"
 #include "notify_rules.h"
 #include "sound.h"
 #ifdef __x86_64__
@@ -51,6 +52,8 @@ static void on_option(vui_widget *w, void *key);
 
 static struct { const char *key; const struct option *options; int n; const char *unset; } option_keys[] = {
 #define OPTIONS(key, unset, ...) { key, (const struct option[]){ __VA_ARGS__ }, sizeof((const struct option[]){ __VA_ARGS__ }) / sizeof(struct option), unset }
+    OPTIONS("accent", "blue", { N_("Blue"), "blue" }, { N_("Purple"), "purple" }, { N_("Pink"), "pink" }, { N_("Red"), "red" }, { N_("Orange"), "orange" },
+            { N_("Green"), "green" }, { N_("Slate"), "slate" }), // theme.h's vel_accents
     OPTIONS("lock-idle", "0", { N_("Never"), "0" }, { N_("1 min"), "60" }, { N_("5 min"), "300" }, { N_("15 min"), "900" }),
     OPTIONS("language", "en", { "English", "en" }, { "Čeština", "cs" }), // M63: what /usr/share/locale has
     OPTIONS("layout", "us", { N_("English (US)"), "us" }, { N_("Czech"), "cz" }),
@@ -527,10 +530,18 @@ static void picture_chosen(const char *path, void *ctx)
     vui_timer(settings_win, 1, false, reshow, NULL);
 }
 
+static const char *pictures_dir(void) // where the dialogs for a picture start
+{
+    static char dir[PATH_MAX];
+    const char *home = getenv("HOME") ? getenv("HOME") : "/";
+    snprintf(dir, sizeof(dir), "%s/Pictures", home);
+    return access(dir, R_OK | X_OK) == 0 ? dir : home;
+}
+
 static void pick_wallpaper(vui_widget *w, int i)
 {
     if (i == thumbs() - 1)
-        vui_file_dialog(_("Desktop picture"), false, getenv("HOME") ? getenv("HOME") : "/", ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
+        vui_file_dialog(_("Desktop picture"), false, pictures_dir(), ".png .jpg .jpeg .bmp .gif", picture_chosen, NULL);
     else if (i < OWN)
     {
         if (i < COUNT(wallpapers))
@@ -606,6 +617,7 @@ static void on_animations(vui_widget *w, void *ctx) { (void)ctx; keep_int("anima
 static void row_animations(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("animations", 1) != 0, on_animations, NULL); }
 static void row_autohide(vui_widget *r) { vui_checkbox(r, "", vel_setting_int("dock-autohide", 0) == 1, on_autohide, NULL); }
 
+static void row_accent(vui_widget *r) { option_row(r, "accent"); }
 static void row_lock(vui_widget *r) { option_row(r, "lock-idle"); }
 static void on_language_login(vui_widget *w, void *ctx) // /etc/locale is the greeter's, and of users who chose none
 {
@@ -691,6 +703,46 @@ static void row_full_name(vui_widget *r)
     if (pw && pw->pw_gecos)
         vui_textbox_set_text(full_name, pw->pw_gecos);
     vui_button(r, _("Save"), on_full_name, NULL);
+}
+
+static uint32_t *face; // the user's picture, or NULL
+static int face_size;  // on the screen
+
+static void face_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = *ph = 32; }
+static void face_draw(vui_widget *w)
+{
+    if (face)
+        vui_blit_alpha(w->win, w->x, w->y + (w->h - 32) / 2, face, face_size, face_size);
+    else
+        vui_icon(w->win, "users", w->x + 6, w->y + (w->h - 20) / 2, 20, vui_palette()->icon);
+}
+
+static void face_chosen(const char *path, void *ctx)
+{
+    (void)ctx;
+    vel_setting_set("picture", path);
+    vui_timer(settings_win, 1, false, reshow, NULL);
+}
+
+static void on_face(vui_widget *w, void *ctx)
+{
+    (void)w, (void)ctx;
+    vui_file_dialog(_("Your picture"), false, pictures_dir(), ".png .jpg .jpeg .bmp .gif", face_chosen, NULL);
+}
+
+static void on_no_face(vui_widget *w, void *ctx) { (void)w; face_chosen("", ctx); }
+
+static void row_face(vui_widget *r)
+{
+    static const struct vui_ops ops = { .measure = face_measure, .draw = face_draw };
+    char file[PATH_MAX];
+    free(face);
+    face = vel_setting("picture", file, sizeof(file), "") && file[0] ? face_read(file, face_size = face_px(32)) : NULL;
+    vui_widget *w = calloc(1, sizeof(*w));
+    vui_widget_init(w, r, &ops);
+    vui_button(r, _("Choose…"), on_face, NULL);
+    if (face)
+        vui_button(r, _("Remove"), on_no_face, NULL);
 }
 
 static void row_password(vui_widget *r) { vui_button(r, _("Change password…"), on_password, NULL); }
@@ -933,6 +985,7 @@ static const struct row {
 } rows[] = {
     { DISPLAY, N_("Screen"), row_screen }, { DISPLAY, N_("Resolution"), row_resolution },
     { APPEARANCE, N_("Wallpaper"), row_wallpaper }, { APPEARANCE, N_("Dark mode"), row_dark }, { APPEARANCE, N_("High contrast"), row_contrast },
+    { APPEARANCE, N_("Accent color"), row_accent },
     { APPEARANCE, N_("Show the date in the panel"), row_date }, { APPEARANCE, N_("Hide the dock automatically"), row_autohide },
     { APPEARANCE, N_("Animations"), row_animations },
     { APPEARANCE, N_("Interface size"), row_scale }, { APPEARANCE, N_("Screen reader (Ctrl+Alt+S)"), row_reader },
@@ -949,7 +1002,7 @@ static const struct row {
     { SHARING, N_("Host key"), row_fingerprint },
     { SHARING, N_("Remote desktop (Windows, RDP)"), row_rdp }, { SHARING, N_("Certificate of remote desktop"), row_certificate },
     { SHARING, N_("Firewall"), row_firewall }, { SHARING, N_("Ports open to others"), row_ports },
-    { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
+    { USERS, N_("Picture on the login screen"), row_face }, { USERS, N_("Full name"), row_full_name }, { USERS, N_("Password"), row_password },
     { LOGIN, N_("Open at login"), row_login_items }, { LOGIN, N_("Add a program"), row_login_add },
     { LOGIN, N_("Allow in background"), row_background }, { LOGIN, N_("Apps that may use the network"), row_app_network },
     { LOGIN, N_("Apps that may use your files"), row_app_files },
@@ -1119,6 +1172,10 @@ static int selftest(vui_window *win)
     }
     vel_setting_set("wallpaper-image", "");
     load_thumb();
+    uint32_t *round = face_read("/usr/share/images/gradient.png", 32);
+    if (round == NULL || round[0] >> 24 != 0 || round[16 * 32 + 16] >> 24 != 255 || face_read("/tmp", 32) || face_read("/etc/passwd", 32))
+        printf("settings-selftest: the user's picture is not a circle\n"), cut++;
+    free(round);
     setenv("HOME", home, 1);
     free(home);
     vui_textbox_set_text(search, _("Wallpaper"));
@@ -1175,6 +1232,12 @@ int main(int argc, char **argv)
     vui_window *win = settings_win = vui_window_new(_("Settings"), 720, 480);
     if (win == NULL)
         return 1;
+    vui_widget *bar = vui_toolbar(win);
+    vui_toolbar_title(bar);
+    search = vui_textbox(bar, 22);
+    vui_textbox_placeholder(search, _("Search"), true);
+    vui_textbox_on_change(search, on_search, NULL);
+    vui_name(search, _("Search"));
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *main_row = vui_hbox(vui_root(win));
     vui_box_set(main_row, 0, 0);
@@ -1182,14 +1245,7 @@ int main(int argc, char **argv)
     vui_widget *side = vui_vbox(main_row);
     vui_box_set(side, 0, 0);
     vui_box_colour(side, VUI_COLOUR(title_unfocused));
-    vui_widget *field = vui_hbox(side);
-    vui_box_set(field, 8, 0);
-    vui_box_colour(field, VUI_COLOUR(title_unfocused));
-    search = vui_textbox(field, 8);
-    vui_expand(search);
-    vui_textbox_placeholder(search, _("Search"), true);
-    vui_textbox_on_change(search, on_search, NULL);
-    vui_name(search, _("Search"));
+    vui_gap(side, 4);
     sidebar = vui_list(side, NSECTIONS, on_section, NULL);
     vui_list_sidebar(sidebar);
     vui_expand(sidebar);

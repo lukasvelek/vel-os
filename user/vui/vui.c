@@ -20,6 +20,7 @@
 #include "vui.h"
 #include "theme.h"
 #include "round.h"
+#include "toolbar.h"
 #include "word.h"
 #include "icons.h"
 #include <ft2build.h>
@@ -31,6 +32,7 @@
 #include "font8x16.h"
 #include <velos/wm.h>
 #include "../areas.h"
+#include "../places.h"
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include "files.h"
@@ -191,8 +193,8 @@ static void scale_check(void);
 
 struct vui_theme vui_theme = { // theme.h's dark palette until theme_load reads the file
     .bg = 0x2F343C, .fg = 0xD4D7DC, .button = 0x353A43, .button_hot = 0x3B414B, .button_down = 0x454B55,
-    .border = 0x4A505A, .field = 0x1C1F24, .field_fg = 0xD4D7DC, .accent = 0x8FA9C4, .accent_fg = 0x1C1F24,
-    .disabled = 0x5C626B, .strong = 0xECEEF1, .accent_on = 0x6F8BA8, .knob = 0xECEEF1, .knob_ring = 0xECEEF1, .icon = 0xC4C8CF,
+    .border = 0x4A505A, .field = 0x1C1F24, .field_fg = 0xD4D7DC, .accent = 0x62A8FF, .accent_fg = 0x1C1F24,
+    .disabled = 0x5C626B, .strong = 0xECEEF1, .accent_on = 0x1467D2, .knob = 0xECEEF1, .knob_ring = 0xECEEF1, .icon = 0xC4C8CF,
 };
 
 struct timer {
@@ -219,10 +221,14 @@ struct vui_window {
     int w, h, req_w, req_h;
     int screen_w;               // vui_window_screen_width, or 0
     int desk_h;                 // the desktop's (vui_window_desktop) height on the screen, or 0
+    enum { NO_GLASS, GLASS_TOP, GLASS_BOTTOM } glass; // vui_window_glass
+    uint32_t *glass_px;         // its background, glass_w x glass_h physical pixels
+    int glass_w, glass_h;       // 0: it is to be made
     char title[32];
     char preedit[24];           // M39b: the input method's text being composed (WM_PREEDIT)
     int caret_sent[3];          // M39b: the caret last told to wm (WM_REQ_CARET)
     vui_widget *root, *focus, *hover, *grab;
+    vui_widget *toolbar, *content; // vui_toolbar, and what is under it; or NULL
     vui_widget *pathbar;        // its vui_pathbar, which Ctrl+L goes to, or NULL
     vui_window *over;           // the dialog that was modal when this one opened, or NULL
     bool active, need_layout, sized, opened, quit;
@@ -360,9 +366,10 @@ void vui_frame(vui_window *win, int x, int y, int width, int height, uint32_t co
 #define SYMBOL_FILE "/usr/share/fonts/DejaVuSans.ttf" // what Noto Sans lacks; the UI's font where the Noto port is not installed
 #define MONO_FILE "/usr/share/fonts/DejaVuSansMono.ttf"
 #define MAX_FACES 13
-static const struct { int em, baseline; bool strong; } styles[] = { // pixels at 100 %, in a line of VUI_FONT_H
-    [VUI_NORMAL] = { THEME_FONT_UI, 12, false }, [VUI_STRONG] = { THEME_FONT_UI, 12, true }, [VUI_SMALL] = { THEME_FONT_SMALL, 12, false },
-    [VUI_HEADING] = { THEME_FONT_HEADING, 13, true }, [VUI_MONO] = { THEME_FONT_UI, 12, false } };
+static const struct { int em, baseline, h; bool strong; } styles[] = { // pixels at 100 %, in a line of h
+    [VUI_NORMAL] = { THEME_FONT_UI, 12, VUI_FONT_H, false }, [VUI_STRONG] = { THEME_FONT_UI, 12, VUI_FONT_H, true }, [VUI_SMALL] = { THEME_FONT_SMALL, 12, VUI_FONT_H, false },
+    [VUI_HEADING] = { THEME_FONT_HEADING, 20, 26, true }, [VUI_MONO] = { THEME_FONT_UI, 12, VUI_FONT_H, false },
+    [VUI_CLOCK] = { THEME_FONT_CLOCK, 43, 54, false } };
 #define SIZE(style, scale) ((style) << 4 | (scale)) // what the caches key on
 
 static FT_Library ft;
@@ -680,7 +687,7 @@ static void blend_glyph(vui_window *win, int gx, int gy, const struct glyph *g, 
 // n bytes of text at most
 void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int n, uint32_t colour)
 {
-    if (y + VUI_FONT_H <= win->cy0 || y >= win->cy1)
+    if (y + styles[style].h <= win->cy0 || y >= win->cy1)
         return;
     n = (int)strnlen(text, n);
     if (font_ready())
@@ -980,7 +987,7 @@ void vui_focus(vui_widget *w)
 {
     vui_window *win = w->win;
     vui_widget *left = win->focus;
-    if (win->focus == w || !(w->flags & VUI_FOCUSABLE))
+    if (win->focus == w || (w->flags & (VUI_FOCUSABLE | VUI_DISABLED)) != VUI_FOCUSABLE)
         return;
     if (win->focus)
         vui_invalidate(win->focus);
@@ -998,7 +1005,7 @@ static int collect_focusable(vui_widget *w, vui_widget **out, int n)
 {
     if (w->flags & VUI_HIDDEN)
         return n;
-    if (w->flags & VUI_FOCUSABLE)
+    if ((w->flags & (VUI_FOCUSABLE | VUI_DISABLED)) == VUI_FOCUSABLE)
     {
         if (out)
             out[n] = w;
@@ -1078,6 +1085,8 @@ static void box_layout(vui_widget *w)
         int size = b->horizontal ? c->pw : c->ph;
         if ((c->flags & VUI_EXPAND) && extra > 0)
             size += extra / expanders + (seen++ < extra % expanders);
+        else if (c->flags & VUI_EXPAND) // less room than they asked for: what can grow gets smaller, and the rest stays in the window
+            size = imax(size + extra / expanders, imin(size, 48));
         if (b->horizontal)
             vui_place(c, pos, w->y + b->padding, size, inner_h);
         else
@@ -1119,8 +1128,51 @@ static void wall_draw(vui_window *win)
         memcpy(&win->px[y * w + x0], &wall[y * w + x0], (size_t)(x1 - x0) * 4);
 }
 
+// ---- glass: what the panel and the dock have behind them ----
+#define GLASS_TINT 192 // of 255: on any wallpaper TEXT keeps a contrast of 4.5 to 1
+static int screen_size[2]; // in physical pixels
+
+static void glass_make(vui_window *win, int w, int h)
+{
+    static char path[sizeof(wall_path)]; // what small was read from
+    static uint32_t *small; // the wallpaper in a few pixels: scaled up it is a blur for next to nothing
+    static int small_w, small_h;
+    if (strcmp(path, wall_path) != 0)
+    {
+        free(small);
+        small = picture_read(wall_path, 48, &small_w, &small_h);
+        strcpy(path, wall_path);
+    }
+    int y = win->glass == GLASS_TOP ? 0 : screen_size[1] - h - P(win, 11); // as wm's place_dock has it
+    free(win->glass_px);
+    win->glass_px = small && path[0] ? picture_part(small, small_w, small_h, screen_size[0], screen_size[1], (screen_size[0] - w) / 2, y, w, h) : NULL;
+    for (size_t i = 0; win->glass_px && i < (size_t)w * h; i++)
+        win->glass_px[i] = mix(win->glass_px[i], palette->chrome, GLASS_TINT);
+    win->glass_w = w, win->glass_h = h;
+}
+
+static void glass_draw(vui_window *win)
+{
+    int w = PW(win), h = P(win, win->h);
+    if (palette == &vel_theme_contrast)
+        return vui_fill(win, 0, 0, win->w, win->h, palette->chrome);
+    if (w != win->glass_w || h != win->glass_h)
+        glass_make(win, w, h);
+    if (win->glass_px == NULL)
+        vui_fill(win, 0, 0, win->w, win->h, mix(wall_colour >= 0 ? (uint32_t)wall_colour : palette->desktop, palette->chrome, GLASS_TINT));
+    int x0 = P(win, win->cx0), x1 = P(win, imin(win->cx1, win->w));
+    for (int y = P(win, win->cy0); win->glass_px && x0 < x1 && y < P(win, imin(win->cy1, win->h)); y++)
+        memcpy(&win->px[y * w + x0], &win->glass_px[y * w + x0], (size_t)(x1 - x0) * 4);
+}
+
 static void box_draw(vui_widget *w)
 {
+    if (w->win->glass)
+    {
+        if (w == w->win->root)
+            glass_draw(w->win);
+        return;
+    }
     if (w->win->desk_h && w == w->win->root)
         return wall_draw(w->win);
     int c = ((struct box *)w)->colour;
@@ -1165,7 +1217,53 @@ void vui_expand(vui_widget *w)
 
 vui_widget *vui_root(vui_window *win)
 {
-    return win->root;
+    return win->content ? win->content : win->root;
+}
+
+// ---- the toolbar: a window's title bar with the program's own buttons (toolbar.h) ----
+static void toolbar_draw(vui_widget *w)
+{
+    vui_fill(w->win, w->x, w->y, w->w, w->h - 1, w->win->active ? palette->title_focused : palette->title_unfocused);
+    vui_fill(w->win, w->x, w->y + w->h - 1, w->w, 1, palette->title_line);
+}
+
+static void toolbar_lead_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = TOOLBAR_LEAD - 2 * 6; *ph = 0; } // wm's controls
+
+static void toolbar_title_measure(vui_widget *w, int *pw, int *ph)
+{
+    *pw = imin(vui_text_width_as(VUI_STRONG, w->win->title, 99), 240);
+    *ph = VUI_FONT_H;
+}
+
+static void toolbar_title_draw(vui_widget *w)
+{
+    vui_text_fit(w->win, VUI_STRONG, w->x, w->y + (w->h - VUI_FONT_H) / 2, w->win->title, w->w, w->win->active ? palette->text_strong : palette->text_muted);
+}
+
+vui_widget *vui_toolbar(vui_window *win)
+{
+    static const struct vui_ops ops = { box_measure, box_layout, toolbar_draw, NULL, NULL }, lead_ops = { .measure = toolbar_lead_measure };
+    wm_window_send(&win->wm, WM_REQ_POPUP, TOOLBAR_WINDOW, NULL);
+    vui_box_set(win->root, 0, 0);
+    win->toolbar = vui_hbox(win->root);
+    win->toolbar->ops = &ops;
+    vui_box_set(win->toolbar, 6, 6);
+    vui_box_least(win->toolbar, TOOLBAR_H);
+    new_widget(sizeof(vui_widget), win->toolbar, &lead_ops);
+    win->content = vui_vbox(win->root);
+    vui_expand(win->content);
+    return win->toolbar;
+}
+
+void vui_toolbar_title(vui_widget *toolbar)
+{
+    static const struct vui_ops ops = { toolbar_title_measure, NULL, toolbar_title_draw, NULL, NULL };
+    vui_expand(new_widget(sizeof(vui_widget), toolbar, &ops));
+}
+
+static bool toolbar_empty_at(vui_window *win, const vui_widget *under, int y) // nothing of the program's takes a press there
+{
+    return win->toolbar && y >= 0 && y < win->toolbar->h && under && !under->ops->event;
 }
 
 // ---- label ----
@@ -1185,7 +1283,7 @@ static void label_measure(vui_widget *w, int *pw, int *ph)
     {
         int n = (int)strcspn(s, "\n");
         *pw = imax(*pw, vui_text_width_as(((struct label *)w)->style, s, n));
-        *ph += VUI_FONT_H + (*ph ? 2 : 0);
+        *ph += styles[((struct label *)w)->style].h + (*ph ? 2 : 0);
         if (s[n] == '\0')
             break;
         s += n;
@@ -1196,7 +1294,7 @@ static void label_draw(vui_widget *w)
 {
     struct label *l = (struct label *)w;
     int y = w->y + imax(w->h - w->ph, 0) / 2; // in the middle of a higher row
-    for (const char *s = l->text;; s++, y += VUI_FONT_H + 2)
+    for (const char *s = l->text;; s++, y += styles[l->style].h + 2)
     {
         int n = (int)strcspn(s, "\n");
         vui_text_as(w->win, l->style, vui_rtl() ? w->x + w->w - vui_text_width_as(l->style, s, n) : w->x, y, s, n,
@@ -1268,7 +1366,7 @@ void vui_label_set_text(vui_widget *label, const char *text)
 static void fill_round(vui_window *win, int x, int y, int w, int h, int r, uint32_t colour)
 {
     int x0 = P(win, x), y0 = P(win, y), x1 = P(win, x + w), y1 = P(win, y + h), stride = PW(win);
-    r = imin(imin(P(win, r), 64), imin(x1 - x0, y1 - y0) / 2);
+    r = imin(imin(P(win, r), 128), imin(x1 - x0, y1 - y0) / 2);
     const unsigned char *m = r > 0 ? corner_mask(r) : NULL;
     int cx0 = imax(x0, P(win, win->cx0)), cx1 = imin(x1, P(win, win->cx1)), cy1 = imin(y1, P(win, win->cy1));
     for (int yy = imax(y0, P(win, win->cy0)); yy < cy1; yy++)
@@ -1331,10 +1429,11 @@ static float icon_dist(const char *path, float x, float y)
             d = fabsf(hypotf(x - a[0], y - a[1]) - a[2]);
         else if (what == 'D')
             d = hypotf(x - a[0], y - a[1]) - a[2] + 1;
-        else if (what == 'R')
+        else if (what == 'R' || what == 'B')
         {
             float qx = fabsf(x - (a[0] + a[2]) / 2) - (a[2] - a[0]) / 2 + a[4], qy = fabsf(y - (a[1] + a[3]) / 2) - (a[3] - a[1]) / 2 + a[4];
-            d = fabsf(hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - a[4]);
+            d = hypotf(fmaxf(qx, 0), fmaxf(qy, 0)) + fminf(fmaxf(qx, qy), 0) - a[4];
+            d = what == 'B' ? d + 1 : fabsf(d);
         }
         else if (what == 'A')
         {
@@ -1351,6 +1450,21 @@ static float icon_dist(const char *path, float x, float y)
 uint32_t *vui_thumbnail(const char *file, int size, int *w, int *h) // size 0: the picture as it is
 {
     return picture_read(file, size, w, h);
+}
+
+static void blend(vui_window *win, int x, int y, const uint32_t *pixels, int w, int h) // at (x, y) of the screen's pixels
+{
+    for (int yy = imax(0, P(win, win->cy0) - y); yy < imin(h, P(win, imin(win->cy1, win->h)) - y); yy++)
+        for (int xx = imax(0, P(win, win->cx0) - x); xx < imin(w, P(win, imin(win->cx1, win->w)) - x); xx++)
+        {
+            uint32_t s = pixels[yy * w + xx], *d = &win->px[(y + yy) * PW(win) + x + xx];
+            *d = mix(*d, s, s >> 24);
+        }
+}
+
+void vui_blit_alpha(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height)
+{
+    blend(win, P(win, x), P(win, y), pixels, width, height);
 }
 
 // a bundle's icon (M54a): the image its Info names (icon=, a path in the bundle), kept until the bundle changes
@@ -1383,15 +1497,7 @@ static bool bundle_icon(vui_window *win, const char *bundle, int x, int y, int p
     }
     if (kept[i].pixels == NULL)
         return false;
-    x = P(win, x) + (px - kept[i].w) / 2, y = P(win, y) + (px - kept[i].h) / 2;
-    for (int yy = imax(0, P(win, win->cy0) - y); yy < imin(kept[i].h, P(win, imin(win->cy1, win->h)) - y); yy++)
-        for (int xx = imax(0, P(win, win->cx0) - x); xx < imin(kept[i].w, P(win, imin(win->cx1, win->w)) - x); xx++)
-        {
-            uint32_t s = kept[i].pixels[yy * kept[i].w + xx], *d = &win->px[(y + yy) * PW(win) + x + xx], a = s >> 24, out = 0;
-            for (int k = 0; k < 24; k += 8)
-                out |= (((s >> k & 255) * a + (*d >> k & 255) * (255 - a) + 127) / 255) << k;
-            *d = out;
-        }
+    blend(win, P(win, x) + (px - kept[i].w) / 2, P(win, y) + (px - kept[i].h) / 2, kept[i].pixels, kept[i].w, kept[i].h);
     return true;
 }
 
@@ -1399,7 +1505,7 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
 {
     if (name[0] == '/')
         return bundle_icon(win, name, x, y, P(win, size));
-    static struct glyph drawn[48]; // id: the icon + 1, size: in pixels
+    static struct glyph drawn[96]; // id: the icon + 1, size: in pixels
     static unsigned next;
     int id = 0, px = P(win, size);
     for (int i = 0; i < (int)(sizeof(vui_icons) / sizeof(vui_icons[0])) && id == 0; i++)
@@ -1407,12 +1513,12 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
     if (id == 0 || px <= 0)
         return false;
     struct glyph *g = NULL;
-    for (int i = 0; i < 48 && g == NULL; i++)
+    for (int i = 0; i < 96 && g == NULL; i++)
         if (drawn[i].id == id && drawn[i].size == px)
             g = &drawn[i];
     if (g == NULL)
     {
-        g = &drawn[next++ % 48];
+        g = &drawn[next++ % 96];
         free(g->alpha);
         *g = (struct glyph){ .id = id, .size = px, .w = px, .h = px, .alpha = xcalloc((size_t)px * px) };
         float unit = 24.0f / px;
@@ -1425,6 +1531,31 @@ bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_
     }
     blend_glyph(win, P(win, x), P(win, y), g, colour);
     return true;
+}
+
+void vui_app_icon(vui_window *win, const char *name, int x, int y, int size)
+{
+    bool folder = strcmp(name, "folder") == 0;
+    if (palette == &vel_theme_contrast)
+    {
+        if (!vui_icon(win, folder ? "files" : name, x, y, size, palette->icon))
+            vui_icon(win, "app", x, y, size, palette->icon);
+        return;
+    }
+    if (folder)
+    {
+        vui_icon(win, "folder-back", x, y, size, palette->accent_on);
+        vui_icon(win, "folder-front", x, y, size, mix(palette->accent_on, 0xFFFFFF, 80));
+        return;
+    }
+    if (name[0] == '/' && vui_icon(win, name, x, y, size, 0)) // a bundle's own picture
+        return;
+    int i = (int)(sizeof(vui_icons) / sizeof(vui_icons[0])) - 1, glyph = size * 3 / 5;
+    while (i > 0 && strcmp(vui_icons[i].name, name) != 0)
+        i--; // the first is "app"
+    glyph += (size - glyph) % 2; // in the middle
+    vui_icon(win, "tile", x, y, size, vui_icons[i].tile ? vui_icons[i].tile : 0x5F6B7C);
+    vui_icon(win, vui_icons[i].name, x + (size - glyph) / 2, y + (size - glyph) / 2, glyph, 0xFFFFFF);
 }
 
 // ---- button ----
@@ -1447,35 +1578,42 @@ static void button_measure(vui_widget *w, int *pw, int *ph)
     int widest = vui_text_width(b->text);
     for (int i = 0; i < b->n; i++)
         widest = imax(widest, vui_text_width(b->items[i]));
-    *pw = b->icon ? 15 + 16 : widest + 24 + (b->items ? 19 : 0); // UI.md: 12 px each side (8 beside an icon), 26 high
-    *ph = 26;
+    *pw = b->icon ? 15 + 16 : widest + 24 + (b->items ? 19 : 0); // UI.md: 12 px each side (8 beside an icon)
+    *ph = THEME_FIELD_H;
 }
+
+static uint32_t edge_of(uint32_t face) { return palette == &vel_theme_contrast ? vui_theme.border : face; } // in high contrast faces are as black as the window
 
 static void button_draw(vui_widget *w)
 {
     struct button *b = (struct button *)w;
-    uint32_t face = b->down ? vui_theme.button_down : b->is_default ? vui_theme.accent_on
-                    : b->hot ? vui_theme.button_hot : vui_theme.button;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, face, vui_has_focus(w) ? vui_theme.accent : face);
+    bool off = w->flags & VUI_DISABLED, flat = b->icon && w->parent == w->win->toolbar;
+    uint32_t face = b->down && !off ? vui_theme.button_down : b->is_default && !off ? vui_theme.accent_on : b->hot && !off ? vui_theme.button_hot
+                    : flat ? w->win->active ? palette->title_focused : palette->title_unfocused : vui_theme.button;
+    uint32_t fg = off ? vui_theme.disabled : flat && !w->win->active ? palette->text_muted : vui_theme.fg;
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, face, vui_has_focus(w) ? vui_theme.accent : flat ? face : edge_of(face));
     int ty = w->y + (w->h - VUI_FONT_H) / 2;
     if (b->icon)
     {
-        vui_icon(w->win, b->icon, w->x + (w->w - 15) / 2, w->y + (w->h - 15) / 2, 15, vui_theme.fg);
+        int size = flat ? 17 : 15;
+        vui_icon(w->win, b->icon, w->x + (w->w - size) / 2, w->y + (w->h - size) / 2, size, b->is_default && !off && !b->down ? 0xFFFFFF : fg);
         return;
     }
     if (b->items) // the text at its start and a chevron at its end
     {
-        vui_text(w->win, vui_rtl() ? w->x + w->w - 12 - vui_text_width(b->text) : w->x + 12, ty, b->text, vui_theme.fg);
+        vui_text(w->win, vui_rtl() ? w->x + w->w - 12 - vui_text_width(b->text) : w->x + 12, ty, b->text, fg);
         vui_icon(w->win, "down", vui_rtl() ? w->x + 10 : w->x + w->w - 23, w->y + (w->h - 13) / 2, 13, palette->text_muted);
         return;
     }
-    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2, ty, b->text, b->is_default ? vui_theme.strong : vui_theme.fg);
+    vui_text(w->win, w->x + (w->w - vui_text_width(b->text)) / 2, ty, b->text, b->is_default && !b->down && !off ? 0xFFFFFF : fg);
 }
 
 static void choice_open(struct button *b);
 
 static void button_press(struct button *b)
 {
+    if (b->base.flags & VUI_DISABLED)
+        return;
     if (b->items)
         choice_open(b);
     else if (b->on_click)
@@ -1557,6 +1695,8 @@ void vui_button_set_text(vui_widget *button, const char *text)
     struct button *b = (struct button *)button;
     free(b->text);
     b->text = xstrdup(text);
+    if (b->icon)
+        vui_tooltip(button, text);
     vui_changed(button);
 }
 
@@ -1566,6 +1706,22 @@ void vui_button_icon(vui_widget *button, const char *icon)
     b->icon = icon;
     vui_tooltip(button, b->text);
     vui_changed(button);
+}
+
+vui_widget *vui_tool(vui_widget *parent, const char *text, const char *icon, vui_callback on_click, void *ctx)
+{
+    vui_widget *w = vui_button(parent, text, on_click, ctx);
+    vui_button_icon(w, icon);
+    return w;
+}
+
+void vui_enable(vui_widget *button, bool on)
+{
+    unsigned flags = on ? button->flags & ~VUI_DISABLED : button->flags | VUI_DISABLED;
+    if (flags == button->flags)
+        return;
+    button->flags = flags;
+    vui_invalidate(button);
 }
 
 void vui_button_set_default(vui_widget *button)
@@ -1598,7 +1754,7 @@ static void checkbox_draw(vui_widget *w)
     struct checkbox *c = (struct checkbox *)w;
     int tx = vui_rtl() ? w->x : w->x + w->w - TOGGLE_W, ty = w->y + (w->h - TOGGLE_H) / 2;
     uint32_t track = c->checked ? vui_theme.accent_on : vui_theme.border;
-    fill_round_ring(w->win, tx, ty, TOGGLE_W, TOGGLE_H, TOGGLE_H / 2, track, vui_has_focus(w) ? vui_theme.accent : track);
+    fill_round_ring(w->win, tx, ty, TOGGLE_W, TOGGLE_H, TOGGLE_H / 2, track, vui_has_focus(w) ? vui_theme.accent : edge_of(track));
     int kx = c->checked ? tx + TOGGLE_W - 14 : tx + 2;
     if (c->checked)
         fill_round_ring(w->win, kx, ty + 2, 12, 12, 6, vui_theme.knob, vui_theme.knob_ring);
@@ -1875,7 +2031,7 @@ static void textbox_scroll(vui_widget *w)
 static void textbox_measure(vui_widget *w, int *pw, int *ph)
 {
     *pw = ((struct textbox *)w)->columns * VUI_FONT_W + 2 * TEXT_PAD;
-    *ph = 26; // UI.md's text field
+    *ph = THEME_FIELD_H;
 }
 
 static void textbox_layout(vui_widget *w)
@@ -1897,7 +2053,7 @@ static void caret_report(vui_window *win, int x, int y, int h) // M39b: wm puts 
 static void textbox_draw(vui_widget *w)
 {
     struct textbox *t = (struct textbox *)w;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
     int x0 = w->x + textbox_start(w), y = w->y + (w->h - VUI_FONT_H) / 2, x = x0, right = w->x + w->w - TEXT_PAD;
     if (t->search)
         vui_icon(w->win, "search", vui_rtl() ? w->x + w->w - TEXT_PAD - 12 : w->x + TEXT_PAD, w->y + (w->h - 12) / 2, 12, palette->text_muted);
@@ -1921,7 +2077,7 @@ static void textbox_draw(vui_widget *w)
             continue;
         int a = t->password ? tb_width(t, t->scroll, i) : vui_text_x(shown, i - t->scroll);
         int b = t->password ? a + tb_adv(t, i) : vui_text_x(shown, tb_next(t, i) - t->scroll);
-        vui_fill(w->win, x0 + imin(a, b), y, abs(b - a) ? abs(b - a) : tb_adv(t, i), VUI_FONT_H, vui_theme.accent);
+        vui_fill(w->win, x0 + imin(a, b), y, abs(b - a) ? abs(b - a) : tb_adv(t, i), VUI_FONT_H, mix_text(vui_theme.field, vui_theme.accent, 90)); // text reads on it
     }
     // M39b: the input method's pre-edit text at the caret, underlined, with the caret after it
     const char *pre = vui_has_focus(w) && !t->password ? w->win->preedit : "";
@@ -2392,7 +2548,7 @@ static void path_measure(vui_widget *w, int *pw, int *ph)
 {
     vui_measure(((struct pathbar *)w)->field);
     *pw = 200;
-    *ph = 26; // the text field's
+    *ph = THEME_FIELD_H;
 }
 
 static void path_layout(vui_widget *w)
@@ -2405,14 +2561,14 @@ static void path_draw(vui_widget *w)
     struct pathbar *p = (struct pathbar *)w;
     struct crumb c[CRUMBS];
     int n = path_crumbs(p, c), y = w->y + (w->h - VUI_FONT_H) / 2;
-    fill_round_ring(w->win, w->x, w->y, w->w, w->h, 6, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
+    fill_round_ring(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field, vui_has_focus(w) ? vui_theme.accent : vui_theme.field);
     for (int i = 0; i < n; i++)
     {
         int x = crumb_x(w, &c[i]);
         char name[NAME_MAX + 1];
         snprintf(name, sizeof(name), "%.*s", c[i].from < 0 ? 3 : c[i].end - c[i].from, c[i].from < 0 ? "\u2026" : p->path + c[i].from);
         if (p->hover == i)
-            fill_round(w->win, x, w->y + 3, c[i].w, w->h - 6, 5, palette->hover);
+            fill_round(w->win, x, w->y + 3, c[i].w, w->h - 6, THEME_RADIUS_ITEM, palette->hover);
         vui_text_fit(w->win, VUI_NORMAL, x + CRUMB_PAD, y, name, c[i].w - 2 * CRUMB_PAD, i == 0 ? vui_theme.strong : vui_theme.field_fg);
         if (i < n - 1)
             vui_icon(w->win, vui_rtl() ? "left" : "right", vui_rtl() ? x + c[i].w + 1 : x - CRUMB_GAP + 1, w->y + (w->h - 11) / 2, 11, palette->text_muted);
@@ -2536,7 +2692,7 @@ static void suggest_draw(vui_widget *w)
         if (i == p->at || i == s->hover)
             fill_round(w->win, x, y, wide, SUGGEST_H, THEME_RADIUS_ITEM, palette->hover);
         if (p->found[i].folder)
-            vui_icon(w->win, "files", rtl ? x + wide - 24 : x + 10, y + 5, 14, vui_theme.icon);
+            vui_app_icon(w->win, "folder", rtl ? x + wide - 26 : x + 8, y + (SUGGEST_H - 18) / 2, 18);
         int tw = imin(vui_text_width(p->found[i].name), room);
         vui_text_fit(w->win, VUI_NORMAL, rtl ? x + wide - 32 - tw : x + 32, y + (SUGGEST_H - VUI_FONT_H) / 2, p->found[i].name, room, palette->text);
     }
@@ -2757,7 +2913,7 @@ struct list {
     char **items;
     const char **icons;         // icons.h's names or NULL
     int n, cap, rows, want_rows, selected, top;
-    int row_h;                  // 18, or UI.md's 26 in a sidebar
+    int row_h;                  // 22, or UI.md's 28 in a sidebar
     bool sidebar;
     const struct vui_column *columns; // or NULL
     int ncolumns, head;         // head: the headings' height, 0 without columns
@@ -2771,7 +2927,7 @@ struct list {
     int down_x, down_y;
 };
 
-#define ROW_H (VUI_FONT_H + 2)
+#define ROW_H (VUI_FONT_H + 6)
 #define BAR_W 6
 
 static void list_measure(vui_widget *w, int *pw, int *ph)
@@ -2796,7 +2952,8 @@ static void list_layout(vui_widget *w) // as many rows as there is room for
 }
 
 #define COLUMN_GAP 12
-static void list_cells(const struct list *l, int x0, int x1, int y, const char *row, uint32_t colour) // row NULL: the headings
+// row NULL: the headings; icon: what the row's icon takes of the first column
+static void list_cells(const struct list *l, int x0, int x1, int y, const char *row, int icon, uint32_t colour)
 {
     int rest = x1 - x0, at = 0;
     for (int i = 0; i < l->ncolumns; i++)
@@ -2809,10 +2966,10 @@ static void list_cells(const struct list *l, int x0, int x1, int y, const char *
         snprintf(cell, sizeof(cell), "%.*s", n, row ? row : "");
         const char *text = row ? cell : _(c->title);
         row = row ? row + n + (row[n] == '\t') : NULL;
-        int room = width - (i < l->ncolumns - 1 ? COLUMN_GAP : 0), wide = imin(vui_text_width(text), room);
+        int off = i ? 0 : icon, room = width - off - (i < l->ncolumns - 1 ? COLUMN_GAP : 0), wide = imin(vui_text_width(text), room);
         int in = c->numbers ? room - wide : 0;
         if (room > 0)
-            vui_text_fit(l->base.win, VUI_NORMAL, vui_rtl() ? x1 - at - in - wide : x0 + at + in, y, text, room, colour);
+            vui_text_fit(l->base.win, VUI_NORMAL, vui_rtl() ? x1 - at - off - in - wide : x0 + at + off + in, y, text, room, colour);
         at += width;
     }
 }
@@ -2822,38 +2979,41 @@ static void list_draw(vui_widget *w)
     struct list *l = (struct list *)w;
     vui_window *win = w->win;
     bool rtl = vui_rtl();
-    vui_fill(win, w->x, w->y, w->w, w->h, l->sidebar ? palette->title_unfocused : vui_theme.field);
-    if (!l->sidebar) // its selected row has the focus outline instead
-        vui_frame(win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
-    int in = l->sidebar ? 5 : 1, bar = l->n > l->rows ? BAR_W : 0, lead = l->sidebar ? 8 : FIELD_PAD - 1;
+    if (l->sidebar)
+        vui_fill(win, w->x, w->y, w->w, w->h, palette->title_unfocused);
+    else // the keys are shown on a row; only an empty list has them on its outline
+        fill_round_ring(win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field, vui_has_focus(w) && l->n == 0 ? vui_theme.accent : vui_theme.border);
+    int in = l->sidebar ? 5 : 2, bar = l->n > l->rows ? BAR_W : 0, lead = l->sidebar ? 8 : FIELD_PAD - 2;
     if (l->head)
     {
-        list_cells(l, w->x + in + lead + (rtl ? bar : 0), w->x + w->w - in - lead - (rtl ? 0 : bar), w->y + 1 + (l->head - 1 - VUI_FONT_H) / 2, NULL, palette->text_secondary);
+        list_cells(l, w->x + in + lead + (rtl ? bar : 0), w->x + w->w - in - lead - (rtl ? 0 : bar), w->y + 1 + (l->head - 1 - VUI_FONT_H) / 2, NULL, 0, palette->text_secondary);
         vui_fill(win, w->x + 1, w->y + l->head, w->w - 2, 1, palette->outline);
     }
     for (int r = 0; r < l->rows && l->top + r < l->n; r++)
     {
         int i = l->top + r, y = w->y + 1 + l->head + r * l->row_h, ty = y + (l->row_h - VUI_FONT_H) / 2;
         int x0 = w->x + in + (rtl ? bar : 0), x1 = w->x + w->w - in - (rtl ? 0 : bar);
-        bool sel = i == l->selected;
-        if (sel)
-            fill_round_ring(win, x0, y, x1 - x0, l->row_h, THEME_RADIUS_ITEM, palette->hover, l->sidebar && vui_has_focus(w) ? vui_theme.accent : palette->hover);
+        bool sel = i == l->selected, keys = vui_has_focus(w) && (sel || (l->selected < 0 && r == 0)); // where the arrows start from
+        uint32_t face = sel ? palette->hover : l->sidebar ? palette->title_unfocused : vui_theme.field;
+        if (sel || keys)
+            fill_round_ring(win, x0, y, x1 - x0, l->row_h, THEME_RADIUS_ITEM, face, keys ? vui_theme.accent : face);
         x0 += lead, x1 -= lead;
         if (l->icons[i])
         {
-            vui_icon(win, l->icons[i], rtl ? x1 - 14 : x0, y + (l->row_h - 14) / 2, 14, vui_theme.icon);
-            x0 += rtl ? 0 : 22, x1 -= rtl ? 22 : 0;
+            vui_app_icon(win, l->icons[i], rtl ? x1 - 18 : x0, y + (l->row_h - 18) / 2, 18);
+            if (!l->columns)
+                x0 += rtl ? 0 : 25, x1 -= rtl ? 25 : 0;
         }
         if (l->columns)
-            list_cells(l, x0, x1, ty, l->items[i], sel ? vui_theme.strong : vui_theme.field_fg);
+            list_cells(l, x0, x1, ty, l->items[i], l->icons[i] ? 25 : 0, sel ? vui_theme.strong : vui_theme.field_fg);
         else
             vui_text_fit(win, VUI_NORMAL, rtl ? imax(x0, x1 - vui_text_width(l->items[i])) : x0, ty, l->items[i], x1 - x0, sel ? vui_theme.strong : vui_theme.field_fg);
     }
     if (l->n > l->rows) // a scroll bar: where the visible rows are among all of them
     {
-        int track = w->h - 2 - l->head, thumb = imax(6, track * l->rows / l->n);
+        int track = w->h - 8 - l->head, thumb = imax(6, track * l->rows / l->n);
         int at = (track - thumb) * l->top / (l->n - l->rows);
-        vui_fill(win, rtl ? w->x + 1 : w->x + w->w - 1 - BAR_W, w->y + 1 + l->head + at, BAR_W, thumb, vui_theme.border);
+        fill_round(win, rtl ? w->x + 2 : w->x + w->w - 2 - BAR_W, w->y + 4 + l->head + at, BAR_W, thumb, BAR_W / 2, vui_theme.border);
     }
 }
 
@@ -2921,7 +3081,7 @@ static int list_event(vui_widget *w, const struct vui_event *e)
         top = top < 0 ? 0 : top > l->n - l->rows ? l->n - l->rows : top;
         if (top != l->top)
         {
-            vui_glide(w, w->x + 1 + (vui_rtl() ? BAR_W : 0), w->y + 1 + l->head, w->w - 2 - BAR_W, l->rows * l->row_h, (top - l->top) * l->row_h);
+            vui_glide(w, w->x + 2 + (vui_rtl() ? BAR_W : 0), w->y + 1 + l->head, w->w - 4 - BAR_W, l->rows * l->row_h, (top - l->top) * l->row_h);
             l->top = top;
             vui_invalidate(w);
         }
@@ -2990,7 +3150,7 @@ int vui_list_add(vui_widget *list, const char *text)
 void vui_list_sidebar(vui_widget *list)
 {
     ((struct list *)list)->sidebar = true;
-    ((struct list *)list)->row_h = 26;
+    ((struct list *)list)->row_h = 28;
     vui_changed(list);
 }
 
@@ -3244,6 +3404,8 @@ void vui_window_screen_width(vui_window *win, int pixels)
 void vui_window_set_title(vui_window *win, const char *title)
 {
     snprintf(win->title, sizeof(win->title), "%s", title);
+    if (win->toolbar)
+        vui_invalidate(win->toolbar);
     if (win->opened)
         wm_window_send(&win->wm, WM_REQ_TITLE, 0, win->title);
 }
@@ -3275,6 +3437,28 @@ void vui_window_dock(vui_window *win, bool autohide)
 {
     win->dock = true;
     wm_window_send(&win->wm, WM_REQ_DOCK, autohide, NULL);
+}
+
+static void glass_again(void) // the wallpaper, the theme or the screen's size is another
+{
+    for (int i = 0; i < nwindows; i++)
+        if (windows[i]->glass)
+            windows[i]->glass_w = 0, vui_invalidate(windows[i]->root);
+}
+
+void vui_window_glass(vui_window *win, bool bottom)
+{
+    const char *size = getenv("WM_SCREEN");
+    screen_size[0] = 1024, screen_size[1] = 768;
+    if (size)
+        sscanf(size, "%dx%d", &screen_size[0], &screen_size[1]);
+    wall_settings();
+    win->glass = bottom ? GLASS_BOTTOM : GLASS_TOP;
+}
+
+void vui_window_card(vui_window *win)
+{
+    wm_window_send(&win->wm, WM_REQ_POPUP, 4, NULL);
 }
 
 void vui_window_banner(vui_window *win)
@@ -3562,7 +3746,9 @@ static void on_pointer(vui_window *win, int x, int y, int buttons)
         if (!((buttons ^ win->buttons) & bit))
             continue;
         e.button = b;
-        if (buttons & bit)
+        if (b == 0 && (buttons & bit) && !win->grab && toolbar_empty_at(win, under, y)) // wm takes the pointer from here
+            wm_window_send(&win->wm, WM_REQ_POPUP, TOOLBAR_PRESSED, NULL);
+        else if (buttons & bit)
         {
             if (!win->grab)
             {
@@ -3667,6 +3853,8 @@ void vui_describe(vui_widget *w, char *out, size_t n)
         role = _("button");
         if (w->parent && ((struct box *)w->parent)->horizontal && w->parent->ops == &box_ops && w->parent->first != w && w->parent->first->ops == &label_ops)
             value = ((struct label *)w->parent->first)->text; // Settings: "Dark, button, Theme"
+        if (w->flags & VUI_DISABLED)
+            value = _("unavailable");
     }
     else if (w->ops == &strip_ops)
     {
@@ -3770,8 +3958,7 @@ static void dialog_key(vui_window *win, int code)
     struct button *b = NULL;
     if (code == VUI_KEY_ENTER)
         b = find_button(win->root, NULL);
-    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, _("Cancel"))) && !(b = find_button(win->root, _("No")))
-             && win == modal_win)
+    else if (code == VUI_KEY_ESC && !(b = find_button(win->root, _("Cancel"))) && win == modal_win)
     {
         vui_quit(win);
         return;
@@ -3861,7 +4048,14 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
     }
     bool input = e->type == WM_KEY || e->type == WM_POINTER || e->type == WM_SCROLL || e->type == WM_DROP;
     if (input && modal_win && modal_win != win && win->over != modal_win && !modal_win->quit && alive(modal_win))
-        return; // shortcut: the blocked window is not raised over the dialog; it just does nothing
+    {
+        // shortcut: the blocked window is not raised over the dialog; it does nothing but move
+        if (e->type == WM_POINTER && e->c == 1 && win->buttons == 0 && toolbar_empty_at(win, hit(win->root, e->a, e->b), e->b))
+            wm_window_send(&win->wm, WM_REQ_POPUP, TOOLBAR_PRESSED, NULL);
+        if (e->type == WM_POINTER && !win->grab)
+            win->buttons = e->c & 7;
+        return;
+    }
     switch (e->type)
     {
     case WM_KEY:
@@ -3898,6 +4092,8 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->cy1 = win->h;
             win->need_layout = true;
         }
+        if (win->glass && wm_e->c > 0) // wm says the screen's size with the panel's: the dock's place follows too
+            screen_size[0] = wm_e->a, screen_size[1] = wm_e->c, glass_again();
         break;
     case WM_PREEDIT: // M39b: drawn by the focused textbox; a program with its own text widget gets it too
         // shortcut: Edit's text area does not draw it (only the commit shows there); draw it when someone misses it
@@ -3916,6 +4112,8 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             suggest_end((struct pathbar *)win->pathbar);
         if (win->focus)
             vui_invalidate(win->focus);
+        if (win->toolbar)
+            vui_invalidate(win->toolbar);
         if (win->active)
             say_window(win);
         break;
@@ -3930,8 +4128,9 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
         break;
     case WM_RELOAD:
         theme_tick(NULL, NULL);
-        if (win->desk_h)
+        if (win->desk_h || win->glass)
             wall_settings(), vui_invalidate(win->root); // the wallpaper may be another
+        glass_again();
         if (win->on_event) // the panel reads its own settings too
             win->on_event(win, e, win->event_ctx);
         break;
@@ -4038,6 +4237,7 @@ void vui_window_close(vui_window *win)
     if (win->px != win->shm)
         free(win->px);
     free(win->glide.old);
+    free(win->glass_px);
     munmap(win->shm, win->size);
     wm_close_window(&win->wm);
     struct vui_widget *root = win->root;
@@ -4355,7 +4555,7 @@ int vui_cut_off(vui_widget *w)
     if (w->ops == &label_ops || w->ops == &button_ops || w->ops == &checkbox_ops)
         n = w->w < w->pw;
     for (vui_widget *k = w->first; k; k = k->next)
-        n += vui_cut_off(k) + (w->win && w->w && !(w->flags & VUI_CLIP) && (k->x < w->x || k->x + k->w > w->x + w->w));
+        n += vui_cut_off(k) + (w->win && w->w && !(k->flags & VUI_HIDDEN) && !(w->flags & VUI_CLIP) && (k->x < w->x || k->x + k->w > w->x + w->w));
     return n;
 }
 
@@ -4394,7 +4594,7 @@ static void confirm_no(vui_widget *w, void *ctx)
     vui_quit(((struct confirm *)ctx)->win);
 }
 
-vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx)
+vui_window *vui_confirm(const char *title, const char *text, const char *action, void (*yes)(void *ctx), void *ctx)
 {
     vui_window *win = vui_window_new(title, 0, 0);
     if (win == NULL)
@@ -4403,8 +4603,8 @@ vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *c
     c->win = win, c->yes = yes, c->ctx = ctx;
     vui_label(vui_root(win), text);
     vui_widget *row = vui_hbox(vui_root(win));
-    vui_button_set_default(vui_button(row, _("Yes"), confirm_yes, c));
-    vui_button(row, _("No"), confirm_no, c);
+    vui_button_set_default(vui_button(row, _("Cancel"), confirm_no, c)); // first, so it has the focus too: Enter alone never loses anything
+    vui_button(row, action, confirm_yes, c);
     win->over = vui_modal_window();
     modal_win = win;
     return win;
@@ -4524,13 +4724,19 @@ vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx)
     return win;
 }
 
+#define DIALOG_PICTURE 168
 struct dialog
 {
     vui_window *win;
-    vui_widget *list, *path, *name;
+    vui_widget *list, *path, *name, *up, *eye, *ok, *places, *picture, *about;
     char dir[PATH_MAX];
-    bool save;
+    bool save, hidden; // hidden: names that start with a dot too
     char filter[64];   // suffixes, space separated (".png .jpg"), or empty: all files; folders always show
+    int ndirs;         // the list's first rows are folders
+    struct paths shown; // the places' rows
+    uint32_t *px;      // the selected file's picture, px_w x px_h pixels of the screen, or NULL
+    int px_w, px_h, later; // later: the timer that makes it
+    const char *icon;  // shown when there is no picture, or NULL
     vui_path_cb cb;
     void *ctx;
 };
@@ -4556,35 +4762,127 @@ bool vui_filter_match(const char *filter, const char *name)
     return false;
 }
 
+static void dialog_full(const struct dialog *d, const char *name, char *out, size_t size)
+{
+    snprintf(out, size, "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
+}
+
+static void dialog_ready(vui_widget *w, void *ctx) // can the button do anything?
+{
+    (void)w;
+    struct dialog *d = ctx;
+    vui_enable(d->ok, vui_textbox_text(d->name)[0] != '\0' || vui_list_selected(d->list) >= 0);
+}
+
+static void dialog_set_name(struct dialog *d, const char *name)
+{
+    vui_textbox_set_text(d->name, name);
+    dialog_ready(NULL, d);
+}
+
+static const char *dialog_icon(const char *name)
+{
+    const char *with = vui_association(name);
+    return strcmp(with, "view") == 0 ? "image" : strcmp(with, "archive") == 0 ? "archive" : "logs";
+}
+
+// ---- its preview: the picture, or a big icon, and the name and size of the selected file ----
+struct preview { vui_widget base; struct dialog *d; };
+static void preview_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = *ph = DIALOG_PICTURE; }
+
+static void preview_draw(vui_widget *w)
+{
+    struct dialog *d = ((struct preview *)w)->d;
+    fill_round(w->win, w->x, w->y, w->w, w->h, THEME_RADIUS_FIELD, vui_theme.field);
+    if (d->px)
+        blend(w->win, P(w->win, w->x) + (P(w->win, w->w) - d->px_w) / 2, P(w->win, w->y) + (P(w->win, w->h) - d->px_h) / 2, d->px, d->px_w, d->px_h);
+    else if (d->icon)
+        vui_app_icon(w->win, d->icon, w->x + (w->w - 64) / 2, w->y + (w->h - 64) / 2, 64);
+}
+
+static void preview_destroy(vui_widget *w)
+{
+    struct dialog *d = ((struct preview *)w)->d;
+    free(d->px), d->px = NULL;
+    paths_free(&d->shown);
+}
+
+static const struct vui_ops preview_ops = { .measure = preview_measure, .draw = preview_draw, .destroy = preview_destroy };
+
+static void dialog_preview(vui_window *win, void *ctx) // a moment after the selection moved: a picture takes a while to decode
+{
+    (void)win;
+    struct dialog *d = ctx;
+    int i = vui_list_selected(d->list);
+    d->later = 0;
+    free(d->px), d->px = NULL;
+    d->icon = i < 0 ? NULL : i < d->ndirs ? "folder" : dialog_icon(vui_list_item(d->list, i));
+    char text[400] = " ", path[PATH_MAX + 260], size[32];
+    struct stat st;
+    if (i >= 0)
+    {
+        dialog_full(d, vui_list_item(d->list, i), path, sizeof(path));
+        if (i >= d->ndirs && strcmp(d->icon, "image") == 0)
+            d->px = vui_thumbnail(path, P(d->win, DIALOG_PICTURE), &d->px_w, &d->px_h);
+        if (i >= d->ndirs && stat(path, &st) == 0)
+        {
+            double n = (double)st.st_size;
+            int unit = 0;
+            for (; n >= 1024 && unit < 3; unit++)
+                n /= 1024;
+            snprintf(size, sizeof(size), unit ? "%.1f %s" : "%.0f %s", n, (const char *[]){ "B", "KB", "MB", "GB" }[unit]);
+            snprintf(text, sizeof(text), "%s", size);
+        }
+    }
+    vui_label_set_text(d->about, text);
+    vui_invalidate(d->picture);
+}
+
+static void dialog_preview_soon(struct dialog *d)
+{
+    if (d->later)
+        vui_timer_cancel(d->win, d->later);
+    d->later = vui_timer(d->win, 120, false, dialog_preview, d);
+}
+
 static void dialog_show(struct dialog *d)
 {
     vui_pathbar_set(d->path, d->dir);
+    vui_enable(d->up, strcmp(d->dir, "/") != 0);
     vui_list_clear(d->list);
-    vui_list_add(d->list, "../");
-    char *names[512]; // shortcut: the first 512 entries
-    int n = 0;
+    int at = -1;
+    for (int i = 0; i < d->shown.n; i++)
+        if (strcmp(d->shown.path[i], d->dir) == 0)
+            at = i;
+    vui_list_select(d->places, at);
+    char *names[1024], **dirs = names + 512; // shortcut: the first 512 folders and files
+    int n = 0, ndirs = 0;
     DIR *dir = opendir(d->dir);
-    for (struct dirent *e; dir && (e = readdir(dir)) && n < 512;)
+    for (struct dirent *e; dir && (e = readdir(dir)) && n < 512 && ndirs < 512;)
     {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0 || (e->d_name[0] == '.' && !d->hidden))
             continue;
         char full[PATH_MAX + 260];
         struct stat st;
-        snprintf(full, sizeof(full), "%s/%s", d->dir, e->d_name);
-        bool is_dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
-        if (!is_dir && !vui_filter_match(d->filter, e->d_name))
-            continue;
-        names[n] = xcalloc(strlen(e->d_name) + 2);
-        sprintf(names[n++], "%s%s", e->d_name, is_dir ? "/" : "");
+        dialog_full(d, e->d_name, full, sizeof(full));
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+            dirs[ndirs++] = xstrdup(e->d_name);
+        else if (vui_filter_match(d->filter, e->d_name))
+            names[n++] = xstrdup(e->d_name);
     }
     if (dir)
         closedir(dir);
+    qsort(dirs, ndirs, sizeof(dirs[0]), dialog_cmp);
     qsort(names, n, sizeof(names[0]), dialog_cmp);
-    for (int i = 0; i < n; i++)
+    d->ndirs = ndirs;
+    for (int i = 0; i < ndirs + n; i++)
     {
-        vui_list_add(d->list, names[i]);
-        free(names[i]);
+        char *name = i < ndirs ? dirs[i] : names[i - ndirs];
+        vui_list_icon(d->list, vui_list_add(d->list, name), i < ndirs ? "folder" : dialog_icon(name));
+        free(name);
     }
+    dialog_ready(NULL, d);
+    dialog_preview_soon(d);
 }
 
 static void dialog_pick(struct dialog *d, const char *path)
@@ -4614,23 +4912,27 @@ static bool dialog_go(const char *dir, const char *name, void *ctx) // a path ty
     snprintf(d->dir, sizeof(d->dir), "%s", dir);
     dialog_show(d);
     if (name)
-        vui_textbox_set_text(d->name, name);
+        dialog_set_name(d, name);
     vui_focus(d->name);
     return true;
 }
+
+static void dialog_activate(vui_widget *w, void *ctx);
 
 static void dialog_choose(vui_widget *w, void *ctx)
 {
     (void)w;
     struct dialog *d = ctx;
     const char *name = vui_textbox_text(d->name);
+    if (name[0] == '\0' && vui_list_selected(d->list) >= 0)
+        dialog_activate(d->list, d);
     if (name[0] == '\0')
         return;
     char path[PATH_MAX + 260];
     if (name[0] == '/')
         snprintf(path, sizeof(path), "%s", name);
     else
-        snprintf(path, sizeof(path), "%s/%s", strcmp(d->dir, "/") == 0 ? "" : d->dir, name);
+        dialog_full(d, name, path, sizeof(path));
     struct stat st;
     char dir[PATH_MAX];
     if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) // a folder is gone into, not opened or replaced
@@ -4645,7 +4947,7 @@ static void dialog_choose(vui_widget *w, void *ctx)
         struct overwrite *o = xcalloc(sizeof(*o));
         o->d = d;
         snprintf(o->path, sizeof(o->path), "%s", path);
-        if (vui_confirm(_("Save As"), _("That file exists. Replace it?"), dialog_overwrite, o))
+        if (vui_confirm(_("Save As"), _("That file exists. Replace it?"), _("Replace"), dialog_overwrite, o))
             return;
         free(o);
     }
@@ -4662,9 +4964,36 @@ static void dialog_select(vui_widget *w, void *ctx)
 {
     struct dialog *d = ctx;
     int i = vui_list_selected(w);
-    const char *item = i >= 0 ? vui_list_item(w, i) : "/";
-    if (item[strlen(item) - 1] != '/')
-        vui_textbox_set_text(d->name, item);
+    if (i >= d->ndirs)
+        vui_textbox_set_text(d->name, vui_list_item(w, i));
+    dialog_ready(NULL, d);
+    dialog_preview_soon(d);
+}
+
+static void dialog_up(vui_widget *w, void *ctx)
+{
+    (void)w;
+    struct dialog *d = ctx;
+    char up[PATH_MAX];
+    snprintf(up, sizeof(up), "%s", d->dir);
+    *strrchr(up, '/') = '\0';
+    dialog_go(up[0] ? up : "/", NULL, d);
+}
+
+static void dialog_place(vui_widget *w, void *ctx)
+{
+    struct dialog *d = ctx;
+    int i = vui_list_selected(w);
+    if (i >= 0 && !dialog_go(d->shown.path[i], NULL, d))
+        dialog_show(d); // the row of the folder that is open
+}
+
+static void dialog_hidden(vui_widget *w, void *ctx)
+{
+    struct dialog *d = ctx;
+    d->hidden = !d->hidden;
+    vui_button_set_text(w, d->hidden ? _("Don't show hidden files") : _("Show hidden files"));
+    dialog_show(d);
 }
 
 static void dialog_activate(vui_widget *w, void *ctx)
@@ -4674,14 +5003,14 @@ static void dialog_activate(vui_widget *w, void *ctx)
     if (i < 0)
         return;
     const char *item = vui_list_item(w, i);
-    if (item[strlen(item) - 1] != '/')
+    if (i >= d->ndirs)
     {
         vui_textbox_set_text(d->name, item);
         dialog_choose(w, d);
         return;
     }
     char next[PATH_MAX + 260], resolved[PATH_MAX];
-    snprintf(next, sizeof(next), "%s/%s", d->dir, item);
+    dialog_full(d, item, next, sizeof(next));
     if (realpath(next, resolved))
     {
         snprintf(d->dir, sizeof(d->dir), "%s", resolved);
@@ -4755,7 +5084,7 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     if (files != NULL && nwindows > 0)
         return outside_dialog(files, title, save, dir, filter, cb, ctx);
     struct dialog *d = xcalloc(sizeof(*d));
-    d->win = vui_window_new(title, 0, 0);
+    d->win = vui_window_new(title, 660, 0);
     if (d->win == NULL)
     {
         free(d);
@@ -4768,16 +5097,46 @@ vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const
     if (!dir || !realpath(dir, d->dir))
         strcpy(d->dir, "/");
     vui_widget *root = vui_root(d->win);
-    d->path = vui_pathbar(root, save, dialog_go, d);
-    d->path->flags &= ~VUI_EXPAND; // in height it is one line
-    d->list = vui_list(root, 10, dialog_select, d);
-    vui_list_on_activate(d->list, dialog_activate, d);
     vui_widget *row = vui_hbox(root);
+    vui_box_set(row, 0, 6);
+    d->up = vui_tool(row, _("Up"), "up", dialog_up, d);
+    d->path = vui_pathbar(row, save, dialog_go, d);
+    d->eye = vui_tool(row, _("Show hidden files"), "eye", dialog_hidden, d);
+    vui_widget *body = vui_hbox(root);
+    vui_box_set(body, 0, 8);
+    vui_expand(body);
+    d->places = vui_list(body, 11, dialog_place, d);
+    vui_list_sidebar(d->places);
+    vui_name(d->places, _("Places"));
+    bool own;
+    d->shown = favorites_read(&own);
+    for (int i = 0; i < d->shown.n; i++)
+    {
+        const char *at = d->shown.path[i], *label = place_label(at), *icon = place_icon(label);
+        if (!is_folder(at) || strcmp(at, APPS) == 0 || strcmp(icon, "trash") == 0) // nothing to open or save there
+            paths_drop(&d->shown, i--);
+        else
+            vui_list_icon(d->places, vui_list_add(d->places, label), icon);
+    }
+    d->list = vui_list(body, 11, dialog_select, d);
+    vui_expand(d->list);
+    vui_name(d->list, _("Files"));
+    vui_list_on_activate(d->list, dialog_activate, d);
+    vui_widget *side = vui_vbox(body);
+    vui_box_set(side, 0, 6);
+    d->picture = new_widget(sizeof(struct preview), side, &preview_ops);
+    ((struct preview *)d->picture)->d = d;
+    d->about = vui_label(side, " ");
+    row = vui_hbox(root);
+    vui_box_set(row, 0, 6);
     d->name = vui_textbox(row, 24);
+    vui_name(d->name, _("Name"));
     vui_expand(d->name);
     vui_textbox_on_enter(d->name, dialog_choose, d);
-    vui_button_set_default(vui_button(row, save ? _("Save") : _("Open"), dialog_choose, d));
+    vui_textbox_on_change(d->name, dialog_ready, d);
     vui_button(row, _("Cancel"), dialog_cancel, d);
+    d->ok = vui_button(row, save ? _("Save") : _("Open"), dialog_choose, d);
+    vui_button_set_default(d->ok);
     dialog_show(d);
     vui_focus(d->name);
     modal_win = d->win;
@@ -4796,6 +5155,9 @@ void vui_file_dialog_name(vui_window *dialog, const char *name)
         return;
     }
     vui_textbox_set_text(dialog->focus, name); // the name's box has the focus when the dialog opens
+    struct button *ok = find_button(dialog->root, NULL);
+    if (ok && name[0])
+        vui_enable(&ok->base, true);
 }
 
 // ---- themes (M32c) ----
@@ -4810,8 +5172,8 @@ static struct vui_theme from_palette(const struct vel_theme *t)
                                .field_fg = t->text, .accent = t->accent, .accent_fg = t->content_dark,
                                .disabled = t->text_faint, .strong = t->text_strong, .accent_on = t->accent_on,
                                // UI.md: in light mode the knobs are white with a 1 px OUTLINE ring
-                               .knob = t == &vel_theme_light ? 0xFFFFFF : t->text_strong,
-                               .knob_ring = t == &vel_theme_light ? t->outline : t->text_strong, .icon = t->icon };
+                               .knob = vel_theme_is_light(t) ? 0xFFFFFF : t->text_strong,
+                               .knob_ring = vel_theme_is_light(t) ? t->outline : t->text_strong, .icon = t->icon };
 }
 
 static const struct vel_theme *palette = &vel_theme_dark;
@@ -5584,12 +5946,13 @@ static void menu_button_draw(vui_widget *w)
 {
     struct menu_button *b = (struct menu_button *)w;
     int h = VUI_FONT_H + 4, y = w->y + (w->h - h) / 2;
-    uint32_t colour = b->style == VUI_STRONG ? palette->text_strong : palette->text_secondary;
+    uint32_t secondary = w->win->glass ? palette->text : palette->text_secondary; // glass is not as dark (or light) as a window
+    uint32_t colour = b->style == VUI_STRONG ? palette->text_strong : secondary;
     if (b->menu)
         fill_round(w->win, w->x, y, w->w, h, THEME_RADIUS_ITEM, palette->hover);
     int x = w->x + 8 + (vui_rtl() ? 0 : lead_width(b));
     if (b->lead)
-        vui_text(w->win, vui_rtl() ? w->x + w->w - 8 - vui_text_width(b->lead) : w->x + 8, y + 2, b->lead, palette->text_secondary);
+        vui_text(w->win, vui_rtl() ? w->x + w->w - 8 - vui_text_width(b->lead) : w->x + 8, y + 2, b->lead, secondary);
     if (b->icon)
         vui_icon(w->win, b->icon, x, w->y + (w->h - 15) / 2, 15, colour);
     else

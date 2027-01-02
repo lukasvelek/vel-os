@@ -44,7 +44,7 @@ static int print_image(const char *uri)
 #define PAGE_W 720
 static const char *doc; // the document's path, or NULL: a picture
 static int page = 1, pages;
-static vui_widget *page_label, *page_canvas;
+static vui_widget *page_label, *page_canvas, *back_button, *next_button;
 
 static int is_document(const char *file)
 {
@@ -166,6 +166,8 @@ static int show_page(int number)
     page = number;
     snprintf(text, sizeof(text), _("Page %d of %d"), page, pages);
     vui_label_set_text(page_label, text);
+    vui_enable(back_button, page > 1);
+    vui_enable(next_button, page < pages);
     vui_canvas_invalidate(page_canvas, 0, 0, cw, ch);
     return 1;
 }
@@ -227,18 +229,17 @@ static int document_window(void)
     vui_window *win = vui_window_new(img_name, 0, 0);
     if (win == NULL)
         return 1;
-    vui_widget *root = vui_root(win);
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
     vui_on_key(win, on_close_key, NULL);
     if (rgb == NULL)
     {
         vui_label(root, _("This document can't be read."));
         return vui_run(win);
     }
-    vui_widget *bar = vui_hbox(root);
-    vui_button(bar, _("Back"), turn, (void *)(intptr_t)-1);
-    vui_button(bar, _("Next"), turn, (void *)(intptr_t)1);
+    back_button = vui_tool(bar, _("Back"), "left", turn, (void *)(intptr_t)-1);
+    next_button = vui_tool(bar, _("Next"), "right", turn, (void *)(intptr_t)1);
+    vui_toolbar_title(bar);
     page_label = vui_label(bar, "");
-    vui_expand(page_label);
     page_canvas = vui_canvas(vui_scroll(root, 560), PAGE_W, h, NULL, NULL);
     show_page(1);
     return vui_run(win);
@@ -248,7 +249,7 @@ static int document_window(void)
 
 static char path[PATH_MAX]; // the picture's
 static vui_window *pic_win;
-static vui_widget *pic, *pic_label;
+static vui_widget *pic, *pic_label, *zoom_buttons[4];
 static double zoom;         // pixels on the screen for one of the picture's; 0: all of it fits
 static double mid_x, mid_y; // the place in the picture that is in the middle of the window
 static int grab_x, grab_y, grabbed;
@@ -321,6 +322,10 @@ static void redraw(void)
     if (img)
         snprintf(text, sizeof(text), "%d \u00d7 %d    %d %%    %d / %d", img_w, img_h, (int)(scale() * 100 + 0.5), at_file, nfiles);
     vui_label_set_text(pic_label, text);
+    vui_enable(back_button, nfiles > 1);
+    vui_enable(next_button, nfiles > 1);
+    for (int i = 0; i < 4; i++)
+        vui_enable(zoom_buttons[i], img != NULL);
     vui_invalidate(pic);
 }
 
@@ -485,12 +490,16 @@ static int open_picture(const char *file)
     pic_win = vui_window_new(img_name, (w < 480 ? 480 : w) + 16, (h < 200 ? 200 : h) + 60);
     if (pic_win == NULL)
         return 0;
-    vui_widget *root = vui_root(pic_win), *bar = vui_hbox(root);
-    const char *const names[] = { _("Back"), _("Next"), "\u2212", "+", _("Fit"), "100 %" };
-    for (int i = 0; i < 6; i++)
-        vui_button(bar, names[i], on_button, (void *)(intptr_t)i);
+    vui_widget *root = NULL, *bar = vui_toolbar(pic_win);
+    root = vui_root(pic_win);
+    vui_box_set(root, 0, 0);
+    back_button = vui_tool(bar, _("Back"), "left", on_button, (void *)(intptr_t)0);
+    next_button = vui_tool(bar, _("Next"), "right", on_button, (void *)(intptr_t)1);
+    vui_toolbar_title(bar);
     pic_label = vui_label(bar, "");
-    vui_expand(pic_label);
+    static const char *const zooms[][2] = { { N_("Zoom out"), "zoom-out" }, { N_("Zoom in"), "zoom-in" }, { N_("Fit"), "fit" }, { N_("Actual size"), "one-to-one" } };
+    for (int i = 0; i < 4; i++)
+        zoom_buttons[i] = vui_tool(bar, _(zooms[i][0]), zooms[i][1], on_button, (void *)(intptr_t)(i + 2));
     pic = calloc(1, sizeof(*pic));
     vui_widget_init(pic, root, &pic_ops);
     pic->flags |= VUI_EXPAND | VUI_FOCUSABLE;

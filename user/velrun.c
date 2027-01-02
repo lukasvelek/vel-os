@@ -70,7 +70,7 @@ static bool may_open(const struct vui_bundle *a)
         if (!window_of_our_own())
             _exit(1);
         snprintf(text, sizeof(text), _("%s was downloaded from %s. Open it?"), a->name, from);
-        vui_window *w = vui_confirm(_("First start"), text, open_it, &yes);
+        vui_window *w = vui_confirm(_("First start"), text, _("Open"), open_it, &yes);
         if (w != NULL)
             vui_run(w);
         _exit(yes ? 0 : 1);

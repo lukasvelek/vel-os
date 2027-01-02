@@ -6,6 +6,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <velos/settings.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
 #include "crypt.h"
@@ -14,7 +15,7 @@
 #define MARKER "/etc/welcome"
 
 static vui_window *win;
-static vui_widget *content, *back, *next, *message;
+static vui_widget *head, *content, *dots, *back, *next, *message;
 static vui_widget *full_box, *user_box, *pass_box, *again_box, *strength;
 static int result_fd = -1, page;
 static bool first_boot;
@@ -27,15 +28,32 @@ static void keep(const char *key, const char *value) { vel_setting_set(key, valu
 static vui_widget *row(const char *label)
 {
     vui_widget *r = vui_hbox(content);
-    vui_box_set(r, 5, 8);
+    vui_box_set(r, 3, 8);
     vui_expand(vui_label(r, _(label)));
     return r;
 }
 
-static void on_language(vui_widget *w, void *code)
+// one of n, the one the settings have shown (the first while they have none)
+struct pick { const char *text, *value; };
+static void choice(const char *label, const struct pick *picks, int n, const char *now, vui_callback cb)
 {
-    (void)w;
+    const char *texts[8];
+    int at = 0;
+    for (int i = 0; i < n; i++)
+    {
+        texts[i] = picks[i].text;
+        if (strcmp(picks[i].value, now) == 0)
+            at = i;
+    }
+    vui_choice(row(label), texts, n, at, cb, (void *)picks);
+}
+static const char *picked(vui_widget *w, void *picks) { return ((const struct pick *)picks)[vui_choice_selected(w)].value; }
+#define PICKS(p) p, (int)(sizeof(p) / sizeof(p[0]))
+
+static void on_language(vui_widget *w, void *picks)
+{
     static const char *const langs[][3] = { { "en", "C.UTF-8", "" }, { "cs", "cs_CZ.UTF-8", "CET-1CEST,M3.5.0,M10.5.0/3" } };
+    const char *code = picked(w, picks);
     char zone[64];
     for (int i = 0; i < 2; i++)
         if (strcmp(langs[i][0], code) == 0)
@@ -56,19 +74,24 @@ static void on_language(vui_widget *w, void *code)
 static void on_check(vui_widget *w, void *key) { keep(key, vui_checkbox_checked(w) ? "1" : "0"); }
 static void on_contrast(vui_widget *w, void *ctx) { (void)ctx; vui_theme_set(vui_checkbox_checked(w) ? "contrast" : "dark"); }
 static void on_larger(vui_widget *w, void *ctx) { (void)ctx; vui_scale_set(vui_checkbox_checked(w) ? 150 : 100); }
-static void on_theme(vui_widget *w, void *name) { (void)w; vui_theme_set(name); }
-static void on_picture(vui_widget *w, void *path) { (void)w; keep("wallpaper-image", path); }
-static void on_colour(vui_widget *w, void *hex) { (void)w; vel_setting_set("wallpaper-image", ""); keep("wallpaper", hex); }
-static void on_layout(vui_widget *w, void *name) { (void)w; keep("layout", name); wm_layout(name); }
-static void on_zone(vui_widget *w, void *tz) { (void)w; keep("timezone", tz); }
+static void on_theme(vui_widget *w, void *picks) { vui_theme_set(picked(w, picks)); }
+static void on_layout(vui_widget *w, void *picks) { keep("layout", picked(w, picks)); wm_layout(picked(w, picks)); }
+static void on_zone(vui_widget *w, void *picks) { keep("timezone", picked(w, picks)); }
+static void on_desktop(vui_widget *w, void *picks) // a picture's path, or a colour
+{
+    const char *to = picked(w, picks);
+    if (to[0] != '/')
+        vel_setting_set("wallpaper-image", "");
+    keep(to[0] == '/' ? "wallpaper-image" : "wallpaper", to);
+}
 
 static void page_language(void)
 {
-    char theme[16];
+    static const struct pick langs[] = { { "English", "en" }, { "Čeština", "cs" } };
+    char theme[16], now[16];
     vel_setting("theme", theme, sizeof(theme), "dark");
-    vui_widget *r = row(N_("Language"));
-    vui_button(r, "English", on_language, "en");
-    vui_button(r, "Čeština", on_language, "cs");
+    vel_setting("language", now, sizeof(now), "");
+    choice(N_("Language"), PICKS(langs), now, on_language);
     vui_checkbox(row(N_("Screen reader (Ctrl+Alt+S)")), "", vel_setting_int("reader", 0) == 1, on_check, "reader");
     vui_checkbox(row(N_("Larger text")), "", vel_setting_int("scale", 100) == 150, on_larger, NULL);
     vui_checkbox(row(N_("High contrast")), "", strcmp(theme, "contrast") == 0, on_contrast, NULL);
@@ -76,15 +99,15 @@ static void page_language(void)
 
 static void page_keyboard(void)
 {
-    vui_widget *r = row(N_("Keyboard layout"));
-    vui_button(r, "us", on_layout, "us");
-    vui_button(r, "cz", on_layout, "cz");
+    static const struct pick layouts[] = { { N_("English (US)"), "us" }, { N_("Czech"), "cz" } };
+    static const struct pick zones[] = { { "UTC", "UTC0" }, { N_("Prague"), "CET-1CEST,M3.5.0,M10.5.0/3" },
+                                         { N_("London"), "GMT0BST,M3.5.0/1,M10.5.0" }, { N_("New York"), "EST5EDT,M3.2.0,M11.1.0" } };
+    char now[64];
+    vel_setting("layout", now, sizeof(now), "");
+    choice(N_("Keyboard layout"), PICKS(layouts), now, on_layout);
     vui_textbox(row(N_("Try it here")), 24);
-    r = row(N_("Time zone"));
-    vui_button(r, "UTC", on_zone, "UTC0");
-    vui_button(r, _("Prague"), on_zone, "CET-1CEST,M3.5.0,M10.5.0/3");
-    vui_button(r, _("London"), on_zone, "GMT0BST,M3.5.0/1,M10.5.0");
-    vui_button(r, _("New York"), on_zone, "EST5EDT,M3.2.0,M11.1.0");
+    vel_setting("timezone", now, sizeof(now), "");
+    choice(N_("Time zone"), PICKS(zones), now, on_zone);
 }
 
 // a user name from the full name's first word: "Šárka Nová" is "sarka"
@@ -142,23 +165,57 @@ static void page_account(void)
 
 static void page_look(void)
 {
-    vui_widget *r = row(N_("Theme"));
-    vui_button(r, _("Dark"), on_theme, "dark");
-    vui_button(r, _("Light"), on_theme, "light");
-    r = row(N_("Desktop"));
-    vui_button(r, _("Picture"), on_picture, FIRST_PICTURE);
-    vui_button(r, _("Slate"), on_colour, "2B3038");
-    vui_button(r, _("Blue"), on_colour, "204060");
-    vui_button(r, _("Green"), on_colour, "205040");
-    vui_label(content, _("All of this can be changed in Settings later."));
+    static const struct pick themes[] = { { N_("Dark"), "dark" }, { N_("Light"), "light" }, { N_("High contrast"), "contrast" } };
+    static const struct pick desktops[] = { { N_("Picture"), FIRST_PICTURE }, { N_("Slate"), "2B3038" }, { N_("Blue"), "204060" }, { N_("Green"), "205040" } };
+    char now[128];
+    vel_setting("theme", now, sizeof(now), "");
+    choice(N_("Theme"), PICKS(themes), now, on_theme);
+    if (!vel_setting("wallpaper-image", now, sizeof(now), "") || now[0] == '\0')
+        vel_setting("wallpaper", now, sizeof(now), "");
+    choice(N_("Desktop"), PICKS(desktops), now, on_desktop);
 }
 
-static const struct { const char *title; void (*make)(void); bool system; } pages[] = {
-    { N_("Welcome to VEL OS"), page_language, false }, { N_("Keyboard and time"), page_keyboard, true },
-    { N_("Your account"), page_account, true }, { N_("Appearance"), page_look, false } };
+static const struct { const char *title, *text, *icon; void (*make)(void); bool system; } pages[] = {
+    { N_("Welcome to VEL OS"), N_("Choose your language, and what makes the screen easy to read."), "browser", page_language, false },
+    { N_("Keyboard and time"), N_("So that the keys and the clock are right."), "keyboard", page_keyboard, true },
+    { N_("Your account"), N_("You log in with this name and password."), "users", page_account, true },
+    { N_("Appearance"), N_("All of this can be changed in Settings later."), "appearance", page_look, false } };
 #define NPAGES (int)(sizeof(pages) / sizeof(pages[0]))
 
-static vui_widget *title;
+static bool page_shown(int i) { return first_boot || !pages[i].system; }
+
+// what the page is about: its icon, its name and a line of text, in the middle
+static void head_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 400; *ph = 40 + 6 + 26 + 2 + VUI_FONT_H + 6; }
+static void head_line(vui_widget *w, int style, int y, const char *text, uint32_t colour)
+{
+    int wide = vui_text_width_as(style, text, 999);
+    wide = wide < w->w ? wide : w->w;
+    vui_text_fit(w->win, style, w->x + (w->w - wide) / 2, w->y + y, text, wide, colour);
+}
+static void head_draw(vui_widget *w)
+{
+    vui_app_icon(w->win, pages[page].icon, w->x + (w->w - 40) / 2, w->y, 40);
+    head_line(w, VUI_HEADING, 46, _(pages[page].title), vui_palette()->text_strong);
+    head_line(w, VUI_NORMAL, 74, _(pages[page].text), vui_palette()->text_secondary);
+}
+
+// how far along: a dot for each page
+static void dots_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = NPAGES * 14; *ph = 8; }
+static void dots_draw(vui_widget *w)
+{
+    for (int i = 0, x = w->x; i < NPAGES; i++)
+        if (page_shown(i))
+            vui_fill_round(w->win, x, w->y + (w->h - 8) / 2, 8, 8, 4, i == page ? vui_palette()->accent : vui_palette()->control_off), x += 14;
+}
+
+static vui_widget *drawn(vui_widget *parent, const struct vui_ops *ops)
+{
+    vui_widget *w = calloc(1, sizeof(*w));
+    if (w == NULL)
+        abort();
+    vui_widget_init(w, parent, ops);
+    return w;
+}
 
 static void show(void)
 {
@@ -166,12 +223,16 @@ static void show(void)
         vui_destroy(content->first);
     pages[page].make();
     vui_focus(content->first->first->next); // the first row's control
-    vui_label_set_text(title, _(pages[page].title));
+    vui_name(head, _(pages[page].title));
+    vui_invalidate(head);
+    vui_invalidate(dots);
     vui_label_set_text(message, " ");
     int last = page;
     for (int i = page + 1; i < NPAGES; i++)
-        if (first_boot || !pages[i].system)
+        if (page_shown(i))
             last = i;
+    back->flags = page > 0 ? back->flags & ~VUI_HIDDEN : back->flags | VUI_HIDDEN;
+    vui_changed(back->parent);
     vui_button_set_text(next, last == page ? _("Done") : _("Next"));
     vui_changed(content);
 }
@@ -237,7 +298,7 @@ static void step(int dir)
     if (pages[page].make == page_account && !leave_account() && dir > 0)
         return;
     int to = page + dir;
-    while (to >= 0 && to < NPAGES && pages[to].system && !first_boot)
+    while (to >= 0 && to < NPAGES && !page_shown(to))
         to += dir;
     if (to >= NPAGES)
         finish();
@@ -295,11 +356,21 @@ int main(int argc, char **argv)
         return fprintf(stderr, "welcome: run me from wm\n"), 1;
     vui_on_close(win, on_close, NULL);
     vui_widget *root = vui_root(win);
-    title = vui_label(root, "");
-    content = vui_vbox(root);
+    static const struct vui_ops head_ops = { .measure = head_measure, .draw = head_draw }, dots_ops = { .measure = dots_measure, .draw = dots_draw };
+    vui_box_set(root, 16, 4);
+    head = drawn(root, &head_ops);
+    vui_widget *middle = vui_hbox(root);
+    vui_box_set(middle, 0, 0);
+    vui_expand(middle);
+    vui_gap(middle, 48);
+    content = vui_vbox(middle);
+    vui_box_set(content, 0, 2);
     vui_expand(content);
+    vui_gap(middle, 48);
     message = vui_label(root, " ");
     vui_widget *nav = vui_hbox(root);
+    vui_box_set(nav, 0, 8);
+    dots = drawn(nav, &dots_ops);
     vui_expand(vui_label(nav, ""));
     back = vui_button(nav, _("Back"), on_back, NULL);
     next = vui_button(nav, _("Next"), on_next, NULL);

@@ -911,10 +911,10 @@ The ports and USB hubs are done; M19 stays open until VEL OS boots on a real PC.
   manager, the panel applet and a double click in the file manager were not tried by hand; the drag
   payload file round trip is not in `make test`.
   Trash restore: `trash_move` records `name<TAB>original path` in `~/.trash/.index` (hidden in the file manager); Actions, Restore from the trash, puts the selected entry of the open trash back, and fails rather than overwrite what is now at the old place.
-  Modal dialogs: while a message box, `vui_confirm` (Yes/No) or file dialog is open, the program's other windows
+  Modal dialogs: while a message box, `vui_confirm` (the action's name and Cancel, the default) or file dialog is open, the program's other windows
   get no pointer, key, wheel or drop events (`vui_modal_window`; they are not raised over it). Save As asks before
   it chooses a file that exists, and the file manager asks before it empties the trash. `make test` covers the
-  blocking, Yes and No, and the overwrite question.
+  blocking, the action and Cancel, and the overwrite question.
 Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup at the pointer, so under the click) under its button of a static item array (one that starts with "-" has a separator above it, a tab starts its shortcut); the left and right arrows walk along the bar.
 
 - **How M32c works (partly done).** Themes: the word in `~/.config/theme` (`light`, the default, or
@@ -930,12 +930,12 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   **The lock screen** is `lock` (`user/lock.c`), a setuid-root program like sudo (it reads `/etc/shadow`)
   that checks the password of whoever runs wm. wm starts it on Ctrl+Alt+L or after the seconds in
   `~/.config/lock-idle` (Settings: Never, 1, 5 or 15 min; no file means never, which is also what the
-  greeter's wm has). While wm is locked it draws a black screen and only that one window, centred,
+  greeter's wm has). While wm is locked it draws the wallpaper and only that one window, centred,
   and gives only it the keys and the pointer; Alt+Tab, raising and the panel do nothing. The right
   password makes `lock` send `WM_REQ_UNLOCK` and exit. wm decides which client is the lock screen (the
   program it started, not one that asks), so another program cannot take the part, and if `lock` is
   killed instead (a setuid program can still be signalled by the user who ran it) wm starts another, at
-  most one a second, and stays black meanwhile. Ctrl+Alt+Backspace still ends wm, and with it the
+  most one a second, and shows only the wallpaper meanwhile. Ctrl+Alt+Backspace still ends wm, and with it the
   session, which returns to the greeter and its password. To test it `/dev/input` now accepts writes
   (`input_inject`): events join the queue as if a device had sent them, for the device's owner. `make
   test` runs a wm with a client that types Ctrl+Alt+L, checks the window lost the keys and is not
@@ -1041,7 +1041,7 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   told that the second step waits, except by the notice.
 - **Sets and other roots.** `vpkg install @NAME` installs the packages that `/usr/share/vpkg/NAME` lists. `vpkg --root DIR` works on
   the system in DIR with the running one's repository and keys, and refuses a repository with a newer `base`, whose kernel it
-  could not bring. `vpkg plan` says how much an install would download.
+  could not bring. `vpkg plan` says how much an install would download. `vpkg index` fetches the index and nothing else.
 - **App store, in M28.** A graphical front end over `vpkg` (list, search, install, remove).
   Packages with a GUI app ship an entry in `/usr/share/apps`, the list M27's panel reads, so
   installed apps appear there without extra steps.
@@ -1473,7 +1473,9 @@ Menu bars: `vui_menubar` is a row of buttons, each opening a `vui_menu` (a popup
   Shortcuts: no copy/move/delete, no zoom, and no
   volume yet (`/dev/dsp` has no mixer before M32a). The panel is wider than 1024 pixels with all the
   buttons, so a smaller mode clips its right end.
-- **M28g, package store.** `store` lists the packages of the last index (`/var/cache/vpkg/index`, which
+- **M28g, package store.** (v1.1.0: the service `vpkg-index` fetches the signed index with `vpkg index` 35 seconds after
+  the start and every 6 hours and installs nothing, so the Store has its list without a password; an updated system gets
+  no new services (`tools/base.sh`), so there Reload fetches it.) `store` lists the packages of the last index (`/var/cache/vpkg/index`, which
   `vpkg update` fetched) with `[x]` on the installed ones (`/var/lib/vpkg/<name>` exists), refreshed every
   2 seconds. Install, Remove and Update Index open a terminal running `store --run <verb> <name>`, which runs
   `sudo vpkg ...` (vpkg needs root, and sudo asks for the password there), says Done or Failed and waits for

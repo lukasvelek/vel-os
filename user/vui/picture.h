@@ -58,21 +58,21 @@ static uint32_t *picture_read(const char *file, int size, int *w, int *h)
     return px;
 }
 
-// file scaled to cover sw x sh pixels, the middle kept: malloc'd 0x00RRGGBB rows, or NULL. shortcut: nearest neighbour
-__attribute__((unused)) static uint32_t *picture_cover(const char *file, int sw, int sh) // thumb has no use for it
+// img (w x h) scaled to cover sw x sh pixels, the middle kept: of those the part at (x0, y0), ow x oh of them, as malloc'd
+// 0x00RRGGBB rows, or NULL
+__attribute__((unused)) static uint32_t *picture_part(const uint32_t *img, int w, int h, int sw, int sh, int x0, int y0, int ow, int oh)
 {
-    int w, h;
-    uint32_t *img = picture_read(file, 0, &w, &h), *out = img ? malloc((size_t)sw * sh * 4) : NULL;
+    uint32_t *out = malloc((size_t)ow * oh * 4);
     if (out)
     {
         long cw = (long)w * sh > (long)h * sw ? (long)h * sw / sh : w, ch = (long)w * sh > (long)h * sw ? h : (long)w * sh / sw; // the part used
         long ox = (w - cw) / 2, oy = (h - ch) / 2;
-        for (long y = 0; y < sh; y++)
+        for (long y = y0; y < y0 + oh; y++)
         {
             long sy = (2 * y + 1) * ch * 128 / sh - 128; // in 256ths of the picture's pixels, from the middle of the first
             sy = sy < 0 ? 0 : sy;
             const uint32_t *a = img + (oy + sy / 256) * w + ox, *b = sy / 256 + 1 < ch ? a + w : a;
-            for (long x = 0; x < sw; x++)
+            for (long x = x0; x < x0 + ow; x++)
             {
                 long sx = (2 * x + 1) * cw * 128 / sw - 128;
                 sx = sx < 0 ? 0 : sx;
@@ -83,10 +83,18 @@ __attribute__((unused)) static uint32_t *picture_cover(const char *file, int sw,
                     uint32_t up = (a[i] >> s & 255) * (256 - fx) + (a[j] >> s & 255) * fx, down = (b[i] >> s & 255) * (256 - fx) + (b[j] >> s & 255) * fx;
                     px |= ((up * (256 - fy) + down * fy + 32768) >> 16) << s;
                 }
-                out[y * sw + x] = px;
+                out[(y - y0) * ow + x - x0] = px;
             }
         }
     }
+    return out;
+}
+
+// file scaled to cover sw x sh pixels
+__attribute__((unused)) static uint32_t *picture_cover(const char *file, int sw, int sh) // thumb has no use for it
+{
+    int w, h;
+    uint32_t *img = picture_read(file, 0, &w, &h), *out = img ? picture_part(img, w, h, sw, sh, 0, 0, sw, sh) : NULL;
     free(img);
     return out;
 }

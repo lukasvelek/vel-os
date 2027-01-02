@@ -908,7 +908,7 @@ static long count_on_screen(uint32_t colour)
 }
 
 // a 32x24 window's pixels, less those its round corners blend (radius 8: 18 of each; a window's upper ones are its bar's)
-#define ALL_BUT_CORNERS(corners) (32 * 24 - 20 * (corners))
+#define ALL_BUT_CORNERS(corners) (32 * 24 - 20 * (corners)) // (a popup loses more: 25 of each at radius 10)
 
 // test --wm-client N, run by wm: a 32x24 window of colour WM_TEST_COLOUR + N, which must show up: whole when it is alone
 // (N = 0), else at least the part that a window 24 px right of it and lower, and its shadow (14 px), leave. Waits, to be
@@ -1656,7 +1656,7 @@ static int wm_desk_seen(void)
     for (int i = 0; i < 50 && line < 500; i++)
     {
         usleep(300000);
-        line = count_on_screen(0x8FA9C4);
+        line = count_on_screen(vel_theme_dark.accent);
     }
     wall = count_on_screen(0x654321);
     wm_resolution("1024x768"); // a smaller screen: it is as big as that, its line 8 px from each side
@@ -1664,7 +1664,7 @@ static int wm_desk_seen(void)
     for (int i = 0; i < 20 && line2 != 1024 - 16; i++)
     {
         usleep(300000);
-        line2 = count_on_screen(0x8FA9C4);
+        line2 = count_on_screen(vel_theme_dark.accent);
     }
     wall2 = count_on_screen(0x654321);
     bool ok = line >= 500 && wall > 100000 && line2 == 1024 - 16 && wall2 > 1024 * 768 * 9 / 10;
@@ -1716,6 +1716,55 @@ static int wm_banner_client(void)
     if (dnd_wait(&note, WM_CLOSE, 300, &e))
         printf("wm-banner: a click elsewhere closed it\n"), ok = false;
     printf(ok ? "wm-banner: ok\n" : "wm-banner: FAILED\n");
+    return !ok;
+}
+
+// test --wm-toolbar, run by wm: a window whose toolbar is its title bar. An empty place of it drags the window, its button
+// does not; a second press in a row maximizes it; wm's close control is on it
+static int toolbar_step, toolbar_clicks, toolbar_sw, toolbar_sh, toolbar_wide;
+static bool toolbar_closed;
+static void toolbar_click(vui_widget *w, void *ctx) { (void)w, (void)ctx; toolbar_clicks++; }
+static void toolbar_close(vui_window *w, void *ctx) { (void)ctx; toolbar_closed = true; vui_quit(w); }
+static void toolbar_tick(vui_window *w, void *ctx)
+{
+    (void)ctx;
+    int x = (toolbar_sw - 400) / 2, y = (toolbar_sh - 200) / 2;
+    switch (toolbar_step++)
+    {
+    case 0: dnd_abs(x + 250, y + 22); break;
+    case 1: dnd_button(1); break;
+    case 2: dnd_abs(x + 280, y + 42); break; // on the way
+    case 3: dnd_abs(x + 310, y + 62); break; // 60 right and 40 down
+    case 4: dnd_button(0); break;
+    case 5: dnd_abs(x + 60 + 400 - 22, y + 40 + 22); break; // its button, where it is now
+    case 6: dnd_button(1), dnd_button(0); break;
+    case 7: dnd_abs(x + 310, y + 62); break;
+    case 8: dnd_button(1), dnd_button(0); break;
+    case 9: dnd_button(1), dnd_button(0); break;
+    case 12: toolbar_wide = vui_root(w)->w; dnd_abs(18, 22); break; // it is at the screen's corner
+    case 13: dnd_button(1), dnd_button(0); break;
+    case 20: vui_quit(w); break;
+    }
+}
+
+static int wm_toolbar_client(void)
+{
+    uint32_t screen[4] = { 0 };
+    int info = open("/dev/fbinfo", O_RDONLY);
+    lock_input = open("/dev/input", O_WRONLY);
+    vui_window *w = vui_window_new("bar", 400, 200);
+    if (w == NULL || lock_input < 0 || read(info, screen, sizeof(screen)) <= 0)
+        return printf("wm-toolbar: no window or input\n"), 1;
+    toolbar_sw = (int)screen[0], toolbar_sh = (int)screen[1];
+    vui_widget *bar = vui_toolbar(w);
+    vui_toolbar_title(bar);
+    vui_tool(bar, "Save", "check", toolbar_click, NULL);
+    vui_label(vui_root(w), "under it");
+    vui_on_close(w, toolbar_close, NULL);
+    vui_timer(w, 150, true, toolbar_tick, NULL);
+    vui_run(w);
+    bool ok = toolbar_clicks == 1 && toolbar_wide == toolbar_sw && toolbar_closed;
+    printf(ok ? "wm-toolbar: ok\n" : "wm-toolbar: clicks %d width %d of %d closed %d\n", toolbar_clicks, toolbar_wide, toolbar_sw, toolbar_closed);
     return !ok;
 }
 
@@ -1842,7 +1891,7 @@ static int wm_dnd_client(void)
     dnd_button(1);
     dnd_abs(screen[0] - 1, 300);
     usleep(300000);
-    long outline = count_on_screen(0x8FA9C4) + count_on_screen(0x5F7D9C);
+    long outline = count_on_screen(vel_theme_dark.accent) + count_on_screen(vel_theme_light.accent);
     dnd_button(0);
     snaps = dnd_wait(&one, WM_RESIZE, 1000, &e) && e.a == wide[1] && snaps;
     if (!snaps)
@@ -1869,7 +1918,7 @@ static int wm_dnd_client(void)
     if (!docked || !left)
         printf("wm-dnd: the dock got no drop, or did not hear of the drag: over %d left %d\n", hovered, left);
 
-    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= ALL_BUT_CORNERS(4) && closed && escaped && shot && chrome;
+    bool ok = snaps && docked && left && dropped && dx == 10 && dy == 12 && !stray && own && moved && on_screen >= 32 * 24 - 30 * 4 && closed && escaped && shot && chrome;
     printf(ok ? "wm-dnd: ok\n" : "wm-dnd: dropped %d at %d,%d stray %d own %d popup moved %d on screen %ld closed %d escaped %d\n", dropped, dx, dy, stray, own,
            moved, on_screen, closed, escaped);
     if (!ok)
@@ -2079,6 +2128,13 @@ static int reader_client(void)
     return bad != 0;
 }
 
+static void app_icons_measure(vui_widget *w, int *pw, int *ph) { (void)w, *pw = 80, *ph = 40; }
+static void app_icons_draw(vui_widget *w)
+{
+    vui_app_icon(w->win, "terminal", w->x, w->y, 40);
+    vui_app_icon(w->win, "no such icon", w->x + 40, w->y, 40);
+}
+
 static int vui_client(void)
 {
     int bad = 0;
@@ -2153,7 +2209,7 @@ static int vui_client(void)
     k.text[0] = 0; // a key that types nothing
     vui_handle_event(win, &k);
     VCHECK(strcmp(vui_textbox_text(text), "velz") == 0);
-    int lx = list->x + 10, ly = list->y + 1 + 18 * 1 + 5; // row 1
+    int lx = list->x + 10, ly = list->y + 1 + 22 * 1 + 5; // row 1
     vui_send(win, WM_POINTER, lx, ly, 1);
     vui_send(win, WM_POINTER, lx, ly, 0);
     VCHECK(vui_activated == 0 && vui_list_selected(list) == 1);
@@ -2259,7 +2315,7 @@ static int vui_client(void)
     free(got);
     VCHECK(strcmp(vui_association("/tmp/a.PNG"), "view") == 0 && strcmp(vui_association("/x/b.txt"), "edit") == 0
            && strcmp(vui_association("/x/noext"), "edit") == 0 && strcmp(vui_association("/a.d/noext"), "edit") == 0);
-    // M32b: a message box blocks the other windows until it is closed; a confirm calls yes only on Yes
+    // M32b: a message box blocks the other windows until it is closed; a confirm calls yes only on its action
     vui_textbox_set_text(text, "");
     vui_window *note = vui_message_box("note", "hello");
     VCHECK(note != NULL && vui_modal_window() == note);
@@ -2272,14 +2328,20 @@ static int vui_client(void)
     VCHECK(strcmp(vui_textbox_text(text), "q") == 0);
     vui_key(win, VUI_KEY_BACKSPACE);
     confirmed = 0;
-    vui_window *ask = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
+    vui_window *ask = vui_confirm("ask", "sure?", "Delete", confirm_yes_cb, NULL);
     VCHECK(ask != NULL && vui_update(ask) == 0);
-    vui_quit(ask); // closed with No: no call
+    vui_quit(ask); // closed: no call
     VCHECK(confirmed == 0 && vui_modal_window() == NULL);
     vui_window_close(ask);
-    vui_window *ask2 = vui_confirm("ask", "sure?", confirm_yes_cb, NULL);
+    vui_window *ask2 = vui_confirm("ask", "sure?", "Delete", confirm_yes_cb, NULL);
     VCHECK(ask2 && vui_update(ask2) == 0);
-    vui_key(ask2, VUI_KEY_ENTER); // Yes has the focus
+    vui_key(ask2, VUI_KEY_ENTER); // Cancel has the focus
+    VCHECK(confirmed == 0 && vui_modal_window() == NULL);
+    vui_window_close(ask2);
+    ask2 = vui_confirm("ask", "sure?", "Delete", confirm_yes_cb, NULL);
+    VCHECK(ask2 && vui_update(ask2) == 0);
+    vui_key(ask2, VUI_KEY_TAB); // to Delete
+    vui_key(ask2, VUI_KEY_ENTER);
     VCHECK(confirmed == 1 && vui_modal_window() == NULL);
     vui_window_close(ask2);
     dialog_path[0] = '\0';
@@ -2294,7 +2356,16 @@ static int vui_client(void)
         vui_window *q = vui_modal_window();
         VCHECK(q && vui_update(q) == 0);
         if (q)
+        {
+            vui_key(q, VUI_KEY_ENTER); // Cancel: nothing is chosen
+            vui_window_close(q);
+            VCHECK(dialog_path[0] == 0 && vui_modal_window() == dlg);
+            vui_key(dlg, VUI_KEY_ENTER);
+            q = vui_modal_window();
+            VCHECK(q && q != dlg && vui_update(q) == 0);
+            vui_key(q, VUI_KEY_TAB); // to Replace
             vui_key(q, VUI_KEY_ENTER);
+        }
         VCHECK(strcmp(dialog_path, "/tmp/q") == 0);
         vui_window_close(q);
         unlink("/tmp/q");
@@ -2309,11 +2380,23 @@ static int vui_client(void)
         VCHECK(dlg != NULL && vui_update(dlg) == 0);
         if (dlg == NULL)
             break;
-        vui_widget *name = vui_root(dlg)->first->next->next->first;
+        vui_widget *name = vui_root(dlg)->first->next->next->first, *listed = vui_root(dlg)->first->next->first->next;
+        close(creat("/tmp/dlg/.secret", 0600)), close(creat("/tmp/dlg/b.txt", 0600));
+        vui_widget *eye = vui_root(dlg)->first->last;
+        vui_focus(eye);
+        vui_key(dlg, VUI_KEY_ENTER); // folders first, and the hidden files only when asked for
+        VCHECK(vui_list_count(listed) == 3 && strcmp(vui_list_item(listed, 0), "in") == 0 && strcmp(vui_list_item(listed, 1), ".secret") == 0);
+        vui_key(dlg, VUI_KEY_ENTER);
+        VCHECK(vui_list_count(listed) == 2 && strcmp(vui_list_item(listed, 1), "b.txt") == 0);
+        vui_list_select(listed, -1), vui_focus(listed);
+        vui_key(dlg, VUI_KEY_DOWN), vui_key(dlg, VUI_KEY_DOWN); // a file gives its name, a folder does not
+        VCHECK(strcmp(vui_textbox_text(name), "b.txt") == 0);
+        unlink("/tmp/dlg/.secret"), unlink("/tmp/dlg/b.txt");
+        vui_focus(name);
         vui_textbox_set_text(name, "in");
         vui_key(dlg, VUI_KEY_ENTER);
         VCHECK(dialog_path[0] == 0 && vui_modal_window() == dlg && vui_textbox_text(name)[0] == 0);
-        vui_widget *bar = vui_root(dlg)->first; // a click on a name suggested for the path, which the dialog does not block
+        vui_widget *bar = vui_root(dlg)->first->first->next; // a click on a name suggested for the path, which the dialog does not block
         vui_send(dlg, WM_KEY, 29, 1, 0), vui_key(dlg, 38), vui_send(dlg, WM_KEY, 29, 0, 0);
         struct wm_event letter = { .type = WM_KEY, .b = 1, .c = 1, .text = "o" };
         vui_handle_event(dlg, &letter);
@@ -2336,6 +2419,8 @@ static int vui_client(void)
         if (save && vui_modal_window() && vui_modal_window() != dlg) // replace it?
         {
             vui_window *q = vui_modal_window();
+            vui_update(q);
+            vui_key(q, VUI_KEY_TAB); // to Replace
             vui_key(q, VUI_KEY_ENTER);
             vui_window_close(q);
         }
@@ -2388,6 +2473,22 @@ static int vui_client(void)
     }
     VCHECK(vui_text_width_as(VUI_MONO, "iiii", 4) == vui_text_width_as(VUI_MONO, "WWWW", 4) && vui_icon(win, "files", 0, 0, 14, 0)
            && !vui_icon(win, "no such icon", 0, 0, 14, 0));
+    vui_window *shown = vui_window_new("icons", 0, 0);
+    VCHECK(shown != NULL);
+    if (shown)
+    {
+        static const struct vui_ops ops = { .measure = app_icons_measure, .draw = app_icons_draw };
+        vui_widget_init(calloc(1, sizeof(vui_widget)), vui_root(shown), &ops);
+        bool coloured = false;
+        for (int i = 0; i < 25 && !coloured; i++) // the terminal's own colour, and the grey of what has none
+        {
+            vui_update(shown);
+            usleep(200000);
+            coloured = count_on_screen(0x2F3742) > 400 && count_on_screen(0x5F6B7C) > 400;
+        }
+        VCHECK(coloured);
+        vui_window_close(shown);
+    }
     // M32b: a menu bar: a click on its button opens the menu; Down twice, Enter picks the second item
     vui_window *bw = vui_window_new("bar", 0, 0);
     VCHECK(bw != NULL);
@@ -2472,6 +2573,16 @@ static int vui_client(void)
         vui_button_icon(tipped, "up");
         vui_describe(tipped, said, sizeof(said));
         VCHECK(vui_update(tw) == 0 && tipped->pw == 31 && strcmp(tipped->tip, "Tip") == 0 && strncmp(said, "Tip", 3) == 0);
+        int before = vui_clicks; // turned off: no click, and Tab passes it
+        vui_focus(troot->first);
+        vui_enable(tipped, false);
+        vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 1), vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 0);
+        vui_focus(tipped);
+        vui_describe(tipped, said, sizeof(said));
+        VCHECK(vui_clicks == before && !vui_has_focus(tipped) && strstr(said, "unavailable") != NULL);
+        vui_enable(tipped, true);
+        vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 1), vui_send(tw, WM_POINTER, tipped->x + 3, tipped->y + 3, 0);
+        VCHECK(vui_clicks == before + 1);
         vui_window_close(tw);
     }
     // M32c: the scale: at 2 a 10x10 canvas shows as 20x20 pixels on the screen, and the pointer is halved
@@ -2542,7 +2653,7 @@ static int vui_client(void)
         vui_widget *slider = vui_slider(lr, 0, 100, 50, NULL, NULL);
         vui_update(look);
         usleep(300000);
-        long on = count_on_screen(0x6F8BA8) + count_on_screen(0x5C7FA3); // dark, light
+        long on = count_on_screen(vel_theme_dark.accent_on); // the light one's too
         VCHECK(on > 400 && on < 4000);
         vui_focus(slider);
         vui_key(look, 106); // Right
@@ -2558,17 +2669,23 @@ static int vui_client(void)
         VCHECK(look_pick == 1);
         vui_window_close(look);
     }
-    // M37e: dialogs by keys. Enter presses the default button, Esc presses No, Tab goes from control to control in order
+    // M37e: dialogs by keys. Enter presses the default button, Esc presses Cancel, Tab goes from control to control in order
     {
         vui_window *mb = vui_message_box("keys", "first line\nsecond line");
         VCHECK(mb != NULL && vui_update(mb) == 0 && vui_root(mb)->first->ph > 2 * VUI_FONT_H);
         vui_key(mb, 28); // Enter: OK closes it
         look_pick = 0;
-        vui_window *cf = vui_confirm("keys", "Sure?", look_yes, NULL);
-        vui_key(cf, 1); // Esc: No
-        VCHECK(look_pick == 0);
-        cf = vui_confirm("keys", "Sure?", look_yes, NULL);
-        vui_key(cf, 28); // Enter: Yes, the default
+        vui_window *cf = vui_confirm("keys", "Sure?", "Erase", look_yes, NULL);
+        vui_key(cf, 1); // Esc: Cancel
+        VCHECK(look_pick == 0 && vui_modal_window() == NULL);
+        cf = vui_confirm("keys", "Sure?", "Erase", look_yes, NULL);
+        vui_update(cf);
+        vui_key(cf, 28); // Enter: Cancel, the default
+        VCHECK(look_pick == 0 && vui_modal_window() == NULL);
+        cf = vui_confirm("keys", "Sure?", "Erase", look_yes, NULL);
+        vui_update(cf);
+        vui_key(cf, 15); // Tab and Enter: the action
+        vui_key(cf, 28);
         VCHECK(look_pick == 7);
         vui_window *tw = vui_window_new("tab order", 0, 0);
         vui_widget *t1 = vui_textbox(vui_root(tw), 8), *t2 = vui_button(vui_root(tw), "Two", NULL, NULL),
@@ -2860,6 +2977,10 @@ static void test_graphics(void)
     status = run_capture(desktop, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-desktop: ok\n") == 0, "wm: the desktop's window is under the others, gets the clicks and drops beside them, and the keys until Alt+Tab; Alt+F4 leaves it");
     printf("%s", out);
+    char *barwm[] = { "/bin/wm", "/bin/test", "--wm-toolbar", NULL };
+    status = run_capture(barwm, out, sizeof(out));
+    printf("%s", out);
+    check(exited_with(status, 0) && strcmp(out, "wm-toolbar: ok\n") == 0, "wm: a toolbar in the place of the title bar drags and maximizes the window, and has the close control and its own button");
     char *dndwm[] = { "/bin/wm", "/bin/test", "--wm-dnd", NULL };
     status = run_capture(dndwm, out, sizeof(out));
     check(exited_with(status, 0) && strcmp(out, "wm-dnd: ok\n") == 0, "wm: a drag drops on another window, its own or the dock; the arrows with Super and a drag to an edge fill half of the screen; a popup is at the pointer and closes on a click elsewhere or Escape; the focused window has UI.md's title bar");
@@ -2968,6 +3089,10 @@ static void test_graphics(void)
         free(was_home);
         sh("rm -rf /tmp/calhome");
         check(exited_with(status, 0) && strstr(out, "calendar-selftest: ok\n") != NULL, "calendar: weekdays, leap years, moving across months; events that repeat, their file, adding, changing and deleting one; mktime");
+        printf("%s", out);
+        char *store[] = { "/bin/wm", "/bin/store", "--selftest", NULL };
+        status = run_capture(store, out, sizeof(out));
+        check(exited_with(status, 0) && strstr(out, "store-selftest: ok\n") != NULL, "store: what is installed, what has another version, the search, and only the buttons that can work");
         printf("%s", out);
         char *logs[] = { "/bin/wm", "/bin/logs", "--selftest", NULL };
         status = run_capture(logs, out, sizeof(out));
@@ -5392,6 +5517,8 @@ static void test_vpkg(void)
     check(exited_with(vpkg("remove", "lua", out, sizeof(out)), 0) && stat("/bin/lua", &st) == -1
           && exited_with(vpkg("list", NULL, out, sizeof(out)), 0) && strstr(out, "lua ") == NULL,
           "vpkg remove lua deletes its files");
+    unlink("/var/cache/vpkg/index");
+    check(exited_with(vpkg("index", NULL, out, sizeof(out)), 0) && stat("/var/cache/vpkg/index", &st) == 0 && stat("/bin/lua", &st) == -1, "vpkg index fetches the list and installs nothing");
     char *lua[] = { "/bin/lua", "-e", "print(6 * 7)", NULL };
     check(exited_with(vpkg("install", "lua", out, sizeof(out)), 0) && strstr(out, "installed lua 5.4.7-1\n") != NULL
           && exited_with(run_capture(lua, out, sizeof(out)), 0) && strcmp(out, "42\n") == 0
@@ -6886,8 +7013,10 @@ static void test_firewall(void)
     inet_pton(AF_INET, "10.0.2.3", &dns.sin_addr);
     int q = socket(AF_INET, SOCK_DGRAM, 0);
     struct pollfd p = { .fd = q, .events = POLLIN };
-    check(sendto(q, question, sizeof(question), 0, (struct sockaddr *)&dns, sizeof(dns)) == (ssize_t)sizeof(question) && poll(&p, 1, 10000) == 1
-          && recv(q, out, sizeof(out), 0) > 12 && out[0] == 0x12 && out[1] == 0x34, "the answer to our own question comes in");
+    bool answered = false;
+    for (int i = 0; i < 5 && !answered; i++) // QEMU asks the host's name server, and either datagram may be lost on the way
+        answered = sendto(q, question, sizeof(question), 0, (struct sockaddr *)&dns, sizeof(dns)) == (ssize_t)sizeof(question) && poll(&p, 1, 5000) == 1;
+    check(answered && recv(q, out, sizeof(out), 0) > 12 && out[0] == 0x12 && out[1] == 0x34, "the answer to our own question comes in");
     check(fw_rule("deny-out uid 1000") == 0 && exited_with(in_child(connect_out), 0), "a user with a rule against them can't connect out, bind port 80 or change the rules");
     check(fw_rule("allow-out uid 1000") == 0 && !exited_with(in_child(connect_out), 0), "and can once it is gone");
     check(fw_rule("deny-out exe /bin/test") == 0 && connect(q, (struct sockaddr *)&dns, sizeof(dns)) == -1 && errno == EACCES
@@ -9999,6 +10128,8 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "--wm-banner") == 0)
         return wm_banner_client();
+    if (argc == 2 && strcmp(argv[1], "--wm-toolbar") == 0)
+        return wm_toolbar_client();
     if (argc == 2 && strcmp(argv[1], "--wm-dnd") == 0)
         return wm_dnd_client();
     if (argc == 2 && strcmp(argv[1], "--qt-panel") == 0)

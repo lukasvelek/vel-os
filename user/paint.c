@@ -38,7 +38,7 @@ static const struct { uint32_t rgb; const char *name; } colours[] = { // the fir
 static int tool = BRUSH, size, chosen; // chosen: a colour's index, COLOURS for the mixed one
 static uint32_t mixed = 0x4F6F91;
 static vui_window *main_win;
-static vui_widget *canvas, *palette, *sheet, *view; // sheet: the view and its bars; view: the part of the canvas that is seen
+static vui_widget *canvas, *palette, *undo_button, *redo_button, *sheet, *view; // sheet: the view and its bars; view: the part of the canvas that is seen
 static char path[PATH_MAX]; // the picture's file, or ""
 static bool keeps;          // saving to path loses nothing: it is a PNG without transparency
 static bool unsaved, painting;
@@ -81,6 +81,12 @@ static void touch(int x0, int y0, int x1, int y1) // the change grows by this, x
     vui_canvas_invalidate(canvas, x0, y0, x1 - x0, y1 - y0);
 }
 
+static void show_steps(void)
+{
+    vui_enable(undo_button, nundo > 0);
+    vui_enable(redo_button, nredo > 0);
+}
+
 static void changed(void) // the change is complete
 {
     int w, h;
@@ -110,6 +116,7 @@ static void changed(void) // the change is complete
         forget(undo, &nundo, keep);
         undo[nundo++] = p;
     }
+    show_steps();
     if (!unsaved)
         unsaved = true, retitle();
 }
@@ -130,6 +137,7 @@ static void step(struct patch *from, int *nfrom, struct patch *to, int *nto) // 
             p.px[i] = was;
         }
     vui_canvas_invalidate(canvas, p.x, p.y, p.w, p.h);
+    show_steps();
     if (!unsaved)
         unsaved = true, retitle();
 }
@@ -327,6 +335,7 @@ static bool set_picture(const uint32_t *img, int w, int h) // img: 0xAARRGGBB, o
         return false;
     }
     forget(undo, &nundo, nundo), forget(redo, &nredo, nredo);
+    show_steps();
     free(before), free(covered);
     before = copy, covered = cover;
     if (canvas)
@@ -499,7 +508,7 @@ static void name_chosen(const char *file, void *jpg)
     bool named = chosen_jpg ? ends_in(file, ".jpg") || ends_in(file, ".jpeg") : ends_in(file, ".png");
     snprintf(chosen_file, sizeof(chosen_file), "%s%s", file, named ? "" : chosen_jpg ? ".jpg" : ".png");
     if (!named && access(chosen_file, F_OK) == 0) // the dialog asked about the name without its end
-        vui_confirm(_("Save As"), _("That file exists. Replace it?"), replace_it, NULL);
+        vui_confirm(_("Save As"), _("That file exists. Replace it?"), _("Replace"), replace_it, NULL);
     else
         write_to(chosen_file, chosen_jpg);
 }
@@ -873,17 +882,18 @@ int main(int argc, char **argv)
     static const char *const tool_names[] = { N_("Pencil"), N_("Brush"), N_("Marker"), N_("Eraser") }, *const sizes[] = { N_("Small"), N_("Medium"), N_("Large") };
     static const char *const file_items[] = { N_("New") "\tCtrl N", N_("Open…") "\tCtrl O", "-" N_("Save") "\tCtrl S", N_("Save As…") "\tCtrl Shift S", N_("Export as JPG…") };
     static const char *const edit_items[] = { N_("Undo") "\tCtrl Z", N_("Redo") "\tCtrl Y", "-" N_("Paste") "\tCtrl V", N_("Clear") };
+    vui_widget *bar = vui_toolbar(win);
     vui_box_set(vui_root(win), 0, 0);
     vui_widget *menus = vui_menubar(vui_root(win)), *body = vui_vbox(vui_root(win));
     vui_menubar_add(menus, N_("File"), file_items, 5, on_file, NULL);
     vui_menubar_add(menus, N_("Edit"), edit_items, 4, on_edit, NULL);
     vui_expand(body);
-    vui_widget *bar = vui_hbox(body);
     vui_name(vui_choice(bar, tool_names, 4, tool, on_tool, NULL), _("Tool"));
     vui_name(vui_choice(bar, sizes, 3, size, on_size, NULL), _("Size"));
-    vui_button(bar, _("Undo"), on_undo, NULL);
-    vui_button(bar, _("Redo"), on_redo, NULL);
-    vui_button(bar, _("Clear"), on_clear, NULL);
+    vui_toolbar_title(bar);
+    undo_button = vui_tool(bar, _("Undo"), "undo", on_undo, NULL);
+    redo_button = vui_tool(bar, _("Redo"), "redo", on_redo, NULL);
+    vui_tool(bar, _("Clear"), "trash", on_clear, NULL);
     palette = calloc(1, sizeof(vui_widget));
     vui_widget_init(palette, vui_hbox(body), &palette_ops); // in a row of its own: the mixer opens under that
     palette->flags |= VUI_FOCUSABLE;

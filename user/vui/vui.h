@@ -16,7 +16,7 @@
 // vui_widget and has four operations (struct vui_ops): measure (preferred size), layout (place
 // the children), draw and event. Changing a widget invalidates the part of the window it covers;
 // vui_run (or vui_update) draws only that and presents only the rows it touches.
-// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (Noto Sans, 12 pixels, lines of
+// Coordinates are window pixels. Text is UTF-8, drawn in TrueType (Noto Sans, 13 pixels, lines of
 // VUI_FONT_H = 16) when /usr/share/fonts has it (or DejaVu Sans), else in Flanterm's 8x16 bitmap font (ASCII).
 #include <stdbool.h>
 #include <stddef.h>
@@ -94,7 +94,8 @@ enum { VUI_FOCUSABLE = 1, // Tab stops here and a click gives it the keys
        VUI_EXPAND = 2,    // takes the space left over in its box (shared with other expanding widgets)
        VUI_WANTS_TAB = 4, // Tab and Shift+Tab are keys for it while it has the focus, not a move of the focus
        VUI_HIDDEN = 8,    // (M32b) not measured, placed, drawn, hit or given the focus, with everything under it
-       VUI_CLIP = 16 };   // (M32b) what is under it is drawn only inside its box (a scroll area)
+       VUI_CLIP = 16,   // (M32b) what is under it is drawn only inside its box (a scroll area)
+       VUI_DISABLED = 32 }; // vui_enable: Tab passes it
 
 struct vui_widget {
     const struct vui_ops *ops;
@@ -122,6 +123,15 @@ bool vui_has_focus(vui_widget *w);                // it has the keys, and the wi
 
 // ---- built in ----
 vui_widget *vui_root(vui_window *win);            // the window's vertical box
+// Turns a button off (drawn faint, no clicks, no keys) or on again: for what can't work now.
+void vui_enable(vui_widget *button, bool on);
+// A button that shows an icon (vui_icon's names); `text` is its tooltip and its name for the screen reader. In a toolbar it
+// has no face until the pointer is on it.
+vui_widget *vui_tool(vui_widget *parent, const char *text, const char *icon, vui_callback on_click, void *ctx);
+// A toolbar in the place of the title bar: call it before the window has any widget. It returns a horizontal box for buttons,
+// beside the window controls; vui_root is then what is under it. A press where there is no button moves the window.
+vui_widget *vui_toolbar(vui_window *win);
+void vui_toolbar_title(vui_widget *toolbar);      // the window's title, where the bar stretches: what comes after it is at the right
 vui_widget *vui_vbox(vui_widget *parent);         // children top to bottom, each as wide as the box
 vui_widget *vui_hbox(vui_widget *parent);         // children left to right, each as tall as the box
 void vui_box_set(vui_widget *box, int padding, int spacing); // default 8 and 6
@@ -258,9 +268,10 @@ typedef void (*vui_path_cb)(const char *path, void *ctx);
 vui_window *vui_file_dialog(const char *title, bool save, const char *dir, const char *filter, vui_path_cb cb, void *ctx);
 void vui_file_dialog_name(vui_window *dialog, const char *name); // right after vui_file_dialog: the name it suggests
 // Modal dialogs (M32b): while a message box, confirm or file dialog of this program is open, its other windows get no
-// pointer, key, wheel or drop events. vui_confirm asks Yes or No and calls yes(ctx) on Yes; the file dialog asks before
-// it chooses a file that exists (Save As). shortcut: the blocked windows are not raised over the dialog.
-vui_window *vui_confirm(const char *title, const char *text, void (*yes)(void *ctx), void *ctx);
+// pointer, key, wheel or drop events. vui_confirm has the buttons Cancel and action (what happens: "Delete"); Enter
+// and Esc press Cancel, and action calls yes(ctx); the file dialog asks before it chooses a file that
+// exists (Save As). shortcut: the blocked windows are not raised over the dialog.
+vui_window *vui_confirm(const char *title, const char *text, const char *action, void (*yes)(void *ctx), void *ctx);
 // M43: asks which printer (an ipp:// URI, $PRINTER or /etc/printer filled in); Print calls cb with it. Modal too
 vui_window *vui_print_dialog(const char *title, vui_path_cb cb, void *ctx);
 vui_window *vui_modal_window(void); // the dialog that blocks the others, or NULL
@@ -330,15 +341,20 @@ void vui_tint(vui_window *win, int x, int y, int width, int height, uint32_t col
 void vui_fill_round(vui_window *win, int x, int y, int width, int height, int radius, uint32_t colour); // blended corners
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
-// UI.md's text: 12 px, the same in medium weight, 11 px, a 15 px heading, and DejaVu Sans Mono 12 px (every character
-// VUI_MONO_W wide). y is the top of a line of VUI_FONT_H for all of them; n bytes at most
-enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO };
+// UI.md's text: 13 px, the same in medium weight, 11 px, a 20 px heading, DejaVu Sans Mono 13 px (every character VUI_MONO_W
+// wide) and the login screen's 44 px clock. y is the top of a line of VUI_FONT_H, the heading's of 26, the clock's of 54; n bytes at most
+enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO, VUI_CLOCK };
 #define VUI_MONO_W 7
 void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int n, uint32_t colour);
 int vui_text_width_as(int style, const char *text, int n);
 void vui_text_fit(vui_window *win, int style, int x, int y, const char *text, int width, uint32_t colour); // cut with … to fit
 bool vui_icon(vui_window *win, const char *name, int x, int y, int size, uint32_t colour); // icons.h; false: no such icon
+// the same in white on a tile of its own colour; "folder": a folder in the accent colour; a bundle's path: its picture. Without
+// an icon of that name it is "app". In high contrast a plain icon
+void vui_app_icon(vui_window *win, const char *name, int x, int y, int size);
 void vui_blit(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height); // 0x00RRGGBB rows of `width`
+// the same with transparency (0xAARRGGBB), and each a pixel of the screen whatever the scale: width is vui_scale() % of its room
+void vui_blit_alpha(vui_window *win, int x, int y, const uint32_t *pixels, int width, int height);
 int vui_text_width(const char *text);
 // M39a: where the character at byte starts on the screen (logical pixels; a right-to-left one's right edge, where a caret
 // before it goes), and whether every character of text has a glyph in one of the fonts (Noto Sans, DejaVu Sans, then the other Noto ones)
@@ -377,6 +393,10 @@ void vui_window_panel(vui_window *win);
 void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM_REQ_DOCK); again to change auto-hide
 // this window is the desktop (wm.h WM_REQ_DESKTOP): call it before the first vui_update. It is as big as the screen, and its
 // root draws the wallpaper of the settings (what is in it must not paint its own background: no boxes)
+// the panel's or (bottom) the dock's background is the wallpaper behind it, blurred, in a tint of CHROME that keeps text
+// readable; in high contrast all CHROME. The boxes in it paint nothing
+void vui_window_glass(vui_window *win, bool bottom);
+void vui_window_card(vui_window *win); // before its first update: no bar, always in the middle of the screen (the login and the lock screen)
 void vui_window_banner(vui_window *win); // before its first update: the panel's notifications (wm.h WM_REQ_POPUP)
 void vui_window_desktop(vui_window *win);
 void vui_window_minimize(vui_window *win); // hides it; its tile in the dock shows it again

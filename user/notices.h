@@ -163,8 +163,7 @@ static void card_draw(vui_widget *w)
     const struct vel_theme *p = vui_palette();
     if (c->hover)
         vui_fill_round(w->win, w->x + 4, w->y + 4, w->w - 8, w->h - 8, THEME_RADIUS_ITEM, c->pressed && !c->on_close ? p->tile_pressed : p->hover);
-    if (!vui_icon(w->win, c->n.file[0] ? c->n.file : c->n.prog[0] ? "app" : "about", w->x + 12, w->y + 12, 20, p->icon))
-        vui_icon(w->win, "app", w->x + 12, w->y + 12, 20, p->icon);
+    vui_app_icon(w->win, c->n.file[0] ? c->n.file : c->n.prog[0] ? "app" : "about", w->x + 10, w->y + 10, 24);
     int x = w->x + CARD_X, width = w->w - CARD_X - 12;
     char when[24] = "";
     if (w->win == center)

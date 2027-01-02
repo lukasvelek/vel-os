@@ -932,7 +932,7 @@ static void area_draw(vui_widget *w)
     size_t lo = d->anchor < d->cur ? d->anchor : d->cur, hi = d->anchor < d->cur ? d->cur : d->anchor;
     const uint32_t colours[] = { [CL_TEXT] = t->text, [CL_TYPE] = t->accent, [CL_KEYWORD] = t->sand, [CL_STRING] = t->sage,
                                  [CL_COMMENT] = t->text_muted, [CL_NUMBER] = t->text };
-    uint32_t selected = mix(t->content_dark, t->accent, t == &vel_theme_light ? 51 : 77); // 20 %, 30 %
+    uint32_t selected = mix(t->content_dark, t->accent, vel_theme_is_light(t) ? 51 : 77); // 20 %, 30 %
     for (int r = 0; r < rows() + 1 && i <= d->len; r++)
     {
         int y = w->y + PAD + r * ROW;

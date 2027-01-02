@@ -99,10 +99,41 @@ static const char *kind(const struct part *p)
 
 enum { NEW, FORMAT, DELETE, GROW, CHECK, MOUNT, LOCK, PASSPHRASE, SAVE, RESTORE, ERASE, HEALTH };
 
+// what the selected disk and partition allow; the rest is turned off
+static bool can(int what)
+{
+    const struct part *p = chosen();
+    bool part = p != NULL && p->number, idle = part && !mounted(p) && !p->plain[0];
+    switch (what)
+    {
+    case NEW:        return !busy && p != NULL && !p->number;
+    case FORMAT: case DELETE: case GROW: case SAVE: case RESTORE: return !busy && idle;
+    case CHECK:      return !busy && part && !mounted(p);
+    case MOUNT:      return !busy && part;
+    case LOCK:       return !busy && part && p->encrypted && !(p->plain[0] && mounted(p));
+    case PASSPHRASE: return !busy && part && p->encrypted;
+    default:         return !busy && ndisks > 0;
+    }
+}
+
+static void enable_tools(void)
+{
+    for (int i = 0; i <= HEALTH; i++)
+        if (buttons[i])
+            vui_enable(buttons[i], can(i));
+}
+
+static void set_busy(bool on)
+{
+    busy = on;
+    enable_tools();
+}
+
 static void show_details(void)
 {
     char text[700], size[32];
     struct part *p = chosen();
+    enable_tools();
     if (ndisks == 0)
         return vui_label_set_text(details, " ");
     if (p == NULL)
@@ -226,7 +257,7 @@ static void refresh(void) { admin_run(refreshed, NULL, "vpart raw"); }
 static void finished(int code, const char *out, void *ctx) // ctx: what to say when it went well
 {
     char last[200] = "";
-    busy = false;
+    set_busy(false);
     for (const char *s = out; *s; s += strcspn(s, "\n"), s += *s == '\n') // the last line says it best
         if (*s != '\n')
             snprintf(last, sizeof(last), "%.*s", (int)strcspn(s, "\n"), s);
@@ -243,7 +274,7 @@ static bool ready(void)
     return !busy;
 }
 
-#define DO(said, wait, ...) (busy = true, vui_label_set_text(status, wait), admin_run(finished, said, __VA_ARGS__))
+#define DO(said, wait, ...) (set_busy(true), vui_label_set_text(status, wait), admin_run(finished, said, __VA_ARGS__))
 
 static char target[64];      // what the open question is about, which the selection may leave meanwhile
 static int target_number;
@@ -444,13 +475,13 @@ static void on_restore_path(const char *path, void *ctx)
     char text[400];
     snprintf(image, sizeof(image), "%s", path);
     snprintf(text, sizeof(text), _("Everything on %s will be replaced by the image."), target_part.dev);
-    vui_confirm(_("Restore an image"), text, yes_restore, NULL);
+    vui_confirm(_("Restore an image"), text, _("Restore"), yes_restore, NULL);
 }
 
 static void health_shown(int code, const char *out, void *ctx)
 {
     (void)ctx;
-    busy = false;
+    set_busy(false);
     vui_label_set_text(status, " ");
     vui_message_box(_("Health"), code < 0 ? _("Stopped: that needs an administrator") : out);
 }
@@ -474,7 +505,7 @@ static void on_button(vui_widget *w, void *which)
             if (!take_target(false, true))
                 break;
             snprintf(text, sizeof(text), _("Everything on %s (%s) will be lost."), p->dev, p->name[0] ? p->name : kind(p));
-            vui_confirm(_("Delete"), text, yes_delete, NULL);
+            vui_confirm(_("Delete"), text, _("Delete"), yes_delete, NULL);
             break;
         case GROW:
             if (take_target(false, true))
@@ -538,24 +569,41 @@ static void on_button(vui_widget *w, void *which)
                 break;
             snprintf(target, sizeof(target), "%s", disks[disk].dev);
             snprintf(text, sizeof(text), _("Every partition on %s and everything on them will be lost."), target);
-            vui_confirm(_("Erase the disk"), text, yes_erase, NULL);
+            vui_confirm(_("Erase the disk"), text, _("Erase"), yes_erase, NULL);
             break;
         case HEALTH:
             if (ready() && ndisks > 0)
             {
-                busy = true;
+                set_busy(true);
                 admin_run(health_shown, NULL, "vpart health %s", disks[disk].dev);
             }
             break;
     }
 }
 
+static void on_menu(int id, void *ctx) { (void)ctx; on_button(NULL, (void *)(long)id); }
+
+static void on_more(vui_widget *w, void *ctx)
+{
+    (void)ctx;
+    static const struct { const char *text; int id; } rest[] = { { N_("Format…"), FORMAT }, { N_("Make larger"), GROW }, { N_("Passphrase…"), PASSPHRASE },
+        { NULL, 0 }, { N_("Save an image…"), SAVE }, { N_("Restore an image…"), RESTORE }, { NULL, 0 }, { N_("Erase the disk…"), ERASE } };
+    struct vui_menu_item items[8] = { 0 };
+    for (int i = 0; i < 8; i++)
+        if (rest[i].text)
+            items[i] = (struct vui_menu_item){ .text = _(rest[i].text), .id = rest[i].id, .flags = can(rest[i].id) ? 0 : VUI_MENU_DISABLED };
+    vui_menu_open(win, w->x, w->y, w->w, w->h, 'b', items, 8, on_menu, NULL);
+}
+
 static void build(void)
 {
-    static const struct { const char *text; int id; } rows[3][5] = {
-        { { N_("New partition…"), NEW }, { N_("Format…"), FORMAT }, { N_("Delete…"), DELETE }, { N_("Make larger"), GROW } },
-        { { N_("Mount"), MOUNT }, { N_("Check"), CHECK }, { N_("Unlock…"), LOCK }, { N_("Passphrase…"), PASSPHRASE } },
-        { { N_("Save an image…"), SAVE }, { N_("Restore an image…"), RESTORE }, { N_("Erase the disk…"), ERASE }, { N_("Health"), HEALTH } } };
+    static const struct { const char *text, *icon; int id; } tools[] = { { N_("New partition…"), "plus", NEW }, { N_("Delete…"), "trash", DELETE },
+        { N_("Mount"), "eject", MOUNT }, { N_("Unlock…"), "lock", LOCK }, { N_("Check"), "check", CHECK }, { N_("Health"), "taskman", HEALTH } };
+    vui_widget *top = vui_toolbar(win);
+    vui_toolbar_title(top);
+    for (int i = 0; i < 6; i++)
+        buttons[tools[i].id] = vui_tool(top, _(tools[i].text), tools[i].icon, on_button, (void *)(long)tools[i].id);
+    vui_tool(top, _("More"), "more", on_more, NULL);
     vui_widget *both = vui_hbox(vui_root(win));
     vui_expand(both);
     side = vui_list(both, 12, on_disk, NULL);
@@ -568,12 +616,6 @@ static void build(void)
     list = vui_list(right, 8, on_row, NULL);
     vui_name(list, _("Partitions"));
     details = vui_label(right, " ");
-    for (int i = 0; i < 3; i++)
-    {
-        vui_widget *r = vui_hbox(right);
-        for (int k = 0; k < 4; k++)
-            buttons[rows[i][k].id] = vui_button(r, _(rows[i][k].text), on_button, (void *)(long)rows[i][k].id);
-    }
     status = vui_label(right, " ");
 }
 

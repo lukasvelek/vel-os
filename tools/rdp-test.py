@@ -37,7 +37,7 @@ v.type("user\n")
 start, before = time.time(), v.rects
 ok(v.run(25, lambda: time.time() - start > 10 and v.rects > before + 60), "logging in (%d new bitmaps)" % (v.rects - before))
 v.png(out + "/desktop.png")
-ok(v.px[(5 * v.w + v.w - 5) * 4:][:3] == v.px[(5 * v.w + 300) * 4:][:3], "the panel is as wide as the window")
+ok(v.run(20, lambda: v.px[(25 * v.w + v.w - 5) * 4:][:3] == v.px[(25 * v.w + 300) * 4:][:3]), "the panel is as wide as the window")
 v.type("dash\n"); v.run(2)
 v.type("echo 'It works: žluťoučký {kůň}' >/tmp/typed; sleep 1234 &\n"); v.run(3)
 v.png(out + "/typed.png")

@@ -17,7 +17,7 @@ static struct entry *entries;
 static int nentries;
 static long long total;
 static char cwd[PATH_MAX];
-static vui_widget *list, *path_label;
+static vui_widget *list, *path_label, *up;
 
 static long long size_of(const char *path) // with everything under it; symbolic links are not followed
 {
@@ -88,14 +88,17 @@ static void show(void)
     vui_list_clear(list);
     for (int i = 0; i < nentries; i++)
     {
-        char bar[20 * sizeof("█")] = "";
-        int n = total ? (int)(entries[i].bytes * 20 / total) : 0;
-        for (int k = 0; k < 20; k++)
-            strcat(bar, k < n ? "█" : "·"); // shortcut: a text bar, 20 steps
+        char bar[16 * sizeof("█")] = "";
+        int n = total ? (int)((entries[i].bytes * 16 + total - 1) / total) : 0;
+        for (int k = 0; k < n; k++)
+            strcat(bar, "█"); // shortcut: a text bar, 16 steps
         human(entries[i].bytes, t, sizeof(t));
-        snprintf(line, sizeof(line), "%s  %9s  %s", bar, t, entries[i].name);
-        vui_list_add(list, line);
+        size_t len = strlen(entries[i].name);
+        bool dir = len && entries[i].name[len - 1] == '/';
+        snprintf(line, sizeof(line), "%.*s\t%s\t%s", (int)(len - dir), entries[i].name, t, bar);
+        vui_list_icon(list, vui_list_add(list, line), dir ? "folder" : "logs");
     }
+    vui_enable(up, strcmp(cwd, "/") != 0);
 }
 
 static void go(const char *dir)
@@ -136,10 +139,15 @@ int main(int argc, char **argv)
     vui_window *win = vui_window_new(_("Disk usage"), 520, 0);
     if (win == NULL)
         return 1;
-    vui_widget *bar = vui_hbox(vui_root(win));
-    vui_button(bar, _("Up"), on_up, NULL);
-    path_label = vui_label(bar, "");
+    vui_widget *bar = vui_toolbar(win);
+    up = vui_tool(bar, _("Up"), "up", on_up, NULL);
+    vui_toolbar_title(bar);
+    path_label = vui_label(vui_root(win), "");
     list = vui_list(vui_root(win), 18, NULL, NULL);
+    vui_expand(list);
+    static const struct vui_column columns[] = { { N_("Name"), 0, false }, { N_("Size"), 90, true }, { N_("Share"), 150, false } };
+    vui_list_columns(list, columns, 3);
+    vui_name(list, _("Disk usage"));
     vui_list_on_activate(list, on_open, NULL);
     show();
     return vui_run(win);

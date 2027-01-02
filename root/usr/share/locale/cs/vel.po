@@ -206,12 +206,6 @@ msgstr "Nesprávné přihlášení"
 msgid "Welcome to VEL OS"
 msgstr "Vítejte ve VEL OS"
 
-msgid "User name:"
-msgstr "Uživatelské jméno:"
-
-msgid "Password:"
-msgstr "Heslo:"
-
 msgid "Log in"
 msgstr "Přihlásit"
 
@@ -538,6 +532,9 @@ msgstr "Tmavý"
 msgid "Light"
 msgstr "Světlý"
 
+msgid "Accent color"
+msgstr "Barva zvýraznění"
+
 msgid "High contrast"
 msgstr "Vysoký kontrast"
 
@@ -682,14 +679,8 @@ msgstr "Časové pásmo"
 msgid "Settings"
 msgstr "Nastavení"
 
-msgid "No"
-msgstr "Ne"
-
 msgid "OK"
 msgstr "OK"
-
-msgid "Yes"
-msgstr "Ano"
 
 msgid "Printer (ipp://host/path):"
 msgstr "Tiskárna (ipp://počítač/cesta):"
@@ -744,6 +735,9 @@ msgstr "posuvník"
 
 msgid "password field"
 msgstr "pole hesla"
+
+msgid "unavailable"
+msgstr "nedostupné"
 
 msgid "text field"
 msgstr "textové pole"
@@ -1180,6 +1174,9 @@ msgstr "Ukončit úlohu"
 msgid "Erase and format"
 msgstr "Vymazat a naformátovat"
 
+msgid "Erase"
+msgstr "Vymazat"
+
 msgid "Erase the disk"
 msgstr "Vymazat disk"
 
@@ -1207,8 +1204,8 @@ msgstr "Rozbalit"
 msgid "FAT32: for every computer"
 msgstr "FAT32: pro každý počítač"
 
-msgid "Filter:"
-msgstr "Filtr:"
+msgid "Filter"
+msgstr "Filtr"
 
 msgid "First start"
 msgstr "První spuštění"
@@ -1411,6 +1408,9 @@ msgstr "Opravit VEL OS na %s (%s): uživatelé a jejich soubory zůstanou"
 msgid "Replace the file that is there now by the one from the backup?"
 msgstr "Nahradit nynější soubor tím ze zálohy?"
 
+msgid "Restore"
+msgstr "Obnovit"
+
 msgid "Restore an image"
 msgstr "Obnovit z obrazu"
 
@@ -1452,9 +1452,6 @@ msgstr "Zastaveno: to smí jen správce"
 
 msgid "Swap"
 msgstr "Odkládací oddíl"
-
-msgid "System Update"
-msgstr "Aktualizace systému"
 
 msgid "Tab %d"
 msgstr "Karta %d"
@@ -1521,9 +1518,6 @@ msgstr "Odemyká se…"
 
 msgid "Unlock…"
 msgstr "Odemknout…"
-
-msgid "Update Index"
-msgstr "Aktualizovat seznam"
 
 msgid "VEL OS is installed. Take the installation disk out and restart."
 msgstr "VEL OS je nainstalovaný. Vyjměte instalační disk a restartujte."
@@ -1618,12 +1612,6 @@ msgstr "Systém: je k dispozici verze %d"
 msgid "System: up to date"
 msgstr "Systém: je aktuální"
 
-msgid "[x] installed"
-msgstr "[x] nainstalováno"
-
-msgid "No index yet: Update Index fetches it."
-msgstr "Seznam tu ještě není: stáhne ho Aktualizovat seznam."
-
 msgid ", swap %ld of %ld MiB"
 msgstr ", odloženo %ld z %ld MiB"
 
@@ -1638,9 +1626,6 @@ msgstr "Nalezeno %d, poslední: %s"
 
 msgid "Not found"
 msgstr "Nenalezeno"
-
-msgid "%s is locked"
-msgstr "Uživatel %s má zamčeno"
 
 msgid "%d entry"
 msgid_plural "%d entries"
@@ -2340,3 +2325,72 @@ msgstr "Den nezávislosti"
 
 msgid "Reformation Day"
 msgstr "Den reformace"
+
+msgid "Choose your language, and what makes the screen easy to read."
+msgstr "Vyberte si jazyk a to, co vám usnadní čtení obrazovky."
+
+msgid "So that the keys and the clock are right."
+msgstr "Aby klávesy psaly správně a hodiny šly přesně."
+
+msgid "You log in with this name and password."
+msgstr "Tímto jménem a heslem se budete přihlašovat."
+
+msgid "Picture on the login screen"
+msgstr "Obrázek na přihlašovací obrazovce"
+
+msgid "Your picture"
+msgstr "Váš obrázek"
+
+msgid "More"
+msgstr "Další"
+
+msgid "Share"
+msgstr "Podíl"
+
+msgid "Zoom out"
+msgstr "Zmenšit"
+
+msgid "Zoom in"
+msgstr "Zvětšit"
+
+msgid "Actual size"
+msgstr "Skutečná velikost"
+
+msgid "Show hidden files"
+msgstr "Zobrazit skryté soubory"
+
+msgid "Don't show hidden files"
+msgstr "Nezobrazovat skryté soubory"
+
+msgid "Places"
+msgstr "Místa"
+
+msgid "Previous month"
+msgstr "Předchozí měsíc"
+
+msgid "Next month"
+msgstr "Další měsíc"
+
+msgid "Installed"
+msgstr "Nainstalováno"
+
+msgid "Update"
+msgstr "Aktualizace"
+
+msgid "The list comes by itself a moment after the start, when there is a network. Reload fetches it now."
+msgstr "Seznam se načte sám chvíli po spuštění, pokud je síť. Hned ho stáhne Načíst znovu."
+
+msgid "Update the system and the packages"
+msgstr "Aktualizovat systém a balíčky"
+
+msgid "Description"
+msgstr "Popis"
+
+msgid "Version"
+msgstr "Verze"
+
+msgid "%d package"
+msgid_plural "%d packages"
+msgstr[0] "%d balíček"
+msgstr[1] "%d balíčky"
+msgstr[2] "%d balíčků"

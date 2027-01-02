@@ -85,12 +85,14 @@ static void refresh(void)
 
 static void grid_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = 7 * CELL_W; *ph = 7 * CELL_H; }
 
+static int row_h(const vui_widget *w) { return w->h < 7 * CELL_H ? w->h / 7 : CELL_H; } // lower on a small screen
+
 static void grid_draw(vui_widget *w)
 {
     static const char *const names[] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
     const struct vel_theme *p = vui_palette();
     vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.bg);
-    int cw = w->w / 7;
+    int cw = w->w / 7, rh = row_h(w);
     for (int d = 0; d < 7; d++)
     {
         const char *name = _(names[(d + 7 - vui_week_sunday()) % 7]);
@@ -99,18 +101,18 @@ static void grid_draw(vui_widget *w)
     int col = column(year, month, 1);
     for (int d = 1, row = 1; d <= days_in(year, month); d++)
     {
-        int x = w->x + col * cw, y = w->y + row * CELL_H;
+        int x = w->x + col * cw, y = w->y + row * rh;
         char text[4];
         snprintf(text, sizeof(text), "%d", d);
         bool today = year == today_y && month == today_m && d == today_d;
         if (d == day)
-            vui_fill_round(w->win, x + 4, y + 4, cw - 8, CELL_H - 8, 6, vui_theme.button_hot);
+            vui_fill_round(w->win, x + 4, y + 4, cw - 8, rh - 8, 6, vui_theme.button_hot);
         if (today)
-            vui_fill_round(w->win, x + cw / 2 - 14, y + 6, 28, CELL_H - 12, 6, vui_theme.accent_on);
-        vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (CELL_H - VUI_FONT_H) / 2, text, today ? vui_theme.strong : vui_theme.fg);
+            vui_fill_round(w->win, x + cw / 2 - 14, y + 6, 28, rh - 12, 6, vui_theme.accent_on);
+        vui_text(w->win, x + (cw - vui_text_width(text)) / 2, y + (rh - VUI_FONT_H) / 2, text, today ? 0xFFFFFF : vui_theme.fg);
         int n = dots[d] < 3 ? dots[d] : 3;
         for (int i = 0; i < n; i++)
-            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + CELL_H - 11, 4, 4, 2, today ? vui_theme.strong : p->accent);
+            vui_fill_round(w->win, x + cw / 2 - (n * 6 - 2) / 2 + i * 6, y + rh - 11, 4, 4, 2, today ? 0xFFFFFF : p->accent);
         if (++col == 7)
             col = 0, row++;
     }
@@ -121,7 +123,7 @@ static int grid_event(vui_widget *w, const struct vui_event *e)
     if (e->type == VUI_POINTER_DOWN && e->button == 0)
     {
         vui_focus(w);
-        int cw = w->w / 7, col = (e->x - w->x) / cw, row = (e->y - w->y) / CELL_H;
+        int cw = w->w / 7, rh = row_h(w), col = (e->x - w->x) / cw, row = (e->y - w->y) / rh;
         int d = (row - 1) * 7 + col - column(year, month, 1) + 1;
         if (row >= 1 && d >= 1 && d <= days_in(year, month))
         {
@@ -449,7 +451,7 @@ static void on_delete(vui_widget *w, void *ctx)
         return;
     if (e->rule.freq == 0)
     {
-        vui_confirm(_("Calendar"), _("Delete this event?"), delete_all, NULL);
+        vui_confirm(_("Calendar"), _("Delete this event?"), _("Delete"), delete_all, NULL);
         return;
     }
     if ((ask_win = vui_window_new(_("Calendar"), 0, 0)) == NULL)
@@ -1168,14 +1170,15 @@ int main(int argc, char **argv)
     win = vui_window_new(_("Calendar"), 0, 0);
     if (win == NULL)
         return 1;
-    vui_widget *root = vui_root(win);
-    vui_widget *bar = vui_hbox(root);
-    vui_button(bar, "‹", on_prev, NULL);
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    vui_tool(bar, _("Previous month"), "left", on_prev, NULL);
     vui_button(bar, _("Today"), on_today, NULL);
-    vui_button(bar, "›", on_next, NULL);
+    vui_tool(bar, _("Next month"), "right", on_next, NULL);
     title = vui_label(bar, "");
+    vui_label_look(title, VUI_HEADING, VUI_COLOUR(text_strong));
     vui_expand(title);
-    vui_button(bar, _("Calendars…"), on_calendars, NULL);
+    vui_tool(bar, _("Calendars…"), "calendar", on_calendars, NULL);
+    vui_tool(bar, _("New event"), "plus", event_new, NULL);
     vui_widget *both = vui_hbox(root), *side;
     vui_box_set(both, 0, 12);
     vui_expand(both);
@@ -1186,9 +1189,9 @@ int main(int argc, char **argv)
     vui_widget_init(calloc(1, sizeof(vui_widget)), side, &width_ops);
     day_title = vui_label(side, "");
     vui_label_look(day_title, VUI_STRONG, VUI_COLOUR(text_strong));
-    day_list = vui_scroll(side, 7 * CELL_H - 60);
+    day_list = vui_scroll(side, 7 * CELL_H - 30);
+    vui_expand(day_list->parent);
     vui_box_set(day_list, 0, 0);
-    vui_button(side, _("New event"), event_new, NULL);
     events_changed();
     if (argc > 1 && strcmp(argv[1], "--selftest") == 0)
         return selftest();

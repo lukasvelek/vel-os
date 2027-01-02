@@ -11,7 +11,7 @@
 #include <unistd.h>
 #include <velos/vui.h>
 
-static vui_widget *list, *memory, *cluster; // cluster NULL: this machine is in none
+static vui_widget *list, *memory, *end, *cluster; // cluster NULL: this machine is in none
 static int pids[256];
 
 static void cluster_tick(void) // each second: takes what vcluster said so far. It may take 20 s when a node is off, so nothing waits for it
@@ -53,6 +53,12 @@ static void cluster_tick(void) // each second: takes what vcluster said so far. 
     }
     if (keep >= 0 && keep < vui_list_count(cluster))
         vui_list_select(cluster, keep);
+}
+
+static void can_end(void) // what is selected is a program, and not the first one
+{
+    int i = vui_list_selected(list);
+    vui_enable(end, i >= 0 && pids[i] > 1);
 }
 
 static void refresh(vui_window *win, void *ctx)
@@ -105,6 +111,7 @@ static void refresh(vui_window *win, void *ctx)
     nbefore = n, then = now;
     if (sel >= 0)
         vui_list_select(list, sel);
+    can_end();
 
     long total = 0, avail = 0, stotal = 0, sfree = 0; // kB
     char line[96], text[96];
@@ -126,6 +133,8 @@ static void refresh(vui_window *win, void *ctx)
         cluster_tick();
 }
 
+static void on_select(vui_widget *w, void *ctx) { (void)w, (void)ctx; can_end(); }
+
 static void on_end(vui_widget *w, void *ctx)
 {
     (void)w, (void)ctx;
@@ -139,14 +148,15 @@ int main(void)
     vui_window *win = vui_window_new(_("Tasks"), 460, 0);
     if (win == NULL)
         return 1;
-    vui_widget *root = vui_root(win);
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    vui_toolbar_title(bar);
+    end = vui_tool(bar, _("End task"), "stop", on_end, NULL);
     static const struct vui_column columns[] = { { N_("Name"), 0, false }, { N_("PID"), 60, true }, { N_("State"), 90, false },
-                                                { N_("Memory"), 90, true }, { N_("CPU"), 50, true } };
-    list = vui_list(root, 14, NULL, NULL);
+                                                { N_("Memory"), 90, true }, { N_("CPU"), 70, true } };
+    list = vui_list(root, 14, on_select, NULL);
+    vui_expand(list);
     vui_list_columns(list, columns, 5);
     memory = vui_label(root, "");
-    vui_widget *bar = vui_hbox(root);
-    vui_button(bar, _("End task"), on_end, NULL);
     if (access("/var/lib/vcluster/client/key", R_OK) == 0) // only who may give out work may ask the nodes
     {
         vui_label(root, _("Cluster"));

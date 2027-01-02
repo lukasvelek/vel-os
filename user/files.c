@@ -31,13 +31,14 @@
 #include <velos/vui.h>
 #include "apps.h"
 #include "trash.h"
+#include "places.h"
 
 #define THUMB 64
 struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; uint32_t *px; int w, h; struct app *app; int cell; }; // app: a program, in APPS, or what a link starts; cell: on the desktop, -1 without one
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
-static vui_widget *view, *path_bar, *status, *places;
+static vui_widget *view, *path_bar, *status, *places, *up_button;
 static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid, hidden_too;
@@ -49,7 +50,6 @@ static void places_mark(void);
 static void places_load(void);
 static void favorite_renamed(const char *from, const char *to);
 
-#define APPS "/usr/share/apps"
 static bool in_apps(void) { return strcmp(cwd, APPS) == 0; }
 
 // ---- the folder's entries ----
@@ -130,7 +130,7 @@ static void read_folder(bool same) // same: this folder again, what was selected
     if (getcwd(cwd, sizeof(cwd)) == NULL)
         strcpy(cwd, "/");
     if (!desk)
-        vui_pathbar_set(path_bar, cwd), places_mark();
+        vui_pathbar_set(path_bar, cwd), places_mark(), vui_enable(up_button, strcmp(cwd, "/") != 0);
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
     if (labs((long)(time(NULL) - cwd_changed.tv_sec)) <= 1) // times are in seconds: what changes after this may get the same one
@@ -604,13 +604,13 @@ static void to_trash(void)
             ents[i].sel = false;
     again();
     if (in_trash || bad) // what is on another disk can't go there
-        vui_confirm(_("Files"), in_trash ? _("Delete the selected items for good?") : _("The items still selected can't go to the trash. Delete them for good?"), delete_selected, NULL);
+        vui_confirm(_("Files"), in_trash ? _("Delete the selected items for good?") : _("The items still selected can't go to the trash. Delete them for good?"), _("Delete"), delete_selected, NULL);
 }
 
 // ---- the view: rows, or tiles of the thumbnail or the first letters with the name under it (M37f) ----
 #define TILE_W 104
 #define TILE_H 100
-#define ROW_H 20
+#define ROW_H 22
 
 static int cols(void) { return as_grid && view->w / TILE_W > 0 ? view->w / TILE_W : 1; }
 static int cell_h(void) { return as_grid ? TILE_H : ROW_H; }
@@ -1063,8 +1063,8 @@ static void draw_row(vui_window *win, struct entry *t, int x, int y, int w)
         }
         right += 76;
     }
-    if ((t->dir || t->app) && !vui_icon(win, t->app ? t->app->file : "files", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon))
-        vui_icon(win, "app", rtl ? x + w - 20 : x + 6, y + 3, 14, vui_theme.icon);
+    if (t->dir || t->app)
+        vui_app_icon(win, t->app ? t->app->file : "folder", rtl ? x + w - 23 : x + 5, y + 2, 18);
     int room = w - right - 34, wide = vui_text_width(t->name);
     vui_text_fit(win, VUI_NORMAL, rtl ? x + w - 28 - (wide < room ? wide : room) : x + 28, y + 2, t->name, room, colour);
 }
@@ -1086,18 +1086,15 @@ static void draw_tile(vui_window *win, struct entry *t, int x, int y)
     }
     if (t->px)
         vui_blit(win, x + (TILE_W - t->w) / 2, y + 6 + (THUMB - t->h) / 2, t->px, t->w, t->h);
+    else if (t->dir || t->app)
+        vui_app_icon(win, t->app ? t->app->file : "folder", x + (TILE_W - 56) / 2, y + 10, 56);
     else
     {
-        vui_fill_round(win, x + (TILE_W - 48) / 2, y + 14, 48, 48, 8, t->dir ? vui_theme.accent : vui_theme.button);
+        vui_fill_round(win, x + (TILE_W - 48) / 2, y + 14, 48, 48, 8, vui_theme.button);
         char ext[8] = "";
         const char *dot = strrchr(t->name, '.');
         snprintf(ext, sizeof(ext), "%.4s", dot && dot[1] ? dot + 1 : "file");
-        if (t->dir)
-            vui_icon(win, "files", x + (TILE_W - 28) / 2, y + 24, 28, 0xFFFFFF);
-        if (t->app && !vui_icon(win, t->app->file, x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon))
-            vui_icon(win, "app", x + (TILE_W - 28) / 2, y + 24, 28, vui_theme.icon);
-        if (!t->dir && !t->app)
-            vui_text(win, x + (TILE_W - vui_text_width(ext)) / 2, y + 30, ext, vui_theme.fg);
+        vui_text(win, x + (TILE_W - vui_text_width(ext)) / 2, y + 30, ext, vui_theme.fg);
     }
     int wide = vui_text_width(t->name);
     wide = wide < TILE_W - 8 ? wide : TILE_W - 8;
@@ -1138,16 +1135,17 @@ static void view_draw(vui_widget *w)
         return;
     }
     int bar = rows_all() > rows_shown() ? 6 : 0, n = cols(), ch = cell_h();
-    vui_fill(w->win, w->x, w->y, w->w, w->h, vui_theme.field);
-    vui_frame(w->win, w->x, w->y, w->w, w->h, vui_has_focus(w) ? vui_theme.accent : vui_theme.border);
+    vui_fill_round(w->win, w->x, w->y, w->w, w->h, 8, vui_has_focus(w) && nents == 0 ? vui_theme.accent : vui_theme.border); // as vui_list's
+    vui_fill_round(w->win, w->x + 1, w->y + 1, w->w - 2, w->h - 2, 7, vui_theme.field);
     for (int i = top_row * n; i < nents && i < (top_row + rows_shown()) * n; i++)
     {
         int cw = as_grid ? TILE_W : w->w - 2 - bar;
         int x = w->x + 1 + i % n * cw, y = w->y + 1 + (i / n - top_row) * ch;
-        if (ents[i].sel)
-            vui_fill_round(w->win, x + 1, y, cw - 2, ch, 6, vui_theme.button_hot);
-        if (i == cur && vui_has_focus(w) && !ents[i].sel)
-            vui_frame(w->win, x + 1, y, cw - 2, ch, vui_theme.border);
+        bool keys = i == cur && vui_has_focus(w);
+        if (keys)
+            vui_fill_round(w->win, x + 1, y, cw - 2, ch, 6, vui_theme.accent);
+        if (keys || ents[i].sel)
+            vui_fill_round(w->win, x + 1 + keys, y + keys, cw - 2 - 2 * keys, ch - 2 * keys, 6 - keys, ents[i].sel ? vui_theme.button_hot : vui_theme.field);
         if (as_grid)
             draw_tile(w->win, &ents[i], x, y);
         else
@@ -1156,9 +1154,9 @@ static void view_draw(vui_widget *w)
     net_draw();
     if (bar)
     {
-        int track = w->h - 2, thumb = track * rows_shown() / rows_all();
+        int track = w->h - 8, thumb = track * rows_shown() / rows_all();
         thumb = thumb < 12 ? 12 : thumb;
-        vui_fill(w->win, w->x + w->w - 1 - bar, w->y + 1 + (track - thumb) * top_row / (rows_all() - rows_shown()), bar, thumb, vui_theme.border);
+        vui_fill_round(w->win, w->x + w->w - 2 - bar, w->y + 4 + (track - thumb) * top_row / (rows_all() - rows_shown()), bar, thumb, bar / 2, vui_theme.border);
     }
 }
 
@@ -1364,75 +1362,7 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
 // ---- places (M37f): the favorite folders ----
 // ~/.config/favorites, a path on each line; without that file they are the usual ones. One that is deleted leaves the file too,
 // unless the disk it was on is only away.
-struct paths { char **path; int n; };
 static struct paths shown; // the rows
-
-static const char *const usual[] = { N_("Desktop"), N_("Documents"), N_("Downloads"), N_("Pictures"), N_("Music") };
-
-static void paths_add(struct paths *p, const char *path)
-{
-    for (int i = 0; i < p->n; i++)
-        if (strcmp(p->path[i], path) == 0)
-            return;
-    if ((p->path = realloc(p->path, (p->n + 1) * sizeof(*p->path))) == NULL || (p->path[p->n] = strdup(path)) == NULL)
-        abort();
-    p->n++;
-}
-
-static void paths_drop(struct paths *p, int i)
-{
-    free(p->path[i]);
-    memmove(&p->path[i], &p->path[i + 1], (--p->n - i) * sizeof(*p->path));
-}
-
-static void paths_free(struct paths *p)
-{
-    while (p->n)
-        free(p->path[--p->n]);
-    free(p->path);
-    p->path = NULL;
-}
-
-static bool favorites_path(char *out, size_t size, const char *end)
-{
-    const char *home = getenv("HOME");
-    if (home == NULL || snprintf(out, size, "%s/.config", home) >= (int)size)
-        return false;
-    mkdir(out, 0700);
-    return snprintf(out, size, "%s/.config/favorites%s", home, end) < (int)size;
-}
-
-static struct paths favorites_read(bool *own) // own: the user has changed them
-{
-    struct paths p = { 0 };
-    char path[PATH_MAX], line[PATH_MAX + 2];
-    const char *home = getenv("HOME");
-    FILE *f = favorites_path(path, sizeof(path), "") ? fopen(path, "r") : NULL;
-    *own = f != NULL;
-    while (f && fgets(line, sizeof(line), f))
-    {
-        line[strcspn(line, "\n")] = '\0';
-        if (line[0] == '/')
-            paths_add(&p, line);
-    }
-    if (f)
-    {
-        fclose(f);
-        return p;
-    }
-    if (home)
-    {
-        paths_add(&p, home);
-        for (size_t i = 0; i < sizeof(usual) / sizeof(usual[0]); i++)
-            if (snprintf(path, sizeof(path), "%s/%s", home, usual[i]) < (int)sizeof(path))
-                paths_add(&p, path);
-    }
-    paths_add(&p, APPS);
-    if (trash_dir(path, sizeof(path)) == 0)
-        paths_add(&p, path);
-    paths_add(&p, "/");
-    return p;
-}
 
 static void favorites_write(const struct paths *p)
 {
@@ -1442,12 +1372,6 @@ static void favorites_write(const struct paths *p)
         fprintf(f, "%s\n", p->path[i]);
     if (f == NULL || fclose(f) != 0 || rename(tmp, path) < 0) // a full disk leaves the old ones
         vui_message_box(_("Files"), strerror(errno));
-}
-
-static bool is_folder(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 static bool deleted(const char *path) // not only away, as a disk that is not plugged in
@@ -1460,24 +1384,6 @@ static bool deleted(const char *path) // not only away, as a disk that is not pl
     char *slash = strrchr(parent, '/');
     slash[slash == parent] = '\0';
     return strcmp(parent, "/media") != 0 && strcmp(parent, "/mnt") != 0 && is_folder(parent);
-}
-
-static const char *place_label(const char *path)
-{
-    char known[PATH_MAX];
-    const char *home = getenv("HOME") ? getenv("HOME") : "";
-    if (strcmp(path, home) == 0)
-        return _("Home");
-    if (strcmp(path, "/") == 0)
-        return _("Computer");
-    if (strcmp(path, APPS) == 0)
-        return _("Applications");
-    if (snprintf(known, sizeof(known), "%s/.trash", home) < (int)sizeof(known) && strcmp(path, known) == 0)
-        return _("Trash");
-    for (size_t i = 0; i < sizeof(usual) / sizeof(usual[0]); i++)
-        if (snprintf(known, sizeof(known), "%s/%s", home, usual[i]) < (int)sizeof(known) && strcmp(path, known) == 0)
-            return _(usual[i]);
-    return strrchr(path, '/') + 1;
 }
 
 static void places_mark(void) // the open folder's row; another one can be clicked again
@@ -1515,8 +1421,9 @@ static void places_load(void)
     vui_list_clear(places);
     for (int i = 0; i < shown.n; i++)
     {
-        vui_list_add(places, place_label(shown.path[i]));
-        vui_list_icon(places, i, "files");
+        const char *label = place_label(shown.path[i]);
+        vui_list_add(places, label);
+        vui_list_icon(places, i, place_icon(label));
     }
     places_mark();
 }
@@ -1592,7 +1499,7 @@ static void on_place_menu(int item, void *ctx)
     if (item == 0 && picked[0])
         favorite_remove(picked);
     else
-        vui_confirm(_("Files"), _("Replace the favorites by the usual folders?"), favorites_reset, NULL);
+        vui_confirm(_("Files"), _("Replace the favorites by the usual folders?"), _("Replace"), favorites_reset, NULL);
 }
 
 static const struct vui_ops *list_ops;
@@ -1859,7 +1766,7 @@ static void restore_selected(void)
     else if (S_ISDIR(st.st_mode))
         vui_message_box(_("Backups"), _("That folder is there; move it away first."));
     else
-        vui_confirm(_("Backups"), _("Replace the file that is there now by the one from the backup?"), put_back, NULL);
+        vui_confirm(_("Backups"), _("Replace the file that is there now by the one from the backup?"), _("Replace"), put_back, NULL);
 }
 
 // the Actions menu (M32b), also on a right click, and the keys
@@ -1888,7 +1795,7 @@ static void on_action(int item, void *ctx)
     case ACT_NEW: case ACT_NEW_FILE: new_entry(item == ACT_NEW_FILE); break;
     case ACT_COMPRESS: case ACT_UNPACK: archive_selected(item == ACT_COMPRESS ? COMPRESS : UNPACK); break;
     case ACT_TRASH: to_trash(); break;
-    case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), empty_trash, NULL); break;
+    case ACT_EMPTY: vui_confirm(_("Trash"), _("Delete everything in the trash for good?"), _("Delete"), empty_trash, NULL); break;
     case ACT_SHOW_TRASH:
         if (desk && trash_dir(dir, sizeof(dir)) == 0)
             vui_open_file(dir);
@@ -2085,13 +1992,13 @@ static int test_favorites(const char *home)
     vui_update(files_win);
     snprintf(path, sizeof(path), "%s/fav/in\n%s/fav.txt", home, home); // dropped under the places
     vui_drag_start(files_win, "", path);
-    on_drop(files_win, places->x + 20, places->y + 1 + 26 * shown.n + 10, NULL);
+    on_drop(files_win, places->x + 20, places->y + 1 + 28 * shown.n + 10, NULL);
     FCHECK(place_is(usual_ones + 1, "in") && shown.n == usual_ones + 2 && access("fav/in", F_OK) == 0 && jobs == 0);
     // a right click does not open the place; what the menu says goes away
     char was[PATH_MAX];
     strcpy(was, cwd);
     vui_update(files_win);
-    struct vui_event right = { .type = VUI_POINTER_DOWN, .button = 1, .x = places->x + 20, .y = places->y + 1 + 26 * (usual_ones - 1) + 10, .clicks = 1 };
+    struct vui_event right = { .type = VUI_POINTER_DOWN, .button = 1, .x = places->x + 20, .y = places->y + 1 + 28 * (usual_ones - 1) + 10, .clicks = 1 };
     places->ops->event(places, &right);
     FCHECK(strcmp(cwd, was) == 0 && strcmp(picked, "/") == 0);
     on_place_menu(0, NULL);
@@ -2560,12 +2467,12 @@ int main(int argc, char **argv)
         setenv("HOME", home = argv[2], 1);
     if ((test || argc < 2 || chdir(argv[1]) != 0) && home && chdir(home) != 0)
         chdir("/");
-    vui_widget *root = vui_root(win);
-    vui_widget *bar = vui_hbox(root);
-    vui_button_icon(vui_button(bar, _("Up"), on_up, NULL), "up");
-    vui_button_icon(vui_button(bar, _("Actions"), on_actions, NULL), "more");
-    vui_button_icon(vui_button(bar, _("Grid"), on_view, NULL), "grid");
+    vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
+    up_button = vui_tool(bar, _("Up"), "up", on_up, NULL);
     path_bar = vui_pathbar(bar, false, on_path, NULL);
+    vui_tool(bar, _("Grid"), "grid", on_view, NULL);
+    vui_tool(bar, _("Actions"), "more", on_actions, NULL);
+    vui_gap(bar, 20); // where the window can be taken to drag it
     vui_widget *body = vui_hbox(root);
     vui_box_set(body, 0, 6);
     vui_expand(body);
