@@ -251,6 +251,7 @@ msgstr "Vypnout počítač? Neuložená práce v otevřených oknech se ztratí.
 msgid ""
 "Super or Alt+F1: this menu\n"
 "Alt+Space: search\n"
+"Super+A: all apps\n"
 "Alt+Tab: the next window\n"
 "Super+arrows: half of the screen, all of it, back\n"
 "Alt+F4: close the window\n"
@@ -265,6 +266,7 @@ msgid ""
 msgstr ""
 "Super nebo Alt+F1: tato nabídka\n"
 "Alt+Space: hledání\n"
+"Super+A: všechny aplikace\n"
 "Alt+Tab: další okno\n"
 "Super+šipky: polovina obrazovky, celá, zpět\n"
 "Alt+F4: zavřít okno\n"
@@ -822,6 +824,15 @@ msgstr "Rozložení klávesnice"
 
 msgid "Back"
 msgstr "Zpět"
+
+msgid "Forward"
+msgstr "Vpřed"
+
+msgid ", %s free"
+msgstr ", volno %s"
+
+msgid "Locations"
+msgstr "Umístění"
 
 msgid "Apps that may use the network"
 msgstr "Aplikace, které smějí používat síť"
@@ -2394,3 +2405,12 @@ msgid_plural "%d packages"
 msgstr[0] "%d balíček"
 msgstr[1] "%d balíčky"
 msgstr[2] "%d balíčků"
+
+msgid "All apps"
+msgstr "Všechny aplikace"
+
+msgid "Search apps"
+msgstr "Hledat aplikace"
+
+msgid "No app has that name"
+msgstr "Žádná aplikace se tak nejmenuje"

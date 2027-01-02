@@ -125,6 +125,7 @@ static bool ime_visible(void);
 static void ime_dirty(void);
 static void read_requests(int idx);
 static bool in_picture(struct client *c, int x, int y);
+static int shell_at(int x, int y);
 static bool dock_autohide, dock_up;      // auto-hide: shown only while the pointer is at the bottom or over it
 static bool locked;                      // M32c: only the lock screen is drawn and gets input
 static int lock_idx = -1;                // the client wm started as the lock screen; -1 while it is being restarted
@@ -643,10 +644,19 @@ static void draw_shadow(int x0, int y0, int x1, int y1, int r, int strength)
 // the dock, a popup, the candidates: a picture with rounded corners and a 1 px outline around it
 static void draw_framed(struct client *c, int r)
 {
+    if (c->anchor.set && c->anchor.side == 'f')
+        return draw_picture(c, 0, false);
     if (c->dock || c->popup || c->banner || c->card)
         draw_shadow(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, c->popup ? 5 : 4); // a menu's is stronger
     fill_round(c->x - 1, c->y - 1, c->x + (int)c->w + 1, c->y + (int)c->h + 1, r, true, true, theme->outline);
     draw_picture(c, r - 1, true);
+}
+
+// the popup that fills the screen (vui_window_full: the apps), under the panel and the dock; -1: none, also while a drag from it goes on
+static int full_popup(void)
+{
+    int idx = npopups > 0 && !locked ? popups[0] : -1;
+    return idx >= 0 && clients[idx].anchor.set && clients[idx].anchor.side == 'f' && clients[idx].w > 0 && idx != drag_src ? idx : -1;
 }
 
 static int window_radius(const struct client *c)
@@ -679,7 +689,7 @@ static int control_at(const struct client *c, int x, int y)
 static void draw_window(struct client *c, bool top)
 {
     int left = c->x - 1, right = c->x + (int)c->w + 1, ytop = c->y - bar_of(c) - 1, ybot = c->y + (int)c->h + 1;
-    uint32_t bar = top ? theme->title_focused : theme->title_unfocused;
+    uint32_t bar = theme->window;
     if (c->card)
         return draw_framed(c, window_radius(c));
     // the outline, the bar inside it with the line under it, then the picture
@@ -806,6 +816,9 @@ static void compose(void)
             && ((hi <= c->y + (int)c->h - r && (!c->toolbar || lo >= c->y + r)) || (xlo >= c->x + r && xhi <= c->x + (int)c->w - r)))
             break;
     }
+    int full = full_popup();
+    if (full >= 0 && !clients[full].anim)
+        first = norder; // it hides them all
     struct client *desk = desk_shown() && !locked ? &clients[desk_idx] : NULL;
     if ((first >= 0 && !locked) || (desk && xhi <= (int)desk->w && hi <= (int)desk->h))
         ;
@@ -826,14 +839,16 @@ static void compose(void)
     for (int i = MAX_CLIENTS; !locked && i < MAX_CLIENTS + GHOSTS; i++)
         if (clients[i].anim)
             draw_moving(&clients[i], false, true);
+    if (full >= 0)
+        draw_moving(&clients[full], true, 0);
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx], 0, false);
     if (dock_shown())
-        draw_moving(&clients[dock_idx], true, SC(14));
+        draw_moving(&clients[dock_idx], true, SC(18));
     if (!locked && banner_idx >= 0 && clients[banner_idx].w > 0)
         draw_moving(&clients[banner_idx], true, SC(THEME_RADIUS_MENU));
     for (int i = 0; !locked && i < npopups; i++)
-        if (clients[popups[i]].w > 0)
+        if (clients[popups[i]].w > 0 && clients[popups[i]].anchor.side != 'f')
             draw_moving(&clients[popups[i]], true, SC(THEME_RADIUS_MENU));
     if (!locked && tip_idx >= 0 && clients[tip_idx].w > 0)
         draw_moving(&clients[tip_idx], true, SC(THEME_RADIUS_ITEM));
@@ -1032,7 +1047,8 @@ static void close_popups(int keep)
 static int popup_at(int x, int y)
 {
     for (int i = npopups - 1; i >= 0 && !locked; i--)
-        if (clients[popups[i]].w > 0 && in_picture(&clients[popups[i]], x, y))
+        if (clients[popups[i]].w > 0 && (clients[popups[i]].anchor.side != 'f' || (popups[i] == full_popup() && shell_at(x, y) < 0))
+            && in_picture(&clients[popups[i]], x, y))
             return popups[i];
     return -1;
 }
@@ -1345,6 +1361,9 @@ static void force_quit(const struct client *c)
 }
 
 // WM_REQ_SPAWN: a program named by a line of words; a backslash keeps the character after it (a space in a path)
+static unsigned presses, apps_closed = -1u; // the press that closed the apps: when it was on their tile in the dock, its release opens nothing
+#define ALL_APPS "search --apps"
+
 static int spawn_line(const char *line)
 {
     static char copy[MAX_COMMAND];
@@ -1412,6 +1431,11 @@ static void place(struct client *c)
             a = (struct anchor){ .x = px, .y = py, .side = 'p' };
         else
             a.x += clients[a.parent].x, a.y += clients[a.parent].y;
+        if (a.side == 'f') // the apps
+        {
+            c->x = c->y = 0;
+            return;
+        }
         if (a.side == 'c') // the search overlay
         {
             c->x = clamp((sw - w) / 2, 0, sw - w);
@@ -1593,6 +1617,8 @@ static void present(int idx, const struct wm_request *r)
             ime_place();
         if (first && idx == panel_idx && c->w != screen.width) // the size changed while it started
             send_event(c, WM_RESIZE, (int)screen.width, (int)c->h, (int)screen.height, NULL);
+        if (first && c->popup && c->anchor.side == 'f' && (c->w != screen.width || c->h != screen.height)) // the size changed while it started
+            send_event(c, WM_RESIZE, (int)screen.width, (int)screen.height, (int)screen.height, NULL);
         if (first && c->desktop)
         {
             if (c->w != screen.width || c->h != screen.height) // the size changed while it started
@@ -1680,7 +1706,7 @@ static void read_requests(int idx)
                     c->command_bad = true; // too long: not started at all, rather than cut
                 if (r.type == WM_REQ_SPAWN_PART)
                     break;
-                if (!c->command_bad)
+                if (!c->command_bad && !(is_shell(idx) && strcmp(c->command, ALL_APPS) == 0 && apps_closed == presses))
                     spawn_line(c->command);
                 free(c->command);
                 c->command = NULL;
@@ -1744,8 +1770,9 @@ static void read_requests(int idx)
                     if (c->w > 0 || c->panel || c->popup)
                         break;
                     c->card = true;
+                    tell(c, WM_RESIZE, screen.width, 0, screen.height); // for its glass: the program may be older than this size
                     if (!c->lock && panel_idx < 0 && wall_path[0] == '\0')
-                        load_wall("/usr/share/images/ridges.jpg"); // account.h's FIRST_PICTURE
+                        load_wall("/usr/share/images/glow.jpg"); // account.h's FIRST_PICTURE
                 }
                 else if (c->w == 0 && !c->panel && !c->lock && !c->popup)
                 {
@@ -1753,7 +1780,7 @@ static void read_requests(int idx)
                     c->keys = r.width == 1;
                     c->tip = r.width == 2;
                     c->anchor = next_anchor;
-                    next_anchor.set = false;
+                    next_anchor = (struct anchor){ 0 };
                     if (c->tip)
                     {
                         tip_idx = idx;
@@ -1771,6 +1798,8 @@ static void read_requests(int idx)
             case WM_REQ_DRAG:
                 if (grab == idx && (buttons & 1) && !locked) // only while its left button is down
                 {
+                    if (idx == full_popup())
+                        dirty(0, screen.height);
                     drag_src = idx;
                     snprintf(drag_label, sizeof(drag_label), "%s", r.text);
                     dirty_pointer(px, py);
@@ -2065,7 +2094,9 @@ static void screen_changed(void) // screen has a new size: everything finds its 
         else if (c->banner)
             place_banner(c);
         else if (c->card)
-            place(c);
+            place(c), tell(c, WM_RESIZE, screen.width, 0, screen.height); // its glass
+        else if (c->popup && c->anchor.side == 'f')
+            tell(c, WM_RESIZE, screen.width, screen.height, screen.height);
         else if (c->desktop)
             tell(c, WM_RESIZE, screen.width, screen.height, 0);
         else if (c->panel)
@@ -2197,11 +2228,14 @@ static void bar_pressed(int idx)
 // it (a double click maximizes), or on its edge resizes it
 static void click(bool left)
 {
+    presses++;
     if (popup_at(px, py) >= 0) // M32b
     {
         grab = popup_at(px, py);
         return;
     }
+    if (full_popup() >= 0)
+        apps_closed = presses;
     close_popups(-1); // a click elsewhere: the click goes on
     if (shell_at(px, py) >= 0)
     {
@@ -2294,6 +2328,15 @@ static void report_pointer(void)
     drag_on_dock = over;
 }
 
+static void open_or_close(const char *command) // one of search's two popups; the other one closes when this one opens
+{
+    bool full = strcmp(command, ALL_APPS) == 0;
+    if (npopups > 0 && strcmp(clients[popups[0]].app, "search") == 0 && (clients[popups[0]].anchor.side == 'f') == full)
+        close_popups(-1);
+    else
+        spawn_line(command);
+}
+
 static long long now_ms(void)
 {
     struct timespec ts;
@@ -2366,15 +2409,21 @@ static void finish_drag(void)
         return;
     int t = -1, src = drag_src;
     dirty_pointer(px, py); // while it still counts the label
-    drag_src = -1;
     if (popup_at(px, py) >= 0)
         t = popup_at(px, py);
     else if (shell_at(px, py) < 0)
         t = window_at(px, py);
     else if (shell_at(px, py) == dock_idx) // an app to pin
         t = dock_idx;
+    drag_src = -1;
     if (t >= 0 && in_picture(&clients[t], px, py))
         send_event(&clients[t], WM_DROP, px - clients[t].x, py - clients[t].y, 0, NULL);
+    if (src == full_popup()) // dropped on the dock it is back, for the next one
+    {
+        dirty(0, screen.height);
+        if (t < 0 || t != dock_idx)
+            close_popups(-1);
+    }
     if (t >= 0 && t == desk_idx && src == dock_idx)
         tell(&clients[dock_idx], WM_DROP, 0, 0, 2);
 }
@@ -2439,7 +2488,7 @@ static void read_settings(void)
     vel_zone_apply(); // for the programs started from here on
     char word[16], pic[PATH_MAX];
     vel_setting("theme", word, sizeof(word), "dark");
-    const struct vel_theme *want = vel_theme_named(word);
+    const struct vel_theme *want = vel_look(vel_theme_named(word));
     long pct = vel_setting_int("scale", 100);
     pct = pct <= 2 ? pct * 100 : pct;
     int q = pct >= 200 ? 8 : pct >= 150 ? 6 : pct >= 125 ? 5 : 4; // as libvui reads it
@@ -2844,12 +2893,13 @@ static bool handle_input(void)
                 if (alt && !(key_mods & 4) && e->code == 57 && panel_idx >= 0 && !locked) // Alt+Space: the search overlay, open or closed
                 {
                     if (e->value == 1)
-                    {
-                        if (npopups > 0 && strcmp(clients[popups[0]].app, "search") == 0)
-                            close_popups(-1);
-                        else
-                            spawn_line("search --overlay");
-                    }
+                        open_or_close("search --overlay");
+                    continue;
+                }
+                if (super && !ctrl && !alt && e->code == 30 && panel_idx >= 0 && !locked) // Super+A: all apps, open or closed
+                {
+                    if (e->value == 1)
+                        open_or_close(ALL_APPS);
                     continue;
                 }
                 if (ctrl && e->code == 57 && ime_idx >= 0 && !locked) // Ctrl+Space: the input method on or off (M39b)

@@ -127,7 +127,7 @@ static vui_window *open_ime(vui_widget *w, void *ctx) // M39b
 }
 
 // ---- the vel menu (M37b) ----
-enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SEARCH, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_SWITCH, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
+enum { VEL_ABOUT, VEL_SHORTCUTS, VEL_SEARCH, VEL_APPS, VEL_SETTINGS, VEL_PACKAGES, VEL_FORCE_QUIT, VEL_LOCK, VEL_SWITCH, VEL_LOG_OUT, VEL_RESTART, VEL_SHUT_DOWN, VEL_RECENT };
 static char updates_badge[32]; // "Update 1.2"
 
 static void quit_with(void *status)
@@ -171,12 +171,13 @@ static void on_vel(int index, void *ctx)
     }
     case VEL_SHORTCUTS: // M37e
         vui_message_box(_("Keyboard shortcuts"),
-                        _("Super or Alt+F1: this menu\nAlt+Space: search\nAlt+Tab: the next window\nSuper+arrows: half of the screen, all of it, back\nAlt+F4: close the window\nTab, Shift+Tab: the next control\n"
+                        _("Super or Alt+F1: this menu\nAlt+Space: search\nSuper+A: all apps\nAlt+Tab: the next window\nSuper+arrows: half of the screen, all of it, back\nAlt+F4: close the window\nTab, Shift+Tab: the next control\n"
                         "Enter: the default button\nEsc: Cancel, or close a menu\nCtrl+Alt+L: lock the screen\n"
                         "Ctrl+Alt+Esc: force quit\nPrint Screen: a screenshot\n"
                         "In apps: Ctrl+N new, O open, S save, W close, Q quit, Z undo, Y redo,\nX cut, C copy, V paste, A all, F find, G go to line"));
         break;
     case VEL_SEARCH: wm_spawn("search --overlay"); break;
+    case VEL_APPS: wm_spawn("search --apps"); break;
     case VEL_SETTINGS: wm_spawn("settings"); break;
     case VEL_PACKAGES: wm_spawn("store"); break;
     case VEL_FORCE_QUIT:
@@ -213,6 +214,7 @@ static vui_window *open_vel(vui_widget *w, void *ctx)
     const struct vui_menu_item items[] = {
         { .text = _("About vel-os"), .id = VEL_ABOUT }, { .text = _("Keyboard shortcuts"), .id = VEL_SHORTCUTS }, { 0 },
         { .text = _("Search"), .id = VEL_SEARCH, .icon = "search", .keys = "Alt Space" },
+        { .text = _("All apps"), .id = VEL_APPS, .icon = "grid", .keys = "Super A" },
         { .text = _("Settings\u2026"), .id = VEL_SETTINGS, .icon = "settings" },
         { .text = _("Packages\u2026"), .id = VEL_PACKAGES, .icon = "store", .badge = updates_badge[0] ? updates_badge : NULL }, { 0 },
         { .text = _("Recent apps"), .flags = n ? 0 : VUI_MENU_DISABLED, .sub = n ? recent : NULL, .nsub = n }, { 0 },
@@ -611,7 +613,13 @@ static vui_window *open_calendar(vui_widget *w, void *ctx)
 // ~/.config/dock: a line per pinned program (its file in /usr/share/apps); dock-autohide in the settings hides it until
 // the pointer reaches the bottom. A tile dragged along the dock changes places, dragged off it is unpinned, but one
 // dropped on the desktop is linked there and stays; an app dragged here from Files is pinned
-#define TILE 38 // and 8 px under it for the dot
+#define TILE tile_size() // and 8 px under it for the dot
+
+static int tile_size(void) // smaller where the screen has little room for them
+{
+    const char *size = getenv("WM_SCREEN");
+    return size && atoi(size) * 100 / vui_scale() < 1000 ? 38 : 50;
+}
 
 static vui_widget *dock_row;
 static int npinned;
@@ -1040,6 +1048,45 @@ static void add_tile(int app, const char *prog)
     vui_widget_init(&t->w, dock_row, &tile_ops);
     vui_tooltip(&t->w, t->label);
 }
+
+// beside them, after a line: all the apps, which is no app itself
+static bool waffle_pressed;
+
+static void waffle_measure(vui_widget *w, int *pw, int *ph)
+{
+    (void)w;
+    *pw = 10 + TILE;
+    *ph = TILE + 8;
+}
+
+static void waffle_draw(vui_widget *w)
+{
+    const struct vel_theme *c = vui_palette();
+    int in = waffle_pressed ? 2 : 0, x = vui_rtl() ? w->x : w->x + 10;
+    vui_fill(w->win, vui_rtl() ? w->x + w->w - 1 : w->x, w->y + 4, 1, TILE - 8, c->text_muted);
+    vui_icon(w->win, "tile", x + in, w->y + in, TILE - 2 * in, waffle_pressed ? c->tile_pressed : c->tile); // as big as the apps'
+    int step = TILE < 50 ? 7 : 9, dot = step / 2 + 1, at = (TILE - 2 * step - dot) / 2;
+    for (int i = 0; i < 9; i++)
+        vui_fill_round(w->win, x + at + i % 3 * step, w->y + at + i / 3 * step, dot, dot, 1, c->text_strong);
+}
+
+static int waffle_event(vui_widget *w, const struct vui_event *e)
+{
+    if (e->type == VUI_POINTER_DOWN && e->button == 0)
+        waffle_pressed = true;
+    else if (e->type == VUI_POINTER_UP && waffle_pressed)
+    {
+        waffle_pressed = false;
+        if (e->x >= w->x && e->x < w->x + w->w && e->y >= w->y && e->y < w->y + w->h)
+            wm_spawn("search --apps");
+    }
+    else
+        return 0;
+    vui_invalidate(w);
+    return 1;
+}
+
+static const struct vui_ops waffle_ops = { waffle_measure, NULL, waffle_draw, waffle_event, NULL };
 
 // the pinned programs, then the running ones, Settings last
 static void build_dock(void)
@@ -1514,6 +1561,11 @@ int main(int argc, char **argv)
         vui_gap(middle, 8);
         dock_row = vui_hbox(middle);
         vui_box_set(dock_row, 0, 9);
+        vui_gap(middle, 10);
+        vui_widget *waffle = calloc(1, sizeof(*waffle));
+        vui_widget_init(waffle, middle, &waffle_ops);
+        vui_tooltip(waffle, _("All apps"));
+        vui_name(waffle, _("All apps"));
         vui_gap(middle, 8);
     }
     tick(win, NULL);

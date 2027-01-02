@@ -15,6 +15,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <velos/theme.h>
 #include <velos/vui.h>
 #include <velos/wm.h>
 
@@ -24,7 +25,7 @@ struct vm { char name[40], disc[PATH_MAX]; int memory, cpus, uefi; }; // memory 
 
 static char base[PATH_MAX]; // ~/VMs
 static vui_window *win, *form;
-static vui_widget *list, *details, *status, *start_button, *shut_button, *off_button, *disc_button, *delete_button, *name_box, *memory_choice, *cpu_choice, *size_choice, *uefi_box, *disc_label;
+static vui_widget *list, *picture, *details, *status, *start_button, *start_word, *shut_button, *off_button, *disc_button, *delete_button, *name_box, *memory_choice, *cpu_choice, *size_choice, *uefi_box, *disc_label;
 static char new_disc[PATH_MAX];
 static char starting[40]; // the machine that Start was pressed for, until it runs or QEMU says why not
 static int start_ticks;
@@ -177,13 +178,16 @@ static void show(void)
     const char *name = selected();
     bool there = name != NULL && load(name, &v), on = there && running(name);
     vui_enable(start_button, there && !on);
+    start_word->flags = there && !on ? start_word->flags & ~VUI_HIDDEN : start_word->flags | VUI_HIDDEN;
+    vui_changed(start_word);
     vui_enable(shut_button, on);
     vui_enable(off_button, on);
     vui_enable(disc_button, there);
     vui_enable(delete_button, name != NULL && !on);
     if (!there)
     {
-        vui_label_set_text(details, name == NULL ? _("New makes a virtual machine: a computer in a window, with a disk of its own.") : _("Its configuration is gone."));
+        vui_wrap(text, sizeof(text), name == NULL ? _("New makes a virtual machine: a computer in a window, with a disk of its own.") : _("Its configuration is gone."), VUI_NORMAL, 300);
+        vui_label_set_text(details, text);
         vui_label_set_text(status, " ");
         return;
     }
@@ -463,6 +467,9 @@ static void on_new(vui_widget *w, void *ctx)
     vui_focus(name_box);
 }
 
+static void picture_measure(vui_widget *w, int *pw, int *ph) { (void)w; *pw = *ph = 64; }
+static void picture_draw(vui_widget *w) { vui_app_icon(w->win, "vms", w->x + (w->w - 64) / 2, w->y, 64); }
+
 static void build(void)
 {
     vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
@@ -474,12 +481,32 @@ static void build(void)
     vui_tooltip(disc_button, _("Puts a disc image in, or takes it out; it counts from the next start"));
     delete_button = vui_tool(bar, _("Delete…"), "trash", on_delete, NULL);
     vui_tool(bar, _("New…"), "plus", on_new, NULL);
-    list = vui_list(root, 8, on_list, NULL);
+    vui_box_set(root, 0, 0);
+    vui_widget *both = vui_hbox(root);
+    vui_box_set(both, 0, 0);
+    vui_expand(both);
+    list = vui_list(both, 8, on_list, NULL);
+    vui_list_sidebar(list);
     vui_name(list, _("Virtual machines"));
-    vui_expand(list);
     vui_list_on_activate(list, on_start, NULL);
-    details = vui_label(root, " ");
-    status = vui_label(root, " ");
+    vui_widget *middle = vui_vbox(both); // the chosen one, in the middle
+    vui_box_set(middle, 20, 10);
+    vui_expand(middle);
+    vui_expand(vui_gap(middle, 0));
+    static const struct vui_ops ops = { .measure = picture_measure, .draw = picture_draw };
+    picture = calloc(1, sizeof(*picture));
+    vui_widget_init(picture, middle, &ops);
+    details = vui_label(middle, " ");
+    vui_label_centre(details);
+    status = vui_label(middle, " ");
+    vui_label_look(status, VUI_NORMAL, VUI_COLOUR(text_secondary));
+    vui_label_centre(status);
+    vui_widget *row = vui_hbox(middle);
+    vui_expand(vui_gap(row, 0));
+    start_word = vui_button(row, _("Start"), on_start, NULL);
+    vui_button_set_default(start_word);
+    vui_expand(vui_gap(row, 0));
+    vui_expand(vui_gap(middle, 0));
 }
 
 static int selftest(void)
@@ -517,7 +544,7 @@ int main(int argc, char **argv)
     snprintf(base, sizeof(base), "%s/VMs", home());
     if (argc == 3 && strcmp(argv[1], "--run") == 0)
         return run(argv[2]);
-    win = vui_window_new(_("Virtual machines"), 560, 0);
+    win = vui_window_new(_("Virtual machines"), 560, 330);
     if (win == NULL)
         return fprintf(stderr, "vms: run me from wm\n"), 1;
     if (argc == 2 && strcmp(argv[1], "--selftest") == 0)

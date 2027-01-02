@@ -36,7 +36,16 @@ static double line(double x, int seed, int octaves) // a mountain's outline, abo
 }
 
 // x and y: 0..1 over the picture's height, x from its middle
-static struct rgb ridges(double x, double y) // the default: hills one behind another at dusk
+static struct rgb glow(double x, double y) // the default: an evening's light, without a shape in it
+{
+    double t = clamp((x * 0.342 + (y - 0.5) * 0.940) / 1.487 + 0.5);
+    struct rgb c = t < 0.6 ? mix(hex(0x1C2C66), hex(0x5A3A94), t / 0.6) : mix(hex(0x5A3A94), hex(0xA3447F), (t - 0.6) / 0.4);
+    double blue = hypot((x - 0.64) / 1.125, y / 0.875), warm = hypot((x + 0.512) / 1.125, (y - 1.05) / 0.775);
+    c = mix(c, hex(0x3D8FE0), 1 - clamp(blue / 0.7));
+    return mix(c, mix(hex(0xF08A5B), hex(0xD65A7C), clamp(warm / 0.32)), 1 - clamp((warm - 0.32) / 0.4));
+}
+
+static struct rgb ridges(double x, double y) // hills one behind another at dusk
 {
     struct rgb c = y < 0.34 ? mix(hex(0x1D2431), hex(0x42546F), smooth(0, 0.34, y)) : mix(hex(0x42546F), hex(0xD0A184), smooth(0.34, 0.62, y));
     double d = hypot(x - 0.3, (y - 0.56) * 1.2);
@@ -86,9 +95,9 @@ static struct rgb dunes(double x, double y) // the light one
 int main(int argc, char **argv)
 {
     int w = argc == 4 ? atoi(argv[2]) : 0, h = argc == 4 ? atoi(argv[3]) : 0;
-    struct rgb (*draw)(double, double) = argc < 2 ? NULL : strcmp(argv[1], "ridges") == 0 ? ridges : strcmp(argv[1], "waves") == 0 ? waves : strcmp(argv[1], "dunes") == 0 ? dunes : NULL;
+    struct rgb (*draw)(double, double) = argc < 2 ? NULL : strcmp(argv[1], "glow") == 0 ? glow : strcmp(argv[1], "ridges") == 0 ? ridges : strcmp(argv[1], "waves") == 0 ? waves : strcmp(argv[1], "dunes") == 0 ? dunes : NULL;
     if (draw == NULL || w < 1 || h < 1)
-        return fprintf(stderr, "usage: backgrounds ridges|waves|dunes WIDTH HEIGHT > FILE.ppm\n"), 2;
+        return fprintf(stderr, "usage: backgrounds glow|ridges|waves|dunes WIDTH HEIGHT > FILE.ppm\n"), 2;
     printf("P6\n%d %d\n255\n", w, h);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)

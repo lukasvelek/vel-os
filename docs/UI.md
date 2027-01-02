@@ -20,9 +20,9 @@ The screen has three layers, drawn bottom to top: the desktop, the windows, then
 | Layer | Position | Size | Notes |
 | --- | --- | --- | --- |
 | Panel | Top edge, full width | Height 26 (25 + 1px bottom line) | Always on top. Windows can't be moved under it. |
-| Work area | Between the panel and the dock zone | Screen height − 26 − 64 | Maximized windows fill this exactly. |
-| Dock zone | Bottom 64px | Dock height 54, 10px from the bottom edge | Centered horizontally, width fits its icons. |
-| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. A new user has the picture `ridges`. |
+| Work area | Between the panel and the dock zone | Screen height − 26 − 76 | Maximized windows fill this exactly. |
+| Dock zone | Bottom 76px (64px on a narrow screen) | Dock height 66 (54), 10px from the bottom edge | Centered horizontally, width fits its icons. |
+| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. A new user has the picture `glow`. |
 
 - **New windows** open at the centre of the work area. Each next one is offset 24px right and down. It wraps back to the start when it would go past the work area.
 - **Window placement:** a title bar can't go above the panel's bottom line (y ≥ 26). At least 40px of every title bar stays on screen horizontally, so a window can always be dragged back.
@@ -33,6 +33,15 @@ The screen has three layers, drawn bottom to top: the desktop, the windows, then
 
 The whole palette has 30 colors: mostly slate grays, three soft control colors and four muted accents. Values are `0x00RRGGBB`, the pixel format `wm.h` already uses. Put them in one shared header (for example `<velos/theme.h>`) as named constants, so `wm`, the panel and apps match.
 
+The tables have the values of `theme.h`, from which ports are built too. libvui and wm change a few of them (`vel_look` in `user/vui/toolbar.h`), but not in high contrast:
+
+| Token | Dark | Light | |
+| --- | --- | --- | --- |
+| `WINDOW` | `#24272D` | as below | Darker, so that what is in a window stands out without a frame |
+| `TITLE_UNFOCUSED` | `#2C3038` | as below | Sidebars are lighter than the window |
+| `TITLE_LINE` | `WINDOW` | `WINDOW` | No line under a bar |
+| `CLOSE`, `MINIMIZE`, `MAXIMIZE` | `#FF6159`, `#FEBC2E`, `#2BC840` | the same | |
+
 ### Surfaces
 
 | Token | Hex | Used for |
@@ -41,8 +50,8 @@ The whole palette has 30 colors: mostly slate grays, three soft control colors a
 | `CHROME` | `#1F2329` | The tint of the panel and the dock, search fields |
 | `OUTLINE` | `#15181C` | 1px outline of windows, dock and menus, panel bottom line, tab dividers |
 | `WINDOW` | `#2F343C` | Window content background (default) |
-| `TITLE_FOCUSED` | `#363B44` | Title bar of the focused window |
-| `TITLE_UNFOCUSED` | `#2A2F36` | Title bar of other windows, sidebars, tab strip, status bars |
+| `TITLE_FOCUSED` | `#363B44` | The face behind a toolbar's icons |
+| `TITLE_UNFOCUSED` | `#2A2F36` | Sidebars, tab strip, status bars |
 | `TITLE_LINE` | `#2A2E35` | 1px line under a title bar |
 | `CONTENT_DARK` | `#1C1F24` | Terminal and editor text area, active tab |
 | `CURRENT_LINE` | `#252A31` | Editor's current-line highlight |
@@ -146,7 +155,6 @@ The light palette uses the same token names, so code switches palettes, not colo
 | `SAND` | `#8A6C38` |
 | `SAGE` | `#4F7A4B` |
 
-- **Focused title bar** is darker than unfocused in light mode, so the focused window still stands out.
 - **Editor and terminal** text area (CONTENT\_DARK) is white in light mode. TEXT\_FAINT is for line numbers only, never body text.
 - **Window controls** keep the same glyph colors as in dark mode.
 - **Knobs and thumbs:** the toggle knob (on) and slider thumb are white with a 1px OUTLINE ring, instead of TEXT\_STRONG.
@@ -166,6 +174,9 @@ The UI uses one sans-serif font at three sizes and one monospace font. Shapes co
 | UI strong | Same | 13px | Medium (500) | Window titles, app name in the panel, the vel menu |
 | Small | Same | 11px | Regular | Status bars, section labels in menus, badges |
 | Heading | Same | 20px, line height 26px | Medium | Section headings inside apps |
+| Dialog title | Same | 15px, line height 26px | Medium | The question of a dialog |
+| Key | Same | 20px, line height 26px | Regular | A keypad's keys |
+| Clock | Same | 44px, line height 54px | Regular | The login screen's clock, the Calculator's number |
 | Mono | JetBrains Mono or DejaVu Sans Mono | 13px, line height 20px | Regular | Terminal, editor |
 
 - Render with grayscale anti-aliasing, blended in linear light onto the background. Letters start at quarters of a pixel. Cache each glyph per size and quarter.
@@ -195,9 +206,9 @@ Short, and never in the way: a window or a list is at its new place at once for 
 | --- | --- |
 | Windows | 12; 8 when lower than 120 |
 | Menus | 10 |
-| Dock | 14 |
-| Dock tiles | 10 |
-| Buttons, text fields | 8 |
+| Dock | 18 |
+| Text fields, choices | 8 |
+| Buttons, the face behind a toolbar's icons | Half their height |
 | Menu item highlight, sidebar item, panel item highlight, wallpaper thumbnails | 5 or 6 |
 | Window controls, dots, toggle knobs | Full circle |
 
@@ -212,17 +223,17 @@ The base unit is 4px. Common gaps are 4, 8, 12 and 16. Padding inside windows is
 - Every floating surface (window, dock, menu) has a 1px `OUTLINE` border. That border alone already separates it from what's behind.
 - **Shadow** (the setting `shadow`, on by default): black at 35%, offset 4px down, which fades out over 14px around the window in one pass over its pixels. Menus use a slightly stronger one.
 - Mark the shadow area as dirty when a window moves, or trails stay on screen.
-- Stacking is shown by the title bar's color and the controls: the focused window has a lighter bar and colored controls. There is no glow. The widget with the keys has a 1px `ACCENT` ring.
+- Stacking is shown by the title and the controls: the focused window has a stronger title and colored controls. There is no glow. The widget with the keys has a 1px `ACCENT` ring.
 
 ## Windows
 
-Every window has a 30px title bar with three round controls on the left and a centred title. Focus shows in the title bar's color and the controls' color.
+Every window has a 30px title bar with three round controls on the left and a centred title. Focus shows in the title's color and the controls' color.
 
 ### Title bar
 
 | Part | Measure |
 | --- | --- |
-| Title bar height | 30, plus a 1px `TITLE_LINE` under it |
+| Title bar height | 30, plus a 1px `TITLE_LINE` under it. In the window's color |
 | Controls | 12px circles, centres at x = 18, 37, 56 from the window's left edge, vertically centred |
 | Control hit area | 20 × 20 around each centre, so they're easy to click |
 | Title | Centred on the whole window width, UI strong 13px. Reserved space: 70px on each side. A long title is cut with … |
@@ -232,10 +243,10 @@ Every window has a 30px title bar with three round controls on the left and a ce
 
 | State | Title bar | Controls | Title text |
 | --- | --- | --- | --- |
-| Focused | `TITLE_FOCUSED` | `CLOSE`, `MINIMIZE`, `MAXIMIZE` | `TEXT_STRONG` |
+| Focused | `WINDOW` | `CLOSE`, `MINIMIZE`, `MAXIMIZE` | `TEXT_STRONG` |
 | Focused, pointer over the control group | Same | Same, plus × – + glyphs on all three | Same |
 | Pressed control | Same | That control darkened 15% | Same |
-| Unfocused | `TITLE_UNFOCUSED` | All `CONTROL_OFF` | `TEXT_MUTED` |
+| Unfocused | `WINDOW` | All `CONTROL_OFF` | `TEXT_MUTED` |
 | Unfocused, pointer over the control group | Same | Colored with glyphs, so you can close a back window without raising it | Same |
 
 ### Behavior
@@ -293,7 +304,7 @@ The vel menu opens from the top-left corner (x = 6, y = 30), about 220px wide. I
 1. About vel-os
 2. Keyboard shortcuts
 3. *separator*
-4. Search (search icon) with the shortcut Alt Space
+4. Search (search icon) with the shortcut Alt Space, then All apps (grid icon) with Super A
 5. Settings… (settings icon)
 6. Packages… (package icon), with a badge such as "2 updates" on the right when updates are waiting
 7. *separator*
@@ -307,7 +318,7 @@ The vel menu opens from the top-left corner (x = 6, y = 30), about 220px wide. I
 15. Restart…
 16. Shut down…
 
-Log out, Restart and Shut down ask for confirmation in a small centred dialog. Any app with unsaved work can cancel it.
+Log out, Restart and Shut down ask for confirmation in a dialog (see Dialogs). Any app with unsaved work can cancel it.
 
 **Badge:** `HOVER` pill (radius 7), Small 11px text in `ICON`, 6px side padding, aligned right.
 
@@ -315,7 +326,7 @@ Log out, Restart and Shut down ask for confirmation in a small centred dialog. A
 
 ### Color icons
 
-An app's icon is a white glyph (three fifths of the size) on a rounded tile of the app's own color, or the picture of an installed bundle. A folder is two rounded shapes in the accent color. They are in the dock, the desktop (56px), lists and sidebars (18px), search results and notifications. The colors are in `vui/icons.h`; an app without one has a gray tile. In high contrast they are plain `ICON` glyphs. Icons in buttons, menus and the panel stay plain.
+An app's icon is a white glyph (three fifths of the size) on a rounded tile of the app's own color, a little lighter at the top and darker at the bottom, with a bright upper edge, or the picture of an installed bundle. A folder is two rounded shapes in the accent color. They are in the dock, the desktop (56px), lists (18px), search results and notifications. The colors are in `vui/icons.h`; an app without one has a gray tile. In high contrast they are plain `ICON` glyphs. A sidebar's icons are only the lines, in the tile's color. Icons in buttons, menus and the panel stay plain.
 
 The dock is a floating bar of rounded icon tiles, centred 10px above the bottom edge. A small dot under a tile means that app is running: one for each open window, three at most.
 
@@ -323,11 +334,12 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 
 | Part | Detail |
 | --- | --- |
-| Bar | Glass, 1px `OUTLINE`, radius 14, shadow like a window. Padding 7px top and bottom, 9px left and right |
-| Tile | 38 × 38, `TILE`, radius 10, 9px apart |
+| Bar | Glass, 1px `OUTLINE`, radius 18, shadow like a window. Padding 7px top and bottom, 9px left and right |
+| Tile | 50 × 50, 9px apart; 38 × 38 on a screen narrower than 1000px (at its interface size) |
 | Icon | The app's color icon, which is the tile. Pressed: 2px smaller on each side |
 | Running dot | 4px circle, `DOT`, centred 6px below the tile; two or three are 3px apart |
 | Order | Pinned apps in the order the user set, then running apps that aren't pinned. Settings is last |
+| All apps | After Settings and a 1px `TEXT_MUTED` line: a `TILE` with nine squares in `TEXT_STRONG`. It isn't an app: it can't be moved, unpinned or right-clicked |
 
 ### Dock behavior
 
@@ -340,6 +352,17 @@ The dock is a floating bar of rounded icon tiles, centred 10px above the bottom 
 - **Install:** an `.app` bundle dropped on Applications in Files goes to the user's `~/Applications`; one that is there already is not replaced.
 - No magnification and no bouncing.
 - The pinned list lives in a plain text file, one app id per line, for example `~/.config/dock`. The app list comes from `/usr/share/apps`, as the M27 plan says.
+
+### All apps
+
+The dock's last tile, Super+A or All apps in the vel menu fills the screen with every app. The windows go out of sight; the panel and the dock stay on top and work as always.
+
+- **Background:** the wallpaper, blurred as the panel's, under `CHROME` at 67%; `TEXT_STRONG` keeps a contrast of 4.5 to 1 on it. In high contrast all `CHROME`.
+- **Grid:** six columns at most of 160 × 144 with icons of 76px, or of 112 × 104 with icons of 52px where three rows of the large ones have no room (at 200%, say). By the alphabet of the names shown. More rows than fit scroll, a row at a time.
+- **Search:** the field on top has the keys. Typing leaves the apps whose name has the text, accents or not, the best match first and selected; Enter opens it.
+- **Keys:** Down goes to the grid, where the arrows, Home, End and Enter work; any other key goes back to the field. Esc closes the view.
+- **Mouse:** a click opens an app. A click beside the apps, on the panel or on the dock closes the view.
+- **Drag:** the view goes out of sight while an app is dragged, so it can be dropped on the desktop (a link) or on the dock (pinned; the view is then back).
 
 ### Dock icon menu (right-click)
 
@@ -405,7 +428,8 @@ A program can have its buttons in the title bar's place (`vui_toolbar`): the win
 
 | Part | Detail |
 | --- | --- |
-| Bar | 44px, `TITLE_FOCUSED` or `TITLE_UNFOCUSED`, 1px `TITLE_LINE` under it, 6px around the buttons and between them |
+| Bar | 44px, in the window's color, 6px around the buttons and between them. Icons that are side by side share a round face, `TITLE_FOCUSED` |
+| Sidebar | Goes up to the window's top, behind the controls; the title and the buttons are beside it. What the window is about has no frame (a list, Files' icons) |
 | Controls | The same three circles at the same distance from the left edge, in the middle of the bar. wm draws them and takes their clicks |
 | Title | Medium weight, `TEXT_STRONG` (`TEXT_MUTED` in a window behind), after the buttons that go somewhere (Up, Back). Buttons that do something are at the right end |
 | Empty places | Do what a title bar does: drag the window, and a double click maximizes it. Also while a dialog of the program is open |
@@ -419,9 +443,15 @@ tooltip, and none at the bottom. A button whose action can't work now (nothing i
 
 - **Store:** Install, Remove, Update (the system first, then the packages), Reload and a search field; a list with the name, what it is, its version and
   Installed or Update. The list comes by itself (the service `vpkg-index`).
-- **Calculator:** one button, which shows or hides the scientific keys. The number is a heading at the right of a `CHROME` panel; `=` is the default button.
+- **Calculator:** one button, which shows or hides the scientific keys. No title. The number is as large as a clock (20px when it is long), its digits in groups of three. The keys are round, 44px: digits `HOVER`, the others `CONTROL_OFF`, the operators and `=` white on `#D9700F`. Where nine rows have no room they are 30px high (`vui_button_key`).
+- **Virtual machines:** the machines in a sidebar; the chosen one's state in the middle, with a Start button while it is off.
+- **Files:** Back and Forward through the folders shown before (Alt+Left and Alt+Right); Backspace, or the path, goes up. The sidebar has two headings: Favorites, and Locations with the trash and the disks. Icons at first; List in the toolbar shows names in rows. How many items there are, and how much room the disk has, is in the middle at the bottom.
 - **Calendar:** the month before, Today, the next month, the month as a heading, and at the end Calendars… and New event.
 - **Timer** keeps wm's title bar: a running timer's row has its name, the time as a heading, and Pause and Stop as icons.
+
+## Dialogs
+
+A message or a question (`vui_message_box`, `vui_confirm`) is a card of the panel's glass in the middle of the screen, without a title bar: the app's icon (48px; the panel has a power sign for a question and an i for a message), the question in 15px medium, the rest of the text under it, all centred and at most 300px wide. Cancel has the keys; the other button says what happens and is white on `#C93C37`, as it can't be undone. In high contrast both look alike. Text with lines of its own, such as the keyboard shortcuts, stays at the left.
 
 ## Open and save dialog
 
@@ -485,13 +515,13 @@ Apps need nine widgets for everything in these mockups. Build them in libvui (M2
 | --- | --- | --- |
 | Toggle | 30 × 16, knob 12px, 2px inset | Off: track `CONTROL_OFF`, knob `ICON` on the left. On: track `ACCENT_ON`, knob `TEXT_STRONG` on the right. Click anywhere on the row to flip it |
 | Slider | Track 4px high, radius 2. Thumb 14px circle | Track `CONTROL_OFF`, filled part `ACCENT`, thumb `TEXT_STRONG`. Can have a small and a large "A" at each end for size settings |
-| Button | Height 32, 12px side padding, radius 8. One with an icon (15px, `TEXT`) has 8px, and its text as the tooltip | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
-| Icon button in a toolbar (`vui_tool`) | 31 × 32, icon 17px | No face: the bar's color. Under the pointer and pressed it is a button. `TEXT_MUTED` in a window behind. Its text is the tooltip and what the screen reader says |
+| Button | Height 32, 12px side padding, round ends. One with an icon (15px, `TEXT`) has 8px, and its text as the tooltip | `TILE` background, `TEXT`. Pressed: `TILE_PRESSED`. The default button in a dialog: `ACCENT_ON` background, `TEXT_STRONG` |
+| Icon button in a toolbar (`vui_tool`) | 31 × 32, icon 17px | On the face it shares with the ones beside it. Under the pointer and pressed it has a smaller one of its own. `TEXT_MUTED` in a window behind. Its text is the tooltip and what the screen reader says |
 | A button turned off (`vui_enable`) | As when it is on | `TEXT_FAINT`, no hover. Tab passes it, and the screen reader says it is unavailable. What can't work now is turned off, not hidden |
-| List | Row height 22 | Radius 8, 1px outline, which stays grey. The selected row: `HOVER` rounded rectangle (radius 6). With the keys: 1px `ACCENT` around that row, or the first one when none is selected |
+| List | Row height 22 | Radius 8, 1px outline, which stays grey; in a window with a toolbar neither outline nor background. The selected row: `HOVER` rounded rectangle (radius 6). With the keys: 1px `ACCENT` around that row, or the first one when none is selected |
 | Text field | Height 32, 8px side padding, radius 8 | `CHROME` background, `TEXT`. Placeholder `TEXT_MUTED`. Focused: 1px `ACCENT` outline. Search fields start with a 12px search icon |
-| Path bar | Height 32, radius 8, 5px each side of a name, an 11px chevron between two | A text field's background. Names `TEXT`, the open folder `TEXT_STRONG`, under the pointer a `HOVER` rounded rectangle (radius 6), chevrons `TEXT_MUTED`. What there is no room for is one "…" at the start. A click beside the names or on the open folder, Enter, or Ctrl+L makes it a text field with everything selected; Esc gives up. While a path is typed, a popup under it (a menu's look, as wide as the bar) has up to 8 names that begin like its last piece, folders first: Up and Down choose, Tab completes, Enter or a click opens, Esc closes it |
-| Sidebar list | Item height 28, 8px side padding, 8px between icon and label | Background `TITLE_UNFOCUSED`, width 150. Selected item: `HOVER` rounded rectangle (radius 6). In Files it has the favorite folders (`~/.config/favorites`, a path on each line; without it Home, Desktop, Documents, Downloads, Pictures, Music, Applications, Trash and Computer). "Add to the favorites" in Actions or a folder dropped under them adds one; a right click removes one or brings the usual ones back; a deleted folder leaves them |
+| Path bar | Height 32, radius 8, 5px each side of a name, an 11px chevron between two | A text field's background, in a toolbar the window's. Names `TEXT`, the open folder `TEXT_STRONG`, under the pointer a `HOVER` rounded rectangle (radius 6), chevrons `TEXT_MUTED`. What there is no room for is one "…" at the start. A click beside the names or on the open folder, Enter, or Ctrl+L makes it a text field with everything selected; Esc gives up. While a path is typed, a popup under it (a menu's look, as wide as the bar) has up to 8 names that begin like its last piece, folders first: Up and Down choose, Tab completes, Enter or a click opens, Esc closes it |
+| Sidebar list | Item height 30, 8px side padding, 8px between icon and label | Background `TITLE_UNFOCUSED`, width 170. Selected item: `HOVER` rounded rectangle (radius 6). In Files it has the favorite folders (`~/.config/favorites`, a path on each line; without it Home, Desktop, Documents, Downloads, Pictures, Music, Applications, Trash and Computer). "Add to the favorites" in Actions or a folder dropped under them adds one; a right click removes one or brings the usual ones back; a deleted folder leaves them |
 | Settings row | Height 36, label left, control right | 1px `ROW_LINE` under each row except the last |
 | Tabs | Strip height 28 | Strip `TITLE_UNFOCUSED`, 1px `OUTLINE` line under it and between tabs. Active tab `CONTENT_DARK` with `TEXT_STRONG`. Others `TEXT_MUTED` with an 11px × to close. Unsaved: a 6px `DOT` circle where the × would be, which turns into × on hover |
 | Status bar | Height 22 | `TITLE_UNFOCUSED`, 1px `OUTLINE` line on top, Small 11px `TEXT_MUTED`, 16px between items, 12px side padding |

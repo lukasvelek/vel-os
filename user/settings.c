@@ -408,7 +408,7 @@ static void row_scale(vui_widget *r)
 #define THUMB_H 40
 #define THUMB_GAP 8
 static const char *const wallpapers[] = { "", "204060", "205040", "000000" }; // "": the theme's
-static const char *const pictures[] = { "/usr/share/images/ridges.jpg", "/usr/share/images/waves.jpg", "/usr/share/images/dunes.jpg" };
+static const char *const pictures[] = { "/usr/share/images/glow.jpg", "/usr/share/images/ridges.jpg", "/usr/share/images/waves.jpg", "/usr/share/images/dunes.jpg" };
 static uint32_t *shipped[COUNT(pictures)]; // their tiles, or NULL
 static uint32_t *thumb;      // the own picture's, or NULL
 static char thumb_of[PATH_MAX];
@@ -1250,7 +1250,7 @@ int main(int argc, char **argv)
     vui_list_sidebar(sidebar);
     vui_expand(sidebar);
     vui_name(sidebar, _("Settings"));
-    vui_line(main_row, VUI_COLOUR(outline));
+    vui_line(main_row, VUI_COLOUR(title_line)); // seen only in high contrast
     vui_widget *area = vui_scroll(main_row, 380); // 12 px over the content and 18 at its sides
     vui_expand(area->parent); // the scroll area takes the rest of the width
     vui_box_set(area, 0, 0);

@@ -197,20 +197,41 @@ static vui_widget *panel, *display, *science, *angle;
 static char text[128];
 static char again[128]; // what = does to the result on the display
 static bool result;     // the text is one, as = left it
-static char shown[sizeof(text) + 4]; // the display's
+static char shown[2 * sizeof(text)]; // the display's
+
+static void group(const char *s, char *out) // "12345.67" is shown as "12 345.67"; out holds twice as much as s
+{
+    for (bool fraction = false; *s;)
+    {
+        int n = (int)strspn(s, "0123456789");
+        for (int i = n; i > 0; i--)
+        {
+            *out++ = *s++;
+            if (!fraction && i > 1 && i % 3 == 1)
+                *out++ = ' ';
+        }
+        fraction = *s == '.';
+        if (*s)
+            *out++ = *s++;
+    }
+    *out = '\0';
+}
 
 static void show(void)
 {
-    const char *s = text[0] ? text : "0";
+    char grouped[sizeof(shown)];
+    const char *s = grouped;
+    group(text[0] ? text : "0", grouped);
     snprintf(shown, sizeof(shown), "%s", s);
-    while (panel->w > 0 && *s && vui_text_width_as(VUI_HEADING, shown, 999) > panel->w - 2 * 12) // too long: its end, where it is typed
+    while (panel->w > 0 && *s && vui_text_width_as(VUI_KEYCAP, shown, 999) > panel->w - 2 * 12) // too long: its end, where it is typed
     {
         do
             s++;
-        while ((*s & 0xC0) == 0x80);
+        while ((*s & 0xC0) == 0x80 || *s == ' ');
         snprintf(shown, sizeof(shown), "…%s", s);
     }
     vui_label_set_text(display, shown);
+    vui_label_look(display, vui_text_width_as(VUI_CLOCK, shown, 999) > panel->w - 2 * 12 ? VUI_KEYCAP : VUI_CLOCK, VUI_COLOUR(text_strong));
 }
 
 static void equals(void)
@@ -313,14 +334,12 @@ static void add_keys(vui_widget *parent, const struct key *keys, int n) // four 
         if (i % 4 == 0)
         {
             row = vui_hbox(parent);
-            vui_box_set(row, 0, 6); // nine rows have to fit above the dock
+            vui_box_set(row, 0, 7); // nine rows have to fit above the dock
         }
         bool unit = strcmp(keys[i].label, "deg") == 0;
         vui_widget *b = vui_button(row, keys[i].label, unit ? on_angle : on_key_button, (void *)(keys[i].types ? keys[i].types : keys[i].label));
-        vui_expand(b);
+        vui_button_key(b, i % 4 == 3 && n == 20 ? VUI_ORANGE : n != 20 || i < 3 ? VUI_COLOUR(control_off) : VUI_COLOUR(hover));
         b->flags &= ~VUI_FOCUSABLE; // Enter is =, not the key last clicked
-        if (strcmp(keys[i].label, "=") == 0)
-            vui_button_set_default(b);
         if (unit)
             angle = b, vui_tooltip(b, _("Angles in degrees or radians"));
     }
@@ -340,7 +359,8 @@ static int selftest(vui_window *win)
         { "2 * 2 =", "4" }, { "2 * 2 = =", "8" }, { "2 * 2 = = =", "16" }, { "2 + 3 * 4 = =", "56" }, { "1 0 - 2 * ( 3 + 1 ) = =", "8" },
         { "2 * - 3 = =", "18" }, { "9 - 2 ^2 = =", "25" }, { "7 = =", "7" }, { "- 5 = =", "-5" }, { "2 * 2 = + 1 = =", "6" }, { "2 * 2 = ⌫ 5 =", "5" },
         { "1 / 0 =", "Error" }, { "1 / 0 = 7", "7" }, { "2 * 2 = C 3 =", "3" }, { "0 - 4 = ^2", "(-4)^2" }, { "0 - 4 = ^2 =", "16" },
-        { "2 * sin( ⌫", "2*" }, { "2 π ⌫", "2" }, { "( ⌫ ⌫", "0" } };
+        { "2 * sin( ⌫", "2*" }, { "2 π ⌫", "2" }, { "( ⌫ ⌫", "0" },
+        { "1 2 3 4 . 5 6 7 8 9", "1 234.56789" }, { "1 0 0 0 * 1 0 0 0 =", "1 000 000" }, { "1 0 0 0 - 1 2 3", "1 000-123" }, { "1 2 3 4 ⌫", "123" } };
     int failed = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
     {
@@ -373,7 +393,7 @@ static int selftest(vui_window *win)
     press("C");
     for (int i = 0; i < 100; i++) // more than fits: the end is seen
         press(i < 99 ? "1" : "2");
-    if (strlen(text) != 100 || strncmp(shown, "…1", strlen("…1")) != 0 || shown[strlen(shown) - 1] != '2' || vui_text_width_as(VUI_HEADING, shown, 999) > panel->w - 2 * 12)
+    if (strlen(text) != 100 || strncmp(shown, "…1", strlen("…1")) != 0 || shown[strlen(shown) - 1] != '2' || vui_text_width_as(VUI_KEYCAP, shown, 999) > panel->w - 2 * 12)
         printf("calc-selftest: a long line shows '%s'\n", shown), failed++;
     on_angle(angle, NULL);
     char out[64] = "";
@@ -389,23 +409,24 @@ int main(int argc, char **argv)
     if (win == NULL)
         return 1;
     vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
-    vui_toolbar_title(bar);
+    vui_expand(vui_gap(bar, 0));
     vui_tool(bar, _("Scientific"), "calc", on_science, NULL)->flags &= ~VUI_FOCUSABLE; // Enter is =
     panel = vui_hbox(root);
-    vui_box_set(panel, 12, 0);
-    vui_box_colour(panel, VUI_COLOUR(chrome));
+    vui_box_set(root, 12, 7);
+    vui_box_set(panel, 4, 0);
+    vui_box_least(panel, 62);
     vui_expand(vui_gap(panel, 0)); // the number is at the right
     display = vui_label(panel, "0");
-    vui_label_look(display, VUI_HEADING, VUI_COLOUR(text_strong));
+    vui_label_look(display, VUI_CLOCK, VUI_COLOUR(text_strong));
     static const struct key more[] = { { "sin", "sin(" }, { "cos", "cos(" }, { "tan", "tan(" }, { "deg", NULL },
                                        { "asin", "asin(" }, { "acos", "acos(" }, { "atan", "atan(" }, { "^", NULL },
                                        { "ln", "ln(" }, { "log", "log(" }, { "√", "√(" }, { "∛", "∛(" },
                                        { "π", NULL }, { "e", NULL }, { "!", NULL }, { "x²", "^2" } };
-    static const struct key keys[] = { { "C", NULL }, { "(", NULL }, { ")", NULL }, { "⌫", NULL }, { "7", NULL }, { "8", NULL }, { "9", NULL }, { "÷", "/" },
-                                       { "4", NULL }, { "5", NULL }, { "6", NULL }, { "×", "*" }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { "−", "-" },
-                                       { "0", NULL }, { ".", NULL }, { "=", NULL }, { "+", NULL } };
+    static const struct key keys[] = { { "C", NULL }, { "(", NULL }, { ")", NULL }, { "÷", "/" }, { "7", NULL }, { "8", NULL }, { "9", NULL }, { "×", "*" },
+                                       { "4", NULL }, { "5", NULL }, { "6", NULL }, { "−", "-" }, { "1", NULL }, { "2", NULL }, { "3", NULL }, { "+", NULL },
+                                       { "0", NULL }, { ".", NULL }, { "⌫", NULL }, { "=", NULL } };
     science = vui_vbox(root);
-    vui_box_set(science, 0, 6);
+    vui_box_set(science, 0, 7);
     add_keys(science, more, sizeof(more) / sizeof(more[0]));
     science->flags |= VUI_HIDDEN;
     add_keys(root, keys, sizeof(keys) / sizeof(keys[0]));

@@ -606,10 +606,13 @@ static void build(void)
     vui_tool(top, _("More"), "more", on_more, NULL);
     vui_widget *both = vui_hbox(vui_root(win));
     vui_expand(both);
+    vui_box_set(vui_root(win), 0, 0);
+    vui_box_set(both, 0, 0);
     side = vui_list(both, 12, on_disk, NULL);
     vui_list_sidebar(side);
     vui_name(side, _("Disks"));
     vui_widget *right = vui_vbox(both);
+    vui_box_set(right, 12, 8);
     vui_expand(right);
     bar = calloc(1, sizeof(*bar));
     vui_widget_init(bar, right, &bar_ops);

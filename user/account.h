@@ -99,7 +99,7 @@ static inline int account_add(const char *root, const char *name, const char *fu
     return ok ? uid : -1;
 }
 
-#define FIRST_PICTURE "/usr/share/images/ridges.jpg" // a new user's desktop (root/home/user has it too)
+#define FIRST_PICTURE "/usr/share/images/glow.jpg" // a new user's desktop (root/home/user has it too)
 
 // gives the new user (under `root`, as in account_add) their first settings (~/.config/vel/settings), owned by them
 static inline bool account_settings(const char *root, const char *name, int uid, const char *text)

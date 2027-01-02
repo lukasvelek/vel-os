@@ -9,7 +9,7 @@
 #include <velos/settings.h>
 #include "wm.h"
 
-#define MAX_APPS 48
+#define MAX_APPS 256
 
 // file: in /usr/share/apps, or a bundle's path (vui_icon knows both); exec: a wm_spawn command
 static struct app { char file[256], name[64], exec[528], prog[64]; } apps[MAX_APPS];
