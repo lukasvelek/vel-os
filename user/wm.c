@@ -1770,8 +1770,9 @@ static void read_requests(int idx)
                     if (c->w > 0 || c->panel || c->popup)
                         break;
                     c->card = true;
+                    tell(c, WM_RESIZE, screen.width, 0, screen.height); // for its glass: the program may be older than this size
                     if (!c->lock && panel_idx < 0 && wall_path[0] == '\0')
-                        load_wall("/usr/share/images/ridges.jpg"); // account.h's FIRST_PICTURE
+                        load_wall("/usr/share/images/glow.jpg"); // account.h's FIRST_PICTURE
                 }
                 else if (c->w == 0 && !c->panel && !c->lock && !c->popup)
                 {
@@ -2093,7 +2094,7 @@ static void screen_changed(void) // screen has a new size: everything finds its 
         else if (c->banner)
             place_banner(c);
         else if (c->card)
-            place(c);
+            place(c), tell(c, WM_RESIZE, screen.width, 0, screen.height); // its glass
         else if (c->popup && c->anchor.side == 'f')
             tell(c, WM_RESIZE, screen.width, screen.height, screen.height);
         else if (c->desktop)

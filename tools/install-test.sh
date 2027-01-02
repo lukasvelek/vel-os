@@ -134,7 +134,7 @@ extract 2
 e2fsck -f -n "$part" > "$t-fsck.log" 2>&1 || fail "e2fsck after the repair: $(tail -3 "$t-fsck.log")"
 [ "$(file /home/anna/mine)" = "anna's own" ] || fail "the repair lost the user's file"
 file /etc/shadow | grep -q '^anna:\$6\$' || fail "the repair lost the account"
-file /home/anna/.config/vel/settings | grep -q '^wallpaper-image=/usr/share/images/ridges.jpg$' || fail "the new user has no desktop picture"
+file /home/anna/.config/vel/settings | grep -q '^wallpaper-image=/usr/share/images/glow.jpg$' || fail "the new user has no desktop picture"
 [ "$what" != net ] || packages "after a repair with no network"
 [ -z "$(file /usr/bin/stranger)" ] || fail "the repair left a file that is not the system's"
 installed 1

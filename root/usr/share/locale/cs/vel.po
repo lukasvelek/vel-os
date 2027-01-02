@@ -825,6 +825,15 @@ msgstr "Rozložení klávesnice"
 msgid "Back"
 msgstr "Zpět"
 
+msgid "Forward"
+msgstr "Vpřed"
+
+msgid ", %s free"
+msgstr ", volno %s"
+
+msgid "Locations"
+msgstr "Umístění"
+
 msgid "Apps that may use the network"
 msgstr "Aplikace, které smějí používat síť"
 

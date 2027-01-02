@@ -221,7 +221,7 @@ struct vui_window {
     int w, h, req_w, req_h;
     int screen_w;               // vui_window_screen_width, or 0
     int desk_h;                 // the desktop's (vui_window_desktop) height on the screen, or 0
-    enum { NO_GLASS, GLASS_TOP, GLASS_BOTTOM, GLASS_FULL } glass; // vui_window_glass, vui_window_full
+    enum { NO_GLASS, GLASS_TOP, GLASS_BOTTOM, GLASS_FULL, GLASS_CARD } glass; // vui_window_glass, vui_window_full, dialog_text
     uint32_t *glass_px;         // its background, glass_w x glass_h physical pixels
     int glass_w, glass_h;       // 0: it is to be made
     char title[32];
@@ -1130,7 +1130,7 @@ static void wall_draw(vui_window *win)
         memcpy(&win->px[y * w + x0], &wall[y * w + x0], (size_t)(x1 - x0) * 4);
 }
 
-// ---- glass: what the panel and the dock have behind them ----
+// ---- glass: what the panel, the dock and the dialogs have behind them ----
 #define GLASS_TINT(win) ((win)->glass == GLASS_FULL ? 170 : 192) // of 255: on any wallpaper TEXT (in a full window TEXT_STRONG) keeps a contrast of 4.5 to 1
 static int screen_size[2]; // in physical pixels
 
@@ -1165,7 +1165,7 @@ static void glass_make(vui_window *win, int w, int h)
             soften(small, small_w, small_h); // else its pixels show as blocks on a whole screen
         strcpy(path, wall_path);
     }
-    int y = win->glass != GLASS_BOTTOM ? 0 : screen_size[1] - h - P(win, 11); // as wm's place_dock has it
+    int y = win->glass == GLASS_CARD ? (screen_size[1] - h) / 2 : win->glass != GLASS_BOTTOM ? 0 : screen_size[1] - h - P(win, 11); // as wm's place_dock has it
     free(win->glass_px);
     win->glass_px = small && path[0] ? picture_part(small, small_w, small_h, screen_size[0], screen_size[1], (screen_size[0] - w) / 2, y, w, h) : NULL;
     for (size_t i = 0; win->glass_px && i < (size_t)w * h; i++)
@@ -3029,7 +3029,7 @@ struct list {
     char **items;
     const char **icons;         // icons.h's names or NULL
     int n, cap, rows, want_rows, selected, top;
-    int row_h;                  // 22, or UI.md's 28 in a sidebar
+    int row_h;                  // 22, or UI.md's 30 in a sidebar
     bool sidebar;
     const struct vui_column *columns; // or NULL
     int ncolumns, head;         // head: the headings' height, 0 without columns
@@ -3103,6 +3103,9 @@ static void list_cells(const struct list *l, int x0, int x1, int y, const char *
     }
 }
 
+static const char heading_row[] = ""; // the icon of a heading
+static bool is_heading(const struct list *l, int i) { return i >= 0 && i < l->n && l->icons[i] == heading_row; }
+
 static void list_draw(vui_widget *w)
 {
     struct list *l = (struct list *)w;
@@ -3123,11 +3126,17 @@ static void list_draw(vui_widget *w)
     {
         int i = l->top + r, y = w->y + 1 + l->head + r * l->row_h, ty = y + (l->row_h - VUI_FONT_H) / 2;
         int x0 = w->x + in + (rtl ? bar : 0), x1 = w->x + w->w - in - (rtl ? 0 : bar);
-        bool sel = i == l->selected, keys = vui_has_focus(w) && (sel || (l->selected < 0 && r == 0)); // where the arrows start from
+        bool sel = i == l->selected, keys = vui_has_focus(w) && (sel || (l->selected < 0 && r == is_heading(l, 0))); // where the arrows start from
         uint32_t face = sel ? palette->hover : ground;
         if (sel || keys)
             fill_round_ring(win, x0, y, x1 - x0, l->row_h, THEME_RADIUS_ITEM, face, keys ? vui_theme.accent : face);
         x0 += lead, x1 -= lead;
+        if (is_heading(l, i))
+        {
+            int width = imin(vui_text_width_as(VUI_SMALL, l->items[i], 999), x1 - x0);
+            vui_text_fit(win, VUI_SMALL, rtl ? x1 - width : x0, ty + 3, l->items[i], x1 - x0, palette->text_secondary);
+            continue;
+        }
         if (l->icons[i])
         {
             int ix = rtl ? x1 - 18 : x0, iy = y + (l->row_h - 18) / 2;
@@ -3161,6 +3170,8 @@ static void list_show_selected(struct list *l)
 static void list_pick(vui_widget *w, int i)
 {
     struct list *l = (struct list *)w;
+    if (is_heading(l, i)) // the keys go over it
+        i += i == 0 || i > l->selected ? 1 : -1;
     if (i < 0 || i >= l->n || i == l->selected)
         return;
     l->selected = i;
@@ -3174,7 +3185,7 @@ static void list_pick(vui_widget *w, int i)
 static int list_row(const struct list *l, int y) // at a pointer's y, or -1: on the headings
 {
     y -= l->base.y + 1 + l->head;
-    return y < 0 ? -1 : l->top + y / l->row_h;
+    return y < 0 || is_heading(l, l->top + y / l->row_h) ? -1 : l->top + y / l->row_h;
 }
 
 static int list_event(vui_widget *w, const struct vui_event *e)
@@ -3277,6 +3288,13 @@ int vui_list_add(vui_widget *list, const char *text)
     l->icons[l->n] = NULL;
     vui_changed(list);
     return l->n++;
+}
+
+int vui_list_heading(vui_widget *list, const char *text)
+{
+    int i = vui_list_add(list, text);
+    ((struct list *)list)->icons[i] = heading_row;
+    return i;
 }
 
 void vui_list_sidebar(vui_widget *list)
@@ -4034,7 +4052,11 @@ void vui_describe(vui_widget *w, char *out, size_t n)
         struct list *l = (struct list *)w;
         name = w->name ? name : label_before(w);
         role = _("list");
-        snprintf(number, sizeof(number), "%.100s, %d / %d", l->selected >= 0 ? l->items[l->selected] : "", l->selected + 1, l->n);
+        int nth = 0, rows = 0;
+        for (int i = 0; i < l->n; i++)
+            if (!is_heading(l, i))
+                rows++, nth += i <= l->selected;
+        snprintf(number, sizeof(number), "%.100s, %d / %d", l->selected >= 0 ? l->items[l->selected] : "", nth, rows);
         for (char *c = number; *c; c++) // a row's cells
             *c = *c == '\t' ? ' ' : *c;
         value = number;
@@ -4238,7 +4260,7 @@ void vui_handle_event(vui_window *win, const struct wm_event *wm_e)
             win->cy1 = win->h;
             win->need_layout = true;
         }
-        if (win->glass && wm_e->c > 0) // wm says the screen's size with the panel's: the dock's place follows too
+        if (win->glass && wm_e->c > 0) // wm says the screen's size with the panel's, or alone: the dock's and a dialog's place follow too
             screen_size[0] = wm_e->a, screen_size[1] = wm_e->c, glass_again();
         break;
     case WM_PREEDIT: // M39b: drawn by the focused textbox; a program with its own text widget gets it too
@@ -4729,6 +4751,8 @@ static void dialog_text(vui_window *win, const char *title, const char *text, un
     const char *asks = strstr(text, "? "), *rest = asks ? asks + 2 : text;
     bool all = asks == NULL && text[0] && text[strlen(text) - 1] == '?';
     vui_window_card(win);
+    vui_window_glass(win, false);
+    win->glass = GLASS_CARD;
     vui_box_set(root, 20, 10);
     vui_widget *icon = new_widget(sizeof(vui_widget), root, &ops);
     icon->flags |= flags;

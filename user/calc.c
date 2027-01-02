@@ -197,17 +197,37 @@ static vui_widget *panel, *display, *science, *angle;
 static char text[128];
 static char again[128]; // what = does to the result on the display
 static bool result;     // the text is one, as = left it
-static char shown[sizeof(text) + 4]; // the display's
+static char shown[2 * sizeof(text)]; // the display's
+
+static void group(const char *s, char *out) // "12345.67" is shown as "12 345.67"; out holds twice as much as s
+{
+    for (bool fraction = false; *s;)
+    {
+        int n = (int)strspn(s, "0123456789");
+        for (int i = n; i > 0; i--)
+        {
+            *out++ = *s++;
+            if (!fraction && i > 1 && i % 3 == 1)
+                *out++ = ' ';
+        }
+        fraction = *s == '.';
+        if (*s)
+            *out++ = *s++;
+    }
+    *out = '\0';
+}
 
 static void show(void)
 {
-    const char *s = text[0] ? text : "0";
+    char grouped[sizeof(shown)];
+    const char *s = grouped;
+    group(text[0] ? text : "0", grouped);
     snprintf(shown, sizeof(shown), "%s", s);
     while (panel->w > 0 && *s && vui_text_width_as(VUI_KEYCAP, shown, 999) > panel->w - 2 * 12) // too long: its end, where it is typed
     {
         do
             s++;
-        while ((*s & 0xC0) == 0x80);
+        while ((*s & 0xC0) == 0x80 || *s == ' ');
         snprintf(shown, sizeof(shown), "…%s", s);
     }
     vui_label_set_text(display, shown);
@@ -339,7 +359,8 @@ static int selftest(vui_window *win)
         { "2 * 2 =", "4" }, { "2 * 2 = =", "8" }, { "2 * 2 = = =", "16" }, { "2 + 3 * 4 = =", "56" }, { "1 0 - 2 * ( 3 + 1 ) = =", "8" },
         { "2 * - 3 = =", "18" }, { "9 - 2 ^2 = =", "25" }, { "7 = =", "7" }, { "- 5 = =", "-5" }, { "2 * 2 = + 1 = =", "6" }, { "2 * 2 = ⌫ 5 =", "5" },
         { "1 / 0 =", "Error" }, { "1 / 0 = 7", "7" }, { "2 * 2 = C 3 =", "3" }, { "0 - 4 = ^2", "(-4)^2" }, { "0 - 4 = ^2 =", "16" },
-        { "2 * sin( ⌫", "2*" }, { "2 π ⌫", "2" }, { "( ⌫ ⌫", "0" } };
+        { "2 * sin( ⌫", "2*" }, { "2 π ⌫", "2" }, { "( ⌫ ⌫", "0" },
+        { "1 2 3 4 . 5 6 7 8 9", "1 234.56789" }, { "1 0 0 0 * 1 0 0 0 =", "1 000 000" }, { "1 0 0 0 - 1 2 3", "1 000-123" }, { "1 2 3 4 ⌫", "123" } };
     int failed = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
     {

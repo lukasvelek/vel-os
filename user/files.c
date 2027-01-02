@@ -24,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -38,7 +39,7 @@ struct entry { char *name; bool dir, sel, tried; long long size; time_t mtime; u
 static struct entry *ents;
 static int nents, cur, anchor, top_row; // cur: where the keys are; anchor: where a range starts
 static vui_window *files_win;
-static vui_widget *view, *path_bar, *status, *places, *up_button;
+static vui_widget *view, *path_bar, *status, *places, *back_button, *forward_button;
 static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
 static bool as_grid = true, hidden_too;
@@ -97,9 +98,12 @@ static int only(void) // the one that is selected, or -1
     return -1;
 }
 
+static void size_text(long long n, char *out, size_t size);
+
 static void show_status(void)
 {
-    char text[64];
+    char text[100], room[32];
+    struct statvfs disk;
     int n = selected();
     if (desk)
         return;
@@ -107,7 +111,33 @@ static void show_status(void)
         snprintf(text, sizeof(text), "%s", archiving ? _("Working…") : _("Copying…"));
     else
         snprintf(text, sizeof(text), n ? vui_trn("%d item selected", "%d items selected", n) : vui_trn("%d item", "%d items", nents), n ? n : nents);
+    if (jobs == 0 && n == 0 && statvfs(".", &disk) == 0 && disk.f_blocks > 0) // /proc has no size
+    {
+        size_t len = strlen(text);
+        size_text((long long)disk.f_bavail * (long long)disk.f_frsize, room, sizeof(room));
+        snprintf(text + len, sizeof(text) - len, _(", %s free"), room);
+    }
     vui_label_set_text(status, text);
+}
+
+// ---- the folders shown before, as in a web browser ----
+static char *trail[64];
+static int trail_n, trail_at = -1; // trail_at: this folder
+
+static void trail_add(void) // the folder shown now
+{
+    if (trail_at < 0 || strcmp(trail[trail_at], cwd) != 0)
+    {
+        while (trail_n > trail_at + 1)
+            free(trail[--trail_n]);
+        if (trail_n == (int)(sizeof(trail) / sizeof(trail[0])))
+            free(trail[0]), memmove(trail, trail + 1, --trail_n * sizeof(trail[0]));
+        if ((trail[trail_n] = strdup(cwd)) == NULL)
+            abort();
+        trail_at = trail_n++;
+    }
+    vui_enable(back_button, trail_at > 0);
+    vui_enable(forward_button, trail_at < trail_n - 1);
 }
 
 static void select_only(int i)
@@ -130,7 +160,7 @@ static void read_folder(bool same) // same: this folder again, what was selected
     if (getcwd(cwd, sizeof(cwd)) == NULL)
         strcpy(cwd, "/");
     if (!desk)
-        vui_pathbar_set(path_bar, cwd), places_mark(), vui_enable(up_button, strcmp(cwd, "/") != 0);
+        vui_pathbar_set(path_bar, cwd), places_mark(), trail_add();
     if (stat(".", &st) == 0)
         cwd_changed = st.st_mtim;
     if (labs((long)(time(NULL) - cwd_changed.tv_sec)) <= 1) // times are in seconds: what changes after this may get the same one
@@ -192,6 +222,16 @@ static void read_folder(bool same) // same: this folder again, what was selected
 
 static void show(void) { read_folder(false); }
 static void again(void) { read_folder(true); }
+
+static void on_trail(vui_widget *w, void *step) // one that is gone is passed over
+{
+    (void)w;
+    int by = (int)(intptr_t)step, i = trail_at + by;
+    while (i >= 0 && i < trail_n && chdir(trail[i]) != 0)
+        i += by;
+    if (i >= 0 && i < trail_n)
+        trail_at = i, show();
+}
 
 static void look_again(vui_window *win, void *ctx) // another program may have changed the folder
 {
@@ -1222,6 +1262,8 @@ static int view_key(const struct vui_event *e)
             on_action(act, NULL);
         return ch == 'a' || act >= 0;
     }
+    if (!desk && e->mods & VUI_ALT && (e->key == VUI_KEY_LEFT || e->key == VUI_KEY_RIGHT))
+        return on_trail(NULL, (void *)(intptr_t)(e->key == VUI_KEY_LEFT ? -1 : 1)), 1;
     if (e->mods & VUI_ALT)
         return 0;
     int dx = (e->key == VUI_KEY_RIGHT) - (e->key == VUI_KEY_LEFT), dy = (e->key == VUI_KEY_DOWN) - (e->key == VUI_KEY_UP);
@@ -1362,7 +1404,37 @@ static void on_view(vui_widget *w, void *ctx) // List or Grid
 // ---- places (M37f): the favorite folders ----
 // ~/.config/favorites, a path on each line; without that file they are the usual ones. One that is deleted leaves the file too,
 // unless the disk it was on is only away.
-static struct paths shown; // the rows
+static struct paths shown; // the places, the favorites first
+static int nfavorites;     // how many of them are under that heading; the others are under Locations
+
+static int place_row(int i) { return i + (nfavorites > 0) + (i >= nfavorites); } // in the list, with its headings
+
+static int place_of(int row) // or -1
+{
+    for (int i = 0; i < shown.n; i++)
+        if (place_row(i) == row)
+            return i;
+    return -1;
+}
+
+static bool is_location(const char *path)
+{
+    const char *icon = place_icon(place_label(path));
+    return strcmp(icon, "disks") == 0 || strcmp(icon, "trash") == 0 || strncmp(path, "/media/", 7) == 0 || strncmp(path, "/mnt/", 5) == 0;
+}
+
+static int locations_last(struct paths *p) // each part keeps its order; how many are before them
+{
+    int n = 0;
+    for (int i = 0; i < p->n; i++)
+        if (!is_location(p->path[i]))
+        {
+            char *path = p->path[i];
+            memmove(p->path + n + 1, p->path + n, (i - n) * sizeof(*p->path));
+            p->path[n++] = path;
+        }
+    return n;
+}
 
 static void favorites_write(const struct paths *p)
 {
@@ -1391,7 +1463,7 @@ static void places_mark(void) // the open folder's row; another one can be click
     int at = -1;
     for (int i = 0; i < shown.n; i++)
         if (strcmp(shown.path[i], cwd) == 0)
-            at = i;
+            at = place_row(i);
     if (at != vui_list_selected(places))
         vui_list_select(places, at);
 }
@@ -1409,6 +1481,7 @@ static void places_load(void)
     for (int i = p.n - 1; i >= 0; i--)
         if (!is_folder(p.path[i]))
             paths_drop(&p, i);
+    int first = locations_last(&p);
     for (int i = 0; i < p.n && same; i++)
         same = i < shown.n && strcmp(p.path[i], shown.path[i]) == 0;
     if (same && p.n == shown.n)
@@ -1418,12 +1491,16 @@ static void places_load(void)
     }
     paths_free(&shown);
     shown = p;
+    nfavorites = first;
     vui_list_clear(places);
     for (int i = 0; i < shown.n; i++)
     {
         const char *label = place_label(shown.path[i]);
-        vui_list_add(places, label);
-        vui_list_icon(places, i, place_icon(label));
+        if (i == 0 && nfavorites > 0)
+            vui_list_heading(places, _("Favorites"));
+        if (i == nfavorites)
+            vui_list_heading(places, _("Locations"));
+        vui_list_icon(places, vui_list_add(places, label), place_icon(label));
     }
     places_mark();
 }
@@ -1507,7 +1584,7 @@ static const struct vui_ops *list_ops;
 static int places_event(vui_widget *w, const struct vui_event *e) // a list, whose right click opens a menu but not the folder
 {
     static const char *const items[] = { N_("Remove from the favorites") "\tDelete", ("-" N_("The usual folders again")) };
-    int i = vui_list_selected(w);
+    int i = place_of(vui_list_selected(w));
     if (e->type == VUI_KEY && e->key == VUI_KEY_DELETE && i >= 0 && i < shown.n)
     {
         snprintf(picked, sizeof(picked), "%s", shown.path[i]);
@@ -1516,7 +1593,7 @@ static int places_event(vui_widget *w, const struct vui_event *e) // a list, who
     }
     if (e->type != VUI_POINTER_DOWN || e->button != 1)
         return list_ops->event(w, e);
-    i = vui_list_at(w, e->y);
+    i = place_of(vui_list_at(w, e->y));
     snprintf(picked, sizeof(picked), "%s", i >= 0 ? shown.path[i] : "");
     vui_menu(_("Favorites"), i >= 0 ? items : items + 1, i >= 0 ? 2 : 1, on_place_menu, NULL);
     return 1;
@@ -1525,8 +1602,8 @@ static int places_event(vui_widget *w, const struct vui_event *e) // a list, who
 static void on_place(vui_widget *w, void *ctx)
 {
     (void)ctx;
-    int i = vui_list_selected(w);
-    if (i >= 0 && i < shown.n && chdir(shown.path[i]) == 0)
+    int i = place_of(vui_list_selected(w));
+    if (i >= 0 && chdir(shown.path[i]) == 0)
         show();
 }
 
@@ -1628,7 +1705,7 @@ static void on_drop(vui_window *win, int x, int y, void *ctx)
     char *paths = vui_drop_payload();
     struct stat from, to;
     bool side = !desk && x >= places->x && x < places->x + places->w && y > places->y;
-    int i = entry_at(x, y), p = side ? vui_list_at(places, y) : -1;
+    int i = entry_at(x, y), p = side ? place_of(vui_list_at(places, y)) : -1;
     if (side && p < 0 && favorites_add(paths)) // folders, under the places
     {
         free(paths);
@@ -1970,7 +2047,7 @@ static void point(int type, int x, int y) // the left button in the view
 
 static bool place_is(int i, const char *label)
 {
-    return i < shown.n && vui_list_count(places) == shown.n && strcmp(vui_list_item(places, i), label) == 0;
+    return i < shown.n && vui_list_count(places) == place_row(shown.n - 1) + 1 && strcmp(vui_list_item(places, place_row(i)), label) == 0;
 }
 
 static int test_favorites(const char *home)
@@ -1978,8 +2055,25 @@ static int test_favorites(const char *home)
     int bad = 0, usual_ones = shown.n;
     char path[PATH_MAX + 40], file[PATH_MAX];
     FCHECK(favorites_path(file, sizeof(file), "") && access(file, F_OK) != 0 && place_is(0, _("Home")) && place_is(usual_ones - 1, _("Computer")));
-    FCHECK(vui_list_selected(places) == 0); // the open folder
+    FCHECK(vui_list_selected(places) == 1); // the open folder, under a heading
+    int n = nfavorites; // a new one comes after these, before the locations
+    FCHECK(n > 0 && n < usual_ones && strcmp(vui_list_item(places, 0), _("Favorites")) == 0 && strcmp(vui_list_item(places, n + 1), _("Locations")) == 0);
+    struct vui_event last = { .type = VUI_KEY, .key = VUI_KEY_END }, first = { .type = VUI_KEY, .key = VUI_KEY_HOME };
+    struct vui_event heading = { .type = VUI_POINTER_DOWN, .x = places->x + 20, .y = places->y + 11, .clicks = 1 };
+    places->ops->event(places, &last);
+    FCHECK(strcmp(cwd, "/") == 0);
+    places->ops->event(places, &first); // the keys go over a heading, a click on it does nothing
+    FCHECK(strcmp(cwd, home) == 0 && vui_list_selected(places) == 1);
+    places->ops->event(places, &heading);
+    FCHECK(strcmp(cwd, home) == 0 && vui_list_selected(places) == 1);
     mkdir("fav", 0755), mkdir("fav/in", 0755), close(creat("fav.txt", 0644));
+    mkdir("gone", 0755), chdir("gone"), show(), chdir("../fav"), show(); // back and forward, over a folder that is gone
+    rmdir("../gone"), on_trail(NULL, (void *)(intptr_t)-1);
+    FCHECK(strcmp(cwd, home) == 0 && trail_at < trail_n - 1);
+    on_trail(NULL, (void *)(intptr_t)1);
+    FCHECK(strcmp(strrchr(cwd, '/'), "/fav") == 0 && trail_at == trail_n - 1);
+    chdir(home), show();
+    FCHECK(trail_at == trail_n - 1);
     again();
     select_name("fav.txt");
     on_action(ACT_FAVORITE, NULL); // no folder
@@ -1988,28 +2082,28 @@ static int test_favorites(const char *home)
         vui_window_close(vui_modal_window());
     select_name("fav");
     on_action(ACT_FAVORITE, NULL), on_action(ACT_FAVORITE, NULL); // once
-    FCHECK(place_is(usual_ones, "fav") && shown.n == usual_ones + 1);
+    FCHECK(place_is(n, "fav") && shown.n == usual_ones + 1 && place_is(usual_ones, _("Computer")));
     vui_update(files_win);
     snprintf(path, sizeof(path), "%s/fav/in\n%s/fav.txt", home, home); // dropped under the places
     vui_drag_start(files_win, "", path);
-    on_drop(files_win, places->x + 20, places->y + 1 + 28 * shown.n + 10, NULL);
-    FCHECK(place_is(usual_ones + 1, "in") && shown.n == usual_ones + 2 && access("fav/in", F_OK) == 0 && jobs == 0);
+    on_drop(files_win, places->x + 20, places->y + 1 + 30 * (place_row(shown.n - 1) + 1) + 10, NULL);
+    FCHECK(place_is(n + 1, "in") && shown.n == usual_ones + 2 && access("fav/in", F_OK) == 0 && jobs == 0);
     // a right click does not open the place; what the menu says goes away
     char was[PATH_MAX];
     strcpy(was, cwd);
     vui_update(files_win);
-    struct vui_event right = { .type = VUI_POINTER_DOWN, .button = 1, .x = places->x + 20, .y = places->y + 1 + 28 * (usual_ones - 1) + 10, .clicks = 1 };
+    struct vui_event right = { .type = VUI_POINTER_DOWN, .button = 1, .x = places->x + 20, .y = places->y + 1 + 30 * place_row(shown.n - 1) + 10, .clicks = 1 };
     places->ops->event(places, &right);
     FCHECK(strcmp(cwd, was) == 0 && strcmp(picked, "/") == 0);
     on_place_menu(0, NULL);
-    FCHECK(shown.n == usual_ones + 1 && !place_is(usual_ones - 1, _("Computer")) && place_is(usual_ones - 1, "fav"));
+    FCHECK(shown.n == usual_ones + 1 && !place_is(usual_ones, _("Computer")) && place_is(n, "fav"));
     // renamed here they follow, deleted they are gone
     ask_name("Rename", "fav", "best");
     name_given(name_box, name_box->win);
     snprintf(path, sizeof(path), "%s/best/in", home);
-    FCHECK(place_is(usual_ones - 1, "best") && strcmp(shown.path[usual_ones], path) == 0);
+    FCHECK(place_is(n, "best") && strcmp(shown.path[n + 1], path) == 0);
     rmdir("best/in"), look_again(files_win, NULL);
-    FCHECK(shown.n == usual_ones && place_is(usual_ones - 1, "best"));
+    FCHECK(shown.n == usual_ones && place_is(n, "best"));
     mkdir("best/in", 0755), look_again(files_win, NULL); // not back by itself
     FCHECK(shown.n == usual_ones);
     snprintf(path, sizeof(path), "%s/nowhere/x", home); // its folder is away: kept in the file, not shown
@@ -2469,7 +2563,8 @@ int main(int argc, char **argv)
     if ((test || argc < 2 || chdir(argv[1]) != 0) && home && chdir(home) != 0)
         chdir("/");
     vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
-    up_button = vui_tool(bar, _("Up"), "up", on_up, NULL);
+    back_button = vui_tool(bar, _("Back"), "left", on_trail, (void *)(intptr_t)-1);
+    forward_button = vui_tool(bar, _("Forward"), "right", on_trail, (void *)(intptr_t)1);
     path_bar = vui_pathbar(bar, false, on_path, NULL);
     vui_tool(bar, _("List"), "list", on_view, NULL);
     vui_tool(bar, _("Actions"), "more", on_actions, NULL);
@@ -2511,7 +2606,7 @@ int main(int argc, char **argv)
                 bad = i;
         }
         bool ok = good >= 0 && bad >= 0 && make_thumb(&ents[good]) && ents[good].w > 0 && ents[good].w <= THUMB
-                  && !make_thumb(&ents[bad]) && shown.n >= 2 && strcmp(vui_list_item(places, shown.n - 1), _("Computer")) == 0;
+                  && !make_thumb(&ents[bad]) && shown.n >= 2 && strcmp(vui_list_item(places, place_row(shown.n - 1)), _("Computer")) == 0;
         bool japanese = false; // M39a: a file with a Japanese name shows (its tile, its glyphs)
         for (int i = 0; i < nents; i++)
             japanese |= strcmp(ents[i].name, "\u65e5\u672c\u8a9e.txt") == 0 && vui_text_covered(ents[i].name);

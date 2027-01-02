@@ -22,7 +22,7 @@ The screen has three layers, drawn bottom to top: the desktop, the windows, then
 | Panel | Top edge, full width | Height 26 (25 + 1px bottom line) | Always on top. Windows can't be moved under it. |
 | Work area | Between the panel and the dock zone | Screen height − 26 − 76 | Maximized windows fill this exactly. |
 | Dock zone | Bottom 76px (64px on a narrow screen) | Dock height 66 (54), 10px from the bottom edge | Centered horizontally, width fits its icons. |
-| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. A new user has the picture `ridges`. |
+| Desktop | Whole screen, under everything | — | Solid color or wallpaper image. A new user has the picture `glow`. |
 
 - **New windows** open at the centre of the work area. Each next one is offset 24px right and down. It wraps back to the start when it would go past the work area.
 - **Window placement:** a title bar can't go above the panel's bottom line (y ≥ 26). At least 40px of every title bar stays on screen horizontally, so a window can always be dragged back.
@@ -443,15 +443,15 @@ tooltip, and none at the bottom. A button whose action can't work now (nothing i
 
 - **Store:** Install, Remove, Update (the system first, then the packages), Reload and a search field; a list with the name, what it is, its version and
   Installed or Update. The list comes by itself (the service `vpkg-index`).
-- **Calculator:** one button, which shows or hides the scientific keys. No title. The number is as large as a clock (20px when it is long). The keys are round, 44px: digits `HOVER`, the others `CONTROL_OFF`, the operators and `=` white on `#D9700F`. Where nine rows have no room they are 30px high (`vui_button_key`).
+- **Calculator:** one button, which shows or hides the scientific keys. No title. The number is as large as a clock (20px when it is long), its digits in groups of three. The keys are round, 44px: digits `HOVER`, the others `CONTROL_OFF`, the operators and `=` white on `#D9700F`. Where nine rows have no room they are 30px high (`vui_button_key`).
 - **Virtual machines:** the machines in a sidebar; the chosen one's state in the middle, with a Start button while it is off.
-- **Files:** icons at first; List in the toolbar shows names in rows. How many items there are is in the middle at the bottom.
+- **Files:** Back and Forward through the folders shown before (Alt+Left and Alt+Right); Backspace, or the path, goes up. The sidebar has two headings: Favorites, and Locations with the trash and the disks. Icons at first; List in the toolbar shows names in rows. How many items there are, and how much room the disk has, is in the middle at the bottom.
 - **Calendar:** the month before, Today, the next month, the month as a heading, and at the end Calendars… and New event.
 - **Timer** keeps wm's title bar: a running timer's row has its name, the time as a heading, and Pause and Stop as icons.
 
 ## Dialogs
 
-A message or a question (`vui_message_box`, `vui_confirm`) is a card in the middle of the screen, without a title bar: the app's icon (48px; the panel has a power sign for a question and an i for a message), the question in 15px medium, the rest of the text under it, all centred and at most 300px wide. Cancel has the keys; the other button says what happens and is white on `#C93C37`, as it can't be undone. In high contrast both look alike. Text with lines of its own, such as the keyboard shortcuts, stays at the left.
+A message or a question (`vui_message_box`, `vui_confirm`) is a card of the panel's glass in the middle of the screen, without a title bar: the app's icon (48px; the panel has a power sign for a question and an i for a message), the question in 15px medium, the rest of the text under it, all centred and at most 300px wide. Cancel has the keys; the other button says what happens and is white on `#C93C37`, as it can't be undone. In high contrast both look alike. Text with lines of its own, such as the keyboard shortcuts, stays at the left.
 
 ## Open and save dialog
 

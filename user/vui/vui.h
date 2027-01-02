@@ -310,8 +310,9 @@ void vui_theme_set(const char *name);
 
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
-void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 170 wide, rows of 28. Under a toolbar it goes up to
+void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 170 wide, rows of 30. Under a toolbar it goes up to
                                                         // the window's top: give its box and vui_root no padding
+int vui_list_heading(vui_widget *list, const char *text); // a row that names those under it and can't be selected; returns its index
 void vui_list_icon(vui_widget *list, int index, const char *icon); // icons.h; the name is kept, not copied
 // Columns under a row of headings that stays when the list scrolls: a row's cells have a tab between them. width 0: the
 // room the others leave (one column); numbers: at the column's end. columns must stay valid (a static array)
@@ -401,7 +402,7 @@ void vui_window_dock(vui_window *win, bool autohide); // M37c: the dock (wm.h WM
 // the panel's or (bottom) the dock's background is the wallpaper behind it, blurred, in a tint of CHROME that keeps text
 // readable; in high contrast all CHROME. The boxes in it paint nothing
 void vui_window_glass(vui_window *win, bool bottom);
-void vui_window_card(vui_window *win); // before its first update: no bar, always in the middle of the screen (the login and the lock screen)
+void vui_window_card(vui_window *win); // before its first update: no bar, always in the middle of the screen (the login and the lock screen, a message or a question)
 void vui_window_banner(vui_window *win); // before its first update: the panel's notifications (wm.h WM_REQ_POPUP)
 void vui_window_desktop(vui_window *win);
 void vui_window_minimize(vui_window *win); // hides it; its tile in the dock shows it again

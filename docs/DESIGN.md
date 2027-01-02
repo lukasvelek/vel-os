@@ -1656,9 +1656,9 @@ NetSurf 3.11's framebuffer front end, in a window of its own (`ports/netsurf`).
 - The account is made by `user/account.h`, which the installer and `sudo passwd -a NAME` share. `passwd -a` leaves
   `welcome=1` in the new user's settings, so that user's first login shows the personal pages only.
 - **The first desktop** (issue 29): a new user, however the account is made, starts with `wallpaper-image` set to
-  `/usr/share/images/ridges.jpg` (`FIRST_PICTURE` in `user/account.h`; the live system's `user` has it from `root/home/user`).
+  `/usr/share/images/glow.jpg` (`FIRST_PICTURE` in `user/account.h`; the live system's `user` has it from `root/home/user`).
   It is written to their settings, not a default in the code, so an update changes nobody's desktop. `tools/backgrounds.c`
-  draws this picture and the two others Settings offers, `waves` and `dunes`.
+  draws this picture and the three others Settings offers, `ridges`, `waves` and `dunes`.
 
 ### How M63 works
 
