@@ -59,7 +59,7 @@ v.png(out + "/new-file.png")
 v.type("\n"), v.run(3)
 ok(on("cd ~/Desktop; ls") == "New file.txt\n", "the desktop's File menu in the panel makes a file")
 on("rm ~/Desktop/*.txt"); v.run(3)
-v.click(v.w // 2 - 141, v.h - 38) # the first of the dock's seven tiles
+v.click(v.w // 2 - 212, v.h - 38) # the first of the dock's seven tiles
 v.run(6)
 ok(" term" in on("ps"), "the dock opens a terminal")
 
@@ -113,7 +113,7 @@ def drag(x0, y0, x1, y1):
     for i in range(1, 11):
         v.pointer(x0 + (x1 - x0) * i // 10, y0 + (y1 - y0) * i // 10, 1), v.run(0.1)
     v.pointer(x1, y1), v.run(3)
-drag(v.w // 2, v.h - 35, x - 104, row(0)) # a tile in the middle of the dock
+drag(v.w // 2 + 23, v.h - 35, x - 104, row(0)) # a tile in the middle of the dock
 links = on("cd ~/Desktop; for f in *; do readlink \"$f\"; done").split()
 ok(len(links) == 1 and links[0].startswith("/usr/share/apps/"), "an app dragged from the dock to the desktop is a link there: %r" % links)
 ok(any(c.startswith("1 0 ") for c in cells()), "in the cell under the pointer: %r" % cells())
@@ -125,7 +125,7 @@ had = on("ps").count(prog)
 v.click(x - 104, row(0)), v.click(x - 104, row(0)), v.run(5)
 ok(on("ps").count(prog) > had, "a double click starts it: %s" % prog)
 v.png(out + "/app-started.png")
-drag(x - 104, row(0), v.w // 2 - 160, v.h - 35) # the link, to the left end of the dock
+drag(x - 104, row(0), v.w // 2 - 228, v.h - 35) # the link, to the left end of the dock
 ok(on("cat ~/.config/dock").split("\n")[0] == app, "a link dragged to the dock is its app there")
 v.resize(1280, 800)
 ok(v.run(8, lambda: (v.w, v.h) == (1280, 800)), "the desktop takes the client window's size")

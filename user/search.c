@@ -343,7 +343,7 @@ static void on_key(vui_window *w, const struct vui_event *e, void *ctx) // what 
 }
 
 // ---- all the programs: search --apps ----
-#define DOCK_ROOM 64 // UI.md's dock zone
+#define DOCK_ROOM 76 // UI.md's dock zone
 #define FIELD_W 320
 #define MOST_COLS 6
 

@@ -41,7 +41,7 @@ static vui_window *files_win;
 static vui_widget *view, *path_bar, *status, *places, *up_button;
 static char cwd[PATH_MAX];
 static struct timespec cwd_changed;
-static bool as_grid, hidden_too;
+static bool as_grid = true, hidden_too;
 static int jobs; // copies and archives going on
 static bool archiving; // the last one that began is an archive
 static bool desk; // this is the desktop
@@ -67,7 +67,7 @@ static bool make_thumb(struct entry *t)
     {
         uint32_t s = t->px[i], a = s >> 24, out = 0;
         for (int k = 0; k < 24; k += 8)
-            out |= (((s >> k & 255) * a + (vui_theme.field >> k & 255) * (255 - a) + 127) / 255) << k;
+            out |= (((s >> k & 255) * a + (vui_theme.bg >> k & 255) * (255 - a) + 127) / 255) << k;
         t->px[i] = out;
     }
     return t->px != NULL;
@@ -1135,8 +1135,8 @@ static void view_draw(vui_widget *w)
         return;
     }
     int bar = rows_all() > rows_shown() ? 6 : 0, n = cols(), ch = cell_h();
-    vui_fill_round(w->win, w->x, w->y, w->w, w->h, 8, vui_has_focus(w) && nents == 0 ? vui_theme.accent : vui_theme.border); // as vui_list's
-    vui_fill_round(w->win, w->x + 1, w->y + 1, w->w - 2, w->h - 2, 7, vui_theme.field);
+    if (vui_has_focus(w) && nents == 0) // as vui_list's
+        vui_fill_round(w->win, w->x, w->y, w->w, w->h, 8, vui_theme.accent), vui_fill_round(w->win, w->x + 1, w->y + 1, w->w - 2, w->h - 2, 7, vui_theme.bg);
     for (int i = top_row * n; i < nents && i < (top_row + rows_shown()) * n; i++)
     {
         int cw = as_grid ? TILE_W : w->w - 2 - bar;
@@ -1145,7 +1145,7 @@ static void view_draw(vui_widget *w)
         if (keys)
             vui_fill_round(w->win, x + 1, y, cw - 2, ch, 6, vui_theme.accent);
         if (keys || ents[i].sel)
-            vui_fill_round(w->win, x + 1 + keys, y + keys, cw - 2 - 2 * keys, ch - 2 * keys, 6 - keys, ents[i].sel ? vui_theme.button_hot : vui_theme.field);
+            vui_fill_round(w->win, x + 1 + keys, y + keys, cw - 2 - 2 * keys, ch - 2 * keys, 6 - keys, ents[i].sel ? vui_theme.button_hot : vui_theme.bg);
         if (as_grid)
             draw_tile(w->win, &ents[i], x, y);
         else
@@ -2040,6 +2040,7 @@ static int test_net(void) // in rows, in tiles, and a folder longer than the win
     FCHECK(mkdir("net", 0755) == 0 && chdir("net") == 0);
     for (int i = 0; i < 60; i++)
         snprintf(name, sizeof(name), "n%02d", i), close(creat(name, 0644));
+    as_grid = false;
     show();
     vui_update(files_win);
     int blank = vui_rtl() ? view->x + 20 : view->x + view->w - 20, y0 = view->y + 1, seen = rows_shown();
@@ -2459,7 +2460,7 @@ int main(int argc, char **argv)
         return 0;
     }
     bool test = argc > 1 && strcmp(argv[1], "--selftest") == 0;
-    vui_window *win = vui_window_new(_("Files"), 600, 0);
+    vui_window *win = vui_window_new(_("Files"), 760, 480);
     if (win == NULL)
         return 1;
     const char *home = getenv("HOME");
@@ -2470,11 +2471,12 @@ int main(int argc, char **argv)
     vui_widget *bar = vui_toolbar(win), *root = vui_root(win);
     up_button = vui_tool(bar, _("Up"), "up", on_up, NULL);
     path_bar = vui_pathbar(bar, false, on_path, NULL);
-    vui_tool(bar, _("Grid"), "grid", on_view, NULL);
+    vui_tool(bar, _("List"), "list", on_view, NULL);
     vui_tool(bar, _("Actions"), "more", on_actions, NULL);
     vui_gap(bar, 20); // where the window can be taken to drag it
     vui_widget *body = vui_hbox(root);
-    vui_box_set(body, 0, 6);
+    vui_box_set(root, 0, 0);
+    vui_box_set(body, 0, 0);
     vui_expand(body);
     places = vui_list(body, 14, on_place, NULL);
     vui_list_sidebar(places);
@@ -2482,11 +2484,16 @@ int main(int argc, char **argv)
     list_ops = places->ops, places_ops = *list_ops, places_ops.event = places_event;
     places->ops = &places_ops;
     places_load();
+    vui_widget *right = vui_vbox(body);
+    vui_box_set(right, 8, 4);
+    vui_expand(right);
     view = calloc(1, sizeof(vui_widget));
-    vui_widget_init(view, body, &view_ops);
+    vui_widget_init(view, right, &view_ops);
     view->flags |= VUI_FOCUSABLE | VUI_EXPAND;
     vui_name(view, _("Files"));
-    status = vui_label(root, "");
+    status = vui_label(right, "");
+    vui_label_look(status, VUI_SMALL, VUI_COLOUR(text_secondary));
+    vui_label_centre(status);
     files_win = win;
     panel_menu();
     vui_on_drop(win, on_drop, NULL);

@@ -689,7 +689,7 @@ static int control_at(const struct client *c, int x, int y)
 static void draw_window(struct client *c, bool top)
 {
     int left = c->x - 1, right = c->x + (int)c->w + 1, ytop = c->y - bar_of(c) - 1, ybot = c->y + (int)c->h + 1;
-    uint32_t bar = top ? theme->title_focused : theme->title_unfocused;
+    uint32_t bar = theme->window;
     if (c->card)
         return draw_framed(c, window_radius(c));
     // the outline, the bar inside it with the line under it, then the picture
@@ -844,7 +844,7 @@ static void compose(void)
     if (!locked && panel_idx >= 0 && clients[panel_idx].w > 0)
         draw_picture(&clients[panel_idx], 0, false);
     if (dock_shown())
-        draw_moving(&clients[dock_idx], true, SC(14));
+        draw_moving(&clients[dock_idx], true, SC(18));
     if (!locked && banner_idx >= 0 && clients[banner_idx].w > 0)
         draw_moving(&clients[banner_idx], true, SC(THEME_RADIUS_MENU));
     for (int i = 0; !locked && i < npopups; i++)
@@ -2487,7 +2487,7 @@ static void read_settings(void)
     vel_zone_apply(); // for the programs started from here on
     char word[16], pic[PATH_MAX];
     vel_setting("theme", word, sizeof(word), "dark");
-    const struct vel_theme *want = vel_theme_named(word);
+    const struct vel_theme *want = vel_look(vel_theme_named(word));
     long pct = vel_setting_int("scale", 100);
     pct = pct <= 2 ? pct * 100 : pct;
     int q = pct >= 200 ? 8 : pct >= 150 ? 6 : pct >= 125 ? 5 : 4; // as libvui reads it

@@ -146,10 +146,14 @@ vui_widget *vui_gap(vui_widget *parent, int size);    // so many empty pixels be
 vui_widget *vui_label(vui_widget *parent, const char *text);
 void vui_label_set_text(vui_widget *label, const char *text);
 void vui_label_look(vui_widget *label, int style, int colour); // VUI_STRONG and so on, VUI_COLOUR(name)
+void vui_label_centre(vui_widget *label);         // its lines are in the middle of it
+void vui_wrap(char *out, size_t size, const char *text, int style, int width); // text with new lines between its words, so none is wider
 
 vui_widget *vui_button(vui_widget *parent, const char *text, vui_callback on_click, void *ctx);
 void vui_button_set_default(vui_widget *button); // the dialog's default: ACCENT_ON
 void vui_button_set_text(vui_widget *button, const char *text);
+void vui_button_key(vui_widget *button, int colour); // a round key of a keypad, with that face: VUI_COLOUR(name) or VUI_ORANGE
+#define VUI_ORANGE -2
 void vui_button_icon(vui_widget *button, const char *icon); // one of icons.h's in the place of its text, which becomes its tooltip
 
 // One of n items: a button with the chosen one's text that opens a menu of them; on_change runs when another is picked.
@@ -306,7 +310,8 @@ void vui_theme_set(const char *name);
 
 vui_widget *vui_list(vui_widget *parent, int rows, vui_callback on_select, void *ctx); // `rows` visible at a time
 int vui_list_add(vui_widget *list, const char *text);   // returns its index
-void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 150 wide, rows of 26
+void vui_list_sidebar(vui_widget *list);                // looks like UI.md's sidebar: 170 wide, rows of 28. Under a toolbar it goes up to
+                                                        // the window's top: give its box and vui_root no padding
 void vui_list_icon(vui_widget *list, int index, const char *icon); // icons.h; the name is kept, not copied
 // Columns under a row of headings that stays when the list scrolls: a row's cells have a tab between them. width 0: the
 // room the others leave (one column); numbers: at the column's end. columns must stay valid (a static array)
@@ -342,8 +347,8 @@ void vui_fill_round(vui_window *win, int x, int y, int width, int height, int ra
 void vui_text(vui_window *win, int x, int y, const char *text, uint32_t colour);       // top left of the line
 void vui_text_n(vui_window *win, int x, int y, const char *text, int n, uint32_t colour); // n bytes
 // UI.md's text: 13 px, the same in medium weight, 11 px, a 20 px heading, DejaVu Sans Mono 13 px (every character VUI_MONO_W
-// wide) and the login screen's 44 px clock. y is the top of a line of VUI_FONT_H, the heading's of 26, the clock's of 54; n bytes at most
-enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO, VUI_CLOCK };
+// wide) and the login screen's 44 px clock. y is the top of a line of VUI_FONT_H, the heading's, the title's and the key's of 26, the clock's of 54; n bytes at most
+enum { VUI_NORMAL, VUI_STRONG, VUI_SMALL, VUI_HEADING, VUI_MONO, VUI_CLOCK, VUI_TITLE, VUI_KEYCAP }; // a dialog's 15 px title; a keypad's 20 px
 #define VUI_MONO_W 7
 void vui_text_as(vui_window *win, int style, int x, int y, const char *text, int n, uint32_t colour);
 int vui_text_width_as(int style, const char *text, int n);

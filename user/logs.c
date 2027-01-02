@@ -101,11 +101,14 @@ int main(int argc, char **argv)
     vui_textbox_on_change(filter, on_filter, NULL);
     vui_tool(bar, _("Reload"), "reload", on_reload, NULL);
     vui_widget *row = vui_hbox(vui_root(win));
-    vui_box_set(row, 0, 8);
+    vui_box_set(vui_root(win), 0, 0);
+    vui_box_set(row, 0, 0);
     vui_expand(row);
     sources = vui_list(row, 16, on_source, NULL);
     vui_list_sidebar(sources);
     vui_name(sources, _("Logs"));
+    row = vui_hbox(row);
+    vui_expand(row);
     view = vui_list(row, 18, NULL, NULL);
     vui_expand(view);
     find_logs();

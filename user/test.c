@@ -888,7 +888,7 @@ static void test_devices(void)
 #define WM_TEST_COLOUR 0x123456
 
 // pixels of colour (0x00RRGGBB) on the screen
-static long count_on_screen(uint32_t colour)
+static long count_near_on_screen(uint32_t colour, int off) // each of a pixel's three parts is at most off away
 {
     struct { uint32_t width, height, pitch, bpp; } fb;
     static uint32_t row[4096];
@@ -900,12 +900,15 @@ static long count_on_screen(uint32_t colour)
             if (lseek(screen, (off_t)y * fb.pitch, SEEK_SET) < 0 || read(screen, row, fb.width * 4) != (long)fb.width * 4)
                 break;
             for (uint32_t x = 0; x < fb.width; x++)
-                found += (row[x] & 0xFFFFFF) == colour;
+                found += abs((int)(row[x] >> 16 & 255) - (int)(colour >> 16)) <= off && abs((int)(row[x] >> 8 & 255) - (int)(colour >> 8 & 255)) <= off
+                         && abs((int)(row[x] & 255) - (int)(colour & 255)) <= off;
         }
     close(info);
     close(screen);
     return found;
 }
+
+static long count_on_screen(uint32_t colour) { return count_near_on_screen(colour, 0); }
 
 // a 32x24 window's pixels, less those its round corners blend (radius 8: 18 of each; a window's upper ones are its bar's)
 #define ALL_BUT_CORNERS(corners) (32 * 24 - 20 * (corners)) // (a popup loses more: 25 of each at radius 10)
@@ -1785,14 +1788,14 @@ static int wm_dnd_client(void)
         p1[i] = p2[i] = WM_TEST_COLOUR + 14;
     wm_window_present_rows(&one, 32, 24, 0, 0); // the first window is centred, the second 24 px right and down
     wm_window_present_rows(&two, 32, 24, 0, 0);
-    // M37a: the focused window's 30 px bar is TITLE_FOCUSED, and only its close control is CLOSE (dark or light palette)
+    // M37a: the windows' 30 px bars are WINDOW as vel_look has it, and only the focused one's close control is red
     long bar = 0, closes = 0;
     bool chrome = false;
     for (int i = 0; i < 25 && !chrome; i++) // a busy host may take a while to draw them
     {
         usleep(200000);
-        bar = count_on_screen(0x363B44) + count_on_screen(0xE3E6EA);
-        closes = count_on_screen(0xC9706A) + count_on_screen(0xD9746D);
+        bar = count_on_screen(0x24272D) + count_on_screen(0xF7F8FA);
+        closes = count_on_screen(0xFF6159);
         chrome = bar > 30 * 20 && closes >= 80 && closes < 200;
     }
     struct wm_event e;
@@ -2514,7 +2517,7 @@ static int vui_client(void)
         {
             vui_update(shown);
             usleep(200000);
-            coloured = count_on_screen(0x2F3742) > 400 && count_on_screen(0x5F6B7C) > 400;
+            coloured = count_near_on_screen(0x2F3742, 12) > 300 && count_near_on_screen(0x5F6B7C, 12) > 300; // from lighter to darker, down
         }
         VCHECK(coloured);
         vui_window_close(shown);
@@ -2734,7 +2737,7 @@ static int vui_client(void)
     vui_theme_set("dark");
     char word[16] = "";
     vel_setting("theme", word, sizeof(word), "");
-    VCHECK(vui_theme.bg == 0x2F343C && strcmp(word, "dark") == 0 && vui_update(win) == 0 && vui_presents(win) == before_theme + 1);
+    VCHECK(vui_theme.bg == 0x24272D && strcmp(word, "dark") == 0 && vui_update(win) == 0 && vui_presents(win) == before_theme + 1);
     vui_theme_set("light");
     VCHECK(vui_theme.bg == 0xF7F8FA);
     // M39a: every script of the set has a font; Hebrew and Arabic go right to left, Latin left to right

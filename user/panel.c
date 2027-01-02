@@ -613,7 +613,13 @@ static vui_window *open_calendar(vui_widget *w, void *ctx)
 // ~/.config/dock: a line per pinned program (its file in /usr/share/apps); dock-autohide in the settings hides it until
 // the pointer reaches the bottom. A tile dragged along the dock changes places, dragged off it is unpinned, but one
 // dropped on the desktop is linked there and stays; an app dragged here from Files is pinned
-#define TILE 38 // and 8 px under it for the dot
+#define TILE tile_size() // and 8 px under it for the dot
+
+static int tile_size(void) // smaller where the screen has little room for them
+{
+    const char *size = getenv("WM_SCREEN");
+    return size && atoi(size) * 100 / vui_scale() < 1000 ? 38 : 50;
+}
 
 static vui_widget *dock_row;
 static int npinned;
@@ -1059,8 +1065,9 @@ static void waffle_draw(vui_widget *w)
     int in = waffle_pressed ? 2 : 0, x = vui_rtl() ? w->x : w->x + 10;
     vui_fill(w->win, vui_rtl() ? w->x + w->w - 1 : w->x, w->y + 4, 1, TILE - 8, c->text_muted);
     vui_icon(w->win, "tile", x + in, w->y + in, TILE - 2 * in, waffle_pressed ? c->tile_pressed : c->tile); // as big as the apps'
+    int step = TILE < 50 ? 7 : 9, dot = step / 2 + 1, at = (TILE - 2 * step - dot) / 2;
     for (int i = 0; i < 9; i++)
-        vui_fill_round(w->win, x + 10 + i % 3 * 7, w->y + 10 + i / 3 * 7, 4, 4, 1, c->text_strong);
+        vui_fill_round(w->win, x + at + i % 3 * step, w->y + at + i / 3 * step, dot, dot, 1, c->text_strong);
 }
 
 static int waffle_event(vui_widget *w, const struct vui_event *e)

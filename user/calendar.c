@@ -500,27 +500,6 @@ static vui_widget *ed_text(const char *name, const char *text)
     return box;
 }
 
-static void wrap(char *out, size_t size, const char *s, int width) // new lines between its words, so none is wider
-{
-    size_t n = 0, line = 0, space = 0; // where the line begins, and its last space
-    for (; *s && n + 1 < size; s++)
-    {
-        out[n++] = *s;
-        if (*s == '\n')
-            line = n, space = 0;
-        else if (*s == ' ')
-            space = n;
-        else if (vui_text_width_as(VUI_NORMAL, out + line, (int)(n - line)) > width && ((unsigned char)s[1] & 0xC0) != 0x80)
-        {
-            if (space)
-                out[space - 1] = '\n', line = space, space = 0;
-            else if (n + 1 < size)
-                out[n++] = '\n', line = n; // one long word: an address
-        }
-    }
-    out[n] = '\0';
-}
-
 static void on_close_event(vui_widget *w, void *ctx) { (void)w, (void)ctx; close_event(); }
 
 static void event_shown(const struct occurrence *o) // one from elsewhere can only be read
@@ -534,7 +513,7 @@ static void event_shown(const struct occurrence *o) // one from elsewhere can on
     vui_on_close(ed.win, ed_closed, NULL);
     vui_widget *root = vui_root(ed.win), *l;
     vui_box_set(root, 12, 8);
-    wrap(text, 300, event_title(o->event), 340);
+    vui_wrap(text, 300, event_title(o->event), VUI_NORMAL, 340);
     vui_label_look(vui_label(root, text), VUI_STRONG, VUI_COLOUR(text_strong));
     char day[32], when[96];
     short_date(day, sizeof(day), floor_div(o->start, DAY_MIN));
@@ -545,10 +524,10 @@ static void event_shown(const struct occurrence *o) // one from elsewhere can on
         snprintf(text, sizeof(text), "%s", when);
     vui_label(root, text);
     if (o->event->place && o->event->place[0])
-        wrap(text, 600, o->event->place, 340), vui_label_look(vui_label(root, text), VUI_NORMAL, VUI_COLOUR(text_secondary));
+        vui_wrap(text, 600, o->event->place, VUI_NORMAL, 340), vui_label_look(vui_label(root, text), VUI_NORMAL, VUI_COLOUR(text_secondary));
     if (o->event->note && o->event->note[0])
     {
-        wrap(text, sizeof(text), o->event->note, 340);
+        vui_wrap(text, sizeof(text), o->event->note, VUI_NORMAL, 340);
         int lines = 1;
         for (const char *s = text; (s = strchr(s, '\n')); s++)
             lines++;
@@ -1130,7 +1109,7 @@ static int window_works(void)
     vui_update(cals.win);
     FCHECK(vui_cut_off(vui_root(cals.win)) == 0);
     char text[64];
-    wrap(text, sizeof(text), "some words and more", vui_text_width("some words") + 2);
+    vui_wrap(text, sizeof(text), "some words and more", VUI_NORMAL, vui_text_width("some words") + 2);
     FCHECK(strcmp(text, "some words\nand more") == 0);
     return failed;
 }
